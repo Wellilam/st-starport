@@ -1,0 +1,284 @@
+/**
+ * 酒馆原生 7 大顶栏抽屉（预设 / 扩展 / API / 人设 / 世界书 / 设置 / 背景）的非破坏式交互增强：
+ * 1. 保留酒馆全部原生 DOM 节点、事件监听与第三方插件注入块，绝不搬移受酒馆 jQuery 显隐控制的表单节点；
+ * 2. 在每个原生面板顶栏右侧注入一键跳往星航仪增强台（API 保险箱、预设缝合、人设衣柜、世界书缝合、正则台、主题工坊）的轻量胶囊；
+ * 3. 为「API」面板顶栏注入实时连接状态胶囊与免翻页快捷「连接」按钮；
+ * 4. 为「预设」面板顶栏注入当前正在编辑的预设名提示；
+ * 5. 为「扩展」面板注入即时搜索框与已加载扩展计数，彻底告别在三十多个折叠块里肉眼大海捞针。
+ */
+import { matchSearch } from '../core/text';
+import { ctx } from '../st/st';
+import { currentPresetName } from '../tools/cards/cards';
+import { activeConnection } from '../tools/model';
+import { openGlobal, type GlobalTab } from '../ui/views';
+import { drawerByKey, openDrawers, sheetNoteElement, type DrawerKey } from './drawers';
+
+interface JumpSpec {
+  tab: GlobalTab;
+  label: string;
+  icon: string;
+  title: string;
+}
+
+const DRAWER_JUMPS: Partial<Record<DrawerKey, JumpSpec>> = {
+  api: {
+    tab: 'models',
+    label: 'API 保险箱',
+    icon: 'fa-vault',
+    title: '打开星航台「API 连接保险箱与模型路由」一键快切多组地址与密钥',
+  },
+  preset: {
+    tab: 'presets',
+    label: '缝合与预设库',
+    icon: 'fa-scissors',
+    title: '打开星航台「预设排序缝合与预设库」',
+  },
+  persona: {
+    tab: 'personas',
+    label: '人设衣柜',
+    icon: 'fa-shirt',
+    title: '打开星航台「人设衣柜」管理分组与时期快照',
+  },
+  worldinfo: {
+    tab: 'worlds',
+    label: '缝合与书库',
+    icon: 'fa-scissors',
+    title: '打开星航台「世界书排序缝合与书库」',
+  },
+  extensions: {
+    tab: 'regex',
+    label: '正则与脚本',
+    icon: 'fa-code',
+    title: '打开星航台「正则与脚本快切台」',
+  },
+  settings: {
+    tab: 'looks',
+    label: '主题工坊',
+    icon: 'fa-palette',
+    title: '打开星航台「主题美化工坊」调整配色、字体与阅读宽度',
+  },
+  backgrounds: {
+    tab: 'looks',
+    label: '主题工坊',
+    icon: 'fa-palette',
+    title: '打开星航台「主题美化工坊」调整背景遮罩暗度与阅读样式',
+  },
+};
+
+function injectJumpButtons(): void {
+  for (const [key, spec] of Object.entries(DRAWER_JUMPS) as [DrawerKey, JumpSpec][]) {
+    const d = drawerByKey[key];
+    const panel = d ? document.getElementById(d.id) : null;
+    const head = panel?.querySelector<HTMLElement>(':scope > .stn-sheet-head');
+    if (!head || head.querySelector(':scope > .stm-drawer-jump')) continue;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'stm-drawer-jump';
+    btn.title = spec.title;
+    btn.innerHTML = `<i class="fa-solid ${spec.icon} fa-fw" aria-hidden="true"></i><span>${spec.label}</span><i class="fa-solid fa-arrow-up-right-from-square stm-drawer-jump-arr" aria-hidden="true"></i>`;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openGlobal(spec.tab);
+    });
+
+    const closeBtn = head.querySelector(':scope > .stn-titlebar-x');
+    if (closeBtn) head.insertBefore(btn, closeBtn);
+    else head.appendChild(btn);
+  }
+}
+
+function triggerVisibleConnectButton(): void {
+  const apiBlock = document.getElementById('rm_api_block');
+  if (!apiBlock) return;
+  const candidates = apiBlock.querySelectorAll<HTMLElement>('.api_button');
+  for (const btn of candidates) {
+    if (btn.offsetParent !== null || btn.getClientRects().length > 0) {
+      const $ = window.jQuery;
+      if ($) $(btn).trigger('click');
+      else btn.click();
+      return;
+    }
+  }
+}
+
+function syncApiDrawerHeader(): void {
+  const note = sheetNoteElement('api');
+  if (!note) return;
+  const st = String(ctx().onlineStatus ?? '');
+  const connected = Boolean(st && st !== 'no_connection');
+  const conn = activeConnection();
+  const shortModel = conn.model ? conn.model.split('/').pop()! : '';
+  const statusKey = `${connected ? '1' : '0'}|${conn.api}|${shortModel}`;
+  if (note.dataset.stmApiHead === statusKey) return;
+  note.dataset.stmApiHead = statusKey;
+  note.replaceChildren();
+
+  const badge = document.createElement('span');
+  badge.className = `stm-drawer-status-pill ${connected ? 'ok' : 'warn'}`;
+  const dot = document.createElement('i');
+  dot.className = 'stm-drawer-status-dot';
+  const txt = document.createElement('span');
+  txt.textContent = connected
+    ? `已连接 · ${conn.api}${shortModel ? ` · ${shortModel}` : ''}`
+    : `未连接${conn.api ? ` · ${conn.api}` : ''}`;
+  badge.append(dot, txt);
+  badge.title = connected
+    ? `当前已连接 ${conn.api}${conn.model ? `\n模型：${conn.model}` : ''}`
+    : '当前尚未连接 API，填好地址和密钥后点右侧「立即连接」即可测试连接';
+
+  const connectBtn = document.createElement('button');
+  connectBtn.type = 'button';
+  connectBtn.className = 'stm-drawer-connect-btn';
+  connectBtn.innerHTML = '<i class="fa-solid fa-bolt" aria-hidden="true"></i><span>立即连接</span>';
+  connectBtn.title = '直接触发当前 API 渠道的「连接 (Connect)」按钮，无需翻到底部';
+  connectBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    triggerVisibleConnectButton();
+  });
+
+  note.append(badge, connectBtn);
+}
+
+function syncPresetDrawerHeader(): void {
+  const note = sheetNoteElement('preset');
+  if (!note) return;
+  const cur = currentPresetName();
+  const text = cur ? `当前预设：${cur}` : '';
+  if (note.textContent !== text) {
+    note.textContent = text;
+    note.title = text;
+  }
+}
+
+let resetExtSearch: (() => void) | null = null;
+
+function installExtensionsSearch(): void {
+  const extPanel = document.getElementById('rm_extensions_block');
+  const block = extPanel?.querySelector<HTMLElement>(':scope > .extensions_block');
+  if (!block || block.querySelector(':scope > .stm-ext-search-row')) return;
+
+  const topRow = block.querySelector<HTMLElement>(':scope > .flex-container');
+  const row = document.createElement('div');
+  row.className = 'stm-ext-search-row';
+  row.innerHTML = `
+    <label class="stm-ext-search-box">
+      <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+      <input type="search" class="stm-ext-search-input" placeholder="搜索扩展或内置功能（如：正则、酒馆助手、柏宝、小白X）…" autocomplete="off" />
+      <button type="button" class="stm-ext-search-clear" title="清空搜索" aria-label="清空搜索" hidden>
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    </label>
+    <span class="stm-ext-search-count"></span>
+  `;
+
+  if (topRow?.nextSibling) block.insertBefore(row, topRow.nextSibling);
+  else block.prepend(row);
+
+  const input = row.querySelector<HTMLInputElement>('.stm-ext-search-input')!;
+  const clearBtn = row.querySelector<HTMLButtonElement>('.stm-ext-search-clear')!;
+  const countEl = row.querySelector<HTMLElement>('.stm-ext-search-count')!;
+
+  const applyFilter = () => {
+    const q = input.value.trim().toLowerCase();
+    clearBtn.hidden = !q;
+    const cols = block.querySelectorAll<HTMLElement>('#extensions_settings > *, #extensions_settings2 > *');
+    let total = 0;
+    let shown = 0;
+    for (const item of cols) {
+      if (item.children.length === 0 && !item.textContent?.trim()) {
+        item.removeAttribute('data-stm-ext-filtered');
+        continue;
+      }
+      const header = item.querySelector<HTMLElement>('.inline-drawer-header, h3, h4, b');
+      const title = (header?.textContent ?? item.textContent?.slice(0, 120) ?? '').trim();
+      if (!title) continue;
+      total += 1;
+      const hit = !q || matchSearch(q, title, item.id);
+      if (hit) {
+        item.removeAttribute('data-stm-ext-filtered');
+        shown += 1;
+      } else {
+        item.setAttribute('data-stm-ext-filtered', '1');
+      }
+    }
+    countEl.textContent = q ? `${shown} / ${total} 项` : `共 ${total} 项`;
+  };
+
+  input.addEventListener('input', applyFilter);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && input.value) {
+      e.stopPropagation();
+      input.value = '';
+      applyFilter();
+    }
+  });
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    applyFilter();
+    input.focus();
+  });
+
+  resetExtSearch = () => {
+    if (input.value) input.value = '';
+    applyFilter();
+  };
+
+  applyFilter();
+}
+
+let installed = false;
+
+export function installDrawerPolish(): void {
+  if (installed) return;
+  installed = true;
+
+  const setup = () => {
+    injectJumpButtons();
+    installExtensionsSearch();
+    syncApiDrawerHeader();
+    syncPresetDrawerHeader();
+  };
+
+  setup();
+
+  let prevExtOpen = false;
+  openDrawers.subscribe((open) => {
+    injectJumpButtons();
+    if (open.includes('api')) syncApiDrawerHeader();
+    if (open.includes('preset')) syncPresetDrawerHeader();
+    const extNow = open.includes('extensions');
+    if (extNow) {
+      installExtensionsSearch();
+      resetExtSearch?.();
+    } else if (prevExtOpen) {
+      resetExtSearch?.();
+    }
+    prevExtOpen = extNow;
+  });
+
+  const c = ctx();
+  const et = c.eventTypes ?? {};
+  for (const k of [
+    'APP_READY',
+    'EXTENSION_SETTINGS_LOADED',
+    'ONLINE_STATUS_CHANGED',
+    'MAIN_API_CHANGED',
+    'CHATCOMPLETION_SOURCE_CHANGED',
+    'CHATCOMPLETION_MODEL_CHANGED',
+    'CONNECTION_PROFILE_LOADED',
+    'OAI_PRESET_CHANGED_AFTER',
+    'SETTINGS_UPDATED',
+  ]) {
+    const ev = et[k];
+    if (ev && c.eventSource?.on) {
+      c.eventSource.on(ev, () => {
+        setTimeout(() => {
+          injectJumpButtons();
+          if (openDrawers.value.includes('api')) syncApiDrawerHeader();
+          if (openDrawers.value.includes('preset')) syncPresetDrawerHeader();
+        }, 30);
+      });
+    }
+  }
+}

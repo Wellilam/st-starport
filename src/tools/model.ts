@@ -1,0 +1,238 @@
+/**
+ * 模型：读、换酒馆现在的 API + 模型，读写预设文件里的模型（预设专用模型）。
+ *
+ * 换卡时的顺序（见 tools/env/setup.ts 的 modelFor）：角色卡专用模型 > 预设专用模型 > 全局模型。
+ * 预设专用模型就是预设文件里存的 API 和模型：酒馆保存预设时顺手存进去，「将预设与 API 配置绑定」（默认开着）时换预设就换上。
+ * 作者导出的预设大多不带；带了的（比如 Default 带着 OpenAI）一换过去 API 就跟着变了。
+ */
+import type { ModelChoice } from '../core/cards';
+import { ctx, loaded, runSlash, slashQuote, toast, type Any } from '../st/st';
+import { track } from '../st/busy';
+
+export type { ModelChoice };
+
+export const SOURCE_LABEL: Record<string, string> = {
+  openrouter: 'OpenRouter', openai: 'OpenAI', claude: 'Claude', makersuite: 'Google AI Studio', vertexai: 'Vertex AI',
+  deepseek: 'DeepSeek', custom: '自定义（OpenAI 兼容）', mistralai: 'Mistral', xai: 'xAI', groq: 'Groq', cohere: 'Cohere',
+  perplexity: 'Perplexity', ai21: 'AI21', electronhub: 'Electron Hub', chutes: 'Chutes', nanogpt: 'NanoGPT', aimlapi: 'AI/ML API',
+  pollinations: 'Pollinations', moonshot: 'Moonshot', fireworks: 'Fireworks', cometapi: 'CometAPI', azure_openai: 'Azure OpenAI',
+  zai: 'Z.AI', siliconflow: 'SiliconFlow', workers_ai: 'Workers AI', minimax: 'MiniMax',
+};
+
+function oai(): Any | null {
+  // 读酒馆模块失败时（比如酒馆不是装在网站根目录），退回酒馆公开给插件的同一份设置
+  try { return loaded.openai?.oai_settings ?? ctx().chatCompletionSettings ?? null; } catch { return null; }
+}
+
+/** 设置里存模型的字段名：大多数是「来源_model」，Google AI Studio 例外。 */
+const MODEL_FIELD: Record<string, string> = { makersuite: 'google_model' };
+
+/**
+ * 现在选的模型名。依次试：酒馆的读取函数 → 设置里对应的字段 → API 面板上显示的值。
+ * 有用户反馈 API 连着却显示「没选模型」：只靠一种读法时，读不到就是空的。
+ */
+function modelName(s: Any): string {
+  const tries: (() => unknown)[] = [
+    () => loaded.openai?.getChatCompletionModel?.(s),
+    () => ctx().getChatCompletionModel?.(),
+    () => s?.[MODEL_FIELD[String(s?.chat_completion_source)] ?? `${s?.chat_completion_source}_model`],
+    () => {
+      const src = String(s?.chat_completion_source ?? '');
+      const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(src === 'custom' ? '#custom_model_id' : `#model_${src}_select`);
+      return el?.value;
+    },
+  ];
+  for (const t of tries) {
+    try { const v = t(); if (typeof v === 'string' && v.trim()) return v.trim(); } catch { /* 下一种 */ }
+  }
+  return '';
+}
+
+/** Chat Completion is the only API where this applies. */
+export function modelsApply(): boolean {
+  return ctx().mainApi === 'openai' && !!oai();
+}
+
+export function currentModel(): ModelChoice | null {
+  const s = oai();
+  if (!s) return null;
+  const model = modelName(s);
+  return model ? { source: String(s.chat_completion_source), model } : null;
+}
+
+export function sameModel(a: ModelChoice | null | undefined, b: ModelChoice | null | undefined): boolean {
+  return !!a && !!b && a.source === b.source && a.model === b.model;
+}
+
+export function modelLabel(m: ModelChoice): string {
+  return `${SOURCE_LABEL[m.source] ?? m.source} · ${m.model}`;
+}
+
+/**
+ * 酒馆 API 面板里这个来源的模型列表（酒馆连上以后从服务商那里读来的，和面板上的下拉框是同一份）。
+ * 没连过、或者这个来源酒馆不给列表（比如自定义），就是空的。
+ */
+export function stModelList(source: string): { id: string; label: string }[] {
+  const sel = document.querySelector<HTMLSelectElement>(`#model_${source === 'makersuite' ? 'google' : source}_select`);
+  if (!sel) return [];
+  const seen = new Set<string>();
+  return [...sel.options].filter((o) => o.value && !seen.has(o.value) && (seen.add(o.value), true)).map((o) => ({ id: o.value, label: o.textContent?.trim() || o.value }));
+}
+
+/** The API + model saved inside a preset file (applied when switching to it if bound). */
+export function presetConnection(name: string): ModelChoice | null {
+  try {
+    const p = ctx().getPresetManager()?.getCompletionPresetByName?.(name);
+    if (!p?.chat_completion_source) return null;
+    const model = loaded.openai?.getChatCompletionModel?.(p);
+    return model ? { source: String(p.chat_completion_source), model: String(model) } : { source: String(p.chat_completion_source), model: '' };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把模型写进预设文件（null = 不指定：删掉预设里的 API 和这个 API 的模型，酒馆换预设时就不换模型）。
+ * 只改这两项，预设里的其他设置不动。用 skipUpdate 存：酒馆默认存完会选中这个预设（等于换预设），这里不能换；
+ * 所以内存里的预设列表自己更新。返回存没存成。
+ */
+export async function writePresetModel(name: string, m: ModelChoice | null): Promise<boolean> {
+  try {
+    const pm = ctx().getPresetManager?.('openai');
+    const list = pm?.getPresetList?.();
+    const idx = list?.preset_names?.[name];
+    if (!pm || idx === undefined || !list.presets[idx]) return false;
+    const p = structuredClone(list.presets[idx]);
+    const field = (src: string) => MODEL_FIELD[src] ?? `${src}_model`;
+    if (m) { p.chat_completion_source = m.source; p[field(m.source)] = m.model; }
+    else { if (p.chat_completion_source) delete p[field(String(p.chat_completion_source))]; delete p.chat_completion_source; }
+    await pm.savePreset(name, p, { skipUpdate: true });
+    list.presets[idx] = p;
+    return true;
+  } catch (e) {
+    console.error('[StarMap] could not save the preset model', e);
+    return false;
+  }
+}
+
+/** ST's 「预设绑定连接」: switching presets also switches API + model when on. */
+export function presetBindsConnection(): boolean {
+  return !!oai()?.bind_preset_to_connection;
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Switch to an API + model with ST's own controls. Changing the API first needs that API's
+ * key to be set already (ST keeps keys per API). Returns whether it ended up on that model.
+ */
+export function setModel(m: ModelChoice): Promise<boolean> {
+  return track('model', () => switchModel(m));
+}
+
+async function switchModel(m: ModelChoice): Promise<boolean> {
+  if (!modelsApply()) return false;
+  const $ = window.jQuery;
+  const before = currentModel();
+  if (before?.source !== m.source && $) {
+    $('#chat_completion_source').val(m.source).trigger('change');
+    await wait(600);
+  }
+  // /model picks the closest-named model when there is no exact one, so only run it once the
+  // exact model is in the list. Model lists load asynchronously after an API change: try a few times.
+  for (let i = 0; i < 8; i++) {
+    if (hasModelOption(m)) {
+      await runSlash(`/model quiet=true ${slashQuote(m.model)}`);
+      if (sameModel(currentModel(), m)) return true;
+      break;
+    }
+    await wait(500);
+  }
+  // Not available (or a different one got picked): put back what was there.
+  if (before && !sameModel(currentModel(), before) && $) {
+    if (currentModel()?.source !== before.source) { $('#chat_completion_source').val(before.source).trigger('change'); await wait(600); }
+    if (hasModelOption(before)) await runSlash(`/model quiet=true ${slashQuote(before.model)}`);
+  }
+  return false;
+}
+
+/** Whether the model list of the API in use has exactly this model (custom endpoints take any id). */
+function hasModelOption(m: ModelChoice): boolean {
+  if (m.source === 'custom') return true;
+  const want = m.model.trim().toLowerCase();
+  return [...document.querySelectorAll<HTMLOptionElement>('#openai_api select[id^="model_"] option')]
+    .some((o) => o.value.trim().toLowerCase() === want);
+}
+
+const MAIN_API_LABEL: Record<string, string> = { textgenerationwebui: 'Text Completion', novel: 'NovelAI', koboldhorde: 'AI Horde', kobold: 'KoboldAI' };
+const TEXTGEN_LABEL: Record<string, string> = {
+  ooba: 'Text Gen WebUI', mancer: 'Mancer', vllm: 'vLLM', aphrodite: 'Aphrodite', tabby: 'TabbyAPI', koboldcpp: 'KoboldCpp',
+  togetherai: 'TogetherAI', llamacpp: 'llama.cpp', ollama: 'Ollama', infermaticai: 'InfermaticAI', dreamgen: 'DreamGen',
+  openrouter: 'OpenRouter', featherless: 'Featherless', huggingface: 'HuggingFace', generic: '通用',
+};
+
+/** The API and model in use right now, for any of ST's API types (for the status bar). */
+export function activeConnection(): { api: string; model: string } {
+  const c = ctx();
+  const main = String(c.mainApi ?? '');
+  const online = String(c.onlineStatus ?? '');
+  if (main === 'openai') {
+    const src = String(oai()?.chat_completion_source ?? '');
+    // 实在读不到时，用酒馆连上 API 后显示的状态（连上时一般就是模型名）
+    const fallback = online && online !== 'no_connection' ? online : '';
+    return { api: SOURCE_LABEL[src] ?? (src || 'Chat Completion'), model: currentModel()?.model || fallback };
+  }
+  const model = online && online !== 'no_connection' ? online : '';
+  if (main === 'textgenerationwebui') {
+    const type = String(c.textCompletionSettings?.type ?? '');
+    return { api: type ? (TEXTGEN_LABEL[type] ?? type) : 'Text Completion', model };
+  }
+  return { api: MAIN_API_LABEL[main] ?? (main || 'API'), model };
+}
+
+// --------------------------------------------------- 换预设时模型被换掉 ---
+// 酒馆的「将预设与 API 配置绑定」默认开着：换预设时会把预设文件里存的 API 和模型也换上，
+// 预设里没存模型的话，模型就被清空了，而且什么都不说。这里在换完后对比一下，变了就提示，点一下能换回去。
+
+let quiet = 0;
+
+/** Run a switch the toolbox meant to make (e.g. a card's recommended preset + model): no warning for it. */
+export async function withoutModelGuard<T>(fn: () => Promise<T>): Promise<T> {
+  quiet++;
+  try { return await fn(); } finally { setTimeout(() => { quiet--; }, 1500); }
+}
+
+export function installModelGuard(): void {
+  const c = ctx();
+  const et = c.eventTypes;
+  if (!et?.OAI_PRESET_CHANGED_BEFORE || !et?.OAI_PRESET_CHANGED_AFTER) return;
+  let before: ModelChoice | null = null;
+  c.eventSource.on(et.OAI_PRESET_CHANGED_BEFORE, () => { before = currentModel(); });
+  c.eventSource.on(et.OAI_PRESET_CHANGED_AFTER, () => {
+    const prev = before;
+    before = null;
+    if (!prev?.model || quiet > 0) return;
+    setTimeout(() => {
+      if (quiet > 0) return;
+      const now = currentModel();
+      if (sameModel(prev, now)) return;
+      // 预设里没存模型 → 模型被清空，没法聊天，没人想要这个结果：直接换回原来的，说一声
+      if (!now?.model) {
+        void withoutModelGuard(() => setModel(prev)).then((ok) => {
+          if (ok) toast('info', `已换回 ${modelLabel(prev)}。这个预设里没存模型，换预设时模型被清空了。`, '模型');
+          else toast('warning', `模型被清空了，没能自动换回 ${modelLabel(prev)}。请在「API 设置」里选一个模型。`, '模型变了', { timeOut: 15000 });
+        });
+        return;
+      }
+      toast('warning', `换预设时，模型从 ${modelLabel(prev)} 换成了 ${modelLabel(now)}，因为这个预设自己带着模型。点这里换回 ${modelLabel(prev)}。`, '模型变了', {
+        timeOut: 15000,
+        extendedTimeOut: 8000,
+        onclick: () => {
+          void withoutModelGuard(() => setModel(prev)).then((ok) => {
+            toast(ok ? 'success' : 'error', ok ? `已换回 ${modelLabel(prev)}。` : `没能换回 ${modelLabel(prev)}。请在「API 设置」里选一个模型。`, '模型');
+          });
+        },
+      });
+    }, 400);
+  });
+}

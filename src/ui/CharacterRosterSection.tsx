@@ -1,0 +1,1364 @@
+/**
+ * 星航仪 · 统一角色库（全局角色库 + 本卡角色库 + 参考图垫图）：
+ * 1. 「参考图垫图」（仅打开角色卡时可见 · 同卡共享）：一行开关用本卡封面原图、一行开关用当前 User 头像垫图；
+ * 2. 「全局角色库」（可折叠 · 跨所有角色卡通用 · AI 永不自动覆写）：适合放固定 User 形象或常驻角色，支持「导图建角色」与「导入 User」，每张卡右侧带独立开关；
+ * 3. 「本卡角色库」（可折叠 · 同角色卡所有存档共用）：支持「导图建角色」、「AI 识别本卡人物」与「从柏宝书同步人物」，同名时自动覆盖全局；
+ * 4. 点击任意角色弹出独立编辑窗（支持「分项填写 ↔ 整串 Tag」切换、Ctrl+V 粘贴参考图、AI 识图填外貌、克隆副本、提升为全局与 JSON 导入导出）。
+ */
+import { createPortal } from 'preact/compat';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  CHAR_ROSTER_FIELD_LABELS,
+  CHAR_ROSTER_FIELDS,
+  composeRosterStaticTags,
+  composeRosterSubjectTag,
+  emptyRosterFields,
+  looksLikeBookOrCardTitle,
+  matchRosterEntrySearch,
+  normalizeRosterKeyName,
+  parseAliasesInput,
+  synthesizeNaturalFaceLock,
+  type RosterCharacterEntry,
+  type RosterCharacterFields,
+} from '../core/charRoster';
+import { personaThumb } from '../st/personas';
+import { confirmText, ctx, currentCharacter, toast } from '../st/st';
+import { thumbnailUrl } from '../tools/cards/cards';
+import {
+  activeCardScopeKey,
+  activeUserInfo,
+  autoBuildChatRosterWithAI,
+  cardCoverDirectUrl,
+  copyGlobalEntryToChat,
+  deleteCardRosterEntry,
+  deleteGlobalRosterEntry,
+  exportRosterToJsonFile,
+  extractAppearanceTagsWithAI,
+  extractCardCoverFaceWithAI,
+  extractCurrentUserToRosterWithAI,
+  extractVisualCharacterFieldsFromImage,
+  getCardLockPrefs,
+  getCardRosterEntries,
+  getChatRosterEntries,
+  getGlobalRosterEntries,
+  getIllustConfig,
+  hasBaiBaiBookAvailable,
+  illustTick,
+  importRosterFromJsonText,
+  parseCharacterDraftFromImageFile,
+  promoteChatEntryToGlobal,
+  syncBaiBaiBookCharactersToRoster,
+  syncFromBaiBaiImage,
+  syncFromChatu8,
+  updateCardLockPrefs,
+  updateIllustConfig,
+  uploadCharacterRefImageFile,
+  upsertCardRosterEntry,
+  upsertGlobalRosterEntry,
+} from '../tools/illust/engine';
+import { openNaiInspector } from '../tools/illust/naiInspect';
+import { Tag, Toggle } from './common';
+import { MoreMenu, type MoreItem } from './Menu';
+import { Section } from './pages/parts';
+import { TitleBar } from './TitleBar';
+
+type RosterScope = 'card' | 'global';
+type FoldSectionKey = 'ref' | 'global' | 'card';
+
+const FOLD_STORAGE_KEYS: Record<FoldSectionKey, string> = {
+  ref: 'stn.roster.fold.ref.v1',
+  global: 'stn.roster.fold.global.v1',
+  card: 'stn.roster.fold.card.v1',
+};
+
+function readFold(k: FoldSectionKey): boolean {
+  try {
+    return localStorage.getItem(FOLD_STORAGE_KEYS[k]) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFold(k: FoldSectionKey, collapsed: boolean): void {
+  try {
+    localStorage.setItem(FOLD_STORAGE_KEYS[k], collapsed ? '1' : '0');
+  } catch { /* ignore */ }
+}
+
+const SEX_SHORT_LABELS: Record<string, string> = {
+  '1girl': '女 · 1girl',
+  '1boy': '男 · 1boy',
+  '1other': '其他',
+};
+
+function resolveImgSrc(raw: string | undefined): string {
+  if (!raw) return '';
+  if (raw.startsWith('data:') || raw.startsWith('http') || raw.startsWith('/')) return raw;
+  return `/${raw}`;
+}
+
+function buildEntryChips(entry: RosterCharacterEntry): Array<{ label: string; value: string }> {
+  const chips: Array<{ label: string; value: string }> = [];
+  for (const k of CHAR_ROSTER_FIELDS) {
+    const val = entry.fields[k]?.trim();
+    if (!val) continue;
+    if (k === 'sex') {
+      chips.push({ label: '性别', value: SEX_SHORT_LABELS[val] || val });
+    } else {
+      chips.push({ label: CHAR_ROSTER_FIELD_LABELS[k], value: val });
+    }
+  }
+  return chips;
+}
+
+function entrySourceBadge(entry: RosterCharacterEntry, scope: RosterScope): { text: string; tone?: 'accent' | 'ok' | 'warn' } {
+  if (scope === 'global') {
+    if (entry.source === 'baibai') return { text: '柏宝绘', tone: 'accent' };
+    if (entry.source === 'chatu8') return { text: '智绘姬', tone: 'warn' };
+    return { text: '全局', tone: 'ok' };
+  }
+  if (entry.source === 'ai') return { text: 'AI 建档', tone: 'accent' };
+  if (entry.source === 'baibai') return { text: '柏宝绘', tone: 'accent' };
+  return { text: '手动', tone: 'ok' };
+}
+
+interface EditingModalTarget {
+  entry: RosterCharacterEntry | null;
+  scope: RosterScope;
+  canSwitchScope: boolean;
+  readOnlyGlobalFromCard?: boolean;
+}
+
+function CharacterEditorModal({
+  target,
+  hasActiveCard,
+  onClose,
+}: {
+  target: EditingModalTarget;
+  hasActiveCard: boolean;
+  onClose: () => void;
+}) {
+  const existing = target.entry;
+  const isNew = !existing?.id;
+  const hasAnyStructured = Boolean(
+    existing &&
+      (['fandom', 'hair', 'eyes', 'skin', 'body', 'extra', 'outfit'] as const).some((k) => Boolean(existing.fields[k]?.trim())),
+  );
+  const initialRawMode = Boolean(existing && !hasAnyStructured && existing.rawTags.trim());
+
+  const [draftScope, setDraftScope] = useState<RosterScope>(target.scope);
+  const [inputMode, setInputMode] = useState<'fields' | 'raw'>(initialRawMode ? 'raw' : 'fields');
+  const [name, setName] = useState(existing?.name ?? '');
+  const [aliasInput, setAliasInput] = useState((existing?.aliases ?? []).join(' | '));
+  const [fields, setFields] = useState<RosterCharacterFields>({
+    ...emptyRosterFields(),
+    sex: '1girl',
+    ...(existing?.fields ?? {}),
+  });
+  const [rawTags, setRawTags] = useState(existing?.rawTags ?? '');
+  const [nlLock, setNlLock] = useState(existing?.nlLock ?? '');
+  const [refImage, setRefImage] = useState(existing?.refImage ?? '');
+  const [enabled, setEnabled] = useState(existing ? existing.enabled !== false : true);
+  const [uploadingRef, setUploadingRef] = useState(false);
+  const [recognizingImg, setRecognizingImg] = useState(false);
+  const [extractingDesc, setExtractingDesc] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const it of Array.from(items)) {
+        if (it.type.startsWith('image/')) {
+          const blob = it.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          setUploadingRef(true);
+          void uploadCharacterRefImageFile(blob, name || 'char')
+            .then((url) => {
+              setRefImage(url);
+              toast('success', '已从剪贴板载入角色参考图');
+            })
+            .catch((err) => toast('error', (err as Error).message))
+            .finally(() => setUploadingRef(false));
+          break;
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('paste', onPaste);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('paste', onPaste);
+    };
+  }, [onClose, name]);
+
+  const updateField = (k: keyof RosterCharacterFields, val: string) => {
+    setFields((prev) => ({ ...prev, [k]: val }));
+  };
+
+  const previewTags = (() => {
+    const subj = composeRosterSubjectTag({ fields, rawTags, nlLock }, '1girl');
+    const stat = composeRosterStaticTags({
+      fields: inputMode === 'raw' ? { ...emptyRosterFields(), sex: fields.sex } : fields,
+      rawTags: inputMode === 'raw' ? rawTags : '',
+    });
+    const outf = inputMode === 'fields' ? fields.outfit.trim() : '';
+    return [subj, stat, outf].filter(Boolean).join(', ');
+  })();
+
+  const handlePickFile = async (e: Event) => {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    setUploadingRef(true);
+    try {
+      const url = await uploadCharacterRefImageFile(file, name || 'char');
+      setRefImage(url);
+      toast('success', '已载入角色参考图');
+    } catch (err) {
+      toast('error', (err as Error).message);
+    } finally {
+      setUploadingRef(false);
+    }
+  };
+
+  const handleRecognizeRefImage = async () => {
+    if (!refImage || recognizingImg) return;
+    setRecognizingImg(true);
+    try {
+      const recognized = await extractVisualCharacterFieldsFromImage(resolveImgSrc(refImage), name.trim() || '角色');
+      if (!recognized) {
+        toast('info', '当前未配置支持看图识别的独立导演 API（可在「全局 › 生图 › AI 导演」配置多模态接口，或直接靠此参考图在对话式生图中垫图）');
+        return;
+      }
+      setFields((prev) => ({
+        ...prev,
+        ...recognized.fields,
+        sex: recognized.fields.sex || prev.sex || '1girl',
+      }));
+      if (recognized.nlLock) setNlLock(recognized.nlLock);
+      setInputMode('fields');
+      toast('success', '已通过 AI 识图提取角色五官、发型与穿搭特征！');
+    } catch (err) {
+      toast('error', (err as Error).message);
+    } finally {
+      setRecognizingImg(false);
+    }
+  };
+
+  const handleExtractFromHostDesc = async () => {
+    const cleanName = name.trim();
+    const user = activeUserInfo();
+    const char = currentCharacter();
+    const isUserTarget = cleanName && normalizeRosterKeyName(cleanName) === normalizeRosterKeyName(user.name);
+    const sourceText = isUserTarget
+      ? user.description
+      : [char?.description, char?.personality, char?.data?.description].filter(Boolean).join('\n\n');
+    const who = cleanName || (isUserTarget ? user.name : String(char?.name || '角色'));
+    if (!sourceText.trim()) {
+      toast('info', `未读取到「${who}」的文字设定，可直接手动填写下方特征`);
+      return;
+    }
+    setExtractingDesc(true);
+    try {
+      const extracted = await extractAppearanceTagsWithAI(who, sourceText);
+      if (!name.trim()) setName(who);
+      if (inputMode === 'raw') {
+        setFields((f) => ({ ...f, sex: extracted.subjectTag }));
+        setRawTags([extracted.tags, extracted.outfitTags].filter(Boolean).join(', '));
+      } else {
+        setFields((f) => ({
+          ...f,
+          sex: extracted.subjectTag,
+          outfit: extracted.outfitTags || f.outfit,
+        }));
+        setRawTags(extracted.tags);
+        setInputMode('raw');
+      }
+      toast('success', `已从设定提炼「${who}」的外貌 Tag，确认无误后点保存即可`);
+    } catch (err) {
+      toast('error', (err as Error).message);
+    } finally {
+      setExtractingDesc(false);
+    }
+  };
+
+  const handleSave = () => {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      toast('warning', '请先填写角色姓名');
+      return;
+    }
+    const nextFields: RosterCharacterFields = inputMode === 'raw'
+      ? { ...emptyRosterFields(), sex: fields.sex || '1girl' }
+      : fields;
+    const nextRaw = inputMode === 'raw' ? rawTags.trim() : '';
+    const hasVisual = Boolean(
+      nextRaw ||
+        nlLock.trim() ||
+        refImage.trim() ||
+        (['fandom', 'hair', 'eyes', 'skin', 'body', 'extra', 'outfit'] as const).some((k) => Boolean(nextFields[k]?.trim())),
+    );
+    if (!hasVisual) {
+      toast('warning', '请至少填写发色/瞳色、整串 Tag 或绑定一张参考图');
+      return;
+    }
+
+    const payload = {
+      id: existing?.id || undefined,
+      name: cleanName,
+      aliases: parseAliasesInput(aliasInput, cleanName),
+      fields: nextFields,
+      rawTags: nextRaw,
+      nlLock: nlLock.trim(),
+      ...(refImage.trim() ? { refImage: refImage.trim() } : {}),
+      source: 'manual' as const,
+      enabled,
+    };
+
+    const saved = draftScope === 'global'
+      ? upsertGlobalRosterEntry(payload)
+      : upsertCardRosterEntry(payload);
+    toast('success', `已保存「${saved.name}」至${draftScope === 'global' ? '全局角色库' : '本卡角色库'}`);
+    onClose();
+  };
+
+  const handleRemove = async () => {
+    if (!existing?.id) return;
+    const where = target.scope === 'global' ? '全局角色库' : '本卡角色库';
+    if (!(await confirmText(`移除「${existing.name}」`, `确定从${where}中删除「${existing.name}」吗？`, '删除'))) return;
+    if (target.scope === 'global') deleteGlobalRosterEntry(existing.id);
+    else deleteCardRosterEntry(existing.id);
+    onClose();
+  };
+
+  const modalNode = (
+    <div
+      class="stm-nai-backdrop stm-roster-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div class="stn-sheet stm-nai-sheet stm-roster-modal-sheet stn-scope" role="dialog" aria-label="编辑角色设定">
+        <TitleBar
+          icon="fa-id-card"
+          title={isNew ? '新建角色' : `编辑角色 · ${existing.name}`}
+          onClose={onClose}
+        />
+        <div class="stm-nai-body stm-roster-modal-body">
+          {target.readOnlyGlobalFromCard && existing && (
+            <div class="stm-roster-lock-banner">
+              <span>当前查看的是【全局角色库】模板（跨所有卡生效，AI 不会自动篡改）。若只想在当前角色卡单独换发型或服装，可一键复制进本卡微调：</span>
+              <button
+                type="button"
+                class="stn-btn stn-btn-small stn-btn-primary"
+                onClick={() => {
+                  copyGlobalEntryToChat(existing);
+                  toast('success', `已将「${existing.name}」复制进本卡角色库，现在可在本卡独立调整`);
+                  onClose();
+                }}
+              >
+                复制到本卡独立微调
+              </button>
+            </div>
+          )}
+
+          <div class="stm-roster-modal-topbar">
+            {isNew && target.canSwitchScope && hasActiveCard ? (
+              <div class="stm-style-view-seg" role="group" aria-label="保存位置">
+                <button
+                  type="button"
+                  class={draftScope === 'card' ? 'active' : ''}
+                  onClick={() => setDraftScope('card')}
+                >
+                  本卡角色库
+                </button>
+                <button
+                  type="button"
+                  class={draftScope === 'global' ? 'active' : ''}
+                  onClick={() => setDraftScope('global')}
+                >
+                  全局角色库
+                </button>
+              </div>
+            ) : (
+              <Tag tone={draftScope === 'global' ? 'ok' : 'accent'}>
+                {draftScope === 'global' ? '全局角色库（跨卡通用）' : '本卡角色库（同卡所有存档共用）'}
+              </Tag>
+            )}
+
+            <div class="stm-sec-act-group">
+              <div class="stm-style-view-seg" role="group" aria-label="填写模式">
+                <button
+                  type="button"
+                  class={inputMode === 'fields' ? 'active' : ''}
+                  onClick={() => setInputMode('fields')}
+                >
+                  分项填写
+                </button>
+                <button
+                  type="button"
+                  class={inputMode === 'raw' ? 'active' : ''}
+                  onClick={() => {
+                    if (!rawTags.trim()) {
+                      const composed = composeRosterStaticTags({ fields, rawTags: '' });
+                      if (composed) setRawTags([composed, fields.outfit].filter(Boolean).join(', '));
+                    }
+                    setInputMode('raw');
+                  }}
+                >
+                  整串 Tag
+                </button>
+              </div>
+              <button
+                type="button"
+                class="stn-btn stn-btn-small"
+                disabled={extractingDesc}
+                onClick={() => { void handleExtractFromHostDesc(); }}
+                title="从当前角色卡或对应 User 人设描述文本自动提取英文外貌 Tag"
+              >
+                <i class={`fa-solid ${extractingDesc ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}`} />
+                {extractingDesc ? '提炼中…' : 'AI 读设定填入'}
+              </button>
+            </div>
+          </div>
+
+          <div class="stm-illust-editor-grid">
+            <label class="stn-field">
+              <span class="stn-field-head">
+                <span class="stn-field-label">角色姓名</span>
+                <small class="stn-field-hint">与正文出现名字一致</small>
+              </span>
+              <input
+                class="text_pole"
+                value={name}
+                placeholder="填写角色或 User 名字"
+                onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            <label class="stn-field">
+              <span class="stn-field-head">
+                <span class="stn-field-label">常用称呼 / 别名</span>
+                <small class="stn-field-hint">多个用 | 分隔，选填</small>
+              </span>
+              <input
+                class="text_pole"
+                value={aliasInput}
+                placeholder="如 小名 | 姓氏称呼 | 头衔"
+                onInput={(e) => setAliasInput((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+          </div>
+
+          <div class="stm-illust-editor-grid">
+            <label class="stn-field">
+              <span class="stn-field-head"><span class="stn-field-label">性别主体（防男女乱窜）</span></span>
+              <select
+                class="text_pole stn-select"
+                value={fields.sex || '1girl'}
+                onChange={(e) => updateField('sex', (e.currentTarget as HTMLSelectElement).value)}
+              >
+                <option value="1girl">女性角色 (1girl)</option>
+                <option value="1boy">男性角色 (1boy)</option>
+                <option value="1other">其他主体 (1other)</option>
+              </select>
+            </label>
+            <div class="stn-field">
+              <span class="stn-field-head"><span class="stn-field-label">生图启用此角色</span></span>
+              <div class="stm-modal-enable-box">
+                <span>{enabled ? '已启用（出场自动套用外貌）' : '已暂停（暂不注入）'}</span>
+                <Toggle checked={enabled} onChange={setEnabled} />
+              </div>
+            </div>
+          </div>
+
+          {inputMode === 'fields' ? (
+            <>
+              <div class="stm-illust-editor-grid">
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">发色与长短发型</span>
+                    <small class="stn-field-hint">写清 long/short hair 防变短发</small>
+                  </span>
+                  <input
+                    class="text_pole"
+                    value={fields.hair}
+                    placeholder="如 long black hair, hime cut 或 short silver hair"
+                    onInput={(e) => updateField('hair', (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">瞳色与眼型</span>
+                    <small class="stn-field-hint">核心特征</small>
+                  </span>
+                  <input
+                    class="text_pole"
+                    value={fields.eyes}
+                    placeholder="如 golden eyes, narrow eyes"
+                    onInput={(e) => updateField('eyes', (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+              </div>
+
+              <div class="stm-illust-editor-grid">
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">身高体型</span>
+                    <small class="stn-field-hint">选填</small>
+                  </span>
+                  <input
+                    class="text_pole"
+                    value={fields.body}
+                    placeholder="如 tall slender build / petite girl"
+                    onInput={(e) => updateField('body', (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">肤色</span>
+                    <small class="stn-field-hint">选填</small>
+                  </span>
+                  <input
+                    class="text_pole"
+                    value={fields.skin}
+                    placeholder="如 pale skin / fair skin / tan skin"
+                    onInput={(e) => updateField('skin', (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+              </div>
+
+              <div class="stm-illust-editor-grid">
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">标志面部特征</span>
+                    <small class="stn-field-hint">泪痣/眼镜/耳饰/疤痕</small>
+                  </span>
+                  <input
+                    class="text_pole"
+                    value={fields.extra}
+                    placeholder="如 mole under left eye, glasses"
+                    onInput={(e) => updateField('extra', (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">固定常驻着装</span>
+                    <small class="stn-field-hint">常换装可留空</small>
+                  </span>
+                  <input
+                    class="text_pole"
+                    value={fields.outfit}
+                    placeholder="选填，如 white shirt, black coat"
+                    onInput={(e) => updateField('outfit', (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+              </div>
+
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">同人原作标识（选填）</span>
+                  <small class="stn-field-hint">原创角色留空</small>
+                </span>
+                <input
+                  class="text_pole"
+                  value={fields.fandom}
+                  placeholder="同人填 character (series)，原创留空"
+                  onInput={(e) => updateField('fandom', (e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+            </>
+          ) : (
+            <label class="stn-field">
+              <span class="stn-field-head">
+                <span class="stn-field-label">整串固定外貌 Tag（英文逗号分隔）</span>
+                <small class="stn-field-hint">适合直接粘贴现成人物串</small>
+              </span>
+              <textarea
+                class="text_pole"
+                rows={3}
+                value={rawTags}
+                placeholder="如 long wavy black hair, blunt bangs, emerald eyes, pale skin, mole under eye"
+                onInput={(e) => setRawTags((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+            </label>
+          )}
+
+          <label class="stn-field">
+            <span class="stn-field-head">
+              <span class="stn-field-label">自然语言外貌描述（选填）</span>
+              <small class="stn-field-hint">留空会自动由上方特征合成英文人物肖像描述</small>
+            </span>
+            <textarea
+              class="text_pole"
+              rows={2}
+              value={nlLock}
+              placeholder={synthesizeNaturalFaceLock({
+                name: name || 'Character',
+                fields: inputMode === 'raw' ? { ...emptyRosterFields(), sex: fields.sex } : fields,
+                rawTags: inputMode === 'raw' ? rawTags : '',
+                nlLock: '',
+              })}
+              onInput={(e) => setNlLock((e.currentTarget as HTMLTextAreaElement).value)}
+            />
+          </label>
+
+          {previewTags && (
+            <div class="stm-roster-tag-preview">
+              <span>合成 Tag 预览：</span>
+              <code>{previewTags}</code>
+            </div>
+          )}
+
+          <div class="stm-roster-ref-box">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={(e) => { void handlePickFile(e); }}
+            />
+            {refImage ? (
+              <img class="stm-roster-ref-preview" src={resolveImgSrc(refImage)} alt="参考图" />
+            ) : (
+              <div class="stm-roster-ref-empty"><i class="fa-regular fa-image" /></div>
+            )}
+            <div class="stm-roster-ref-info">
+              <b>角色参考图（可选 · 支持直接 Ctrl+V 粘贴图片）</b>
+              <small>对话式生图自动附带此参考立绘；也可点「AI 识图填外貌」自动提取图中人物特征。</small>
+              <div class="stm-roster-ref-btns">
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small"
+                  disabled={uploadingRef}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <i class="fa-solid fa-upload" /> {uploadingRef ? '处理中…' : (refImage ? '更换图片' : '上传图片')}
+                </button>
+                {refImage && (
+                  <button
+                    type="button"
+                    class="stn-btn stn-btn-small stn-btn-primary"
+                    disabled={recognizingImg}
+                    onClick={() => { void handleRecognizeRefImage(); }}
+                    title="让视觉模型识别参考图中的发色、瞳色、标志物与服装填入上方表单"
+                  >
+                    <i class={`fa-solid ${recognizingImg ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}`} />
+                    {recognizingImg ? '识图中…' : 'AI 识图填外貌'}
+                  </button>
+                )}
+                {currentCharacter()?.avatar && (
+                  <button
+                    type="button"
+                    class="stn-btn stn-btn-small stn-btn-quiet"
+                    onClick={() => {
+                      const ch = currentCharacter();
+                      if (ch?.avatar) setRefImage(cardCoverDirectUrl(ch.avatar));
+                    }}
+                  >
+                    用本卡封面
+                  </button>
+                )}
+                {activeUserInfo().id && (
+                  <button
+                    type="button"
+                    class="stn-btn stn-btn-small stn-btn-quiet"
+                    onClick={() => {
+                      const u = activeUserInfo();
+                      if (u.id) setRefImage(personaThumb(u.id));
+                    }}
+                  >
+                    用当前 User 头像
+                  </button>
+                )}
+                {refImage && (
+                  <button type="button" class="stn-linkbtn stn-danger" onClick={() => setRefImage('')}>
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div class="stm-roster-foot stm-roster-modal-foot">
+            <div class="stm-sec-act-group">
+              {!isNew && existing && (
+                <button type="button" class="stn-btn stn-btn-small stn-btn-danger" onClick={() => { void handleRemove(); }}>
+                  删除
+                </button>
+              )}
+              {!isNew && existing && (
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small stn-btn-quiet"
+                  title="复制一份当前角色作为新卡片（方便制作不同时期/换装版本）"
+                  onClick={() => {
+                    const cloneName = `${(name.trim() || existing.name)} (新造型)`;
+                    const payload = {
+                      name: cloneName,
+                      aliases: [],
+                      fields: inputMode === 'raw' ? { ...emptyRosterFields(), sex: fields.sex } : fields,
+                      rawTags: inputMode === 'raw' ? rawTags.trim() : '',
+                      nlLock: nlLock.trim(),
+                      ...(refImage.trim() ? { refImage: refImage.trim() } : {}),
+                      source: 'manual' as const,
+                      enabled: false,
+                    };
+                    if (draftScope === 'global') upsertGlobalRosterEntry(payload);
+                    else upsertCardRosterEntry(payload);
+                    toast('success', `已克隆副本「${cloneName}」（默认暂停，改名调整后开启即可）`);
+                    onClose();
+                  }}
+                >
+                  克隆副本
+                </button>
+              )}
+              {!isNew && existing && draftScope === 'card' && (
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small stn-btn-quiet"
+                  onClick={() => {
+                    promoteChatEntryToGlobal({
+                      ...existing,
+                      name: name.trim() || existing.name,
+                      aliases: parseAliasesInput(aliasInput, name.trim() || existing.name),
+                      fields: inputMode === 'raw' ? { ...emptyRosterFields(), sex: fields.sex } : fields,
+                      rawTags: inputMode === 'raw' ? rawTags.trim() : '',
+                      nlLock: nlLock.trim(),
+                      ...(refImage.trim() ? { refImage: refImage.trim() } : {}),
+                    });
+                    toast('success', `已提升「${name.trim() || existing.name}」为全局角色！`);
+                    onClose();
+                  }}
+                >
+                  提升为全局
+                </button>
+              )}
+            </div>
+            <div class="stm-sec-act-group">
+              <button type="button" class="stn-btn stn-btn-small" onClick={onClose}>取消</button>
+              <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={handleSave}>
+                <i class="fa-solid fa-check" /> 保存
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
+}
+
+function RosterChipCard({
+  entry,
+  scope,
+  overriddenByCard,
+  overridesGlobal,
+  onEdit,
+  onToggleEnabled,
+}: {
+  entry: RosterCharacterEntry;
+  scope: RosterScope;
+  overriddenByCard?: boolean;
+  overridesGlobal?: boolean;
+  onEdit: () => void;
+  onToggleEnabled: (next: boolean) => void;
+}) {
+  const chips = buildEntryChips(entry);
+  const badge = entrySourceBadge(entry, scope);
+  const isEnabled = entry.enabled !== false;
+
+  return (
+    <div class={`stm-bbi-char-card ${isEnabled ? '' : 'is-off'}`}>
+      <div class="stm-bbi-card-top">
+        <button type="button" class="stm-bbi-card-title-btn" onClick={onEdit} title="点击编辑角色外貌与参考图设定">
+          {entry.refImage ? (
+            <img class="stm-bbi-mini-ava" src={resolveImgSrc(entry.refImage)} alt="" loading="lazy" />
+          ) : null}
+          <span class="stm-bbi-char-name">{entry.name}</span>
+          {entry.aliases.length > 0 && (
+            <span class="stm-roster-aliases">({entry.aliases.slice(0, 2).join('/')})</span>
+          )}
+        </button>
+        <div class="stm-bbi-card-pills">
+          <Tag tone={badge.tone}>{badge.text}</Tag>
+          {overriddenByCard && <Tag>本卡已覆盖</Tag>}
+          {overridesGlobal && <Tag tone="accent">覆盖全局</Tag>}
+          {entry.refImage && <Tag tone="accent">参考图</Tag>}
+          <span onClick={(e) => e.stopPropagation()}>
+            <Toggle
+              checked={isEnabled}
+              title={isEnabled ? '已启用此角色（点击可暂停）' : '已暂停此角色（点击启用）'}
+              onChange={onToggleEnabled}
+            />
+          </span>
+        </div>
+      </div>
+
+      <button type="button" class="stm-bbi-card-body-btn" onClick={onEdit}>
+        {chips.length > 0 ? (
+          <div class="stm-bbi-chips">
+            {chips.slice(0, 6).map((ch) => (
+              <span key={`${ch.label}:${ch.value}`} class="stm-bbi-chip" title={ch.label}>
+                {ch.value}
+              </span>
+            ))}
+          </div>
+        ) : entry.rawTags ? (
+          <div class="stm-bbi-raw-line">{entry.rawTags}</div>
+        ) : entry.nlLock ? (
+          <div class="stm-bbi-raw-line">{entry.nlLock}</div>
+        ) : (
+          <div class="stm-bbi-raw-line stn-muted">点击补充发色、瞳色或外貌 Tag</div>
+        )}
+      </button>
+    </div>
+  );
+}
+
+export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) {
+  void illustTick.value;
+  const c = ctx();
+  const cfg = getIllustConfig();
+  const char = currentCharacter();
+  const cardKey = activeCardScopeKey();
+  const hasCard = Boolean(cardKey && char);
+  const prefs = getCardLockPrefs(cardKey);
+  const user = activeUserInfo();
+
+  const [foldRef, setFoldRef] = useState(() => readFold('ref'));
+  const [foldGlobal, setFoldGlobal] = useState(() => readFold('global'));
+  const [foldCard, setFoldCard] = useState(() => readFold('card'));
+  const [extractingAll, setExtractingAll] = useState(false);
+  const [syncingBook, setSyncingBook] = useState(false);
+  const [extractingCover, setExtractingCover] = useState(false);
+  const [extractingUser, setExtractingUser] = useState(false);
+  const [importingImgScope, setImportingImgScope] = useState<RosterScope | null>(null);
+  const [pendingImgScope, setPendingImgScope] = useState<RosterScope>('card');
+  const [pendingJsonScope, setPendingJsonScope] = useState<RosterScope>('global');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [matchNameDraft, setMatchNameDraft] = useState(prefs.cardAvatarMatchName || '');
+  const [editingTarget, setEditingTarget] = useState<EditingModalTarget | null>(null);
+  const imgCreateInputRef = useRef<HTMLInputElement>(null);
+  const jsonImportInputRef = useRef<HTMLInputElement>(null);
+  const bookOnline = hasBaiBaiBookAvailable();
+
+  useEffect(() => {
+    setMatchNameDraft(prefs.cardAvatarMatchName || '');
+  }, [cardKey, prefs.cardAvatarMatchName]);
+
+  const toggleFold = (k: FoldSectionKey) => {
+    if (k === 'ref') {
+      const next = !foldRef;
+      setFoldRef(next);
+      writeFold('ref', next);
+    } else if (k === 'global') {
+      const next = !foldGlobal;
+      setFoldGlobal(next);
+      writeFold('global', next);
+    } else {
+      const next = !foldCard;
+      setFoldCard(next);
+      writeFold('card', next);
+    }
+  };
+
+  const globalList = getGlobalRosterEntries();
+  const cardList = hasCard ? [...getCardRosterEntries(cardKey), ...getChatRosterEntries()] : [];
+  const dedupCardList: RosterCharacterEntry[] = [];
+  const seenCardKeys = new Set<string>();
+  for (const item of cardList) {
+    const k = normalizeRosterKeyName(item.name);
+    if (!k || seenCardKeys.has(k)) continue;
+    seenCardKeys.add(k);
+    dedupCardList.push(item);
+  }
+  const globalKeySet = new Set(globalList.map((e) => normalizeRosterKeyName(e.name)));
+
+  const filteredGlobalList = globalList.filter((e) => matchRosterEntrySearch(e, searchQuery));
+  const filteredCardList = dedupCardList.filter((e) => matchRosterEntrySearch(e, searchQuery));
+  const showSearchBar = globalList.length + dedupCardList.length >= 4 || Boolean(searchQuery.trim());
+
+  const cardThumb = char?.avatar ? (c.getThumbnailUrl?.('avatar', char.avatar) ?? thumbnailUrl(char.avatar)) : '';
+  const userThumb = user.id ? personaThumb(user.id) : '';
+  const isBookTitle = char?.name ? looksLikeBookOrCardTitle(String(char.name)) : false;
+  const activeRefCount = (prefs.useCardAvatarRef ? 1 : 0) + (prefs.enableUserLock && prefs.useUserAvatarRef ? 1 : 0);
+
+  const handleAutoExtractAll = async () => {
+    if (extractingAll) return;
+    setExtractingAll(true);
+    try {
+      await autoBuildChatRosterWithAI();
+    } catch (e) {
+      toast('error', (e as Error).message);
+    } finally {
+      setExtractingAll(false);
+    }
+  };
+
+  const handleSyncBaiBaiBook = async () => {
+    if (syncingBook) return;
+    setSyncingBook(true);
+    try {
+      await syncBaiBaiBookCharactersToRoster();
+    } catch (e) {
+      toast('error', (e as Error).message);
+    } finally {
+      setSyncingBook(false);
+    }
+  };
+
+  const triggerImportImageAsCharacter = (targetScope: RosterScope) => {
+    if (importingImgScope) return;
+    setPendingImgScope(targetScope);
+    if (imgCreateInputRef.current) {
+      imgCreateInputRef.current.value = '';
+      imgCreateInputRef.current.click();
+    }
+  };
+
+  const handleImageCreatePicked = async (e: Event) => {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const targetScope = pendingImgScope;
+    setImportingImgScope(targetScope);
+    try {
+      const res = await parseCharacterDraftFromImageFile(file);
+      if (res.detectedKind === 'st-card') {
+        toast('success', `已解析角色卡图片${res.draft.name ? `「${res.draft.name}」` : ''}并载入参考图，核对后点保存即可`);
+      } else if (res.detectedKind === 'ai-meta') {
+        toast('success', '已从原图自动提取外貌 Tag 并载入参考图，填写姓名即可保存');
+      } else if (res.detectedKind === 'vision-ai') {
+        toast('success', '已通过 AI 识图提取角色特征并载入参考图，核对姓名即可保存');
+      } else {
+        toast('info', '已载入角色参考图（可直接填姓名保存为参考图角色，或点「AI 识图填外貌」）');
+      }
+      setEditingTarget({
+        entry: res.draft,
+        scope: targetScope,
+        canSwitchScope: true,
+      });
+    } catch (err) {
+      toast('error', `读取图片失败：${(err as Error).message}`);
+    } finally {
+      setImportingImgScope(null);
+    }
+  };
+
+  const triggerJsonImport = (targetScope: RosterScope) => {
+    setPendingJsonScope(targetScope);
+    if (jsonImportInputRef.current) {
+      jsonImportInputRef.current.value = '';
+      jsonImportInputRef.current.click();
+    }
+  };
+
+  const handleJsonPicked = async (e: Event) => {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const count = importRosterFromJsonText(text, pendingJsonScope);
+      toast('success', `已成功导入 ${count} 位角色至${pendingJsonScope === 'card' && hasCard ? '本卡角色库' : '全局角色库'}！`);
+    } catch (err) {
+      toast('error', (err as Error).message);
+    }
+  };
+
+  const handleImportCurrentUser = async (targetScope: RosterScope) => {
+    if (extractingUser) return;
+    if (!user.description.trim()) {
+      setEditingTarget({
+        entry: {
+          id: '',
+          name: user.name || 'User',
+          aliases: [],
+          fields: { ...emptyRosterFields(), sex: '1girl' },
+          rawTags: '',
+          nlLock: '',
+          ...(userThumb ? { refImage: userThumb } : {}),
+          source: 'manual',
+          enabled: true,
+          updatedAt: '',
+        },
+        scope: targetScope,
+        canSwitchScope: true,
+      });
+      return;
+    }
+    setExtractingUser(true);
+    try {
+      await extractCurrentUserToRosterWithAI(targetScope, false);
+    } catch (e) {
+      toast('error', (e as Error).message);
+    } finally {
+      setExtractingUser(false);
+    }
+  };
+
+  const handleExtractCover = async () => {
+    if (extractingCover) return;
+    setExtractingCover(true);
+    try {
+      await extractCardCoverFaceWithAI(matchNameDraft.trim() || undefined);
+    } catch (e) {
+      toast('error', (e as Error).message);
+    } finally {
+      setExtractingCover(false);
+    }
+  };
+
+  const moreItems: MoreItem[] = [
+    {
+      icon: cfg.autoLockCharacters !== false ? 'fa-toggle-on' : 'fa-toggle-off',
+      text: `新登场角色自动建档：${cfg.autoLockCharacters !== false ? '已开启' : '已关闭'}`,
+      onClick: () => {
+        const next = cfg.autoLockCharacters === false;
+        updateIllustConfig({ autoLockCharacters: next });
+        toast('info', next ? '已开启：首次画到新具名角色时将自动建档存入本卡角色库' : '已关闭新角色自动建档');
+      },
+    },
+    ...(bookOnline
+      ? [{
+          icon: 'fa-book-open-reader',
+          text: syncingBook ? '正在从柏宝书同步人物…' : '从柏宝书导入登场人物',
+          onClick: () => { void handleSyncBaiBaiBook(); },
+        }]
+      : []),
+    {
+      icon: 'fa-magnifying-glass-sparkles',
+      text: '从本地 NAI 原图解析角色外貌',
+      onClick: () => { void openNaiInspector({ preferredTab: 'char' }); },
+    },
+    {
+      icon: 'fa-file-import',
+      text: `导入角色库 JSON（支持星港/柏宝绘/智绘姬）`,
+      onClick: () => triggerJsonImport(scope === 'card' && hasCard ? 'card' : 'global'),
+    },
+    {
+      icon: 'fa-file-export',
+      text: '导出角色库备份 (.json)',
+      onClick: () => exportRosterToJsonFile(scope === 'card' && hasCard ? 'all' : 'global'),
+    },
+    {
+      icon: 'fa-rotate',
+      text: '从柏宝绘 / 智绘姬增量同步角色库',
+      onClick: () => {
+        syncFromBaiBaiImage({ silent: true });
+        void syncFromChatu8({ silent: true }).then(() => {
+          toast('success', '已增量同步角色库');
+        });
+      },
+    },
+  ];
+
+  const openCreateModal = (defaultScope: RosterScope) => {
+    setEditingTarget({
+      entry: null,
+      scope: defaultScope,
+      canSwitchScope: true,
+    });
+  };
+
+  return (
+    <Section
+      title="角色库"
+      hint="全局库放常驻角色或固定 User（按需开关）；本卡库同卡所有存档共享、AI 自动建档"
+      actions={
+        <span class="stm-sec-act-group">
+          {scope === 'card' && hasCard && bookOnline && (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stn-btn-quiet"
+              disabled={syncingBook}
+              onClick={() => { void handleSyncBaiBaiBook(); }}
+              title="直接把柏宝书实时台账里的主角与登场 NPC（含称呼别名与服饰）同步进本卡角色库"
+            >
+              <i class={`fa-solid ${syncingBook ? 'fa-spinner fa-spin' : 'fa-book-open-reader'}`} />
+              {syncingBook ? '同步中…' : '同步柏宝书'}
+            </button>
+          )}
+          {scope === 'card' && hasCard && (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              disabled={extractingAll}
+              onClick={() => { void handleAutoExtractAll(); }}
+              title="扫描当前角色卡设定、关联世界书、柏宝书与近期对话，一键建立本卡全部角色外貌档案"
+            >
+              <i class={`fa-solid ${extractingAll ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}`} />
+              {extractingAll ? '识别中…' : 'AI 识别本卡人物'}
+            </button>
+          )}
+          <MoreMenu title="角色库选项" items={moreItems} />
+        </span>
+      }
+    >
+      <input
+        ref={imgCreateInputRef}
+        type="file"
+        accept="image/*,.png,.webp,.jpg,.jpeg"
+        style={{ display: 'none' }}
+        onChange={(e) => { void handleImageCreatePicked(e); }}
+      />
+      <input
+        ref={jsonImportInputRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={(e) => { void handleJsonPicked(e); }}
+      />
+
+      {showSearchBar && (
+        <input
+          class="text_pole"
+          value={searchQuery}
+          placeholder="搜索角色姓名、常用称呼或发色/瞳色特征…"
+          onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+        />
+      )}
+      <div class="stm-bbi-sections">
+        {/* 1. 本卡参考图垫图（仅打开角色卡时展示） */}
+        {scope === 'card' && hasCard && char && (
+          <div class="stm-bbi-group">
+            <div class="stm-bbi-group-head">
+              <button type="button" class="stm-bbi-fold-btn" onClick={() => toggleFold('ref')}>
+                <i class={`fa-solid fa-chevron-down stm-bbi-caret ${foldRef ? 'is-collapsed' : ''}`} />
+                <b>参考图垫图</b>
+                <Tag>{char.name}</Tag>
+                {activeRefCount > 0 && <span class="stm-bbi-count">{activeRefCount} 已开</span>}
+              </button>
+            </div>
+            {!foldRef && (
+              <div class="stm-bbi-group-body">
+                <div class="stm-bbi-ref-row">
+                  <div class="stm-bbi-ref-lead">
+                    {cardThumb && <img class="stm-bbi-mini-ava" src={cardThumb} alt="" loading="lazy" />}
+                    <div>
+                      <b>直接使用本卡封面原图</b>
+                      <small>直连 `/characters/` 原图，换封面自动跟随</small>
+                    </div>
+                  </div>
+                  <div class="stm-sec-act-group">
+                    <button
+                      type="button"
+                      class="stn-btn stn-btn-small stn-btn-quiet"
+                      disabled={extractingCover}
+                      onClick={() => { void handleExtractCover(); }}
+                      title="识别封面与角色设定，提炼发色、瞳色存入本卡角色库"
+                    >
+                      {extractingCover ? '提炼中' : '提炼入库'}
+                    </button>
+                    <Toggle
+                      checked={prefs.useCardAvatarRef}
+                      onChange={(v) => updateCardLockPrefs({ useCardAvatarRef: v }, cardKey)}
+                    />
+                  </div>
+                </div>
+
+                {prefs.useCardAvatarRef && (isBookTitle || Boolean(prefs.cardAvatarMatchName)) && (
+                  <input
+                    class="text_pole stm-bbi-sub-input"
+                    value={matchNameDraft}
+                    placeholder={`群像/书名卡请填写封面上对应的人物真名（默认跟随「${char.name}」）`}
+                    onInput={(e) => setMatchNameDraft((e.currentTarget as HTMLInputElement).value)}
+                    onBlur={() => updateCardLockPrefs({ cardAvatarMatchName: matchNameDraft.trim() }, cardKey)}
+                  />
+                )}
+
+                <div class="stm-bbi-ref-row">
+                  <div class="stm-bbi-ref-lead">
+                    {userThumb ? (
+                      <img class="stm-bbi-mini-ava" src={userThumb} alt="" loading="lazy" />
+                    ) : (
+                      <span class="stm-bbi-mini-mono">{(user.name || 'U').slice(0, 1)}</span>
+                    )}
+                    <div>
+                      <b>附带当前 User 头像垫图 · {user.name}</b>
+                      <small>多模态生图时直接把当前穿戴的 User 头像作为参考图</small>
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={Boolean(prefs.enableUserLock && prefs.useUserAvatarRef)}
+                    onChange={(v) => updateCardLockPrefs({ enableUserLock: v ? true : prefs.enableUserLock, useUserAvatarRef: v }, cardKey)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 2. 全局角色库（适合放固定 User 形象或跨卡主角，每条独立开关） */}
+        <div class="stm-bbi-group">
+          <div class="stm-bbi-group-head">
+            <button
+              type="button"
+              class="stm-bbi-fold-btn"
+              onClick={() => { if (globalList.length > 0) toggleFold('global'); }}
+            >
+              {globalList.length > 0 && (
+                <i class={`fa-solid fa-chevron-down stm-bbi-caret ${foldGlobal ? 'is-collapsed' : ''}`} />
+              )}
+              <b>全局角色库</b>
+              {globalList.length > 0 && <span class="stm-bbi-count">{globalList.length}</span>}
+            </button>
+            <span class="stm-sec-act-group">
+              <button
+                type="button"
+                class="stn-btn stn-btn-small stn-btn-quiet"
+                disabled={importingImgScope !== null}
+                onClick={() => triggerImportImageAsCharacter('global')}
+                title="导入角色卡 PNG、NAI 原图或任意立绘图片直接创建全局角色"
+              >
+                <i class={`fa-solid ${importingImgScope === 'global' ? 'fa-spinner fa-spin' : 'fa-file-image'}`} />
+                {importingImgScope === 'global' ? '读取中…' : '导图建角色'}
+              </button>
+              <button
+                type="button"
+                class="stn-btn stn-btn-small stn-btn-quiet"
+                disabled={extractingUser}
+                onClick={() => { void handleImportCurrentUser('global'); }}
+                title={`一键从当前人设「${user.name}」提炼外貌加入全局角色库，按需开关`}
+              >
+                <i class={`fa-solid ${extractingUser ? 'fa-spinner fa-spin' : 'fa-user-check'}`} />
+                {extractingUser ? '提炼中…' : `导入 User(${user.name})`}
+              </button>
+              <button
+                type="button"
+                class="stn-btn stn-btn-small"
+                title="新建全局角色"
+                onClick={() => openCreateModal('global')}
+              >
+                <i class="fa-solid fa-plus" />
+              </button>
+            </span>
+          </div>
+
+          {(!foldGlobal || globalList.length === 0) && (
+            <div class="stm-bbi-group-body">
+              {globalList.length === 0 ? (
+                <small class="stn-muted">
+                  暂无全局角色。可点「导图建角色」上传立绘/原图/角色卡，或点「导入 User」保存常驻人设；AI 不会自动修改全局角色。
+                </small>
+              ) : filteredGlobalList.length === 0 ? (
+                <small class="stn-muted">未找到匹配的全局角色</small>
+              ) : (
+                <div class="stm-bbi-card-grid">
+                  {filteredGlobalList.map((entry) => {
+                    const k = normalizeRosterKeyName(entry.name);
+                    return (
+                      <RosterChipCard
+                        key={`g:${entry.id}`}
+                        entry={entry}
+                        scope="global"
+                        overriddenByCard={hasCard && seenCardKeys.has(k)}
+                        onEdit={() =>
+                          setEditingTarget({
+                            entry,
+                            scope: 'global',
+                            canSwitchScope: false,
+                            readOnlyGlobalFromCard: scope === 'card' && hasCard,
+                          })
+                        }
+                        onToggleEnabled={(v) => {
+                          upsertGlobalRosterEntry({ ...entry, enabled: v });
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 3. 本卡角色库（同角色卡所有聊天存档共享，切卡自动隔离） */}
+        {scope === 'card' && hasCard && (
+          <div class="stm-bbi-group">
+            <div class="stm-bbi-group-head">
+              <button
+                type="button"
+                class="stm-bbi-fold-btn"
+                onClick={() => { if (dedupCardList.length > 0) toggleFold('card'); }}
+              >
+                {dedupCardList.length > 0 && (
+                  <i class={`fa-solid fa-chevron-down stm-bbi-caret ${foldCard ? 'is-collapsed' : ''}`} />
+                )}
+                <b>本卡角色库 · 同卡共享</b>
+                {dedupCardList.length > 0 && <span class="stm-bbi-count">{dedupCardList.length}</span>}
+              </button>
+              <span class="stm-sec-act-group">
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small stn-btn-quiet"
+                  disabled={importingImgScope !== null}
+                  onClick={() => triggerImportImageAsCharacter('card')}
+                  title="导入角色卡 PNG、NAI 原图或任意立绘图片直接创建本卡角色"
+                >
+                  <i class={`fa-solid ${importingImgScope === 'card' ? 'fa-spinner fa-spin' : 'fa-file-image'}`} />
+                  {importingImgScope === 'card' ? '读取中…' : '导图建角色'}
+                </button>
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small"
+                  title="新建本角色卡专属角色"
+                  onClick={() => openCreateModal('card')}
+                >
+                  <i class="fa-solid fa-plus" />
+                </button>
+              </span>
+            </div>
+
+            {(!foldCard || dedupCardList.length === 0) && (
+              <div class="stm-bbi-group-body">
+                {dedupCardList.length === 0 ? (
+                  <small class="stn-muted">
+                    本卡还没有角色卡片。生图遇到具名角色时会自动建档，也可点「导图建角色」、顶栏「AI 识别本卡人物」或右侧「+」添加。
+                  </small>
+                ) : filteredCardList.length === 0 ? (
+                  <small class="stn-muted">未找到匹配的本卡角色</small>
+                ) : (
+                  <div class="stm-bbi-card-grid">
+                    {filteredCardList.map((entry) => {
+                      const k = normalizeRosterKeyName(entry.name);
+                      return (
+                        <RosterChipCard
+                          key={`c:${entry.id}`}
+                          entry={entry}
+                          scope="card"
+                          overridesGlobal={globalKeySet.has(k)}
+                          onEdit={() =>
+                            setEditingTarget({
+                              entry,
+                              scope: 'card',
+                              canSwitchScope: false,
+                            })
+                          }
+                          onToggleEnabled={(v) => {
+                            upsertCardRosterEntry({ ...entry, enabled: v }, cardKey);
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {editingTarget && (
+        <CharacterEditorModal
+          target={editingTarget}
+          hasActiveCard={hasCard}
+          onClose={() => setEditingTarget(null)}
+        />
+      )}
+    </Section>
+  );
+}

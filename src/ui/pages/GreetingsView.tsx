@@ -1,0 +1,297 @@
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { buildGreetingPreviewText, serializeGreetingMetaAndBody } from '../../core/greetings';
+import { matchSearch } from '../../core/text';
+import { statusTick } from '../../shell/EnvStatus';
+import { confirmText, currentCharacter } from '../../st/st';
+import {
+  activeGreetingSwipeId,
+  greetingsTick,
+  jumpToGreetingSwipe,
+  loadCurrentGreetings,
+  saveCharacterGreetings,
+  type GreetingItem,
+} from '../../tools/studio/greetings';
+import { Empty } from '../common';
+
+export function GreetingsView() {
+  void statusTick.value;
+  void greetingsTick.value;
+  const char = currentCharacter();
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [jumping, setJumping] = useState<number | null>(null);
+  const [items, setItems] = useState<GreetingItem[]>([]);
+  const [q, setQ] = useState('');
+  const [groupFilter, setGroupFilter] = useState('ALL');
+  const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const res = await loadCurrentGreetings();
+      setItems(res.items);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setExpandedIdx(null);
+    setGroupFilter('ALL');
+    void reload();
+  }, [char?.avatar]);
+
+  const activeSwipe = activeGreetingSwipeId();
+  const dirty = items.some((x) => x.modified);
+
+  const groups = useMemo(() => {
+    const map = new Map<string, number>();
+    let ungrouped = 0;
+    for (const it of items) {
+      if (it.group) map.set(it.group, (map.get(it.group) ?? 0) + 1);
+      else ungrouped++;
+    }
+    return { list: [...map.entries()], ungrouped };
+  }, [items]);
+
+  const filtered = useMemo(() => items.filter((it) => {
+    if (groupFilter !== 'ALL') {
+      if (groupFilter === '__NONE__' && it.group) return false;
+      if (groupFilter !== '__NONE__' && it.group !== groupFilter) return false;
+    }
+    if (q.trim() && !matchSearch(q, `#${it.index + 1}`, it.title, it.group, it.desc, it.body)) return false;
+    return true;
+  }), [items, groupFilter, q]);
+
+  if (!char) {
+    return (
+      <div class="stn-page">
+        <Empty>请先进入一张单人角色卡对话，即可在此浏览、瞬切或编辑全部开场白。</Empty>
+      </div>
+    );
+  }
+
+  const patchItem = (idx: number, patch: Partial<GreetingItem>) => {
+    setItems((prev) => prev.map((it) => (it.index === idx ? { ...it, ...patch, modified: true } : it)));
+  };
+
+  const addGreeting = () => {
+    const nextIdx = items.length;
+    const created: GreetingItem = {
+      index: nextIdx,
+      raw: '',
+      title: `新开场白 #${nextIdx + 1}`,
+      desc: '',
+      group: groupFilter !== 'ALL' && groupFilter !== '__NONE__' ? groupFilter : '',
+      body: '',
+      modified: true,
+    };
+    setItems([...items, created]);
+    setExpandedIdx(nextIdx);
+  };
+
+  const duplicateItem = (it: GreetingItem) => {
+    const copy: GreetingItem = {
+      ...it,
+      index: items.length,
+      title: it.title ? `${it.title}（副本）` : `开场白 #${items.length + 1}`,
+      modified: true,
+    };
+    setItems([...items, copy]);
+    setExpandedIdx(copy.index);
+  };
+
+  const removeItem = async (it: GreetingItem) => {
+    if (items.length <= 1) return;
+    const ok = await confirmText(
+      `删除第 #${it.index + 1} 条开场白？`,
+      '删除后需点击顶部「保存全部修改」写入角色卡。',
+      '移除',
+    );
+    if (!ok) return;
+    const next = items
+      .filter((x) => x.index !== it.index)
+      .map((x, idx) => ({ ...x, index: idx, modified: true }));
+    setItems(next);
+    setExpandedIdx(null);
+  };
+
+  const saveAll = async () => {
+    setSaving(true);
+    try {
+      const ok = await saveCharacterGreetings(items);
+      if (ok) {
+        setItems((prev) => prev.map((it) => ({
+          ...it,
+          raw: serializeGreetingMetaAndBody(it),
+          modified: false,
+        })));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const allRaws = items.map((it) => (it.modified ? serializeGreetingMetaAndBody(it) : it.raw));
+
+  return (
+    <div class="stn-page stm-greetings-page">
+      <section class="stm-detail-hero-card">
+        <div class="stm-detail-hero-row">
+          <div class="stm-detail-hero-title">
+            <h2>开场白导航</h2>
+            <span class="stm-count-pill">{items.length} 条</span>
+            {activeSwipe >= 0 && <span class="stm-count-pill accent">当前 #{activeSwipe + 1}</span>}
+          </div>
+          <div class="stm-detail-hero-acts">
+            <button type="button" class="stm-ghost-pill" disabled={loading} onClick={() => void reload()}>
+              <i class="fa-solid fa-rotate-right" aria-hidden="true" /> 刷新
+            </button>
+            <button type="button" class="stm-ghost-pill" onClick={addGreeting}>
+              <i class="fa-solid fa-plus" aria-hidden="true" /> 新建
+            </button>
+            {dirty && (
+              <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={saving} onClick={() => void saveAll()}>
+                <i class="fa-solid fa-floppy-disk" aria-hidden="true" /> {saving ? '保存中…' : '保存修改'}
+              </button>
+            )}
+          </div>
+        </div>
+        <div class="stm-detail-hero-note">
+          自动识别备注中的 <code>&lt;!-- group / title / desc --&gt;</code> 分组；点右侧「跳转」一键切到对应开场白，点卡片可原地编辑。
+        </div>
+        <label class="stn-search stm-studio-search">
+          <i class="fa-solid fa-magnifying-glass" />
+          <input
+            type="search"
+            placeholder="搜索开场白标题、分组、简介或正文…"
+            value={q}
+            onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)}
+          />
+        </label>
+        {groups.list.length > 0 && (
+          <div class="stm-folder-pills">
+            <button type="button" class={`stm-pill ${groupFilter === 'ALL' ? 'active' : ''}`} onClick={() => setGroupFilter('ALL')}>
+              全部 ({items.length})
+            </button>
+            {groups.list.map(([g, cnt]) => (
+              <button key={g} type="button" class={`stm-pill ${groupFilter === g ? 'active' : ''}`} onClick={() => setGroupFilter(g)}>
+                {g} ({cnt})
+              </button>
+            ))}
+            {groups.ungrouped > 0 && (
+              <button type="button" class={`stm-pill ${groupFilter === '__NONE__' ? 'active' : ''}`} onClick={() => setGroupFilter('__NONE__')}>
+                未分组 ({groups.ungrouped})
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {loading ? (
+        <Empty>正在读取开场白…</Empty>
+      ) : !filtered.length ? (
+        <Empty>没有匹配的开场白。</Empty>
+      ) : (
+        <div class="stm-greet-list">
+          {filtered.map((it) => {
+            const isNow = activeSwipe === it.index;
+            const open = expandedIdx === it.index;
+            const heading = it.title || (it.index === 0 ? '主开场白' : `备选开场白 #${it.index + 1}`);
+            return (
+              <article key={it.index} class={`stm-greet-card ${isNow ? 'is-now' : ''} ${open ? 'is-open' : ''}`}>
+                <div class="stm-greet-head" onClick={() => setExpandedIdx(open ? null : it.index)}>
+                  <div class="stm-greet-main">
+                    <div class="stm-greet-title-row">
+                      <span class="stm-greet-idx">#{it.index + 1}</span>
+                      <b class="stm-greet-title">{heading}</b>
+                      {it.group && <span class="stm-greet-grp">{it.group}</span>}
+                      {isNow && <span class="stm-greet-now">当前</span>}
+                      {it.modified && <span class="stm-greet-dirty">未保存</span>}
+                    </div>
+                    {!open && <p class="stm-greet-preview">{buildGreetingPreviewText(it, 96)}</p>}
+                  </div>
+                  <div class="stm-greet-acts" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      class={`stm-ghost-pill ${isNow ? '' : 'primary'}`}
+                      disabled={jumping !== null}
+                      onClick={async () => {
+                        setJumping(it.index);
+                        try { await jumpToGreetingSwipe(it.index, allRaws); } finally { setJumping(null); }
+                      }}
+                    >
+                      {jumping === it.index ? '跳转…' : isNow ? '重刷' : '跳转'}
+                    </button>
+                  </div>
+                </div>
+
+                {open && (
+                  <div class="stm-greet-editor">
+                    <div class="stm-greet-meta-grid">
+                      <label class="stn-field">
+                        <span class="stn-field-label">标题 (title)</span>
+                        <input
+                          class="text_pole"
+                          type="text"
+                          placeholder="例如：雨夜初遇"
+                          value={it.title}
+                          onInput={(e) => patchItem(it.index, { title: (e.currentTarget as HTMLInputElement).value })}
+                        />
+                      </label>
+                      <label class="stn-field">
+                        <span class="stn-field-label">分组 (group)</span>
+                        <input
+                          class="text_pole"
+                          type="text"
+                          placeholder="例如：主线 / IF线"
+                          value={it.group}
+                          onInput={(e) => patchItem(it.index, { group: (e.currentTarget as HTMLInputElement).value })}
+                        />
+                      </label>
+                    </div>
+                    <label class="stn-field">
+                      <span class="stn-field-label">一句话简介 (desc，选填)</span>
+                      <input
+                        class="text_pole"
+                        type="text"
+                        placeholder="列表折叠时显示的简短导语…"
+                        value={it.desc}
+                        onInput={(e) => patchItem(it.index, { desc: (e.currentTarget as HTMLInputElement).value })}
+                      />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head">
+                        <span class="stn-field-label">开场白正文</span>
+                        <small class="stn-field-hint">{it.body.length} 字</small>
+                      </span>
+                      <textarea
+                        class="text_pole stm-auto-textarea"
+                        rows={Math.min(16, Math.max(5, it.body.split('\n').length + 1))}
+                        value={it.body}
+                        onInput={(e) => patchItem(it.index, { body: (e.currentTarget as HTMLTextAreaElement).value })}
+                      />
+                    </label>
+                    <div class="stm-greet-foot">
+                      <button type="button" class="stm-ghost-pill" onClick={() => duplicateItem(it)}>
+                        <i class="fa-regular fa-copy" aria-hidden="true" /> 复制成新条
+                      </button>
+                      {items.length > 1 && (
+                        <button type="button" class="stm-ghost-pill danger" onClick={() => void removeItem(it)}>
+                          <i class="fa-regular fa-trash-can" aria-hidden="true" /> 删除此条
+                        </button>
+                      )}
+                      <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={saving} onClick={() => void saveAll()}>
+                        {saving ? '保存中…' : '保存到角色卡'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

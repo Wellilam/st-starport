@@ -1,0 +1,3926 @@
+/**
+ * 剧情文生图运行时调度器：
+ * - 调用酒馆当前聊天模型或独立 OpenAI 兼容小模型执行「分槽位 AI 导演」与「人设外貌 Tag 一键提炼」；
+ * - 对接四大生图通道：NovelAI (v3/v4/v4.5 酒馆免跨域代理 + 直连/反代 ZIP 解压)、SD WebUI (Forge)、ComfyUI、OpenAI 兼容接口；
+ * - 将生成结果上传至酒馆 `/api/images/upload`（沙盒/离线时回退 Data URL），并将元数据写入当前楼层及当前 Swipe；
+ * - 支持一键将任意插图设为当前穿戴的 User 人设头像，或新建为独立 User 人设。
+ */
+import { signal } from '@preact/signals';
+import {
+  applySwipeIllustrationsToMessage,
+  BUILTIN_STYLE_PRESETS,
+  buildAppearanceExtractPrompt,
+  buildDirectorPrompt,
+  buildFallbackMinimalImagesBody,
+  buildNaiEndpointUrl,
+  buildOpenAiImageEndpointUrl,
+  buildOpenAiImagesRequestBody,
+  buildStylePresetsJsonExport,
+  extractBaiBaiMigrationData,
+  extractFirstImageFromZip,
+  extractGeneratedImageFromApiPayload,
+  extractStoryBodyForDirector,
+  findDuplicatePersonaAnchorKeys,
+  injectComfyWorkflowPlaceholders,
+  isGptNaturalOnlyStyle,
+  isNaiArtistOnlyStyle,
+  isNaiV4Family,
+  isNaiV5,
+  isNaiV5Medium,
+  naiSkipCfgAboveSigma,
+  normalizeImageCountRange,
+  normalizeLocalUserImageKey,
+  normalizeOpenAiBaseUrl,
+  parseAppearanceExtractResponse,
+  parseDirectorPlans,
+  parseDirectorResponse,
+  parseLocalUserImageRef,
+  parseStylePresetsJsonImport,
+  pruneDeletedImageKeysFromMessage,
+  resolveGenerationSize,
+  resolveIllustConfig,
+  resolveOpenAiImageSize,
+  resolveOpenAiProtocol,
+  resolveScopedUserAnchor,
+  resolveStylePresetSource,
+  resolveSwipeIllustrations,
+  shouldUseNaturalPromptForOpenAi,
+  stylePresetsForBackend,
+  syncMessageIllustOnSwipeOrRegen,
+  toNaiCharCaptionPrompt,
+  uint8ToBase64,
+  validateAndAssemblePrompts,
+  type AssembledPrompt,
+  type BaiBaiApiChannelOption,
+  type BaiBaiMigrationBundle,
+  type BaiBaiPlanOption,
+  type DirectorScenePlan,
+  type IllustrationVersion,
+  type MessageIllustration,
+  type UserAnchorSource,
+} from '../../core/illust';
+import { cardFromPng } from '../../core/cardFile';
+import {
+  anchorToRosterEntry,
+  buildRosterAutoExtractPrompt,
+  buildRosterJsonExport,
+  emptyRosterFields,
+  extractBaiBaiRosterEntries,
+  extractChatu8RosterEntries,
+  inferCharacterNameFromFileName,
+  looksLikeBookOrCardTitle,
+  makeCardRosterKey,
+  makeRosterEntryId,
+  mergeEffectiveRoster,
+  normalizeRosterEntry,
+  normalizeRosterKeyName,
+  parseDirectorNewCharacters,
+  parseRosterAutoExtractResponse,
+  parseRosterJsonImport,
+  type RosterCharacterEntry,
+} from '../../core/charRoster';
+import { readBaiBaiBookFullLedger } from '../ecosystem';
+import { fetchModelsFromEndpoint, requestChatViaStProxy } from '../studio/apiVault';
+import {
+  IllustHttpError,
+  normalizeConcurrency,
+  parseRetryHintMs,
+  runWithIllustRateLimit,
+} from '../../core/illustRateLimit';
+import {
+  applyVibesToNaiParameters,
+  CHATU8_SETTINGS_KEY,
+  clampVibeStrength,
+  extractChatu8MigrationData,
+  naiSupportsVibes,
+  type Chatu8LlmChannelOption,
+  type Chatu8MigrationBundle,
+  type Chatu8NaiProfileOption,
+  type NaiVibeData,
+} from '../../core/vibe';
+import { markDeleted, syncStore } from '../../st/store';
+import {
+  APP_NAME,
+  askText,
+  ctx,
+  currentCharacter,
+  flushSettingsNow,
+  loaded,
+  saveSettings,
+  settings,
+  stModule,
+  toast,
+  type Any,
+  type AppearanceAnchor,
+  type CardFaceLockPrefs,
+  type IllustConfig,
+  type IllustPresetProfile,
+  type StylePreset,
+  type VibeItem,
+} from '../../st/st';
+import { createPersona, currentPersona, personaDesc, personaIds, personaName, personaThumb, setPersonaAvatarFromBlob } from '../../st/personas';
+import { readRenderedStoryTextForFloor } from './domStory';
+import {
+  ensureVibeEncodedForActiveModel,
+  readChatu8ConfigImageDataUrl,
+  resolveRefImageToDataUrl,
+  removeVibePayloadFile,
+  showVibeSkippedNoticeIfAny,
+  syncBaiBaiVibesToStore,
+  syncChatu8VibesToStore,
+} from './vibeRuntime';
+
+/** 插图状态或配置变化信号：驱动面板与消息流同步刷新 */
+export const illustTick = signal(0);
+/** 当前正在生图的消息楼层号集合（仅用于整楼新生成或划线生图的楼层加载态） */
+export const generatingFloors = signal<Record<number, string>>({});
+/** 划线生图尚未产出图片前锁定的目标段落原文（让加载进度直接挂在所选段落正下方而非整楼末尾） */
+export const generatingFloorAnchors = signal<Record<number, string>>({});
+/** 最近一次按楼层记录的生图错误（楼层号 -> 人话错误描述），方便原位展示重试 */
+export const floorErrors = signal<Record<number, string>>({});
+/** 单张已有插图原地重绘/重新生成的加载状态（illustId -> 进度文案，紧跟对应图片下方显示） */
+export const generatingIllusts = signal<Record<string, string>>({});
+/** 单张已有插图原地重绘失败的错误状态（illustId -> 错误文案，紧跟对应图片下方显示） */
+export const illustErrors = signal<Record<string, string>>({});
+
+export function bumpIllust(): void {
+  illustTick.value++;
+}
+
+const LOCAL_ILLUST_PREFS_KEY = 'stn-illust-prefs-v1';
+const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
+  'enabled', 'autoGenerate', 'placement', 'backend', 'activeStyleId',
+  'directorSource', 'directorApiUrl', 'directorModel',
+  'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
+  'displaySize', 'styleViewMode', 'autoCollapse', 'useBaiBaiBook',
+  'minImages', 'maxImages', 'concurrency',
+  'width', 'height', 'steps', 'cfgScale', 'sampler', 'seed',
+  'naiMode', 'naiApiUrl', 'naiModel', 'naiSmea', 'naiDyn', 'naiVarietyBoost',
+  'naiUseCharPrompts', 'naiNaturalLanguage', 'naiCfgRescale', 'naiNoiseSchedule',
+  'naiQualityToggle', 'naiUcPreset',
+  'activeVibeIds', 'naiNormalizeVibeStrength',
+  'sdMode', 'sdApiUrl', 'sdModel', 'sdScheduler',
+  'comfyApiUrl',
+  'oaiApiUrl', 'oaiModel', 'oaiProtocol', 'oaiSizeMode', 'oaiQuality', 'oaiResolution',
+  'oaiResponseFormat', 'oaiPromptMode', 'autoLockCharacters', 'oaiSendRefImages',
+  'activeProfileId', 'extraPositiveTags', 'extraNegativeTags', 'directorCustomPrompt',
+  'enableJailbreak', 'jailbreakPrompt', 'enableNaiSpec', 'naiSpecPrompt', 'enableNaiThinking', 'naiThinkingPrompt',
+  'updatedAt',
+];
+
+function writeLocalIllustBackup(cfg: Partial<IllustConfig>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const snap: Record<string, unknown> = {};
+    for (const k of SAFE_MIRROR_KEYS) {
+      if (cfg[k] !== undefined) snap[k] = cfg[k];
+    }
+    localStorage.setItem(LOCAL_ILLUST_PREFS_KEY, JSON.stringify(snap));
+  } catch { /* ignore quota / private mode */ }
+}
+
+let hydratedFromLocal = false;
+
+/** 启动首次读取时，若 0ms 本地镜像的修改时间比服务端更新（如刚切模型立即关页/重启），自动无损补回 */
+function ensureLocalIllustHydrated(): void {
+  if (hydratedFromLocal) return;
+  hydratedFromLocal = true;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(LOCAL_ILLUST_PREFS_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<IllustConfig>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.updatedAt !== 'string' || !parsed.updatedAt) return;
+    const s = settings();
+    const curStamp = typeof s.illust?.updatedAt === 'string' ? s.illust.updatedAt : '';
+    if (parsed.updatedAt > curStamp) {
+      s.illust = { ...(s.illust ?? {}), ...parsed };
+      saveSettings();
+      void flushSettingsNow();
+    }
+  } catch { /* ignore */ }
+}
+
+export function getIllustConfig(): IllustConfig {
+  ensureLocalIllustHydrated();
+  return resolveIllustConfig(settings().illust);
+}
+
+export interface UpdateIllustOptions {
+  /** 由换卡自动套用 (`autoApplyOnSwitch`) 触发时置 true，不改写全局本地默认镜像与 baseline 原值 */
+  fromAutoApply?: boolean;
+  /** 在聊天侧栏/卡片内直接切换通道或画风时置 true：若当前角色卡绑有专属 `illustTarget`，同步更新本卡绑定防回弹 */
+  syncCardOverride?: boolean;
+}
+
+export function updateIllustConfig(patch: Partial<IllustConfig>, opts: UpdateIllustOptions = {}): void {
+  const s = settings();
+  const next: IllustConfig = { ...getIllustConfig(), ...patch };
+  // 切换生图后端或提示词模式时，若当前选中的是另一阵营专属画风（如 NAI 画师串 vs GPT 自然语言画风），自动切到匹配的默认画风
+  if (!patch.activeStyleId) {
+    const all = allStylePresets();
+    const cur = all.find((p) => p.id === next.activeStyleId);
+    const gptNat = next.backend === 'openai' && shouldUseNaturalPromptForOpenAi(next.oaiModel, next.oaiPromptMode);
+    if (gptNat && (!cur || isNaiArtistOnlyStyle(cur))) {
+      next.activeStyleId = 'gpt-cinematic-illust';
+    } else if (!gptNat && cur && isGptNaturalOnlyStyle(cur)) {
+      const firstNai = all.find((p) => !isGptNaturalOnlyStyle(p));
+      next.activeStyleId = firstNai?.id ?? 'nai-v4-lightnovel';
+    }
+  }
+
+  if (!opts.fromAutoApply) {
+    next.updatedAt = new Date().toISOString();
+  }
+  s.illust = next;
+
+  if (!opts.fromAutoApply) {
+    writeLocalIllustBackup(next);
+    const liveTarget = currentLiveIllustTarget();
+    if (s.baseline?.items?.illustTarget) {
+      s.baseline.items.illustTarget = { before: liveTarget, after: liveTarget };
+    }
+    if (opts.syncCardOverride && ('backend' in patch || 'activeStyleId' in patch)) {
+      const ch = currentCharacter();
+      const avatar = ch?.avatar ? String(ch.avatar) : '';
+      if (avatar && s.profiles?.[avatar]?.illustTarget) {
+        s.profiles[avatar] = {
+          ...s.profiles[avatar],
+          illustTarget: liveTarget,
+          updatedAt: next.updatedAt,
+        };
+      }
+    }
+    saveSettings();
+    void flushSettingsNow();
+  } else {
+    saveSettings();
+  }
+
+  illustTick.value++;
+}
+
+/** 立即将当前全局生图设置强制写入酒馆后端与双份防丢存档（供显式「保存设置」按钮使用） */
+export async function saveIllustSettingsNow(): Promise<void> {
+  const s = settings();
+  const now = new Date().toISOString();
+  const next: IllustConfig = { ...getIllustConfig(), updatedAt: now };
+  s.illust = next;
+  writeLocalIllustBackup(next);
+  if (s.baseline?.items?.illustTarget) {
+    const liveTarget = currentLiveIllustTarget();
+    s.baseline.items.illustTarget = { before: liveTarget, after: liveTarget };
+  }
+  await flushSettingsNow(true);
+  await syncStore();
+  illustTick.value++;
+}
+
+/** 检测当前打开的角色卡是否绑定了专属 `illustTarget`（用于提醒并一键解除/同步，防止重启进卡回弹旧模型） */
+export function currentCardIllustOverrideInfo(): {
+  avatar: string;
+  cardName: string;
+  target: string;
+  label: string;
+  conflictsWithCurrent: boolean;
+} | null {
+  const ch = currentCharacter();
+  const avatar = ch?.avatar ? String(ch.avatar) : '';
+  if (!avatar) return null;
+  const p = settings().profiles?.[avatar];
+  const target = p?.illustTarget ? String(p.illustTarget).trim() : '';
+  if (!target) return null;
+  const live = currentLiveIllustTarget();
+  return {
+    avatar,
+    cardName: String(ch?.name || p?.cardName || avatar),
+    target,
+    label: illustTargetLabel(target),
+    conflictsWithCurrent: target !== live,
+  };
+}
+
+/** 解除当前角色卡单独锁定的生图方案，恢复跟随全局默认生图设置 */
+export function clearCurrentCardIllustOverride(): void {
+  const ch = currentCharacter();
+  const avatar = ch?.avatar ? String(ch.avatar) : '';
+  if (!avatar) return;
+  const s = settings();
+  const p = s.profiles?.[avatar];
+  if (!p?.illustTarget) return;
+  const next = { ...p };
+  delete next.illustTarget;
+  next.updatedAt = new Date().toISOString();
+  const hasOther = Boolean(
+    next.preset || next.model || next.apiStation || next.wardrobeSnap || next.theme ||
+    Object.keys(next.worlds ?? {}).length || Object.keys(next.regex ?? {}).length,
+  );
+  if (hasOther) {
+    s.profiles[avatar] = next;
+  } else {
+    delete s.profiles[avatar];
+    markDeleted('profiles', avatar);
+  }
+  if (s.baseline?.avatar === avatar && s.baseline.items?.illustTarget) {
+    delete s.baseline.items.illustTarget;
+  }
+  saveSettings();
+  void flushSettingsNow();
+  illustTick.value++;
+}
+
+/** 将当前角色卡的专属生图绑定同步更新为当前选中的生图通道与画风 */
+export function syncCurrentCardIllustOverride(): void {
+  const ch = currentCharacter();
+  const avatar = ch?.avatar ? String(ch.avatar) : '';
+  if (!avatar) return;
+  const s = settings();
+  const live = currentLiveIllustTarget();
+  const now = new Date().toISOString();
+  s.profiles[avatar] = {
+    ...(s.profiles[avatar] ?? { cardName: String(ch?.name || avatar), v: 2 }),
+    cardName: String(ch?.name || s.profiles[avatar]?.cardName || avatar),
+    v: 2,
+    illustTarget: live,
+    updatedAt: now,
+  };
+  if (s.baseline?.avatar === avatar && s.baseline.items?.illustTarget) {
+    s.baseline.items.illustTarget = { before: live, after: live };
+  }
+  saveSettings();
+  void flushSettingsNow();
+  illustTick.value++;
+}
+
+export function allStylePresets(): StylePreset[] {
+  const custom = Object.values(settings().stylePresets ?? {}).map((item) => ({
+    ...item,
+    source: resolveStylePresetSource(item),
+  }));
+  const customIds = new Set(custom.map((x) => x.id));
+  return [
+    ...BUILTIN_STYLE_PRESETS.map((b) => settings().stylePresets?.[b.id] ?? b),
+    ...custom.filter((c) => !BUILTIN_STYLE_PRESETS.some((b) => b.id === c.id) && customIds.has(c.id)),
+  ];
+}
+
+/** 当前生图后端下可见且适用的画风预设列表（GPT 模式下自动隐藏 NAI 画师串；NAI 模式下隐藏纯 GPT 自然语言项） */
+export function visibleStylePresets(): StylePreset[] {
+  const cfg = getIllustConfig();
+  return stylePresetsForBackend(allStylePresets(), cfg.backend, cfg.oaiModel, cfg.oaiPromptMode);
+}
+
+export function activeStylePreset(): StylePreset {
+  const cfg = getIllustConfig();
+  const visible = visibleStylePresets();
+  return visible.find((s) => s.id === cfg.activeStyleId) ?? visible[0] ?? BUILTIN_STYLE_PRESETS[0];
+}
+
+export function saveStylePreset(preset: StylePreset): void {
+  settings().stylePresets[preset.id] = { ...preset, updatedAt: new Date().toISOString() };
+  delete settings().deleted?.stylePresets?.[preset.id];
+  saveSettings();
+  illustTick.value++;
+}
+
+export function exportCustomStylePresetsToFile(): void {
+  const list = Object.values(settings().stylePresets ?? {});
+  if (!list.length) {
+    toast('info', '当前还没有自建或导入的画师串预设可导出');
+    return;
+  }
+  const json = buildStylePresetsJsonExport(list);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `星绘-画师串预设库-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast('success', `已导出 ${list.length} 条画师串预设`);
+}
+
+export function importStylePresetsFromJsonText(rawText: string): number {
+  const list = parseStylePresetsJsonImport(rawText);
+  if (!list.length) {
+    throw new Error('未在文件中识别到有效的画师串预设');
+  }
+  const s = settings();
+  for (const p of list) {
+    s.stylePresets[p.id] = p;
+    delete s.deleted?.stylePresets?.[p.id];
+  }
+  saveSettings();
+  illustTick.value++;
+  return list.length;
+}
+
+// ------------------------------------------------ 星航仪原生整套生图方案库 (`illustProfiles`) ---
+
+export function allIllustProfiles(): IllustPresetProfile[] {
+  return Object.values(settings().illustProfiles ?? {}).sort((a, b) =>
+    String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')),
+  );
+}
+
+/** 将当前选中的通道、模型、采样、尺寸、画风、Vibe 与全局附加词保存/更新为一套完整生图方案 */
+export function saveCurrentAsIllustProfile(name: string, existingId?: string): IllustPresetProfile {
+  const cleanName = name.trim();
+  if (!cleanName) throw new Error('方案名称不能为空');
+  const cfg = getIllustConfig();
+  const id = existingId || `prof_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+  const rec: IllustPresetProfile = {
+    id,
+    name: cleanName,
+    backend: cfg.backend,
+    activeStyleId: cfg.activeStyleId,
+    orientationMode: cfg.orientationMode,
+    portraitWidth: cfg.portraitWidth,
+    portraitHeight: cfg.portraitHeight,
+    landscapeWidth: cfg.landscapeWidth,
+    landscapeHeight: cfg.landscapeHeight,
+    steps: cfg.steps,
+    cfgScale: cfg.cfgScale,
+    sampler: cfg.sampler,
+    seed: cfg.seed,
+    naiMode: cfg.naiMode,
+    naiApiUrl: cfg.naiApiUrl,
+    naiModel: cfg.naiModel,
+    naiVarietyBoost: cfg.naiVarietyBoost,
+    naiUseCharPrompts: cfg.naiUseCharPrompts,
+    naiNaturalLanguage: cfg.naiNaturalLanguage,
+    naiCfgRescale: cfg.naiCfgRescale,
+    naiNoiseSchedule: cfg.naiNoiseSchedule,
+    naiQualityToggle: cfg.naiQualityToggle !== false,
+    naiUcPreset: cfg.naiUcPreset ?? 'heavy',
+    activeVibeIds: [...(cfg.activeVibeIds ?? [])],
+    oaiApiUrl: cfg.oaiApiUrl,
+    oaiModel: cfg.oaiModel,
+    oaiProtocol: cfg.oaiProtocol,
+    oaiSizeMode: cfg.oaiSizeMode,
+    oaiQuality: cfg.oaiQuality,
+    oaiPromptMode: cfg.oaiPromptMode,
+    sdApiUrl: cfg.sdApiUrl,
+    sdMode: cfg.sdMode,
+    sdModel: cfg.sdModel,
+    comfyApiUrl: cfg.comfyApiUrl,
+    extraPositiveTags: cfg.extraPositiveTags ?? '',
+    extraNegativeTags: cfg.extraNegativeTags ?? '',
+    directorCustomPrompt: cfg.directorCustomPrompt ?? '',
+    enableJailbreak: cfg.enableJailbreak !== false,
+    jailbreakPrompt: cfg.jailbreakPrompt ?? '',
+    enableNaiSpec: cfg.enableNaiSpec !== false,
+    naiSpecPrompt: cfg.naiSpecPrompt ?? '',
+    enableNaiThinking: cfg.enableNaiThinking !== false,
+    naiThinkingPrompt: cfg.naiThinkingPrompt ?? '',
+    updatedAt: now,
+  };
+  const s = settings();
+  s.illustProfiles[id] = rec;
+  delete s.deleted?.illustProfiles?.[id];
+  updateIllustConfig({ activeProfileId: id });
+  return rec;
+}
+
+export function applyIllustProfile(profileId: string, quiet = false, opts: UpdateIllustOptions = {}): boolean {
+  const prof = settings().illustProfiles?.[profileId];
+  if (!prof) return false;
+  updateIllustConfig(
+    {
+      activeProfileId: prof.id,
+      backend: prof.backend,
+      activeStyleId: prof.activeStyleId,
+      orientationMode: prof.orientationMode,
+      portraitWidth: prof.portraitWidth,
+      portraitHeight: prof.portraitHeight,
+      landscapeWidth: prof.landscapeWidth,
+      landscapeHeight: prof.landscapeHeight,
+      steps: prof.steps,
+      cfgScale: prof.cfgScale,
+      sampler: prof.sampler,
+      seed: prof.seed,
+      ...(prof.naiMode ? { naiMode: prof.naiMode } : {}),
+      ...(prof.naiApiUrl ? { naiApiUrl: prof.naiApiUrl } : {}),
+      ...(prof.naiModel ? { naiModel: prof.naiModel } : {}),
+      ...(typeof prof.naiVarietyBoost === 'boolean' ? { naiVarietyBoost: prof.naiVarietyBoost } : {}),
+      ...(typeof prof.naiUseCharPrompts === 'boolean' ? { naiUseCharPrompts: prof.naiUseCharPrompts } : {}),
+      ...(typeof prof.naiNaturalLanguage === 'boolean' ? { naiNaturalLanguage: prof.naiNaturalLanguage } : {}),
+      ...(typeof prof.naiCfgRescale === 'number' ? { naiCfgRescale: prof.naiCfgRescale } : {}),
+      ...(prof.naiNoiseSchedule ? { naiNoiseSchedule: prof.naiNoiseSchedule } : {}),
+      ...(typeof prof.naiQualityToggle === 'boolean' ? { naiQualityToggle: prof.naiQualityToggle } : {}),
+      ...(prof.naiUcPreset ? { naiUcPreset: prof.naiUcPreset } : {}),
+      ...(Array.isArray(prof.activeVibeIds) ? { activeVibeIds: prof.activeVibeIds } : {}),
+      ...(prof.oaiApiUrl ? { oaiApiUrl: prof.oaiApiUrl } : {}),
+      ...(prof.oaiModel ? { oaiModel: prof.oaiModel } : {}),
+      ...(prof.oaiProtocol ? { oaiProtocol: prof.oaiProtocol } : {}),
+      ...(prof.oaiSizeMode ? { oaiSizeMode: prof.oaiSizeMode } : {}),
+      ...(prof.oaiQuality ? { oaiQuality: prof.oaiQuality } : {}),
+      ...(prof.oaiPromptMode ? { oaiPromptMode: prof.oaiPromptMode } : {}),
+      ...(prof.sdApiUrl ? { sdApiUrl: prof.sdApiUrl } : {}),
+      ...(prof.sdMode ? { sdMode: prof.sdMode } : {}),
+      ...(prof.sdModel !== undefined ? { sdModel: prof.sdModel } : {}),
+      ...(prof.comfyApiUrl ? { comfyApiUrl: prof.comfyApiUrl } : {}),
+      extraPositiveTags: prof.extraPositiveTags ?? '',
+      extraNegativeTags: prof.extraNegativeTags ?? '',
+      directorCustomPrompt: prof.directorCustomPrompt ?? '',
+      ...(typeof prof.enableJailbreak === 'boolean' ? { enableJailbreak: prof.enableJailbreak } : {}),
+      ...(prof.jailbreakPrompt !== undefined ? { jailbreakPrompt: prof.jailbreakPrompt } : {}),
+      ...(typeof prof.enableNaiSpec === 'boolean' ? { enableNaiSpec: prof.enableNaiSpec } : {}),
+      ...(prof.naiSpecPrompt !== undefined ? { naiSpecPrompt: prof.naiSpecPrompt } : {}),
+      ...(typeof prof.enableNaiThinking === 'boolean' ? { enableNaiThinking: prof.enableNaiThinking } : {}),
+      ...(prof.naiThinkingPrompt !== undefined ? { naiThinkingPrompt: prof.naiThinkingPrompt } : {}),
+    },
+    opts,
+  );
+  if (!quiet) toast('success', `已切换生图方案「${prof.name}」`);
+  return true;
+}
+
+export function deleteIllustProfile(profileId: string): void {
+  const s = settings();
+  if (!s.illustProfiles?.[profileId]) return;
+  delete s.illustProfiles[profileId];
+  markDeleted('illustProfiles', profileId);
+  if (getIllustConfig().activeProfileId === profileId) {
+    updateIllustConfig({ activeProfileId: '' });
+  } else {
+    saveSettings();
+    illustTick.value++;
+  }
+}
+
+export function deleteStylePreset(id: string): void {
+  delete settings().stylePresets[id];
+  markDeleted('stylePresets', id);
+  if (getIllustConfig().activeStyleId === id) {
+    updateIllustConfig({ activeStyleId: BUILTIN_STYLE_PRESETS[0].id });
+  } else {
+    saveSettings();
+    illustTick.value++;
+  }
+}
+
+/** 一键按外部来源清空同步进来的画师串预设（如一键清掉智绘姬自带的测试串），并写入删除墓碑防止回弹 */
+export function clearStylePresetsBySource(targetSource: 'chatu8' | 'baibai'): number {
+  const map = settings().stylePresets ?? {};
+  const toRemove: string[] = [];
+  for (const [id, item] of Object.entries(map)) {
+    if (!item) continue;
+    if (resolveStylePresetSource(item) === targetSource) {
+      toRemove.push(id);
+    }
+  }
+  if (!toRemove.length) return 0;
+  const activeId = getIllustConfig().activeStyleId;
+  let removedActive = false;
+  for (const id of toRemove) {
+    delete map[id];
+    markDeleted('stylePresets', id);
+    if (id === activeId) removedActive = true;
+  }
+  if (removedActive) {
+    const remain = visibleStylePresets();
+    updateIllustConfig({ activeStyleId: remain[0]?.id ?? BUILTIN_STYLE_PRESETS[0].id });
+  } else {
+    saveSettings();
+    illustTick.value++;
+  }
+  return toRemove.length;
+}
+
+/** 某个外部插件来源（柏宝绘 / 智绘姬）当前在星航仪里留下的导入数据统计 */
+export function countImportedBySource(source: 'baibai' | 'chatu8'): { styles: number; roster: number; vibes: number } {
+  const s = settings();
+  const styles = Object.values(s.stylePresets ?? {}).filter((p) => p && resolveStylePresetSource(p) === source).length;
+  const roster = Object.values(s.charRoster ?? {}).filter((e) => e && (e as RosterCharacterEntry).source === source).length;
+  const vibes = Object.values(s.vibes ?? {}).filter((v) => v && v.source === source).length;
+  return { styles, roster, vibes };
+}
+
+/**
+ * 一键清空某个外部插件来源导入到星航仪的全部数据（画师串 + 全局角色库 + Vibe），全部写入删除墓碑：
+ * 之后自动同步不会再把它们导回来；只有手动点「从柏宝绘 / 智绘姬重新同步」才会重新导入。
+ * 柏宝绘、智绘姬插件自身的原数据完全不受影响。清空柏宝绘时同时关闭「自动跟随柏宝绘」。
+ */
+export async function clearImportedBySource(source: 'baibai' | 'chatu8'): Promise<{ styles: number; roster: number; vibes: number }> {
+  const s = settings();
+  const styles = clearStylePresetsBySource(source);
+
+  let roster = 0;
+  for (const [id, e] of Object.entries(s.charRoster ?? {})) {
+    if (e && (e as RosterCharacterEntry).source === source) {
+      delete s.charRoster[id];
+      markDeleted('charRoster', id);
+      roster++;
+    }
+  }
+
+  const removedFiles: string[] = [];
+  let vibes = 0;
+  for (const [id, v] of Object.entries(s.vibes ?? {})) {
+    if (v && v.source === source) {
+      delete s.vibes[id];
+      markDeleted('vibes', id);
+      if (v.dataPath) removedFiles.push(v.dataPath);
+      vibes++;
+    }
+  }
+
+  const cfg = getIllustConfig();
+  const activeVibeIds = (cfg.activeVibeIds ?? []).filter((id) => Boolean(s.vibes?.[id]));
+  updateIllustConfig({
+    activeVibeIds,
+    ...(source === 'baibai' ? { baibaiAutoSync: false } : {}),
+  });
+
+  for (const p of removedFiles) {
+    try { await removeVibePayloadFile(p); } catch { /* 文件删不掉不影响清空结果 */ }
+  }
+  return { styles, roster, vibes };
+}
+
+export function isBaiBaiAutoSyncOn(): boolean {
+  return getIllustConfig().baibaiAutoSync !== false;
+}
+
+// ------------------------------------------------ NovelAI Vibe 氛围参考库管理 ---
+
+export function allVibeItems(): VibeItem[] {
+  return Object.values(settings().vibes ?? {}).sort((a, b) =>
+    String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')),
+  );
+}
+
+export function activeVibeItems(cfg = getIllustConfig()): VibeItem[] {
+  const ids = Array.isArray(cfg.activeVibeIds) ? cfg.activeVibeIds : [];
+  const map = settings().vibes ?? {};
+  return ids.map((id) => map[id]).filter((v): v is VibeItem => Boolean(v));
+}
+
+export function toggleVibeActive(vibeId: string): void {
+  const cfg = getIllustConfig();
+  const cur = Array.isArray(cfg.activeVibeIds) ? cfg.activeVibeIds : [];
+  const next = cur.includes(vibeId) ? cur.filter((id) => id !== vibeId) : [...cur, vibeId];
+  updateIllustConfig({ activeVibeIds: next });
+}
+
+export function setVibeStrength(vibeId: string, rawStrength: unknown): void {
+  const s = settings();
+  const item = s.vibes?.[vibeId];
+  if (!item) return;
+  s.vibes[vibeId] = {
+    ...item,
+    strength: clampVibeStrength(rawStrength, item.strength),
+    updatedAt: new Date().toISOString(),
+  };
+  saveSettings();
+  illustTick.value++;
+}
+
+export function updateVibeMeta(vibeId: string, patch: { name?: string; group?: string }): void {
+  const s = settings();
+  const item = s.vibes?.[vibeId];
+  if (!item) return;
+  s.vibes[vibeId] = {
+    ...item,
+    ...(patch.name !== undefined ? { name: patch.name.trim() || item.name } : {}),
+    ...(patch.group !== undefined ? { group: patch.group.trim() } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  saveSettings();
+  illustTick.value++;
+}
+
+// ------------------------------------------------ 角色 & User 外貌锚点读写 ---
+
+export function getCharAnchor(avatar: string | undefined): AppearanceAnchor | null {
+  if (!avatar) return null;
+  return settings().charAppearances?.[avatar] ?? null;
+}
+
+export function setCharAnchor(avatar: string, anchor: Omit<AppearanceAnchor, 'updatedAt'>): void {
+  settings().charAppearances[avatar] = { ...anchor, updatedAt: new Date().toISOString() };
+  saveSettings();
+  illustTick.value++;
+}
+
+export function clearCharAnchor(avatar: string): void {
+  delete settings().charAppearances[avatar];
+  markDeleted('charAppearances', avatar);
+  saveSettings();
+  illustTick.value++;
+}
+
+export const CHAT_USER_ANCHOR_KEY = 'starmap_illust_user_anchor';
+
+export function getPersonaAnchor(personaId: string | undefined): AppearanceAnchor | null {
+  if (!personaId) return null;
+  return settings().personaAppearances?.[personaId] ?? null;
+}
+
+export function setPersonaAnchor(personaId: string, anchor: Omit<AppearanceAnchor, 'updatedAt'>): void {
+  settings().personaAppearances[personaId] = { ...anchor, updatedAt: new Date().toISOString() };
+  delete settings().deleted?.personaAppearances?.[personaId];
+  saveSettings();
+  illustTick.value++;
+}
+
+export function clearPersonaAnchor(personaId: string): void {
+  delete settings().personaAppearances[personaId];
+  markDeleted('personaAppearances', personaId);
+  saveSettings();
+  illustTick.value++;
+}
+
+export function clearCharUserAnchor(charAvatar: string): void {
+  delete settings().charUserAppearances[charAvatar];
+  markDeleted('charUserAppearances', charAvatar);
+  saveSettings();
+  illustTick.value++;
+}
+
+/**
+ * 读取当前聊天实际生效的 User 外貌锚点与来源：
+ * 1. 优先读当前聊天存档 `chatMetadata.starmap_illust_user_anchor`（中途换衣柜人设不丢外貌，所有 User 同名也互不串台）；
+ * 2. 若本聊天尚未单独设置，则自动沿用当前角色卡上次记住的 User 外貌（同卡开新档免重填）；
+ * 3. 最后兼容回退旧版全局 `personaAppearances[personaId]`。
+ */
+export function getActiveUserAnchorState(
+  personaId?: string,
+  charAvatar?: string,
+): { anchor: AppearanceAnchor | null; source: UserAnchorSource } {
+  const c = ctx();
+  const hasChat = Boolean(c.getCurrentChatId?.() && c.chatMetadata && typeof c.chatMetadata === 'object');
+  const av = charAvatar ?? currentCharacter()?.avatar;
+  const pid = personaId ?? activeUserInfo().id;
+  return resolveScopedUserAnchor({
+    hasActiveChat: hasChat,
+    chatSlot: hasChat ? c.chatMetadata?.[CHAT_USER_ANCHOR_KEY] : undefined,
+    cardDefaultAnchor: av ? (settings().charUserAppearances?.[av] ?? null) : null,
+    legacyPersonaAnchor: pid ? (settings().personaAppearances?.[pid] ?? null) : null,
+  });
+}
+
+/**
+ * 保存当前 User 外貌锚点：优先绑定在当前聊天存档上，并同步更新当前角色卡的新档默认 User 底包。
+ */
+export function setActiveUserAnchor(
+  anchor: Omit<AppearanceAnchor, 'updatedAt'>,
+  opts: { charAvatar?: string; personaId?: string } = {},
+): 'chat' | 'card' | 'persona' {
+  const c = ctx();
+  const now = new Date().toISOString();
+  const record: AppearanceAnchor = { ...anchor, updatedAt: now };
+  const hasChat = Boolean(c.getCurrentChatId?.() && c.chatMetadata && typeof c.chatMetadata === 'object');
+  const av = opts.charAvatar ?? currentCharacter()?.avatar;
+  let savedWhere: 'chat' | 'card' | 'persona' = 'persona';
+
+  if (hasChat) {
+    c.chatMetadata[CHAT_USER_ANCHOR_KEY] = record;
+    if (typeof c.saveMetadataDebounced === 'function') c.saveMetadataDebounced();
+    else void c.saveMetadata?.();
+    savedWhere = 'chat';
+  }
+
+  if (av) {
+    settings().charUserAppearances[av] = record;
+    delete settings().deleted?.charUserAppearances?.[av];
+    saveSettings();
+    if (savedWhere !== 'chat') savedWhere = 'card';
+  } else if (!hasChat) {
+    const pid = opts.personaId || activeUserInfo().id || 'default_user';
+    settings().personaAppearances[pid] = record;
+    delete settings().deleted?.personaAppearances?.[pid];
+    saveSettings();
+  }
+
+  illustTick.value++;
+  return savedWhere;
+}
+
+/**
+ * 清空当前聊天的 User 外貌底包（同时写入本聊天 `cleared: true` 墓碑，防止被卡片兜底或旧人设底包顶回）。
+ */
+export function clearActiveUserAnchor(opts: { charAvatar?: string; personaId?: string } = {}): void {
+  const c = ctx();
+  const hasChat = Boolean(c.getCurrentChatId?.() && c.chatMetadata && typeof c.chatMetadata === 'object');
+  const av = opts.charAvatar ?? currentCharacter()?.avatar;
+  const pid = opts.personaId ?? activeUserInfo().id;
+
+  if (hasChat) {
+    c.chatMetadata[CHAT_USER_ANCHOR_KEY] = { cleared: true, updatedAt: new Date().toISOString() };
+    if (typeof c.saveMetadataDebounced === 'function') c.saveMetadataDebounced();
+    else void c.saveMetadata?.();
+  }
+  if (av && settings().charUserAppearances?.[av]) {
+    delete settings().charUserAppearances[av];
+    markDeleted('charUserAppearances', av);
+  }
+  if (pid && settings().personaAppearances?.[pid]) {
+    delete settings().personaAppearances[pid];
+    markDeleted('personaAppearances', pid);
+  }
+  saveSettings();
+  illustTick.value++;
+}
+
+/** 一键清理旧版 `personaAppearances` 中同名同词条的重复克隆项 */
+export function dedupeLegacyPersonaAnchors(): number {
+  const s = settings();
+  const dupKeys = findDuplicatePersonaAnchorKeys(s.personaAppearances, currentPersona());
+  if (!dupKeys.length) return 0;
+  for (const key of dupKeys) {
+    delete s.personaAppearances[key];
+    markDeleted('personaAppearances', key);
+  }
+  saveSettings();
+  illustTick.value++;
+  return dupKeys.length;
+}
+
+/** 一键清空全部旧版按人设头像存的外貌项（切换为按聊天存档绑定后清理历史残留） */
+export function clearAllLegacyPersonaAnchors(): number {
+  const s = settings();
+  const keys = Object.keys(s.personaAppearances ?? {});
+  if (!keys.length) return 0;
+  for (const key of keys) {
+    delete s.personaAppearances[key];
+    markDeleted('personaAppearances', key);
+  }
+  saveSettings();
+  illustTick.value++;
+  return keys.length;
+}
+
+/** 读取当前正在生效的 User 人设信息（自动兼容酒馆原生与 st-persona-wardrobe） */
+export function activeUserInfo(): { id: string; name: string; description: string } {
+  const c = ctx();
+  const pid = currentPersona() || String(c.chatMetadata?.persona ?? c.powerUserSettings?.default_persona ?? '');
+  const name = pid ? personaName(pid) : String(c.name1 || 'User');
+  const desc = pid ? personaDesc(pid) : String(c.powerUserSettings?.persona_description ?? '');
+  return { id: pid, name, description: desc };
+}
+
+// ------------------------------------------------ 角色锁脸库（同角色卡共用库 + 全局库 + 卡面直连 + 按需开 User 脸） ---
+
+export const CHAT_ROSTER_KEY = 'starmap_illust_roster';
+
+/** 当前角色卡（或群聊）的共用锁库主键：同一张角色卡下的所有聊天存档自动共用同一个键 */
+export function activeCardScopeKey(): string {
+  const ch = currentCharacter();
+  if (ch?.avatar) return String(ch.avatar).trim();
+  const gid = ctx().groupId;
+  return gid ? `group:${String(gid).trim()}` : '';
+}
+
+/** 构造指向酒馆角色卡封面原图的直连地址（不复制文件，换封面自动跟随） */
+export function cardCoverDirectUrl(avatar: string | undefined): string {
+  const clean = String(avatar ?? '').trim();
+  return clean ? `/characters/${encodeURIComponent(clean)}` : '';
+}
+
+/** 读取本角色卡的「卡面直连锁脸 + 按需开 User 脸」开关状态 */
+export function getCardLockPrefs(cardKey = activeCardScopeKey()): CardFaceLockPrefs {
+  const saved = cardKey ? settings().cardLockPrefs?.[cardKey] : undefined;
+  return {
+    useCardAvatarRef: Boolean(saved?.useCardAvatarRef),
+    cardAvatarMatchName: saved?.cardAvatarMatchName ?? '',
+    enableUserLock: Boolean(saved?.enableUserLock),
+    useUserAvatarRef: Boolean(saved?.useUserAvatarRef),
+    updatedAt: saved?.updatedAt ?? '',
+  };
+}
+
+export function updateCardLockPrefs(
+  patch: Partial<Omit<CardFaceLockPrefs, 'updatedAt'>>,
+  cardKey = activeCardScopeKey(),
+): CardFaceLockPrefs {
+  const next: CardFaceLockPrefs = {
+    ...getCardLockPrefs(cardKey),
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  if (cardKey) {
+    settings().cardLockPrefs[cardKey] = next;
+    delete settings().deleted?.cardLockPrefs?.[cardKey];
+    saveSettings();
+  }
+  illustTick.value++;
+  return next;
+}
+
+/** 读取当前角色卡下所有聊天共用的角色锁脸库 */
+export function getCardRosterEntries(cardKey = activeCardScopeKey()): RosterCharacterEntry[] {
+  if (!cardKey) return [];
+  const prefix = `${cardKey}::`;
+  return Object.entries(settings().cardRoster ?? {})
+    .filter(([k, v]) => k.startsWith(prefix) || v?.cardAvatar === cardKey)
+    .map(([, v]) => normalizeRosterEntry(v, 'manual'))
+    .filter((x): x is RosterCharacterEntry => Boolean(x))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+export function upsertCardRosterEntry(
+  draft: Omit<RosterCharacterEntry, 'id' | 'updatedAt'> & { id?: string },
+  cardKey = activeCardScopeKey(),
+): RosterCharacterEntry {
+  if (!cardKey) return upsertChatRosterEntry(draft);
+  const now = new Date().toISOString();
+  const normalized = normalizeRosterEntry({ ...draft, cardAvatar: cardKey, updatedAt: now }, draft.source ?? 'manual');
+  if (!normalized) throw new Error('角色名称不能为空');
+  const s = settings();
+  const newId = makeRosterEntryId(normalized.name);
+  const newStoreKey = makeCardRosterKey(cardKey, newId);
+
+  if (draft.id && draft.id !== newId) {
+    const oldStoreKey = makeCardRosterKey(cardKey, draft.id);
+    if (s.cardRoster[oldStoreKey]) {
+      delete s.cardRoster[oldStoreKey];
+      markDeleted('cardRoster', oldStoreKey);
+    }
+  }
+  const saved: RosterCharacterEntry = { ...normalized, id: newId, cardAvatar: cardKey, updatedAt: now };
+  s.cardRoster[newStoreKey] = saved;
+  delete s.deleted?.cardRoster?.[newStoreKey];
+
+  // 若当前聊天里曾留有旧版 v2.9.0 同名聊天局部条目，同步清理以统一归口到本卡共用库
+  const c = ctx();
+  if (Array.isArray(c.chatMetadata?.[CHAT_ROSTER_KEY])) {
+    const nameKey = normalizeRosterKeyName(saved.name);
+    const filteredChat = getChatRosterEntries().filter(
+      (x) => x.id !== draft.id && normalizeRosterKeyName(x.name) !== nameKey,
+    );
+    if (filteredChat.length !== getChatRosterEntries().length) {
+      c.chatMetadata[CHAT_ROSTER_KEY] = filteredChat;
+      c.saveMetadataDebounced?.();
+    }
+  }
+
+  saveSettings();
+  illustTick.value++;
+  return saved;
+}
+
+export function deleteCardRosterEntry(idOrName: string, cardKey = activeCardScopeKey()): void {
+  const s = settings();
+  const targetNorm = normalizeRosterKeyName(idOrName);
+  if (cardKey) {
+    const prefix = `${cardKey}::`;
+    for (const [storeKey, val] of Object.entries(s.cardRoster ?? {})) {
+      if (!storeKey.startsWith(prefix) && val?.cardAvatar !== cardKey) continue;
+      if (val?.id === idOrName || normalizeRosterKeyName(val?.name ?? '') === targetNorm) {
+        delete s.cardRoster[storeKey];
+        markDeleted('cardRoster', storeKey);
+      }
+    }
+    saveSettings();
+  }
+  // 同步清掉当前聊天可能残留的同名项
+  deleteChatRosterEntry(idOrName);
+  illustTick.value++;
+}
+
+/** 读取当前聊天存档自有的局部覆盖角色库（兼容读取旧版 v2.9.0 聊天条目） */
+export function getChatRosterEntries(): RosterCharacterEntry[] {
+  const c = ctx();
+  const raw = c.chatMetadata?.[CHAT_ROSTER_KEY];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((x) => normalizeRosterEntry(x, 'manual'))
+    .filter((x): x is RosterCharacterEntry => Boolean(x));
+}
+
+export function saveChatRosterEntries(entries: RosterCharacterEntry[]): void {
+  const c = ctx();
+  if (!c.chatMetadata || typeof c.chatMetadata !== 'object') return;
+  c.chatMetadata[CHAT_ROSTER_KEY] = entries;
+  if (typeof c.saveMetadataDebounced === 'function') c.saveMetadataDebounced();
+  else void c.saveMetadata?.();
+  illustTick.value++;
+}
+
+export function upsertChatRosterEntry(
+  draft: Omit<RosterCharacterEntry, 'id' | 'updatedAt'> & { id?: string },
+): RosterCharacterEntry {
+  const now = new Date().toISOString();
+  const normalized = normalizeRosterEntry({ ...draft, updatedAt: now }, draft.source ?? 'manual');
+  if (!normalized) throw new Error('角色名称不能为空');
+  const list = getChatRosterEntries();
+  const targetKey = normalizeRosterKeyName(normalized.name);
+  const idx = list.findIndex(
+    (x) => (draft.id && x.id === draft.id) || normalizeRosterKeyName(x.name) === targetKey,
+  );
+  if (idx >= 0) {
+    const nextEntry: RosterCharacterEntry = { ...normalized, id: list[idx].id, updatedAt: now };
+    list[idx] = nextEntry;
+    saveChatRosterEntries(list);
+    return nextEntry;
+  }
+  const created: RosterCharacterEntry = { ...normalized, id: makeRosterEntryId(normalized.name), updatedAt: now };
+  saveChatRosterEntries([...list, created]);
+  return created;
+}
+
+export function deleteChatRosterEntry(idOrName: string): void {
+  const key = normalizeRosterKeyName(idOrName);
+  const cur = getChatRosterEntries();
+  const next = cur.filter(
+    (x) => x.id !== idOrName && normalizeRosterKeyName(x.name) !== key,
+  );
+  if (next.length !== cur.length) saveChatRosterEntries(next);
+}
+
+/** 读取跨聊天复用的全局角色锁脸库 */
+export function getGlobalRosterEntries(): RosterCharacterEntry[] {
+  return Object.values(settings().charRoster ?? {})
+    .map((x) => normalizeRosterEntry(x, 'manual'))
+    .filter((x): x is RosterCharacterEntry => Boolean(x))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+export function upsertGlobalRosterEntry(
+  draft: Omit<RosterCharacterEntry, 'id' | 'updatedAt'> & { id?: string },
+): RosterCharacterEntry {
+  const now = new Date().toISOString();
+  const normalized = normalizeRosterEntry({ ...draft, updatedAt: now }, draft.source ?? 'manual');
+  if (!normalized) throw new Error('角色名称不能为空');
+  const s = settings();
+  const id = makeRosterEntryId(normalized.name);
+  if (draft.id && draft.id !== id && s.charRoster[draft.id]) {
+    delete s.charRoster[draft.id];
+    markDeleted('charRoster', draft.id);
+  }
+  const saved: RosterCharacterEntry = { ...normalized, id, updatedAt: now };
+  s.charRoster[id] = saved;
+  delete s.deleted?.charRoster?.[id];
+  saveSettings();
+  illustTick.value++;
+  return saved;
+}
+
+export function deleteGlobalRosterEntry(id: string): void {
+  const s = settings();
+  delete s.charRoster[id];
+  markDeleted('charRoster', id);
+  saveSettings();
+  illustTick.value++;
+}
+
+/** 一键将角色档案提升入全局库（跨所有卡复用并加全局锁定保护） */
+export function promoteChatEntryToGlobal(entry: RosterCharacterEntry): RosterCharacterEntry {
+  return upsertGlobalRosterEntry({ ...entry, cardAvatar: undefined, source: 'manual' });
+}
+
+/** 一键将全局角色复制进当前角色卡共用锁库，允许在本卡内单独改发型/衣服而不影响其他卡 */
+export function copyGlobalEntryToChat(entry: RosterCharacterEntry): RosterCharacterEntry {
+  return upsertCardRosterEntry({ ...entry, source: 'manual' });
+}
+
+/** 汇总当前角色卡与聊天的完整生效角色锁脸库（同角色卡共用库 + 卡面直连 + 按需开 User 脸 + 全局库） */
+export function getEffectiveChatRosterState(opts?: { includeDisabled?: boolean }): {
+  entries: RosterCharacterEntry[];
+  lockedGlobalNames: Set<string>;
+  cardOwnNames: Set<string>;
+} {
+  const c = ctx();
+  const char = currentCharacter();
+  const user = activeUserInfo();
+  const charName = String(char?.name || '角色');
+  const cardKey = activeCardScopeKey();
+  const lockPrefs = getCardLockPrefs(cardKey);
+  const chatEntries = getChatRosterEntries();
+  const cardEntries = getCardRosterEntries(cardKey);
+  // 关闭「自动跟随柏宝绘」后，不再把柏宝绘记在本聊天里的角色混进角色库
+  const baibaiChatEntries = isBaiBaiAutoSyncOn()
+    ? extractBaiBaiRosterEntries(c.chatMetadata?.baibai_image_char_tags, c.chat)
+    : [];
+  const globalEntries = getGlobalRosterEntries();
+  const charAnchor = getCharAnchor(char?.avatar);
+  const userAnchor = lockPrefs.enableUserLock ? getActiveUserAnchorState(user.id, char?.avatar).anchor : null;
+
+  const merged = mergeEffectiveRoster({
+    chatEntries,
+    cardEntries,
+    baibaiChatEntries,
+    globalEntries,
+    charAnchor,
+    charName,
+    userAnchor,
+    userName: user.name,
+    enableUserLock: lockPrefs.enableUserLock,
+    useCardAvatarRef: lockPrefs.useCardAvatarRef,
+    cardAvatarUrl: char?.avatar ? cardCoverDirectUrl(char.avatar) : '',
+    cardAvatarMatchName: lockPrefs.cardAvatarMatchName,
+    useUserAvatarRef: lockPrefs.useUserAvatarRef,
+    userAvatarUrl: user.id ? personaThumb(user.id) : '',
+    includeDisabled: opts?.includeDisabled,
+  });
+
+  const cardOwnNames = new Set(
+    [...cardEntries, ...chatEntries].map((e) => normalizeRosterKeyName(e.name)),
+  );
+  return { ...merged, cardOwnNames };
+}
+
+/** 一键将当前穿戴的 User 人设描述提炼为标准角色锁脸卡片（存入全局库或本卡库，与柏宝绘角色管理完全统一） */
+export async function extractCurrentUserToRosterWithAI(
+  scope: 'global' | 'card' = 'global',
+  withAvatarRef = false,
+): Promise<RosterCharacterEntry> {
+  const user = activeUserInfo();
+  const uName = (user.name || 'User').trim();
+  const refUrl = withAvatarRef && user.id ? personaThumb(user.id) : undefined;
+  if (!user.description.trim()) {
+    throw new Error(`当前人设「${uName}」尚未填写人设描述文本，请先在人设里写明外貌或点「+」手动建档。`);
+  }
+  const prompt = buildRosterAutoExtractPrompt({
+    cardName: '',
+    cardDesc: '',
+    userName: uName,
+    userDesc: user.description,
+  });
+  const reply = await callDirectorModel(prompt.system, prompt.user);
+  const parsed = parseRosterAutoExtractResponse(reply);
+  const hit = parsed.find((x) => normalizeRosterKeyName(x.name) === normalizeRosterKeyName(uName)) ?? parsed[0];
+  if (hit) {
+    const payload = {
+      ...hit,
+      name: uName,
+      ...(refUrl ? { refImage: refUrl } : {}),
+      source: 'manual' as const,
+      enabled: true,
+    };
+    const saved = scope === 'global' ? upsertGlobalRosterEntry(payload) : upsertCardRosterEntry(payload);
+    toast('success', `已将「${saved.name}」提炼存入${scope === 'global' ? '全局角色库' : '本卡角色库'}！`);
+    return saved;
+  }
+
+  const fallback = await extractAppearanceTagsWithAI(uName, user.description);
+  const converted = anchorToRosterEntry(
+    {
+      name: uName,
+      subjectTag: fallback.subjectTag,
+      tags: fallback.tags,
+      outfitTags: fallback.outfitTags,
+      updatedAt: new Date().toISOString(),
+    },
+    'user',
+    uName,
+  );
+  const payload = {
+    name: uName,
+    aliases: [],
+    fields: converted?.fields ?? { ...emptyRosterFields(), sex: fallback.subjectTag },
+    rawTags: fallback.tags,
+    nlLock: '',
+    ...(refUrl ? { refImage: refUrl } : {}),
+    source: 'manual' as const,
+    enabled: true,
+  };
+  const saved = scope === 'global' ? upsertGlobalRosterEntry(payload) : upsertCardRosterEntry(payload);
+  toast('success', `已将「${saved.name}」提炼存入${scope === 'global' ? '全局角色库' : '本卡角色库'}！`);
+  return saved;
+}
+
+/** 读取本楼在酒馆中实际激活的世界书人物/场景词条摘要（对齐柏宝绘 context.ts，让导演始终掌握世界书人物性别与发长） */
+async function readFloorActivatedWorldInfo(messageId: number): Promise<string> {
+  const c = ctx();
+  if (typeof c.getWorldInfoPrompt !== 'function' || !Array.isArray(c.chat)) return '';
+  try {
+    const scanMsgs = (c.chat as Any[])
+      .slice(Math.max(0, messageId - 1), messageId + 1)
+      .filter((m) => m && typeof m.mes === 'string')
+      .map((m) => extractStoryBodyForDirector(String(m.mes), settings().thinkTags))
+      .filter(Boolean);
+    if (!scanMsgs.length) return '';
+    const res = await c.getWorldInfoPrompt(scanMsgs, 160_000, true);
+    const parts: string[] = [];
+    if (typeof res?.worldInfoBefore === 'string' && res.worldInfoBefore.trim()) parts.push(res.worldInfoBefore.trim());
+    if (typeof res?.worldInfoAfter === 'string' && res.worldInfoAfter.trim()) parts.push(res.worldInfoAfter.trim());
+    for (const d of Array.isArray(res?.worldInfoDepth) ? res.worldInfoDepth : []) {
+      for (const e of Array.isArray(d?.entries) ? d.entries : []) {
+        if (typeof e === 'string' && e.trim()) parts.push(e.trim());
+      }
+    }
+    return parts.join('\n\n').slice(0, 3600);
+  } catch {
+    return '';
+  }
+}
+
+/** 读取当前角色卡原始描述文本（展开 {{char}}/{{user}} 宏，对齐柏宝绘 fetchCharCard） */
+function readCurrentCardDescForDirector(): string {
+  const c = ctx();
+  if (c.groupId) return '';
+  const ch = currentCharacter();
+  if (!ch) return '';
+  const sub = typeof c.substituteParams === 'function' ? (s: string) => String(c.substituteParams(s) ?? s) : (s: string) => s;
+  return [ch.description, ch.personality, ch.data?.description]
+    .map((raw) => (typeof raw === 'string' && raw.trim() ? sub(raw).trim() : ''))
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, 2200);
+}
+
+/**
+ * 调用支持多模态视觉的大模型识别图片中的角色五官、发型、瞳色、标志物与服装特征（优先走独立导演 API，未配时可复用已配置的 OpenAI 对话接口）。
+ * 若当前接口不支持多模态图片输入，安静返回 null 供上层走文字或纯参考图兜底。
+ */
+export async function extractVisualCharacterFieldsFromImage(
+  imageSource: string | Blob,
+  hintName = '角色',
+  extraText = '',
+): Promise<RosterCharacterEntry | null> {
+  const cfg = getIllustConfig();
+  let endpoint = '';
+  let apiKey = '';
+  let model = '';
+
+  if (cfg.directorSource === 'custom' && cfg.directorApiUrl.trim()) {
+    const base = trimSlash(cfg.directorApiUrl);
+    endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    apiKey = cfg.directorApiKey.trim();
+    model = cfg.directorModel.trim() || 'gpt-4o-mini';
+  } else if (cfg.oaiApiUrl.trim() && cfg.oaiApiKey.trim() && resolveOpenAiProtocol(cfg.oaiApiUrl, cfg.oaiModel, cfg.oaiProtocol) === 'chat') {
+    endpoint = buildOpenAiImageEndpointUrl(cfg.oaiApiUrl, 'chat');
+    apiKey = cfg.oaiApiKey.trim();
+    model = 'gpt-4o-mini';
+  }
+  if (!endpoint) return null;
+
+  try {
+    const dataUrl = await resolveRefImageToDataUrl(imageSource, 512);
+    if (!dataUrl) return null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const sys = '你是角色视觉特征建档专家。请仔细观察提供的角色图片（若有补充文字一并参考），提取图中人物的性别(sex: 1girl/1boy)、发色与发型长短刘海(hair，必须含 long hair 或 short hair 等长度词)、瞳色与眼型(eyes)、肤色(skin)、身高体型气质(body)、泪痣/眼镜/耳饰/发饰/兽耳等标志物(extra)、图中代表穿搭(outfit)，以及一句完整的英文自然语言人物外貌描述(nlLock)。严格只输出 JSON：{"characters":[{"name":"...","sex":"...","hair":"...","eyes":"...","skin":"...","body":"...","extra":"...","outfit":"...","nlLock":"..."}]}';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        temperature: 0.25,
+        messages: [
+          { role: 'system', content: sys },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `目标角色姓名：${hintName || '角色'}\n补充设定：${extraText || '(以图像视觉特征为准)'}` },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    const txt = String(j?.choices?.[0]?.message?.content ?? '');
+    const parsed = parseRosterAutoExtractResponse(txt);
+    return parsed[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 一键从当前角色卡封面图或角色描述中提炼主角外貌并存入本卡角色库 */
+export async function extractCardCoverFaceWithAI(overrideTargetName?: string): Promise<RosterCharacterEntry> {
+  const char = currentCharacter();
+  if (!char?.avatar) throw new Error('请先打开一张角色卡');
+  const targetName = (overrideTargetName || getCardLockPrefs().cardAvatarMatchName || char.name || '角色').trim();
+  const coverUrl = cardCoverDirectUrl(char.avatar);
+  const cardDesc = [char.description, char.personality, char.data?.description].filter(Boolean).join('\n').slice(0, 2400);
+
+  const visualHit = await extractVisualCharacterFieldsFromImage(coverUrl, targetName, cardDesc);
+  if (visualHit) {
+    const saved = upsertCardRosterEntry({
+      ...visualHit,
+      name: targetName,
+      refImage: coverUrl,
+      source: 'ai',
+      enabled: true,
+    });
+    updateCardLockPrefs({ useCardAvatarRef: true });
+    toast('success', `已从卡面原图提取并保存「${saved.name}」的角色档案！`);
+    return saved;
+  }
+
+  if (!cardDesc.trim()) {
+    updateCardLockPrefs({ useCardAvatarRef: true, cardAvatarMatchName: targetName });
+    const saved = upsertCardRosterEntry({
+      name: targetName,
+      aliases: [],
+      fields: emptyRosterFields(),
+      rawTags: '',
+      nlLock: '',
+      refImage: coverUrl,
+      source: 'card',
+      enabled: true,
+    });
+    toast('success', `已启用「${targetName}」卡面参考图（可在下方补充发色瞳色词供纯文生图模型使用）`);
+    return saved;
+  }
+
+  const fromText = await extractAppearanceTagsWithAI(targetName, cardDesc);
+  const converted = anchorToRosterEntry(
+    {
+      name: targetName,
+      subjectTag: fromText.subjectTag,
+      tags: fromText.tags,
+      outfitTags: fromText.outfitTags,
+      updatedAt: new Date().toISOString(),
+    },
+    'char',
+    targetName,
+  );
+  const saved = upsertCardRosterEntry({
+    name: targetName,
+    aliases: [],
+    fields: converted?.fields ?? { ...emptyRosterFields(), sex: fromText.subjectTag },
+    rawTags: fromText.tags,
+    nlLock: '',
+    refImage: coverUrl,
+    source: 'ai',
+    enabled: true,
+  });
+  updateCardLockPrefs({ useCardAvatarRef: true });
+  toast('success', `已为「${saved.name}」绑定卡面并保存进本卡角色库！`);
+  return saved;
+}
+
+/** 上传或压缩本地图片作为角色的参考立绘（优先落盘到酒馆图片目录，失败回退轻量压缩 Data URL） */
+export async function uploadCharacterRefImageFile(file: File | Blob, _charName = 'roster'): Promise<string> {
+  const compactDataUrl = await resolveRefImageToDataUrl(file, 640);
+  if (!compactDataUrl) throw new Error('无法解析所选图片，请换一张 PNG / JPG / WebP 图片');
+  const base64 = compactDataUrl.replace(/^data:image\/[^;]+;base64,/, '');
+  return persistGeneratedImage(base64, undefined, 'image/jpeg');
+}
+
+/**
+ * 导入本地图片构建角色草稿（四路通吃）：
+ * 1. 酒馆角色卡 PNG（内嵌 `ccv3 / chara` JSON）：自动提取真名与角色设定描述，并把封面存为参考图；
+ * 2. NovelAI / SD / ComfyUI 原图（含透明通道隐写水印 `Stealth PNG Info`）：自动拆出性别、静态外貌与常驻服饰 Tag；
+ * 3. 普通立绘 / 网图 / 截图：压制存为多模态参考图，并尝试多模态视觉识图（若未配视觉模型则保留参考图直接建卡）。
+ */
+export async function parseCharacterDraftFromImageFile(file: File): Promise<{
+  draft: RosterCharacterEntry;
+  cardDescription?: string;
+  detectedKind: 'st-card' | 'ai-meta' | 'vision-ai' | 'plain-image';
+}> {
+  const refImage = await uploadCharacterRefImageFile(file, file.name);
+  const inferredName = inferCharacterNameFromFileName(file.name);
+
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const cardJson = cardFromPng(bytes) as Record<string, Any> | null;
+    if (cardJson && typeof cardJson === 'object') {
+      const dataNode = cardJson.data && typeof cardJson.data === 'object' ? cardJson.data : cardJson;
+      const cardName = String(dataNode.name ?? cardJson.name ?? inferredName).trim();
+      const desc = [dataNode.description, dataNode.personality, cardJson.description]
+        .filter((s) => typeof s === 'string' && s.trim())
+        .join('\n\n')
+        .slice(0, 2600);
+      let baseFields = { ...emptyRosterFields(), sex: '1girl' };
+      let rawTags = '';
+      if (desc) {
+        try {
+          const ext = await extractAppearanceTagsWithAI(cardName || '角色', desc);
+          const conv = anchorToRosterEntry(
+            { name: cardName || '角色', subjectTag: ext.subjectTag, tags: ext.tags, outfitTags: ext.outfitTags, updatedAt: '' },
+            'char',
+            cardName || '角色',
+          );
+          if (conv) {
+            baseFields = conv.fields;
+            rawTags = conv.rawTags;
+          }
+        } catch { /* ignore when offline */ }
+      }
+      return {
+        detectedKind: 'st-card',
+        cardDescription: desc || undefined,
+        draft: {
+          id: '',
+          name: looksLikeBookOrCardTitle(cardName) ? inferredName : cardName,
+          aliases: [],
+          fields: baseFields,
+          rawTags,
+          nlLock: '',
+          refImage,
+          source: 'manual',
+          enabled: true,
+          updatedAt: '',
+        },
+      };
+    }
+  } catch { /* ignore non-card PNG */ }
+
+  try {
+    const { inspectImageBlob } = await import('./naiInspect');
+    const meta = await inspectImageBlob(file);
+    if (meta) {
+      const p0 = meta.charPartitions[0];
+      const subj = p0 ? p0.subjectTag : meta.primaryAppearance.subjectTag;
+      const tags = p0 ? (p0.appearanceTags || p0.prompt) : (meta.primaryAppearance.tags || meta.styleSuggestion.contentTags);
+      const outfit = p0 ? p0.outfitTags : meta.primaryAppearance.outfitTags;
+      const conv = anchorToRosterEntry(
+        { name: inferredName || '新角色', subjectTag: subj, tags, outfitTags: outfit, updatedAt: '' },
+        'char',
+        inferredName || '新角色',
+      );
+      return {
+        detectedKind: 'ai-meta',
+        draft: {
+          id: '',
+          name: inferredName,
+          aliases: [],
+          fields: conv?.fields ?? { ...emptyRosterFields(), sex: subj || '1girl', outfit: outfit || '' },
+          rawTags: conv?.rawTags ?? tags,
+          nlLock: '',
+          refImage,
+          source: 'manual',
+          enabled: true,
+          updatedAt: '',
+        },
+      };
+    }
+  } catch { /* ignore meta parse failure */ }
+
+  const visionHit = await extractVisualCharacterFieldsFromImage(file, inferredName || '新角色');
+  if (visionHit) {
+    return {
+      detectedKind: 'vision-ai',
+      draft: {
+        ...visionHit,
+        id: '',
+        name: inferredName || (visionHit.name !== '新角色' && visionHit.name !== '角色' ? visionHit.name : ''),
+        refImage,
+        source: 'manual',
+        enabled: true,
+        updatedAt: '',
+      },
+    };
+  }
+
+  return {
+    detectedKind: 'plain-image',
+    draft: {
+      id: '',
+      name: inferredName,
+      aliases: [],
+      fields: { ...emptyRosterFields(), sex: '1girl' },
+      rawTags: '',
+      nlLock: '',
+      refImage,
+      source: 'manual',
+      enabled: true,
+      updatedAt: '',
+    },
+  };
+}
+
+/** 将某张满意的聊天插图或头像一键绑定为某个角色的参考图（存入本角色卡共用角色库） */
+export async function bindImageAsCharacterRef(imageUrl: string, suggestedName?: string): Promise<RosterCharacterEntry | null> {
+  const defaultName = (suggestedName || currentCharacter()?.name || '').trim();
+  const name = await askText('设为角色参考图（填写图中角色姓名）', defaultName, '保存至角色库');
+  if (!name) return null;
+
+  const existingCard = getCardRosterEntries().find((e) => normalizeRosterKeyName(e.name) === normalizeRosterKeyName(name));
+  const effectiveHit = getEffectiveChatRosterState({ includeDisabled: true }).entries.find(
+    (e) => normalizeRosterKeyName(e.name) === normalizeRosterKeyName(name),
+  );
+  const base = existingCard ?? effectiveHit;
+
+  const saved = upsertCardRosterEntry({
+    name,
+    aliases: base?.aliases ?? [],
+    fields: base?.fields ?? emptyRosterFields(),
+    rawTags: base?.rawTags ?? '',
+    nlLock: base?.nlLock ?? '',
+    refImage: imageUrl,
+    source: 'manual',
+    enabled: true,
+  });
+  toast('success', `已将此图保存为「${saved.name}」的角色参考图！`);
+  return saved;
+}
+
+/** 读取当前角色卡关联的世界书人物/背景词条（过滤掉 MVU/状态栏/代码规则词条）供一键建档参考 */
+async function collectCardWorldInfoForRoster(): Promise<string> {
+  const c = ctx();
+  const char = currentCharacter();
+  const chunks: string[] = [];
+  const skipCommentRe = /mvu|状态栏|变量|规则|指令|正则|status|script|system|cot|thinking|文风|字数|防截断/i;
+
+  // 1) 角色卡内嵌世界书 `character_book`
+  const embeddedEntries: Any[] = Array.isArray(char?.data?.character_book?.entries)
+    ? char.data.character_book.entries
+    : [];
+  for (const e of embeddedEntries) {
+    if (!e || e.enabled === false || e.disable === true) continue;
+    const comment = String(e.comment ?? e.name ?? '').trim();
+    const content = String(e.content ?? '').trim();
+    if (!content || skipCommentRe.test(comment)) continue;
+    chunks.push(comment ? `【${comment}】\n${content}` : content);
+  }
+
+  // 2) 绑定的主世界书文件（若酒馆 worldInfo 模块可读取）
+  const worldName = String(char?.data?.extensions?.world ?? '').trim();
+  if (worldName && typeof loaded.worldInfo?.loadWorldInfo === 'function') {
+    try {
+      const book = await loaded.worldInfo.loadWorldInfo(worldName);
+      const entriesObj = book?.entries && typeof book.entries === 'object' ? Object.values(book.entries) as Any[] : [];
+      for (const e of entriesObj) {
+        if (!e || e.disable === true) continue;
+        const comment = String(e.comment ?? '').trim();
+        const content = String(e.content ?? '').trim();
+        if (!content || skipCommentRe.test(comment)) continue;
+        chunks.push(comment ? `【${comment}】\n${content}` : content);
+        if (chunks.join('\n\n').length > 7500) break;
+      }
+    } catch { /* ignore */ }
+  }
+
+  // 3) 兜底：利用 ST getWorldInfoPrompt 扫描最近对话激活的世界书
+  if (!chunks.length && typeof c.getWorldInfoPrompt === 'function' && Array.isArray(c.chat) && c.chat.length > 0) {
+    try {
+      const recentLines = (c.chat as Any[])
+        .slice(-5)
+        .map((m) => String(m?.mes ?? ''))
+        .filter(Boolean);
+      const res = await c.getWorldInfoPrompt(recentLines, 120_000, true);
+      if (typeof res?.worldInfoBefore === 'string' && res.worldInfoBefore.trim()) chunks.push(res.worldInfoBefore.trim());
+      if (typeof res?.worldInfoAfter === 'string' && res.worldInfoAfter.trim()) chunks.push(res.worldInfoAfter.trim());
+    } catch { /* ignore */ }
+  }
+
+  return chunks.join('\n\n').slice(0, 7000);
+}
+
+/** 一键调用 AI 扫描当前角色卡 + 世界书 + 柏宝书 + 近期聊天 + User 人设，批量建立本聊天全体角色锁脸库 */
+export async function autoBuildChatRosterWithAI(): Promise<RosterCharacterEntry[]> {
+  const c = ctx();
+  const char = currentCharacter();
+  const user = activeUserInfo();
+  const cardName = String(char?.name || '');
+  const cardDesc = char
+    ? [char.description, char.personality, char.scenario, char.data?.description, char.data?.scenario]
+        .filter(Boolean)
+        .join('\n\n')
+    : '';
+  const worldInfoText = await collectCardWorldInfoForRoster();
+  const lastFloor = Array.isArray(c.chat) && c.chat.length > 0 ? c.chat.length - 1 : 0;
+  const bookMemoryText = readBaiBaiBookLiveContext(lastFloor, cardName || '角色', user.name);
+  const extraThinkTags = settings().thinkTags;
+  const recentChatText = Array.isArray(c.chat)
+    ? (c.chat as Any[])
+        .slice(-5)
+        .filter((m) => m && !m.is_system && typeof m.mes === 'string')
+        .map((m) => {
+          const body = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
+          return body ? `${m.name || (m.is_user ? user.name : cardName)}：${body.slice(-600)}` : '';
+        })
+        .filter(Boolean)
+        .join('\n\n')
+    : '';
+
+  if (!cardDesc.trim() && !worldInfoText.trim() && !recentChatText.trim() && !user.description.trim()) {
+    throw new Error('当前角色卡与聊天还没有可读取的人物设定文本，请先打开角色卡或开始一段对话。');
+  }
+
+  const currentRoster = getEffectiveChatRosterState();
+  const { system, user: userPrompt } = buildRosterAutoExtractPrompt({
+    cardName,
+    cardDesc,
+    worldInfoText,
+    bookMemoryText,
+    recentChatText,
+    userName: user.name,
+    userDesc: user.description,
+    existingNames: currentRoster.entries.map((e) => e.name),
+  });
+
+  const rawReply = await callDirectorModel(system, userPrompt);
+  const extracted = parseRosterAutoExtractResponse(rawReply, cardName);
+  if (!extracted.length) {
+    throw new Error('AI 未能从当前材料中识别出有外貌描写的具名人物，也可手动点击「+ 新建角色」添加。');
+  }
+
+  const cardKey = activeCardScopeKey();
+  const lockPrefs = getCardLockPrefs(cardKey);
+  const existingCard = getCardRosterEntries(cardKey);
+  const byKey = new Map<string, RosterCharacterEntry>();
+  for (const e of existingCard) byKey.set(normalizeRosterKeyName(e.name), e);
+
+  const userNorm = normalizeRosterKeyName(user.name);
+  let applied = 0;
+  for (const item of extracted) {
+    const key = normalizeRosterKeyName(item.name);
+    // 若未开启「按需锁 User 脸」，一键识别本卡角色时不强塞 User 外貌
+    if (!lockPrefs.enableUserLock && userNorm && key === userNorm) continue;
+    // 尊重全局锁定角色，不自动覆写全局锁定条目
+    if (currentRoster.lockedGlobalNames.has(key)) continue;
+    const prev = byKey.get(key);
+    const mergedItem: Omit<RosterCharacterEntry, 'id' | 'updatedAt'> & { id?: string } = {
+      ...item,
+      id: prev?.id ?? makeRosterEntryId(item.name),
+      aliases: prev ? Array.from(new Set([...prev.aliases, ...item.aliases])) : item.aliases,
+      ...(prev?.refImage ? { refImage: prev.refImage } : {}),
+      enabled: prev ? prev.enabled : true,
+      source: 'ai',
+    };
+    if (cardKey) upsertCardRosterEntry(mergedItem, cardKey);
+    else upsertGlobalRosterEntry(mergedItem);
+    byKey.set(key, mergedItem as RosterCharacterEntry);
+    applied++;
+  }
+
+  const nextList = cardKey ? getCardRosterEntries(cardKey) : getGlobalRosterEntries();
+  toast('success', `已为本角色卡建立/更新 ${applied} 位角色的外貌档案：${extracted.slice(0, 5).map((x) => x.name).join('、')}${extracted.length > 5 ? '…' : ''}`);
+  return nextList;
+}
+
+/** 从柏宝书 (`ST-BaiBai-Book`) 当前实时剧情台账一键导入登场 NPC 与主角进入本卡角色库 */
+export async function syncBaiBaiBookCharactersToRoster(): Promise<number> {
+  const ledger = readBaiBaiBookFullLedger();
+  if (!ledger || !ledger.available) {
+    throw new Error('未检测到在线的「柏宝书 (ST-BaiBai-Book)」实时剧情台账');
+  }
+  const user = activeUserInfo();
+  const rawCands: Array<{ name: string; aliases: string[]; gender: string; desc: string; outfit: string }> = [];
+  for (const npc of ledger.npcs) {
+    const cleanName = npc.name.trim();
+    if (!cleanName || looksLikeBookOrCardTitle(cleanName)) continue;
+    const aliases = npc.title ? npc.title.split(/[\/|、，,]+/).map((s) => s.trim()).filter(Boolean) : [];
+    rawCands.push({
+      name: cleanName,
+      aliases,
+      gender: npc.gender,
+      desc: [npc.desc, npc.relation ? `身份/关系: ${npc.relation}` : ''].filter(Boolean).join('；'),
+      outfit: npc.outfit,
+    });
+  }
+  if (ledger.protagonist && (ledger.protagonist.appearance || ledger.protagonist.outfit) && user.name.trim()) {
+    const p = ledger.protagonist;
+    if (!rawCands.some((c) => normalizeRosterKeyName(c.name) === normalizeRosterKeyName(user.name))) {
+      rawCands.push({ name: user.name.trim(), aliases: [], gender: p.gender, desc: p.appearance, outfit: p.outfit });
+    }
+  }
+  if (!rawCands.length) {
+    toast('info', '柏宝书当前楼层尚未记录具名人物条目');
+    return 0;
+  }
+
+  const cardKey = activeCardScopeKey();
+  const currentRoster = getEffectiveChatRosterState({ includeDisabled: true });
+  const existingByKey = new Map<string, RosterCharacterEntry>();
+  for (const e of (cardKey ? getCardRosterEntries(cardKey) : getGlobalRosterEntries())) {
+    existingByKey.set(normalizeRosterKeyName(e.name), e);
+  }
+
+  let aiMapped = new Map<string, RosterCharacterEntry>();
+  try {
+    const ledgerBlock = rawCands
+      .map((c) => `- 姓名：${c.name}${c.aliases.length ? `（称呼: ${c.aliases.join('/')}）` : ''} | 性别：${c.gender || '未知'} | 外貌设定：${c.desc || '无'} | 当前穿着：${c.outfit || '无'}`)
+      .join('\n');
+    const { system, user: uPrompt } = buildRosterAutoExtractPrompt({
+      cardName: String(currentCharacter()?.name || ''),
+      cardDesc: '',
+      bookMemoryText: ledgerBlock,
+    });
+    const reply = await callDirectorModel(system, uPrompt);
+    for (const item of parseRosterAutoExtractResponse(reply)) {
+      aiMapped.set(normalizeRosterKeyName(item.name), item);
+    }
+  } catch {
+    aiMapped = new Map();
+  }
+
+  let count = 0;
+  for (const cand of rawCands) {
+    const key = normalizeRosterKeyName(cand.name);
+    if (currentRoster.lockedGlobalNames.has(key)) continue;
+    const prev = existingByKey.get(key);
+    const fromAi = aiMapped.get(key);
+    const sex: '1girl' | '1boy' | '1other' =
+      fromAi?.fields.sex === '1boy' || /^(?:男|male|boy|man|1boy)/i.test(cand.gender)
+        ? '1boy'
+        : fromAi?.fields.sex === '1other'
+          ? '1other'
+          : '1girl';
+    const mergedAliases = Array.from(new Set([...(prev?.aliases ?? []), ...cand.aliases, ...(fromAi?.aliases ?? [])]))
+      .filter((a) => normalizeRosterKeyName(a) !== key);
+
+    const payload: Omit<RosterCharacterEntry, 'id' | 'updatedAt'> & { id?: string } = fromAi
+      ? {
+          ...fromAi,
+          id: prev?.id ?? makeRosterEntryId(cand.name),
+          name: cand.name,
+          aliases: mergedAliases,
+          ...(prev?.refImage ? { refImage: prev.refImage } : {}),
+          source: 'ai',
+          enabled: prev ? prev.enabled : true,
+        }
+      : {
+          id: prev?.id ?? makeRosterEntryId(cand.name),
+          name: cand.name,
+          aliases: mergedAliases,
+          fields: { ...(prev?.fields ?? emptyRosterFields()), sex, outfit: cand.outfit || prev?.fields.outfit || '' },
+          rawTags: prev?.rawTags ?? '',
+          nlLock: [cand.desc, cand.outfit ? `attire: ${cand.outfit}` : ''].filter(Boolean).join('; ') || prev?.nlLock || '',
+          ...(prev?.refImage ? { refImage: prev.refImage } : {}),
+          source: 'manual',
+          enabled: prev ? prev.enabled : true,
+        };
+
+    if (cardKey) upsertCardRosterEntry(payload, cardKey);
+    else upsertGlobalRosterEntry(payload);
+    count++;
+  }
+
+  toast('success', `已从柏宝书同步 ${count} 位登场角色至角色库！`);
+  return count;
+}
+
+/** 导出全局或当前角色卡的角色库为可跨端分享的 JSON 文件 */
+export function exportRosterToJsonFile(scope: 'global' | 'card' | 'all' = 'all'): void {
+  const cardKey = activeCardScopeKey();
+  const list = scope === 'global'
+    ? getGlobalRosterEntries()
+    : scope === 'card'
+      ? getCardRosterEntries(cardKey)
+      : [...getGlobalRosterEntries(), ...getCardRosterEntries(cardKey)];
+  if (!list.length) {
+    toast('info', '当前角色库为空，暂无可导出的角色条目');
+    return;
+  }
+  const json = buildRosterJsonExport(list, scope);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const tag = scope === 'global' ? '全局角色库' : scope === 'card' ? String(currentCharacter()?.name || '本卡角色库') : '全部角色库';
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `星港-${tag.replace(/[\\/:*?"<>|]+/g, '_')}-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast('success', `已导出 ${list.length} 位角色档案`);
+}
+
+/** 从 JSON 文本导入角色条目（兼容星航仪角色包、柏宝绘角色数组与智绘姬角色预设） */
+export function importRosterFromJsonText(rawText: string, targetScope: 'global' | 'card'): number {
+  const parsed = parseRosterJsonImport(rawText);
+  if (!parsed.length) {
+    throw new Error('未在文件中识别到有效的角色条目（支持星港/星绘角色包、柏宝绘或智绘姬角色 JSON）');
+  }
+  const cardKey = activeCardScopeKey();
+  const useCard = targetScope === 'card' && Boolean(cardKey);
+  for (const item of parsed) {
+    if (useCard) upsertCardRosterEntry({ ...item, source: 'manual' }, cardKey);
+    else upsertGlobalRosterEntry({ ...item, source: 'manual' });
+  }
+  return parsed.length;
+}
+
+// ------------------------------------------------ 消息楼层插图读写（严格按 Swipe 隔离，防重 Roll 残留） ---
+
+export function readMessageIllustrations(message: Any): MessageIllustration[] {
+  return resolveSwipeIllustrations(message, settings().thinkTags);
+}
+
+export function writeMessageIllustrations(messageId: number, list: MessageIllustration[]): void {
+  const c = ctx();
+  const message = c.chat?.[messageId];
+  if (!message) return;
+  applySwipeIllustrationsToMessage(message, list, settings().thinkTags);
+  if (typeof c.saveChatDebounced === 'function') c.saveChatDebounced();
+  else void c.saveChat?.();
+  illustTick.value++;
+}
+
+/** 监听酒馆右滑 Roll (Swipe) 与重新生成 (Regenerate) 事件，第一时间清空顶层 `message.extra` 防止旧图被克隆进新回复 */
+export function handleMessageSwipedOrRegenerated(
+  messageId: number,
+  opts?: { previousSwipeId?: number; pendingGeneration?: boolean; isRegenerate?: boolean },
+): void {
+  const c = ctx();
+  const message = c.chat?.[messageId];
+  if (!message) return;
+  syncMessageIllustOnSwipeOrRegen(message, opts);
+  if (floorErrors.value[messageId]) {
+    const nextErr = { ...floorErrors.value };
+    delete nextErr[messageId];
+    floorErrors.value = nextErr;
+  }
+  illustTick.value++;
+}
+
+export function deleteMessageIllustration(messageId: number, illustId: string): void {
+  const c = ctx();
+  const message = c.chat?.[messageId];
+  if (!message) return;
+  if (illustErrors.value[illustId]) {
+    const nextErr = { ...illustErrors.value };
+    delete nextErr[illustId];
+    illustErrors.value = nextErr;
+  }
+  const next = readMessageIllustrations(message).filter((x) => x.id !== illustId);
+  writeMessageIllustrations(messageId, next);
+}
+
+/** 获取当前聊天存档内全部生效的本地 `/user/images/...` 插图条目（供 ST-Bai-Discord-Gallery 等联动插件免硬编码读取） */
+export function collectCurrentChatGalleryRefs(): Array<{
+  floor: number;
+  id: string;
+  imageUrl: string;
+  folder: string;
+  fileName: string;
+  src: string;
+}> {
+  const c = ctx();
+  const chat: Any[] = Array.isArray(c.chat) ? c.chat : [];
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const out: Array<{ floor: number; id: string; imageUrl: string; folder: string; fileName: string; src: string }> = [];
+  chat.forEach((msg, floor) => {
+    for (const it of readMessageIllustrations(msg)) {
+      const ref = parseLocalUserImageRef(it.imageUrl, origin);
+      if (ref) {
+        out.push({
+          floor,
+          id: it.id,
+          imageUrl: it.imageUrl,
+          folder: ref.folder,
+          fileName: ref.fileName,
+          src: ref.src,
+        });
+      }
+    }
+  });
+  return out;
+}
+
+/**
+ * 根据已被删除的本地图片路径集合（如 `MEDIA_ATTACHMENT_DELETED` 或图库投递删除回调），
+ * 立即从当前聊天存档的所有楼层与画廊中剔除对应失效记录并持久化。
+ */
+export function pruneChatIllustrationsByImagePaths(paths: string[]): number {
+  const c = ctx();
+  const chat: Any[] = Array.isArray(c.chat) ? c.chat : [];
+  if (!chat.length || !paths.length) return 0;
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const deletedKeys = new Set<string>();
+  for (const p of paths) {
+    const k = normalizeLocalUserImageKey(p, origin);
+    if (k) deletedKeys.add(k);
+  }
+  if (!deletedKeys.size) return 0;
+
+  let removed = 0;
+  for (const msg of chat) {
+    if (msg && typeof msg === 'object') {
+      removed += pruneDeletedImageKeysFromMessage(msg as Record<string, unknown>, deletedKeys, origin);
+    }
+  }
+  if (removed > 0) {
+    if (typeof c.saveChatDebounced === 'function') c.saveChatDebounced();
+    else void c.saveChat?.();
+    illustTick.value++;
+  }
+  return removed;
+}
+
+let reconcileRunning: Promise<number> | null = null;
+let lastFullReconcileAt = 0;
+
+/**
+ * 静默核对当前聊天引用的本地 `/user/images/...` 文件是否仍在服务端磁盘上：
+ * - 仅在明确返回 HTTP `404` 时判定原图已被删除，自动从星航仪画廊与楼层记录中一并移除；
+ * - 网络超时、`5xx`、`data:` 或外链图片一律保留不动，绝不误删。
+ */
+export async function reconcileMissingChatIllustrations(onlyUrls?: string[]): Promise<number> {
+  const c = ctx();
+  const chat: Any[] = Array.isArray(c.chat) ? c.chat : [];
+  if (!chat.length || typeof fetch !== 'function') return 0;
+
+  if (!onlyUrls?.length) {
+    const now = Date.now();
+    if (reconcileRunning) return reconcileRunning;
+    if (now - lastFullReconcileAt < 1800) return 0;
+    lastFullReconcileAt = now;
+  }
+
+  const run = async (): Promise<number> => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const candidates = new Map<string, string>();
+
+    if (onlyUrls?.length) {
+      for (const u of onlyUrls) {
+        const ref = parseLocalUserImageRef(u, origin);
+        if (ref) candidates.set(ref.key, ref.src);
+      }
+    } else {
+      for (const msg of chat) {
+        if (!msg || typeof msg !== 'object') continue;
+        const collectFromArr = (arr: unknown) => {
+          if (!Array.isArray(arr)) return;
+          for (const rawIt of arr) {
+            if (!rawIt || typeof rawIt !== 'object') continue;
+            const it = rawIt as MessageIllustration;
+            const ref = parseLocalUserImageRef(it.imageUrl, origin);
+            if (ref) candidates.set(ref.key, ref.src);
+            if (Array.isArray(it.versions)) {
+              for (const v of it.versions) {
+                const vr = parseLocalUserImageRef(v?.imageUrl ?? '', origin);
+                if (vr) candidates.set(vr.key, vr.src);
+              }
+            }
+          }
+        };
+        collectFromArr(msg.extra?.starmap_illust);
+        if (Array.isArray(msg.swipe_info)) {
+          for (const sw of msg.swipe_info) collectFromArr(sw?.extra?.starmap_illust);
+        }
+      }
+    }
+
+    if (!candidates.size) return 0;
+    const entries = [...candidates.entries()];
+    const missingPaths: string[] = [];
+
+    for (let i = 0; i < entries.length; i += 4) {
+      const batch = entries.slice(i, i + 4);
+      const results = await Promise.allSettled(
+        batch.map(async ([key, src]) => {
+          const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(6000) : undefined;
+          const resp = await fetch(src, {
+            method: 'HEAD',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            signal,
+          });
+          if (resp.status === 404) missingPaths.push(key);
+        }),
+      );
+      void results;
+    }
+
+    return missingPaths.length > 0 ? pruneChatIllustrationsByImagePaths(missingPaths) : 0;
+  };
+
+  if (onlyUrls?.length) return run();
+  reconcileRunning = run().finally(() => {
+    reconcileRunning = null;
+  });
+  return reconcileRunning;
+}
+
+/** 持久化切换某张插图的「隐藏/展开」状态（跨刷新页面与切换存档保留） */
+export function setMessageIllustrationCollapsed(messageId: number, illustId: string, collapsed: boolean): void {
+  const c = ctx();
+  const message = c.chat?.[messageId];
+  if (!message) return;
+  const list = readMessageIllustrations(message);
+  let changed = false;
+  const next = list.map((it) => {
+    if (it.id !== illustId) return it;
+    if (Boolean(it.collapsed) === collapsed) return it;
+    changed = true;
+    return { ...it, collapsed };
+  });
+  if (changed) writeMessageIllustrations(messageId, next);
+}
+
+/** 一键隐藏收起或全部展开当前聊天存档内的所有插图（方便公共场合防窥或一口气浏览） */
+export function setAllChatIllustrationsCollapsed(collapsed: boolean): number {
+  const c = ctx();
+  const chat: Any[] = Array.isArray(c.chat) ? c.chat : [];
+  let affected = 0;
+  chat.forEach((msg, idx) => {
+    const list = readMessageIllustrations(msg);
+    if (!list.length) return;
+    let floorChanged = false;
+    const next = list.map((it) => {
+      affected++;
+      if (Boolean(it.collapsed) === collapsed) return it;
+      floorChanged = true;
+      return { ...it, collapsed };
+    });
+    if (floorChanged) {
+      applySwipeIllustrationsToMessage(msg, next, settings().thinkTags);
+      void idx;
+    }
+  });
+  if (affected > 0) {
+    if (typeof c.saveChatDebounced === 'function') c.saveChatDebounced();
+    else void c.saveChat?.();
+    illustTick.value++;
+  }
+  return affected;
+}
+
+// ------------------------------------------------ 导演大模型调用 ---
+
+function trimSlash(url: string): string {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+export async function callDirectorModel(system: string, user: string): Promise<string> {
+  const cfg = getIllustConfig();
+  if (cfg.directorSource === 'custom') {
+    const base = normalizeOpenAiBaseUrl(cfg.directorApiUrl);
+    if (!base) throw new Error('尚未填写独立导演 API 地址（可在「全局 › 生图」中填写或切回跟随酒馆聊天模型）');
+    try {
+      return await requestChatViaStProxy({
+        rawUrl: base,
+        apiKey: cfg.directorApiKey,
+        model: cfg.directorModel.trim() || 'gpt-4o-mini',
+        temperature: 0.4,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+      });
+    } catch (err) {
+      throw new Error(`独立导演模型返回错误：${(err as Error)?.message || String(err)}`);
+    }
+  }
+
+  const c = ctx();
+  if (typeof c.generateRaw === 'function') {
+    const out = await c.generateRaw({ systemPrompt: system, prompt: user });
+    if (typeof out === 'string' && out.trim()) return out;
+  }
+  if (typeof c.generateQuietPrompt === 'function') {
+    const out = await c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}` });
+    if (typeof out === 'string' && out.trim()) return out;
+  }
+  throw new Error('当前酒馆未连接可用的聊天模型，请先连接聊天 API 或在「全局 › 生图」中配置独立导演 API。');
+}
+
+/** 一键调用 AI 从角色卡设定或 User 人设描述中提炼静态英文外貌 Tag */
+export async function extractAppearanceTagsWithAI(name: string, rawDescription: string): Promise<{ subjectTag: string; tags: string; outfitTags: string }> {
+  if (!rawDescription.trim()) throw new Error(`「${name}」还没有填写描述文本，无法自动提炼外貌。`);
+  const { system, user } = buildAppearanceExtractPrompt(name, rawDescription);
+  const reply = await callDirectorModel(system, user);
+  return parseAppearanceExtractResponse(reply);
+}
+
+// ------------------------------------------------ 四大生图后端适配器 ---
+
+async function syncNaiSecretIfProvided(apiKey: string): Promise<void> {
+  const key = apiKey.trim();
+  if (!key) return;
+  try {
+    await fetch('/api/secrets/write', {
+      method: 'POST',
+      headers: ctx().getRequestHeaders(),
+      body: JSON.stringify({ key: 'api_key_novel', value: key }),
+    });
+  } catch { /* ignore if unavailable */ }
+}
+
+async function generateViaNovelAIStProxy(cfg: IllustConfig, assembled: AssembledPrompt, seed: number, model: string): Promise<{ base64: string; mime: string; model: string }> {
+  await syncNaiSecretIfProvided(cfg.naiApiKey);
+  const res = await fetch('/api/novelai/generate-image', {
+    method: 'POST',
+    headers: ctx().getRequestHeaders(),
+    body: JSON.stringify({
+      prompt: assembled.basePrompt,
+      negative_prompt: assembled.negativePrompt,
+      model,
+      width: cfg.width,
+      height: cfg.height,
+      steps: cfg.steps,
+      scale: cfg.cfgScale,
+      sampler: cfg.sampler || 'k_euler_ancestral',
+      seed,
+      sm: cfg.naiSmea,
+      sm_dyn: cfg.naiDyn,
+      variety_boost: cfg.naiVarietyBoost,
+      novel_url: trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net',
+      // 不传 center（避免 Luker novel-image.js 检测到数字坐标后强制开启 use_coords: true 把人物挤到单侧），并将 1girl/1boy 转为单数主体词
+      characterPrompts: assembled.characterPrompts.map((cp) => ({
+        prompt: toNaiCharCaptionPrompt(cp.prompt),
+        negativePrompt: cp.negativePrompt,
+      })),
+    }),
+  });
+  if (!res.ok) {
+    const rawDetail = await res.text().catch(() => '');
+    const detail = rawDetail.slice(0, 180);
+    throw new IllustHttpError(
+      `NovelAI 代理请求失败（HTTP ${res.status}）${detail ? `：${detail}` : '。请检查是否已在生图设置或酒馆密钥中填写 NovelAI Token。'}`,
+      res.status,
+      parseRetryHintMs(res.headers.get('retry-after'), rawDetail),
+    );
+  }
+  const rawB64 = (await res.text()).trim().replace(/^data:image\/[^;]+;base64,/, '');
+  if (!rawB64) throw new Error('NovelAI 返回了空图像数据');
+  return { base64: rawB64, mime: 'image/png', model };
+}
+
+async function generateViaNovelAIDirect(
+  cfg: IllustConfig,
+  assembled: AssembledPrompt,
+  seed: number,
+  model: string,
+  vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
+): Promise<{ base64: string; mime: string; model: string }> {
+  const token = cfg.naiApiKey.trim();
+  if (!token) throw new Error('直连或公益站模式下请先填写 NovelAI API Key / Token');
+  const endpointUrl = buildNaiEndpointUrl(cfg.naiApiUrl, 'generate-image');
+  const v5 = isNaiV5(model);
+  const v5Medium = isNaiV5Medium(model);
+  const v4 = isNaiV4Family(model);
+  const sampler = v5Medium ? 'k_euler_ancestral' : (cfg.sampler || 'k_euler_ancestral');
+  const steps = v5Medium ? 14 : cfg.steps;
+  const skipCfg = naiSkipCfgAboveSigma(cfg.width, cfg.height, model, cfg.naiVarietyBoost);
+
+  const parameters: Record<string, unknown> = {
+    params_version: v5 ? 4 : 3,
+    width: cfg.width,
+    height: cfg.height,
+    scale: cfg.cfgScale,
+    sampler,
+    steps,
+    n_samples: 1,
+    ucPreset: 3,
+    qualityToggle: true,
+    dynamic_thresholding: false,
+    controlnet_strength: 1,
+    legacy: false,
+    legacy_uc: false,
+    add_original_image: true,
+    cfg_rescale: v5Medium ? 0 : (cfg.naiCfgRescale ?? 0),
+    noise_schedule: cfg.naiNoiseSchedule || 'karras',
+    skip_cfg_above_sigma: skipCfg,
+    legacy_v3_extend: false,
+    seed,
+    negative_prompt: assembled.negativePrompt,
+    use_coords: false,
+  };
+
+  if (!v4) {
+    parameters.sm = cfg.naiSmea;
+    parameters.sm_dyn = cfg.naiDyn;
+  } else {
+    parameters.characterPrompts = [];
+    parameters.v4_prompt = {
+      caption: {
+        base_caption: assembled.basePrompt,
+        char_captions: assembled.characterPrompts.map((cp) => ({
+          char_caption: toNaiCharCaptionPrompt(cp.prompt),
+          centers: [{ x: 0.5, y: 0.5 }],
+        })),
+      },
+      use_coords: false,
+      use_order: true,
+    };
+    parameters.v4_negative_prompt = {
+      caption: {
+        base_caption: assembled.negativePrompt,
+        char_captions: assembled.characterPrompts.map((cp) => ({
+          char_caption: v5Medium ? '' : cp.negativePrompt,
+          centers: [{ x: 0.5, y: 0.5 }],
+        })),
+      },
+      legacy_uc: false,
+    };
+  }
+
+  if (sampler === 'k_euler_ancestral') {
+    parameters.deliberate_euler_ancestral_bug = false;
+    parameters.prefer_brownian = true;
+  }
+
+  if (vibeBundle && vibeBundle.vibes.length > 0) {
+    applyVibesToNaiParameters(parameters, {
+      model,
+      vibes: vibeBundle.vibes,
+      dataById: vibeBundle.dataById,
+      normalizeStrength: cfg.naiNormalizeVibeStrength !== false,
+    });
+  }
+
+  const res = await fetch(endpointUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      input: assembled.basePrompt,
+      model,
+      action: 'generate',
+      parameters,
+    }),
+  });
+
+  if (!res.ok) {
+    const rawTxt = await res.text().catch(() => '');
+    const txt = rawTxt.slice(0, 180);
+    throw new IllustHttpError(
+      `NovelAI 返回 HTTP ${res.status}${txt ? `：${txt}` : ''}`,
+      res.status,
+      parseRetryHintMs(res.headers.get('retry-after'), rawTxt),
+    );
+  }
+  const zipBytes = new Uint8Array(await res.arrayBuffer());
+  const unpacked = await extractFirstImageFromZip(zipBytes);
+  return { base64: uint8ToBase64(unpacked.bytes), mime: unpacked.mime, model };
+}
+
+async function generateViaNovelAI(
+  cfg: IllustConfig,
+  assembled: AssembledPrompt,
+  seed: number,
+  vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
+): Promise<{ base64: string; mime: string; model: string }> {
+  const model = cfg.naiModel || 'nai-diffusion-4-5-full';
+  const hasKey = Boolean(cfg.naiApiKey.trim());
+  const hasActiveVibes = Boolean(vibeBundle && vibeBundle.vibes.length > 0);
+  const isOfficial = (trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net') === 'https://image.novelai.net';
+
+  // 启用了 Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送 Vibe / V5 参数
+  if (((isNaiV5(model) || hasActiveVibes) && hasKey) || cfg.naiMode === 'direct') {
+    try {
+      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle);
+    } catch (e) {
+      // 若官方站直连遇到浏览器网络/跨域拦截且非 V5、也未启用 Vibe，自动回退酒馆后端代理兜底
+      if (isOfficial && !isNaiV5(model) && !hasActiveVibes && e instanceof TypeError) {
+        return await generateViaNovelAIStProxy(cfg, assembled, seed, model);
+      }
+      throw e;
+    }
+  }
+
+  try {
+    return await generateViaNovelAIStProxy(cfg, assembled, seed, model);
+  } catch (e) {
+    if (hasKey && !(e instanceof IllustHttpError && e.status === 429)) {
+      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle);
+    }
+    throw e;
+  }
+}
+
+async function generateViaSdWebui(cfg: IllustConfig, assembled: AssembledPrompt, seed: number): Promise<{ base64: string; mime: string; model: string }> {
+  const payload = {
+    prompt: assembled.fullPrompt,
+    negative_prompt: assembled.negativePrompt,
+    width: cfg.width,
+    height: cfg.height,
+    steps: cfg.steps,
+    cfg_scale: cfg.cfgScale,
+    sampler_name: cfg.sampler || 'Euler a',
+    scheduler: cfg.sdScheduler || 'Automatic',
+    seed,
+  };
+
+  if (cfg.sdMode === 'st-proxy') {
+    const res = await fetch('/api/sd/generate', {
+      method: 'POST',
+      headers: ctx().getRequestHeaders(),
+      body: JSON.stringify({
+        url: trimSlash(cfg.sdApiUrl) || 'http://127.0.0.1:7860',
+        auth: cfg.sdAuth,
+        ...payload,
+      }),
+    });
+    if (!res.ok) throw new Error(`SD WebUI 代理请求失败（HTTP ${res.status}），请检查地址 ${cfg.sdApiUrl} 是否已启动并开启 --api`);
+    const data = await res.json();
+    const b64 = String(data?.images?.[0] ?? data?.data ?? '').replace(/^data:image\/[^;]+;base64,/, '');
+    if (!b64) throw new Error('SD WebUI 未返回图像数据');
+    return { base64: b64, mime: 'image/png', model: cfg.sdModel || 'SD WebUI' };
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (cfg.sdAuth.trim()) headers.Authorization = `Basic ${btoa(cfg.sdAuth.trim())}`;
+  const res = await fetch(`${trimSlash(cfg.sdApiUrl)}/sdapi/v1/txt2img`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`SD WebUI 返回 HTTP ${res.status}`);
+  const data = await res.json();
+  const b64 = String(data?.images?.[0] ?? '').replace(/^data:image\/[^;]+;base64,/, '');
+  if (!b64) throw new Error('SD WebUI 未返回图像');
+  return { base64: b64, mime: 'image/png', model: cfg.sdModel || 'SD WebUI' };
+}
+
+async function generateViaComfyUI(cfg: IllustConfig, assembled: AssembledPrompt, seed: number): Promise<{ base64: string; mime: string; model: string }> {
+  const baseUrl = trimSlash(cfg.comfyApiUrl) || 'http://127.0.0.1:8188';
+  const promptGraph = injectComfyWorkflowPlaceholders(cfg.comfyWorkflowJson, {
+    prompt: assembled.fullPrompt,
+    negative: assembled.negativePrompt,
+    seed,
+    width: cfg.width,
+    height: cfg.height,
+  });
+
+  // 优先尝试走酒馆 /api/sd/comfy/generate 后端免跨域接口；若 404/不支持则回退浏览器轮询 ComfyUI API
+  try {
+    const proxyRes = await fetch('/api/sd/comfy/generate', {
+      method: 'POST',
+      headers: ctx().getRequestHeaders(),
+      body: JSON.stringify({ url: baseUrl, prompt: JSON.stringify(promptGraph) }),
+    });
+    if (proxyRes.ok) {
+      const raw = (await proxyRes.text()).trim();
+      if (raw && !raw.startsWith('{')) {
+        return { base64: raw.replace(/^data:image\/[^;]+;base64,/, ''), mime: 'image/png', model: 'ComfyUI' };
+      }
+      try {
+        const j = JSON.parse(raw);
+        if (typeof j?.data === 'string') return { base64: j.data, mime: 'image/png', model: 'ComfyUI' };
+      } catch { /* fallthrough */ }
+    }
+  } catch { /* fallthrough to direct ComfyUI API */ }
+
+  const submitRes = await fetch(`${baseUrl}/prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: promptGraph }),
+  });
+  if (!submitRes.ok) {
+    throw new Error(`无法连接 ComfyUI（HTTP ${submitRes.status}）。若本地直连受跨域拦截，请带 --enable-cors-header 启动 ComfyUI。`);
+  }
+  const { prompt_id: promptId } = await submitRes.json();
+  if (!promptId) throw new Error('ComfyUI 未返回 prompt_id');
+
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1200));
+    const histRes = await fetch(`${baseUrl}/history/${encodeURIComponent(promptId)}`);
+    if (!histRes.ok) continue;
+    const hist = await histRes.json();
+    const outputs = hist?.[promptId]?.outputs;
+    if (!outputs || typeof outputs !== 'object') continue;
+    for (const nodeOut of Object.values(outputs) as Any[]) {
+      const imgInfo = nodeOut?.images?.[0];
+      if (imgInfo?.filename) {
+        const q = new URLSearchParams({
+          filename: String(imgInfo.filename),
+          subfolder: String(imgInfo.subfolder ?? ''),
+          type: String(imgInfo.type ?? 'output'),
+        });
+        const viewRes = await fetch(`${baseUrl}/view?${q.toString()}`);
+        if (!viewRes.ok) throw new Error(`读取 ComfyUI 输出图片失败（HTTP ${viewRes.status}）`);
+        const bytes = new Uint8Array(await viewRes.arrayBuffer());
+        return { base64: uint8ToBase64(bytes), mime: 'image/png', model: 'ComfyUI' };
+      }
+    }
+  }
+  throw new Error('ComfyUI 生成超时（已等待 90 秒）');
+}
+
+// ------------------------------------------------ 生图导演独立 LLM 渠道（可保存多组、一键切换） ---
+
+export type DirectorChannel = NonNullable<IllustConfig['directorChannels']>[number];
+
+export function allDirectorChannels(): DirectorChannel[] {
+  const list = getIllustConfig().directorChannels;
+  return Array.isArray(list) ? list : [];
+}
+
+/** 保存或更新一条导演 LLM 渠道，并立即设为当前生效导演配置 */
+export function upsertDirectorChannel(draft: {
+  id?: string;
+  name: string;
+  url: string;
+  key: string;
+  model: string;
+}): DirectorChannel {
+  const url = draft.url.trim();
+  if (!url) throw new Error('请先填写独立导演 Base URL');
+  const cleanName = draft.name.trim() || draft.model.trim() || '导演渠道';
+  const list = allDirectorChannels();
+  const byId = draft.id ? list.find((c) => c.id === draft.id) : undefined;
+  const byName = !byId ? list.find((c) => c.name === cleanName) : undefined;
+  const existing = byId ?? byName;
+  const channel: DirectorChannel = {
+    id: existing?.id ?? `dch_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    url,
+    key: draft.key.trim(),
+    model: draft.model.trim(),
+  };
+  const next = existing ? list.map((c) => (c.id === existing.id ? channel : c)) : [...list, channel];
+  updateIllustConfig({
+    directorChannels: next,
+    activeDirectorChannelId: channel.id,
+    directorSource: 'custom',
+    directorApiUrl: channel.url,
+    directorApiKey: channel.key,
+    directorModel: channel.model,
+  });
+  return channel;
+}
+
+/** 一键将柏宝绘已配置的副 API 渠道批量导入星航仪导演渠道库（同名按 URL+名称更新，不丢星航仪自建渠道） */
+export function importBaiBaiChannelsToDirector(): { count: number; first?: DirectorChannel } {
+  const bbi = inspectBaiBaiSnapshot();
+  if (!bbi.apiChannels.length) return { count: 0 };
+  const list = [...allDirectorChannels()];
+  let importedFirst: DirectorChannel | undefined;
+  for (const src of bbi.apiChannels) {
+    const existingIdx = list.findIndex((c) => c.name === src.name || (c.url === src.url && c.model === src.model));
+    const rec: DirectorChannel = {
+      id: existingIdx >= 0 ? list[existingIdx].id : `dch_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      name: src.name,
+      url: src.url.trim(),
+      key: src.key.trim(),
+      model: src.model.trim(),
+    };
+    if (existingIdx >= 0) list[existingIdx] = rec;
+    else list.push(rec);
+    if (!importedFirst) importedFirst = rec;
+  }
+  const active = list.find((c) => c.id === getIllustConfig().activeDirectorChannelId) ?? importedFirst;
+  updateIllustConfig({
+    directorChannels: list,
+    ...(active
+      ? {
+          activeDirectorChannelId: active.id,
+          directorSource: 'custom' as const,
+          directorApiUrl: active.url,
+          directorApiKey: active.key,
+          directorModel: active.model,
+        }
+      : {}),
+  });
+  return { count: bbi.apiChannels.length, first: active };
+}
+
+/** 把当前填写的导演 Base URL / Key / 模型存成一个渠道；同名渠道直接覆盖 */
+export function saveDirectorChannel(name: string): DirectorChannel | null {
+  const cfg = getIllustConfig();
+  if (!name.trim() || !cfg.directorApiUrl.trim()) return null;
+  return upsertDirectorChannel({
+    name,
+    url: cfg.directorApiUrl,
+    key: cfg.directorApiKey,
+    model: cfg.directorModel,
+  });
+}
+
+export function applyDirectorChannel(id: string): DirectorChannel | null {
+  const ch = allDirectorChannels().find((c) => c.id === id);
+  if (!ch) return null;
+  updateIllustConfig({
+    directorSource: 'custom',
+    activeDirectorChannelId: ch.id,
+    directorApiUrl: ch.url,
+    directorApiKey: ch.key,
+    directorModel: ch.model,
+  });
+  return ch;
+}
+
+export function deleteDirectorChannel(id: string): void {
+  const cfg = getIllustConfig();
+  const next = allDirectorChannels().filter((c) => c.id !== id);
+  updateIllustConfig({
+    directorChannels: next,
+    ...(cfg.activeDirectorChannelId === id ? { activeDirectorChannelId: next[0]?.id ?? '' } : {}),
+  });
+}
+
+/** 拉取导演渠道的模型列表（支持传入表单当前未保存的草稿 url/key 直接拉取） */
+export async function fetchDirectorModels(override?: { url?: string; key?: string }): Promise<string[]> {
+  const cfg = getIllustConfig();
+  const url = (override?.url ?? cfg.directorApiUrl).trim();
+  const key = override?.key ?? cfg.directorApiKey;
+  if (!url) throw new Error('请先填写导演 Base URL');
+  return fetchModelsFromEndpoint(url, key, 'openai');
+}
+
+/** 用当前导演渠道（或正在编辑的表单草稿）发一句极短请求，确认地址、Key、模型都能用，并返回上游详细报错 */
+export async function testDirectorConnection(override?: { url?: string; key?: string; model?: string }): Promise<string> {
+  const started = Date.now();
+  const cfg = getIllustConfig();
+  const url = (override?.url ?? cfg.directorApiUrl).trim();
+  const key = override?.key ?? cfg.directorApiKey;
+  const model = (override?.model ?? cfg.directorModel).trim() || 'gpt-4o-mini';
+  if (override && url) {
+    const reply = await requestChatViaStProxy({
+      rawUrl: url,
+      apiKey: key,
+      model,
+      temperature: 0.2,
+      maxTokens: 32,
+      messages: [
+        { role: 'system', content: 'You are a connectivity check. Reply with exactly: OK' },
+        { role: 'user', content: 'ping' },
+      ],
+    });
+    const ms = Date.now() - started;
+    return `${reply.trim().slice(0, 40) || '(空回复)'} · ${ms}ms`;
+  }
+  const reply = await callDirectorModel('You are a connectivity check. Reply with exactly: OK', 'ping');
+  const ms = Date.now() - started;
+  return `${reply.trim().slice(0, 40) || '(空回复)'} · ${ms}ms`;
+}
+
+export async function fetchOpenAiImageModels(rawUrl: string, apiKey: string): Promise<string[]> {
+  const key = apiKey.trim();
+  if (!key) throw new Error('请先填写生图接口的 API Key');
+  const fallbackUrl = String(rawUrl || '').trim() || 'https://img.pipiwangcom.com/api/v1/images/generations';
+  return fetchModelsFromEndpoint(fallbackUrl, key, 'openai');
+}
+
+async function generateViaOpenAIImage(
+  cfg: IllustConfig,
+  assembled: AssembledPrompt,
+  seed: number,
+  sizeStr = `${cfg.width}x${cfg.height}`,
+): Promise<{ base64?: string; remoteUrl?: string; mime: string; model: string }> {
+  const key = cfg.oaiApiKey.trim();
+  if (!key) throw new Error('请先在「星航台 › 剧情生图」填写 GPT / OpenAI 生图接口的 API Key');
+  const model = cfg.oaiModel.trim() || 'image-2';
+  const protocol = resolveOpenAiProtocol(cfg.oaiApiUrl, model, cfg.oaiProtocol);
+  const endpoint = buildOpenAiImageEndpointUrl(cfg.oaiApiUrl, protocol);
+
+  const textPromptForChat = `Please generate an illustration based on the following scene description. Output the generated image directly without extra commentary:\n\n${assembled.fullPrompt}\n\nTarget aspect size: ${sizeStr}`;
+
+  // 对话式生图接口（如 gpt-4o-image / gemini-*-image / Banana）开启参考图锁脸且出镜角色绑有参考图时，优先附带多模态参考立绘
+  let multimodalReqBody: Record<string, unknown> | null = null;
+  if (
+    protocol === 'chat' &&
+    cfg.oaiSendRefImages !== false &&
+    Array.isArray(assembled.refImages) &&
+    assembled.refImages.length > 0
+  ) {
+    const resolvedRefs: Array<{ name: string; dataUrl: string }> = [];
+    for (const ref of assembled.refImages.slice(0, 3)) {
+      const dataUrl = await resolveRefImageToDataUrl(ref.imageUrl, 640);
+      if (dataUrl) resolvedRefs.push({ name: ref.name, dataUrl });
+    }
+    if (resolvedRefs.length > 0) {
+      const contentParts: Array<Record<string, unknown>> = [];
+      for (const r of resolvedRefs) {
+        contentParts.push({
+          type: 'text',
+          text: `[Reference Portrait for "${r.name}" — strictly keep this character's face, hairstyle, hair color, and eye color identical to this reference image]:`,
+        });
+        contentParts.push({
+          type: 'image_url',
+          image_url: { url: r.dataUrl },
+        });
+      }
+      contentParts.push({
+        type: 'text',
+        text: `Please generate a new illustration based on the following scene description while keeping the referenced character(s)' facial identity 100% consistent with their reference portrait(s) above. Output the generated image directly without extra commentary:\n\n${assembled.fullPrompt}\n\nTarget aspect size: ${sizeStr}`,
+      });
+      multimodalReqBody = {
+        model,
+        stream: false,
+        messages: [{ role: 'user', content: contentParts }],
+      };
+    }
+  }
+
+  const textOnlyChatBody = {
+    model,
+    stream: false,
+    messages: [{ role: 'user', content: textPromptForChat }],
+  };
+
+  const reqBody = protocol === 'chat'
+    ? (multimodalReqBody ?? textOnlyChatBody)
+    : buildOpenAiImagesRequestBody({
+        model,
+        prompt: assembled.fullPrompt,
+        size: sizeStr,
+        seed,
+        quality: cfg.oaiQuality,
+        resolution: cfg.oaiResolution,
+        responseFormat: cfg.oaiResponseFormat,
+      });
+
+  const postBody = async (payload: Record<string, unknown>) => {
+    try {
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      return { res: r, text: await r.text() };
+    } catch (err) {
+      // 若对话式生图接口拦截浏览器跨域直连，自动改走酒馆服务端 /generate 代转发
+      const c = ctx();
+      if (protocol === 'chat' && typeof c?.getRequestHeaders === 'function') {
+        const proxyRes = await fetch('/api/backends/chat-completions/generate', {
+          method: 'POST',
+          headers: c.getRequestHeaders(),
+          body: JSON.stringify({
+            chat_completion_source: 'openai',
+            reverse_proxy: normalizeOpenAiBaseUrl(cfg.oaiApiUrl),
+            proxy_password: key,
+            tool_choice: 'none',
+            ...payload,
+          }),
+        });
+        return { res: proxyRes, text: await proxyRes.text() };
+      }
+      throw err;
+    }
+  };
+
+  let { res, text: rawText } = await postBody(reqBody);
+  // 若对话式网关不支持多模态 image_url 数组返回 400 / 415 / 422，错峰 1.4s 自动无感降级为纯文本高精度锁脸提示词重试
+  if (!res.ok && protocol === 'chat' && multimodalReqBody && (res.status === 400 || res.status === 415 || res.status === 422)) {
+    console.info(`[StarNav] 对话生图接口不支持参考图输入 (HTTP ${res.status})，1.4s 后自动回退纯文本五官硬锁脸重试`);
+    await new Promise((r) => setTimeout(r, 1400));
+    ({ res, text: rawText } = await postBody(textOnlyChatBody));
+  }
+  // 若中转网关因不支持某个可选字段（如 quality / resolution / response_format）返回 400 / 422，先错峰等待 1.4s 再剥离可选字段重试，防止回退请求自身撞上「每 1 秒只能请求一次」
+  if (!res.ok && protocol === 'images') {
+    const fallbackBody = buildFallbackMinimalImagesBody(reqBody, res.status, rawText);
+    if (fallbackBody) {
+      console.info(`[StarNav] 生图接口返回 HTTP ${res.status}，1.4s 后剥离可选画质参数回退最简请求重试`);
+      await new Promise((r) => setTimeout(r, 1400));
+      ({ res, text: rawText } = await postBody(fallbackBody));
+    }
+  }
+
+  if (!res.ok) {
+    throw new IllustHttpError(
+      `生图接口返回 HTTP ${res.status}${rawText ? `：${rawText.slice(0, 200)}` : ''}`,
+      res.status,
+      parseRetryHintMs(res.headers.get('retry-after'), rawText),
+    );
+  }
+  const extracted = extractGeneratedImageFromApiPayload(rawText);
+  if (!extracted) {
+    throw new Error(`生图接口未返回可识别的图片数据（${rawText.slice(0, 140)}）`);
+  }
+  if (extracted.base64) {
+    return { base64: extracted.base64, mime: extracted.mime || 'image/png', model };
+  }
+  const url = String(extracted.url ?? '');
+  if (!url) throw new Error('生图接口未返回有效的图片地址');
+  try {
+    const imgRes = await fetch(url);
+    if (imgRes.ok) {
+      const bytes = new Uint8Array(await imgRes.arrayBuffer());
+      return { base64: uint8ToBase64(bytes), mime: imgRes.headers.get('content-type') || 'image/png', model };
+    }
+  } catch { /* 若中转图床跨域禁 fetch，直接保留原始图片 URL 供 <img> 正常渲染 */ }
+  return { remoteUrl: url, mime: 'image/png', model };
+}
+
+/** 将生成的 Base64 图像存进酒馆 `user/images/<角色名>/`，避免撑大聊天 JSONL 文件 */
+async function persistGeneratedImage(base64: string | undefined, remoteUrl: string | undefined, mime: string): Promise<string> {
+  if (!base64) return remoteUrl || '';
+  const c = ctx();
+  const ext = mime.includes('webp') ? 'webp' : mime.includes('jpeg') ? 'jpg' : 'png';
+  const owner = c.groupId ? String(c.groupId) : String(currentCharacter()?.name ?? 'starmap');
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  const filename = `illust_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.floor(Math.random() * 1000)}`;
+
+  try {
+    const res = await fetch('/api/images/upload', {
+      method: 'POST',
+      headers: c.getRequestHeaders(),
+      body: JSON.stringify({
+        image: base64,
+        format: ext,
+        ch_name: owner,
+        filename,
+      }),
+    });
+    if (res.ok) {
+      const savedPath = String((await res.json())?.path ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (savedPath) return savedPath;
+    }
+  } catch { /* 离线预览环境回退为内联 Data URL */ }
+  return `data:${mime};base64,${base64}`;
+}
+
+export function switchIllustrationVersion(messageId: number, illustId: string, step: number): void {
+  const c = ctx();
+  const message = c.chat?.[messageId];
+  if (!message) return;
+  const list = readMessageIllustrations(message);
+  const next = list.map((it) => {
+    if (it.id !== illustId || !it.versions || it.versions.length < 2) return it;
+    const curIdx = typeof it.activeVersionIndex === 'number' ? it.activeVersionIndex : it.versions.length - 1;
+    const nextIdx = (curIdx + step + it.versions.length) % it.versions.length;
+    const v = it.versions[nextIdx];
+    return {
+      ...it,
+      createdAt: v.createdAt,
+      imageUrl: v.imageUrl,
+      backend: v.backend,
+      model: v.model,
+      seed: v.seed,
+      width: v.width,
+      height: v.height,
+      plan: v.plan,
+      assembled: v.assembled,
+      activeVersionIndex: nextIdx,
+    };
+  });
+  writeMessageIllustrations(messageId, next);
+}
+
+/** 检测柏宝书公开记忆接口是否在线 */
+export function hasBaiBaiBookAvailable(): boolean {
+  return Boolean((window as Any).STBaiBaiBook?.getSnapshot);
+}
+
+/** 从柏宝书读取目标楼层的实时时间、地点与人物最新穿着/状态，避免画回初始旧服装 */
+export function readBaiBaiBookLiveContext(messageId: number, charName: string, userName: string): string {
+  const api = (window as Any).STBaiBaiBook;
+  if (typeof api?.getSnapshot !== 'function') return '';
+  try {
+    let snap = api.getSnapshot({ floor: messageId, at: 'after' });
+    if (!snap || (!snap.state && !snap.protagonist && !Array.isArray(snap.npcs))) {
+      snap = api.getSnapshot({ floor: messageId, at: 'before' });
+    }
+    if (!snap) return '';
+    const lines: string[] = [];
+    const st = snap.state ?? {};
+    const timeStr = String(st.time ?? '').trim();
+    const locStr = String(st.location ?? (Array.isArray(st.locationPath) ? st.locationPath.join(' / ') : '')).trim();
+    if (timeStr || locStr) {
+      lines.push(`- 当前故事时间与地点：${[timeStr, locStr].filter(Boolean).join(' · ')}`);
+    }
+    const p = snap.protagonist ?? {};
+    const pParts = [
+      p.appearance ? `外貌: ${p.appearance}` : '',
+      p.outfit ? `当前穿着: ${p.outfit}` : '',
+      p.condition ? `状态: ${p.condition}` : '',
+    ].filter(Boolean);
+    if (pParts.length) {
+      lines.push(`- 玩家(${userName})实时状态：${pParts.join('；')}`);
+    }
+    const npcs: Any[] = Array.isArray(snap.npcs) ? snap.npcs : [];
+    for (const npc of npcs.slice(0, 5)) {
+      if (!npc || typeof npc !== 'object') continue;
+      const nName = String(npc.name ?? '').trim();
+      if (!nName) continue;
+      const nParts = [
+        npc.appearance ? `外貌: ${npc.appearance}` : '',
+        npc.outfit ? `当前穿着: ${npc.outfit}` : '',
+        npc.condition || npc.status ? `状态: ${npc.condition || npc.status}` : '',
+      ].filter(Boolean);
+      if (nParts.length && (nName === charName || npcs.length <= 3)) {
+        lines.push(`- 角色(${nName})实时状态：${nParts.join('；')}`);
+      }
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
+// ------------------------------------------------ 主工作流：为指定楼层生成 / 重绘插图 ---
+
+export async function generateIllustrationForMessage(
+  messageId: number,
+  opts: {
+    /** 传入自定义分槽计划时跳过导演大模型，直接硬校验并重绘（用于微调 Tag 重绘） */
+    overridePlan?: DirectorScenePlan;
+    /** 在某张已有插图槽位上重绘（保留历史版本供 ‹ 1/2 › 翻页对比，不覆盖旧图） */
+    replaceIllustId?: string;
+    /** 来自 AI 回复自动配图时置 true：若配置了 minImages=0，允许平淡过渡楼层静默跳过不出图；手动点击保底至少 1 张 */
+    isAutoTrigger?: boolean;
+    /** 玩家框选「🎨 划线生图」时指定的原文片段（专门围绕该段生成 1 张插图） */
+    focusPassage?: string;
+    /** 划线生图锁定的自然段原文（确保插图精准挂载在框选段落正下方） */
+    anchorOverride?: string;
+    /** 一键重新生成时强制使用新随机种子（防止配置了固定 Seed 时重画出完全相同的图） */
+    forceRandomSeed?: boolean;
+  } = {},
+): Promise<MessageIllustration | null> {
+  const c = ctx();
+  const message = c.chat?.[messageId];
+  if (!message || typeof message.mes !== 'string' || !message.mes.trim()) {
+    toast('warning', '这条消息还没有正文内容，无法生成插图。');
+    return null;
+  }
+  const targetIllustId = opts.replaceIllustId ? String(opts.replaceIllustId) : '';
+  if (targetIllustId) {
+    if (generatingIllusts.value[targetIllustId]) {
+      toast('info', '这张插图正在重新生成中，请稍候…');
+      return null;
+    }
+  } else if (generatingFloors.value[messageId]) {
+    toast('info', '这一层正在生成插图，请稍候…');
+    return null;
+  }
+
+  const cfg = getIllustConfig();
+  const char = currentCharacter();
+  const user = activeUserInfo();
+  const charName = String(char?.name || message.name || '角色');
+  const lockPrefs = getCardLockPrefs();
+  const charAnchor = getCharAnchor(char?.avatar);
+  const rawUserAnchor = getActiveUserAnchorState(user.id, char?.avatar).anchor;
+  const userAnchor = lockPrefs.enableUserLock ? rawUserAnchor : null;
+  const userSexHint = rawUserAnchor?.subjectTag || user.description || undefined;
+  let rosterState = getEffectiveChatRosterState();
+  const style = activeStylePreset();
+
+  const setStatus = (label: string | null) => {
+    if (targetIllustId) {
+      const next = { ...generatingIllusts.value };
+      if (label) next[targetIllustId] = label;
+      else delete next[targetIllustId];
+      generatingIllusts.value = next;
+      return;
+    }
+    const next = { ...generatingFloors.value };
+    if (label) next[messageId] = label;
+    else delete next[messageId];
+    generatingFloors.value = next;
+  };
+  const setErr = (errText: string | null) => {
+    if (targetIllustId) {
+      const next = { ...illustErrors.value };
+      if (errText) next[targetIllustId] = errText;
+      else delete next[targetIllustId];
+      illustErrors.value = next;
+      return;
+    }
+    const next = { ...floorErrors.value };
+    if (errText) next[messageId] = errText;
+    else delete next[messageId];
+    floorErrors.value = next;
+  };
+
+  if (!targetIllustId && opts.anchorOverride) {
+    generatingFloorAnchors.value = { ...generatingFloorAnchors.value, [messageId]: opts.anchorOverride };
+  }
+
+  setErr(null);
+  try {
+    let plans: DirectorScenePlan[];
+    const focusPassage = String(opts.focusPassage ?? '').trim();
+    const rawRange = normalizeImageCountRange(cfg.minImages, cfg.maxImages);
+    const effectiveRange = focusPassage || opts.replaceIllustId
+      ? { minImages: 1, maxImages: 1 }
+      : {
+          minImages: opts.isAutoTrigger ? rawRange.minImages : Math.max(1, rawRange.minImages),
+          maxImages: rawRange.maxImages,
+        };
+
+    if (opts.overridePlan) {
+      plans = [opts.overridePlan];
+    } else {
+      setStatus(focusPassage ? '正在解析框选段落画面…' : '导演拆解画面中…');
+      const extraThinkTags = settings().thinkTags;
+      const prevMsgs = (c.chat as Any[])
+        .slice(Math.max(0, messageId - 2), messageId)
+        .filter((m) => m && !m.is_system && typeof m.mes === 'string')
+        .map((m) => {
+          const cleaned = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
+          return cleaned ? `${m.name || (m.is_user ? user.name : charName)}：${cleaned.slice(-320)}` : '';
+        })
+        .filter(Boolean)
+        .join('\n');
+
+      const liveMemoryContext = cfg.useBaiBaiBook !== false
+        ? readBaiBaiBookLiveContext(messageId, charName, user.name)
+        : '';
+      const cardDesc = readCurrentCardDescForDirector();
+      const worldInfoContext = await readFloorActivatedWorldInfo(messageId);
+
+      // 优先使用页面已渲染后的可见正文段落（已由酒馆和预设正则去掉了思考块、水印、状态栏与选项），与 DOM 挂载段落 100% 对齐
+      const renderedStory = readRenderedStoryTextForFloor(messageId);
+      const effectiveStoryText = renderedStory || message.mes;
+
+      const { system, user: userPrompt } = buildDirectorPrompt({
+        messageText: effectiveStoryText,
+        recentContext: prevMsgs,
+        liveMemoryContext,
+        cardDesc: cardDesc || undefined,
+        userPersonaDesc: user.description || undefined,
+        worldInfoContext: worldInfoContext || undefined,
+        wantNaturalLanguage: cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
+        wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
+        charName,
+        userName: user.name,
+        charAnchor,
+        userAnchor,
+        userSexHint,
+        rosterEntries: rosterState.entries,
+        lockedGlobalNames: rosterState.lockedGlobalNames,
+        autoLockCharacters: cfg.autoLockCharacters !== false,
+        extraThinkTags,
+        minImages: effectiveRange.minImages,
+        maxImages: effectiveRange.maxImages,
+        focusPassage: focusPassage || undefined,
+        directorCustomPrompt: cfg.directorCustomPrompt || undefined,
+        backend: cfg.backend,
+        enableJailbreak: cfg.enableJailbreak !== false,
+        jailbreakPrompt: cfg.jailbreakPrompt || undefined,
+        enableNaiSpec: cfg.enableNaiSpec !== false,
+        naiSpecPrompt: cfg.naiSpecPrompt || undefined,
+        enableNaiThinking: cfg.enableNaiThinking !== false,
+        naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
+      });
+      const rawDirector = await callDirectorModel(system, userPrompt);
+
+      // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」，同卡所有聊天存档共享且当楼即刻生效！
+      if (cfg.autoLockCharacters !== false) {
+        const userNorm = normalizeRosterKeyName(user.name);
+        const autoCreated = parseDirectorNewCharacters(rawDirector, {
+          existingEntries: rosterState.entries,
+          lockedGlobalNames: rosterState.lockedGlobalNames,
+          cardTitleToIgnore: charName,
+        }).filter((item) => lockPrefs.enableUserLock || !userNorm || normalizeRosterKeyName(item.name) !== userNorm);
+
+        if (autoCreated.length > 0) {
+          const cardKey = activeCardScopeKey();
+          for (const item of autoCreated) {
+            if (cardKey) upsertCardRosterEntry(item, cardKey);
+            else if (c.chatMetadata && typeof c.chatMetadata === 'object') upsertChatRosterEntry(item);
+          }
+          rosterState = getEffectiveChatRosterState();
+          toast('info', `已自动为新登场角色「${autoCreated.map((x) => x.name).join('、')}」存入本卡角色库`);
+        }
+      }
+
+      plans = parseDirectorPlans(rawDirector, effectiveStoryText, {
+        minImages: effectiveRange.minImages,
+        maxImages: effectiveRange.maxImages,
+        extraThinkTags,
+        focusAnchor: (opts.anchorOverride || focusPassage || '').trim() || undefined,
+      });
+    }
+
+    if (!plans.length) {
+      return null;
+    }
+
+    const backendLabel = cfg.backend === 'novelai'
+      ? 'NovelAI'
+      : cfg.backend === 'sdwebui'
+        ? 'SD WebUI'
+        : cfg.backend === 'comfyui'
+          ? 'ComfyUI'
+          : `GPT / ${cfg.oaiModel || 'image-2'}`;
+
+    const gateKey = cfg.backend === 'novelai'
+      ? `novelai::${trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net'}`
+      : cfg.backend === 'sdwebui'
+        ? `sdwebui::${trimSlash(cfg.sdApiUrl) || 'http://127.0.0.1:7860'}`
+        : cfg.backend === 'comfyui'
+          ? `comfyui::${trimSlash(cfg.comfyApiUrl) || 'http://127.0.0.1:8188'}`
+          : `openai::${trimSlash(cfg.oaiApiUrl) || 'https://api.openai.com'}`;
+    const concurrency = normalizeConcurrency(cfg.concurrency);
+    const minIntervalMs = cfg.backend === 'comfyui' ? 250 : 1500;
+
+    // 若当前为 NovelAI 通道且勾选了 Vibe，在进入多图并发池前统一预读并补齐编码（只做一次，不重复弹提示）
+    let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
+    if (cfg.backend === 'novelai') {
+      const selectedVibes = activeVibeItems(cfg);
+      if (selectedVibes.length > 0) {
+        const model = cfg.naiModel || 'nai-diffusion-4-5-full';
+        if (!naiSupportsVibes(model)) {
+          showVibeSkippedNoticeIfAny(selectedVibes.map((v) => ({ name: v.name, reason: '当前 NAI V5 暂未开放 Vibe 协议' })));
+        } else if (!cfg.naiApiKey.trim()) {
+          toast('info', '当前已勾选 Vibe 氛围参考，但尚未在 NovelAI 设置中填写 API Key，本次暂不叠加 Vibe。');
+        } else {
+          setStatus('正在加载 Vibe 氛围参考编码…');
+          const dataMap = new Map<string, NaiVibeData>();
+          const loadSkipped: { name: string; reason: string }[] = [];
+          for (const v of selectedVibes) {
+            try {
+              const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; });
+              dataMap.set(v.id, d);
+            } catch (err) {
+              loadSkipped.push({ name: v.name, reason: (err as Error).message || '读取失败' });
+            }
+          }
+          const dryCheck = applyVibesToNaiParameters({}, {
+            model,
+            vibes: selectedVibes,
+            dataById: dataMap,
+            normalizeStrength: cfg.naiNormalizeVibeStrength !== false,
+          });
+          showVibeSkippedNoticeIfAny([...loadSkipped, ...dryCheck.skipped]);
+          naiVibeBundle = { vibes: selectedVibes, dataById: dataMap };
+        }
+      }
+    }
+
+    let lastRecord: MessageIllustration | null = null;
+    let completedCount = 0;
+    let firstError: Error | null = null;
+    let failedCount = 0;
+    let cursor = 0;
+    const generatedLocalSrcs: string[] = [];
+
+    const storyParasForMatch = extractStoryBodyForDirector(
+      readRenderedStoryTextForFloor(messageId) || message.mes,
+      settings().thinkTags,
+    )
+      .split(/\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const runSceneIndex = async (i: number): Promise<void> => {
+      const plan = plans[i];
+      const matchedPara = storyParasForMatch.find((p) => plan.anchorText && p.includes(plan.anchorText.slice(0, 10))) || '';
+      const assembled = validateAndAssemblePrompts({
+        plan,
+        charAnchor,
+        userAnchor,
+        userSexHint,
+        userPersonaDesc: user.description || undefined,
+        roster: rosterState.entries,
+        paragraphText: matchedPara,
+        style,
+        backend: cfg.backend,
+        naiModel: cfg.naiModel,
+        naiUseCharPrompts: cfg.naiUseCharPrompts,
+        naiNaturalLanguage: cfg.naiNaturalLanguage,
+        naiQualityToggle: cfg.naiQualityToggle !== false,
+        naiUcPreset: cfg.naiUcPreset ?? 'heavy',
+        extraPositiveTags: cfg.extraPositiveTags,
+        extraNegativeTags: cfg.extraNegativeTags,
+        oaiModel: cfg.oaiModel,
+        oaiPromptMode: cfg.oaiPromptMode,
+        charName,
+        userName: user.name,
+      });
+
+      const oaiResolved = cfg.backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : null;
+      const genSize = oaiResolved
+        ? { width: oaiResolved.width, height: oaiResolved.height }
+        : resolveGenerationSize(cfg, plan);
+      const runCfg: IllustConfig = { ...cfg, width: genSize.width, height: genSize.height };
+      const progressPrefix = plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
+      const prevReplacingSeed = targetIllustId
+        ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)?.seed
+        : undefined;
+      let actualSeed = opts.forceRandomSeed || cfg.seed < 0
+        ? Math.floor(Math.random() * 2147483647)
+        : cfg.seed + i;
+      if (targetIllustId && prevReplacingSeed !== undefined && actualSeed === prevReplacingSeed) {
+        actualSeed = Math.floor(Math.random() * 2147483647);
+      }
+
+      const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string }>(
+        gateKey,
+        async () => {
+          setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
+          if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle);
+          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed);
+          if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, actualSeed);
+          return generateViaOpenAIImage(runCfg, assembled, actualSeed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`);
+        },
+        {
+          concurrency,
+          minIntervalMs,
+          onRetry: ({ attempt, maxRetries, waitMs, status }) => {
+            const secText = (waitMs / 1000).toFixed(1).replace(/\.0$/, '');
+            const reason = status === 429 ? '触发接口限流冷却' : `连接波动 (${status ?? '网络'})`;
+            setStatus(`${progressPrefix}${reason}，${secText} 秒后自动重试 (${attempt}/${maxRetries})…`);
+          },
+        },
+      );
+
+      const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime);
+      const createdAt = new Date().toISOString();
+      const versionSnap: IllustrationVersion = {
+        createdAt,
+        imageUrl,
+        backend: cfg.backend,
+        model: result.model,
+        seed: actualSeed,
+        width: genSize.width,
+        height: genSize.height,
+        plan,
+        assembled,
+      };
+
+      const curMsg = c.chat?.[messageId] ?? message;
+      const existing = readMessageIllustrations(curMsg);
+
+      if (opts.replaceIllustId && i === 0) {
+        const next = existing.map((it) => {
+          if (it.id !== opts.replaceIllustId) return it;
+          const priorVersions: IllustrationVersion[] = it.versions && it.versions.length > 0
+            ? it.versions
+            : [{
+                createdAt: it.createdAt,
+                imageUrl: it.imageUrl,
+                backend: it.backend,
+                model: it.model,
+                seed: it.seed,
+                width: it.width,
+                height: it.height,
+                plan: it.plan,
+                assembled: it.assembled,
+              }];
+          const versions = [...priorVersions, versionSnap];
+          const updated: MessageIllustration = {
+            ...it,
+            ...versionSnap,
+            versions,
+            activeVersionIndex: versions.length - 1,
+            collapsed: false,
+          };
+          lastRecord = updated;
+          return updated;
+        });
+        writeMessageIllustrations(messageId, next);
+      } else {
+        const created: MessageIllustration = {
+          id: `ill_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+          ...versionSnap,
+          versions: [versionSnap],
+          activeVersionIndex: 0,
+        };
+        lastRecord = created;
+        writeMessageIllustrations(messageId, [...existing, created]);
+      }
+      const localRef = parseLocalUserImageRef(
+        imageUrl,
+        typeof window !== 'undefined' ? window.location.origin : undefined,
+      );
+      if (localRef) generatedLocalSrcs.push(localRef.src);
+      completedCount++;
+    };
+
+    const workerCount = Math.min(plans.length, concurrency);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < plans.length) {
+          const idx = cursor++;
+          try {
+            await runSceneIndex(idx);
+          } catch (err) {
+            failedCount++;
+            if (!firstError) firstError = err instanceof Error ? err : new Error(String(err));
+          }
+        }
+      }),
+    );
+
+    if (generatedLocalSrcs.length > 0 && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('universal-gallery:generated', {
+          detail: {
+            version: 1,
+            sourceId: 'starmap-illust',
+            sourceLabel: '星港 · 星绘',
+            ...(charName ? { role: charName } : {}),
+            ...(c.chatId ? { chatId: String(c.chatId) } : {}),
+            images: generatedLocalSrcs.map((src) => ({ kind: 'generated-output', src })),
+          },
+        }));
+      } catch { /* ignore external listener errors */ }
+    }
+
+    if (completedCount === 0 && firstError) {
+      throw firstError;
+    }
+    if (failedCount > 0 && firstError) {
+      const partialErr = firstError as Error;
+      toast('warning', `已完成 ${completedCount}/${plans.length} 张插图，其中 ${failedCount} 张未成功：${partialErr.message}`, `${APP_NAME} · 部分出图完成`, { timeOut: 8000 });
+    }
+    return lastRecord;
+  } catch (e) {
+    const msg = (e as Error).message || String(e);
+    setErr(msg);
+    toast('error', msg, `${APP_NAME} · 生图失败`, { timeOut: 9000 });
+    return null;
+  } finally {
+    setStatus(null);
+    if (!targetIllustId && generatingFloorAnchors.value[messageId]) {
+      const nextAnchors = { ...generatingFloorAnchors.value };
+      delete nextAnchors[messageId];
+      generatingFloorAnchors.value = nextAnchors;
+    }
+  }
+}
+
+/**
+ * 聊天侧栏「手写画面」直生插图入楼：
+ * - `mode === 'en-tags'`：跳过慢速 AI 导演大模型，直接把玩家手写的英文 Tag 与角色库外貌合成出图挂入目标楼层；
+ * - `mode === 'zh-director'`：将玩家手写的中文画面构想交给 AI 导演精准拆解并结合当前角色库外貌生成插图。
+ */
+export async function generateManualFloorIllustration(
+  messageId: number,
+  rawInput: string,
+  opts: { mode: 'zh-director' | 'en-tags'; cast?: 'char' | 'user' | 'both' | 'scenery' },
+): Promise<MessageIllustration | null> {
+  const text = rawInput.trim();
+  if (!text) {
+    toast('warning', '请先输入想画的画面描述或英文 Tag');
+    return null;
+  }
+  if (opts.mode === 'zh-director') {
+    return generateIllustrationForMessage(messageId, { focusPassage: text });
+  }
+  const cast = opts.cast ?? 'char';
+  const plan: DirectorScenePlan = {
+    cast,
+    orientation: cast === 'both' || cast === 'scenery' ? 'landscape' : 'portrait',
+    anchorText: '',
+    captionZh: `手写画面 · ${text.slice(0, 14)}`,
+    charDynamicTags: cast === 'char' || cast === 'both' ? text : '',
+    userDynamicTags: cast === 'user' ? text : '',
+    interactionTags: 'upper body, detailed composition',
+    sceneTags: cast === 'scenery' ? text : 'detailed background, atmospheric lighting',
+    nlSummary: text,
+  };
+  return generateIllustrationForMessage(messageId, { overridePlan: plan, forceRandomSeed: true });
+}
+
+/**
+ * 全局生图页「试画样图 / 测试连接」：
+ * 跳过 AI 导演大模型，直接用当前选中的生图通道、模型、画师串、Vibe 与正负面提示词生成一张预览样图，
+ * 既可 1 秒验证接口连通性，又能直观预览新画师串效果（支持一键设为该画师串的封面图）。
+ */
+export async function generateSampleTestImage(customTags?: string): Promise<MessageIllustration> {
+  const cfg = getIllustConfig();
+  const style = activeStylePreset();
+  const sampleTags = (customTags ?? '').trim() || 'silver hair, long hair, blue eyes, white blouse, gentle smile, looking at viewer, upper body';
+  const plan: DirectorScenePlan = {
+    cast: 'char',
+    orientation: 'portrait',
+    anchorText: '',
+    captionZh: `画风样图 · ${style.name}`,
+    charDynamicTags: sampleTags,
+    userDynamicTags: '',
+    interactionTags: 'upper body, soft sunlight through window',
+    sceneTags: 'cozy study room, sunlit dust motes, depth of field',
+    nlSummary: customTags?.trim() || 'A refined anime portrait of a young girl with long silver hair and luminous blue eyes smiling gently beside a sunlit window.',
+  };
+  const assembled = validateAndAssemblePrompts({
+    plan,
+    style,
+    backend: cfg.backend,
+    naiModel: cfg.naiModel,
+    naiUseCharPrompts: cfg.naiUseCharPrompts,
+    naiNaturalLanguage: cfg.naiNaturalLanguage,
+    naiQualityToggle: cfg.naiQualityToggle !== false,
+    naiUcPreset: cfg.naiUcPreset ?? 'heavy',
+    extraPositiveTags: cfg.extraPositiveTags,
+    extraNegativeTags: cfg.extraNegativeTags,
+    oaiModel: cfg.oaiModel,
+    oaiPromptMode: cfg.oaiPromptMode,
+  });
+
+  const oaiResolved = cfg.backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : null;
+  const genSize = oaiResolved
+    ? { width: oaiResolved.width, height: oaiResolved.height }
+    : resolveGenerationSize(cfg, plan);
+  const runCfg: IllustConfig = { ...cfg, width: genSize.width, height: genSize.height };
+  const seed = Math.floor(Math.random() * 2147483647);
+
+  let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
+  if (cfg.backend === 'novelai') {
+    const selectedVibes = activeVibeItems(cfg);
+    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && cfg.naiApiKey.trim()) {
+      const dataMap = new Map<string, NaiVibeData>();
+      for (const v of selectedVibes) {
+        try {
+          const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; });
+          dataMap.set(v.id, d);
+        } catch { /* skip broken vibe in sample */ }
+      }
+      naiVibeBundle = { vibes: selectedVibes, dataById: dataMap };
+    }
+  }
+
+  const res: { base64?: string; remoteUrl?: string; mime: string; model: string } = cfg.backend === 'novelai'
+    ? await generateViaNovelAI(runCfg, assembled, seed, naiVibeBundle)
+    : cfg.backend === 'sdwebui'
+      ? await generateViaSdWebui(runCfg, assembled, seed)
+      : cfg.backend === 'comfyui'
+        ? await generateViaComfyUI(runCfg, assembled, seed)
+        : await generateViaOpenAIImage(runCfg, assembled, seed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`);
+
+  const imageUrl = await persistGeneratedImage(res.base64, res.remoteUrl, res.mime);
+  return {
+    id: `sample_${Date.now()}`,
+    createdAt: new Date().toISOString(),
+    imageUrl,
+    backend: cfg.backend,
+    model: res.model,
+    seed,
+    width: genSize.width,
+    height: genSize.height,
+    plan,
+    assembled,
+  };
+}
+
+// ------------------------------------------------ 一键回写 User 人设衣柜头像 ---
+
+async function imageUrlToBlob(url: string): Promise<Blob> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`读取插图失败（HTTP ${res.status}）`);
+  return res.blob();
+}
+
+export async function setIllustrationAsCurrentUserAvatar(imageUrl: string): Promise<void> {
+  const user = activeUserInfo();
+  if (!user.id) {
+    toast('warning', '当前尚未选中具体的 User 人设，请先在人设面板创建或选择一个 User。');
+    return;
+  }
+  const blob = await imageUrlToBlob(imageUrl);
+  await setPersonaAvatarFromBlob(user.id, blob);
+  toast('success', `已将插图设为当前人设「${user.name}」的头像！`);
+}
+
+export async function createNewUserPersonaFromIllustration(imageUrl: string, suggestedName?: string): Promise<string | null> {
+  const name = await ctx().Popup?.show?.input?.('用这张插图新建 User 人设', '请输入新人设名字：', suggestedName || activeUserInfo().name || '新角色', {
+    okButton: '创建人设',
+    cancelButton: '取消',
+  });
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (!cleanName) return null;
+  const blob = await imageUrlToBlob(imageUrl);
+  const file = new File([blob], 'illust-persona.png', { type: blob.type || 'image/png' });
+  const objectUrl = URL.createObjectURL(file);
+  const id = await createPersona({
+    name: cleanName,
+    description: activeUserInfo().description || '',
+    avatar: { file, url: objectUrl },
+  });
+  toast('success', `已用该插图创建新人设「${cleanName}」！`);
+  return id;
+}
+
+// ------------------------------------------------ 柏宝绘 (ST-BaiBai-Image) 自动读取与接管 ---
+
+export function activeBaiBaiImageExtId(): string | null {
+  const names: string[] = loaded.extensions?.extensionNames ?? [];
+  const disabled: string[] = ctx().extensionSettings?.disabledExtensions ?? [];
+  for (const n of names) {
+    if (!n.startsWith('third-party/') || disabled.includes(n)) continue;
+    try {
+      const m = loaded.extensions?.getExtensionManifest?.(n);
+      if (n === 'third-party/ST-BaiBai-Image' || m?.display_name === '柏宝绘') return n;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+export function inspectBaiBaiSnapshot(): BaiBaiMigrationBundle {
+  const c = ctx();
+  const es = c.extensionSettings ?? {};
+  let pubChars: unknown = undefined;
+  try {
+    pubChars = (window as Any).STBaiBaiImage?.getCharacters?.()?.characters;
+  } catch { /* ignore */ }
+  return extractBaiBaiMigrationData({
+    baibaiImage: es.baibai_image,
+    sharedChannels: es.baibai_api_channels,
+    globalCharTags: es.baibai_image_char_global,
+    chatCharTags: c.chatMetadata?.baibai_image_char_tags,
+    publicCharacters: pubChars,
+  });
+}
+
+/**
+ * 从酒馆 `extensionSettings.baibai_image`（及共享副 API / 全局角色库）自动读取画师串库、生图参数与外貌底包。
+ * - 首次启动时（`!baibaiImportedAt`）自动完整读取画师串、激活方案配置与角色外貌；
+ * - 后续启动做无损增量合并（只补新增画师串与空缺外貌锚点，不覆盖你在星航仪里手动改过的设置）；
+ * - 手动点「重新同步」时传 `overwriteConfig: true` 可强制按柏宝绘最新状态刷新。
+ */
+export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: boolean } = {}): BaiBaiMigrationBundle {
+  const bundle = inspectBaiBaiSnapshot();
+  if (!bundle.found) {
+    if (!opts.silent) toast('info', '未在当前酒馆设置中检测到「柏宝绘」配置记录。');
+    return bundle;
+  }
+
+  const s = settings();
+  const deletedStyles = s.deleted?.stylePresets ?? {};
+  const isFirstImport = !s.illust?.baibaiImportedAt;
+  const shouldApplyConfig = isFirstImport || Boolean(opts.overwriteConfig);
+
+  let importedStyles = 0;
+  for (const preset of bundle.stylePresets) {
+    if (!opts.overwriteConfig && deletedStyles[preset.id]) continue;
+    if (opts.overwriteConfig || !s.stylePresets[preset.id]) {
+      s.stylePresets[preset.id] = preset;
+      delete deletedStyles[preset.id];
+      importedStyles++;
+    }
+  }
+
+  if (shouldApplyConfig) {
+    const now = new Date().toISOString();
+    s.illust = {
+      ...getIllustConfig(),
+      ...bundle.illustPatch,
+      baibaiImportedAt: now,
+      updatedAt: now,
+    };
+    writeLocalIllustBackup(s.illust);
+  }
+
+  // 自动匹配角色卡外貌锚点（严禁把同名候选批量克隆到多个同名人设上，尊重已删除墓碑）
+  let matchedChars = 0;
+  if (bundle.charCandidates.length > 0) {
+    const c = ctx();
+    const chars: Any[] = Array.isArray(c.characters) ? c.characters : [];
+    const pIds = personaIds();
+    const deletedChars = s.deleted?.charAppearances ?? {};
+    const deletedPersonas = s.deleted?.personaAppearances ?? {};
+    for (const cand of bundle.charCandidates) {
+      for (const ch of chars) {
+        if (ch?.avatar && String(ch.name ?? '').trim() === cand.name) {
+          if (!opts.overwriteConfig && deletedChars[ch.avatar]) continue;
+          if (opts.overwriteConfig || !s.charAppearances[ch.avatar]) {
+            s.charAppearances[ch.avatar] = {
+              name: cand.name,
+              subjectTag: cand.subjectTag,
+              tags: cand.tags,
+              outfitTags: cand.outfitTags,
+              updatedAt: new Date().toISOString(),
+            };
+            delete deletedChars[ch.avatar];
+            matchedChars++;
+          }
+        }
+      }
+      // 仅当全库只有唯一一个同名 User 人设时才做兜底关联；多个同名人设绝不批量串写（交由聊天存档独立绑定）
+      const matchingPids = pIds.filter((pid) => personaName(pid).trim() === cand.name);
+      if (matchingPids.length === 1) {
+        const pid = matchingPids[0];
+        if ((opts.overwriteConfig || !deletedPersonas[pid]) && (opts.overwriteConfig || !s.personaAppearances[pid])) {
+          s.personaAppearances[pid] = {
+            name: cand.name,
+            subjectTag: cand.subjectTag,
+            tags: cand.tags,
+            outfitTags: cand.outfitTags,
+            updatedAt: new Date().toISOString(),
+          };
+          delete deletedPersonas[pid];
+          matchedChars++;
+        }
+      }
+    }
+  }
+
+  // 无损同步柏宝绘全局角色固定外貌库 (`baibai_image_char_global`) 到星航仪全局角色锁脸库
+  const bbiGlobalRoster = extractBaiBaiRosterEntries(ctx().extensionSettings?.baibai_image_char_global);
+  const deletedRoster = s.deleted?.charRoster ?? {};
+  for (const item of bbiGlobalRoster) {
+    if (!opts.overwriteConfig && deletedRoster[item.id]) continue;
+    if (opts.overwriteConfig || !s.charRoster[item.id]) {
+      s.charRoster[item.id] = item;
+      delete deletedRoster[item.id];
+      matchedChars++;
+    }
+  }
+
+  if (shouldApplyConfig || importedStyles > 0 || matchedChars > 0) {
+    saveSettings();
+    illustTick.value++;
+  }
+
+  // 后台异步无损同步柏宝绘 Vibe 编码缓存（不阻塞同步调用）
+  if (bundle.vibes.length > 0) {
+    void syncBaiBaiVibesToStore(bundle.vibes, {
+      overwrite: Boolean(opts.overwriteConfig),
+      onTick: () => { illustTick.value++; },
+    });
+  }
+
+  if (!opts.silent) {
+    const parts = [
+      `画师串 ${bundle.summary.artistCount} 条`,
+      bundle.summary.vibeCount > 0 ? `Vibe ${bundle.summary.vibeCount} 张` : '',
+      bundle.summary.activeEndpointName ? `接入点「${bundle.summary.activeEndpointName}」` : '',
+      bundle.summary.directorChannelName ? `导演副 API「${bundle.summary.directorChannelName}」` : '',
+      matchedChars > 0 ? `外貌锚点 ${matchedChars} 项` : '',
+    ].filter(Boolean);
+    toast('success', `已从柏宝绘同步：${parts.join(' · ')}`);
+  }
+
+  return bundle;
+}
+
+/** 一键在星航仪内套用柏宝绘已存的某套 NAI 出图方案（联动切换接入点、Key、模型、画师串、Vibe、横竖比与采样参数） */
+export function applyBaiBaiPlan(plan: BaiBaiPlanOption, quiet = false, opts: UpdateIllustOptions = {}): void {
+  const cleanUrl = plan.endpointUrl.replace(/\/+$/, '');
+  const isOfficial = cleanUrl === 'https://image.novelai.net';
+  const patch: Partial<IllustConfig> = {
+    backend: 'novelai',
+    naiMode: plan.endpointKey || !isOfficial ? 'direct' : 'st-proxy',
+    naiApiUrl: cleanUrl,
+    naiModel: plan.model,
+    sampler: plan.sampler,
+    steps: plan.steps,
+    cfgScale: plan.cfgScale,
+    naiCfgRescale: plan.cfgRescale,
+    naiNoiseSchedule: plan.noiseSchedule,
+    naiVarietyBoost: plan.varietyBoost,
+    naiNaturalLanguage: plan.naturalLanguage,
+    orientationMode: plan.orientationMode,
+    portraitWidth: plan.portraitWidth,
+    portraitHeight: plan.portraitHeight,
+    landscapeWidth: plan.landscapeWidth,
+    landscapeHeight: plan.landscapeHeight,
+    seed: plan.seed,
+    width: plan.width,
+    height: plan.height,
+  };
+  if (plan.endpointKey) patch.naiApiKey = plan.endpointKey;
+  if (plan.artistStyleId && settings().stylePresets[plan.artistStyleId]) {
+    patch.activeStyleId = plan.artistStyleId;
+  }
+  if (Array.isArray(plan.vibeIds)) {
+    const validVibes = plan.vibeIds.filter((vid) => Boolean(settings().vibes?.[vid]));
+    patch.activeVibeIds = validVibes;
+  }
+  if (typeof plan.normalizeRefStrength === 'boolean') {
+    patch.naiNormalizeVibeStrength = plan.normalizeRefStrength;
+  }
+  updateIllustConfig(patch, opts);
+  if (!quiet) toast('success', `已套用方案「${plan.name}」（${plan.endpointName} · ${plan.model}）`);
+}
+
+/** 读取当前正在生效的生图目标编码（支持星航仪原生 `profile:<id>`、柏宝绘 `plan:<id>`、GPT `gpt:<styleId>` 与画师串 `style:<id>`） */
+export function currentLiveIllustTarget(): string {
+  const cfg = getIllustConfig();
+  if (cfg.activeProfileId && settings().illustProfiles?.[cfg.activeProfileId]) {
+    const prof = settings().illustProfiles[cfg.activeProfileId];
+    if (prof.backend === cfg.backend && prof.activeStyleId === cfg.activeStyleId) {
+      return `profile:${prof.id}`;
+    }
+  }
+  if (cfg.backend === 'novelai') {
+    const bbi = inspectBaiBaiSnapshot();
+    const hitPlan = bbi.plans.find(
+      (pl) =>
+        cfg.naiApiUrl === pl.endpointUrl.replace(/\/+$/, '') &&
+        cfg.naiModel === pl.model &&
+        (!pl.artistStyleId || cfg.activeStyleId === pl.artistStyleId),
+    );
+    if (hitPlan) return `plan:${hitPlan.id}`;
+  }
+  if (cfg.backend === 'openai') {
+    return `gpt:${activeStylePreset().id}`;
+  }
+  return `style:${activeStylePreset().id}`;
+}
+
+/** 按角色卡绑定编码切换生图画风或整套方案（自动对齐对应的 GPT / NovelAI 通道） */
+export function applyIllustTarget(rawTarget: string, quiet = true, opts: UpdateIllustOptions = {}): boolean {
+  const s = String(rawTarget || '').trim();
+  if (s.startsWith('profile:')) {
+    return applyIllustProfile(s.slice(8), quiet, opts);
+  }
+  if (s.startsWith('plan:')) {
+    const planId = s.slice(5);
+    const plan = inspectBaiBaiSnapshot().plans.find((p) => p.id === planId);
+    if (!plan) return false;
+    applyBaiBaiPlan(plan, quiet, opts);
+    return true;
+  }
+  if (s.startsWith('gpt:')) {
+    const styleId = s.slice(4);
+    const hit = allStylePresets().find((x) => x.id === styleId);
+    if (!hit) return false;
+    updateIllustConfig({ backend: 'openai', activeStyleId: hit.id }, opts);
+    if (!quiet) toast('success', `已切换为 GPT 生图画风「${hit.name}」`);
+    return true;
+  }
+  if (s.startsWith('style:')) {
+    const styleId = s.slice(6);
+    const hit = allStylePresets().find((x) => x.id === styleId);
+    if (!hit) return false;
+    if (isGptNaturalOnlyStyle(hit)) {
+      updateIllustConfig({ backend: 'openai', activeStyleId: hit.id }, opts);
+    } else if (isNaiArtistOnlyStyle(hit)) {
+      updateIllustConfig({ backend: 'novelai', activeStyleId: hit.id }, opts);
+    } else {
+      updateIllustConfig({ activeStyleId: hit.id }, opts);
+    }
+    return true;
+  }
+  return false;
+}
+
+export function illustTargetLabel(rawTarget: string | undefined): string {
+  const s = String(rawTarget || '').trim();
+  if (s.startsWith('profile:')) {
+    const prof = settings().illustProfiles?.[s.slice(8)];
+    return prof ? `方案 · ${prof.name}` : '已删方案';
+  }
+  if (s.startsWith('plan:')) {
+    const p = inspectBaiBaiSnapshot().plans.find((x) => x.id === s.slice(5));
+    return p ? `NAI 方案 · ${p.name}` : '已删方案';
+  }
+  if (s.startsWith('gpt:')) {
+    const st = allStylePresets().find((x) => x.id === s.slice(4));
+    return st ? `GPT · ${st.name}` : '已删画风';
+  }
+  if (s.startsWith('style:')) {
+    const st = allStylePresets().find((x) => x.id === s.slice(6));
+    if (!st) return '已删画风';
+    return isGptNaturalOnlyStyle(st) ? `GPT · ${st.name}` : st.name;
+  }
+  const cfg = getIllustConfig();
+  const cur = activeStylePreset();
+  return cfg.backend === 'openai' ? `GPT · ${cur.name}` : cur.name;
+}
+
+/** 一键选用共享副 API 渠道作为星航仪 AI 导演模型 */
+export function applyBaiBaiApiChannel(ch: BaiBaiApiChannelOption): void {
+  updateIllustConfig({
+    directorSource: 'custom',
+    directorApiUrl: ch.url,
+    directorApiKey: ch.key,
+    directorModel: ch.model,
+  });
+  toast('success', `已切换导演副 API 为「${ch.name}」（${ch.model}）`);
+}
+
+/** 从柏宝绘 (`extensionSettings.baibai_image.autoTag.prompts`) 仅无损同步用户自定义改过的「破限 / NAI 规范 / NAI 思维链」 */
+export function syncPromptsFromBaiBaiImage(): number {
+  const bbi = ctx().extensionSettings?.baibai_image;
+  const prompts = bbi?.autoTag?.prompts;
+  if (!prompts || typeof prompts !== 'object') {
+    toast('info', '未在柏宝绘设置中检测到自定义破限/规范/思维链记录');
+    return 0;
+  }
+  const patch: Partial<IllustConfig> = {};
+  let count = 0;
+  if (typeof prompts.jailbreak === 'string' && prompts.jailbreak.trim()) {
+    patch.jailbreakPrompt = prompts.jailbreak.trim();
+    patch.enableJailbreak = true;
+    count++;
+  }
+  if (typeof prompts.naiV5Spec === 'string' && prompts.naiV5Spec.trim()) {
+    patch.naiSpecPrompt = prompts.naiV5Spec.trim();
+    patch.enableNaiSpec = true;
+    count++;
+  }
+  if (typeof prompts.naiV5Thinking === 'string' && prompts.naiV5Thinking.trim()) {
+    patch.naiThinkingPrompt = prompts.naiV5Thinking.trim();
+    patch.enableNaiThinking = true;
+    count++;
+  }
+  if (count === 0) {
+    toast('info', '柏宝绘当前这三项均为空（使用内置默认），无需覆盖');
+    return 0;
+  }
+  updateIllustConfig(patch);
+  toast('success', `已从柏宝绘同步 ${count} 项自定义提示词模块！`);
+  return count;
+}
+
+/** 一键读取柏宝绘最新配置并停用原柏宝绘插件，由星航仪单独接管生图（若当前在用 GPT 则绝不覆盖当前后端） */
+export async function takeoverFromBaiBaiImage(): Promise<void> {
+  const keepNonNai = getIllustConfig().backend !== 'novelai';
+  syncFromBaiBaiImage({ overwriteConfig: !keepNonNai, silent: true });
+  const extId = activeBaiBaiImageExtId();
+  if (!extId) {
+    toast('success', '已同步柏宝绘全部画师串与配置，现由星绘接管生图！');
+    return;
+  }
+  try {
+    if (typeof loaded.extensions?.disableExtension === 'function') {
+      await loaded.extensions.disableExtension(extId, false);
+    } else {
+      const es = ctx().extensionSettings;
+      es.disabledExtensions ??= [];
+      if (!es.disabledExtensions.includes(extId)) es.disabledExtensions.push(extId);
+      const mainScript = await stModule('/script.js');
+      if (typeof mainScript?.saveSettings === 'function') await mainScript.saveSettings();
+      else {
+        saveSettings();
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+    location.reload();
+  } catch (e) {
+    toast('error', `自动停用柏宝绘失败，请在「扩展 › 管理扩展程序」取消勾选柏宝绘后刷新。（${(e as Error).message}）`);
+  }
+}
+
+let baibaiBooted = false;
+export function installBaiBaiAutoTakeover(): void {
+  if (baibaiBooted) return;
+  baibaiBooted = true;
+
+  const wasImportedBefore = Boolean(settings().illust?.baibaiImportedAt);
+  // 关闭「自动跟随柏宝绘」时只检测、不导入
+  const bundle = isBaiBaiAutoSyncOn() ? syncFromBaiBaiImage({ silent: true }) : inspectBaiBaiSnapshot();
+  const runningExtId = activeBaiBaiImageExtId();
+
+  if (bundle.found && runningExtId) {
+    toast(
+      'info',
+      `已自动读取柏宝绘的 ${bundle.summary.artistCount} 条画师串与生图配置。检测到「柏宝绘」仍在同时开启，点此一键停用柏宝绘并由星港·星绘单独接管生图（原柏宝绘数据完整保留）。`,
+      `${APP_NAME} · 点击接管柏宝绘生图`,
+      { timeOut: 15000, extendedTimeOut: 8000, onclick: () => { void takeoverFromBaiBaiImage(); } },
+    );
+  } else if (bundle.found && !wasImportedBefore && isBaiBaiAutoSyncOn()) {
+    toast(
+      'success',
+      `已自动导入柏宝绘的 ${bundle.summary.artistCount} 条画师串与生图接口配置，可直接出图！`,
+      `${APP_NAME} · 已接管生图配置`,
+    );
+  }
+
+  // 注意：智绘姬 (st-chatu8) 默认自带数十条内置测试 yushe 杂串，绝不在启动时静默自动导入污染用户的画师串库；仅当用户主动点击「同步智绘姬」或点击接管提示时才按需导入并明确标注「智绘姬」来源
+  const c8 = inspectChatu8Snapshot();
+  const runningChatu8 = activeChatu8ExtId();
+  if (c8.found && runningChatu8 && !runningExtId) {
+    toast(
+      'info',
+      `检测到「智绘姬 (st-chatu8)」正在运行（含 ${c8.summary.vibeCount} 张 Vibe、${c8.summary.artistCount} 条预设）。如需迁移可点此或前往「全局 › 生图」手动同步。`,
+      `${APP_NAME} · 检测到智绘姬`,
+      { timeOut: 12000, extendedTimeOut: 6000, onclick: () => { void takeoverFromChatu8(); } },
+    );
+  }
+
+  // 切换聊天时顺手增量读取该聊天在柏宝绘里记录的局部角色外貌（不覆盖已有锚点）
+  const c = ctx();
+  if (c.eventTypes?.CHAT_CHANGED) {
+    c.eventSource?.on(c.eventTypes.CHAT_CHANGED, () => {
+      if (isBaiBaiAutoSyncOn()) syncFromBaiBaiImage({ silent: true });
+    });
+  }
+}
+
+// ------------------------------------------------ 智绘姬 (st-chatu8) 兼容同步与一键接管 ---
+
+export function activeChatu8ExtId(): string | null {
+  const names: string[] = loaded.extensions?.extensionNames ?? [];
+  const disabled: string[] = ctx().extensionSettings?.disabledExtensions ?? [];
+  for (const n of names) {
+    if (!n.startsWith('third-party/') || disabled.includes(n)) continue;
+    try {
+      const m = loaded.extensions?.getExtensionManifest?.(n);
+      if (n === 'third-party/st-chatu8' || m?.display_name === 'st-chatu8' || m?.display_name === '智绘姬') return n;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+export function inspectChatu8Snapshot(): Chatu8MigrationBundle {
+  return extractChatu8MigrationData(ctx().extensionSettings?.[CHATU8_SETTINGS_KEY]);
+}
+
+export async function syncFromChatu8(
+  opts: { overwriteConfig?: boolean; silent?: boolean } = {},
+): Promise<Chatu8MigrationBundle> {
+  const bundle = inspectChatu8Snapshot();
+  if (!bundle.found) {
+    if (!opts.silent) toast('info', '未在当前酒馆设置中检测到「智绘姬 (st-chatu8)」配置记录。');
+    return bundle;
+  }
+
+  const s = settings();
+  const deletedStyles = s.deleted?.stylePresets ?? {};
+  const isFirst = !s.illust?.chatu8ImportedAt;
+  const shouldApplyCfg = Boolean(opts.overwriteConfig) || (isFirst && !s.illust?.baibaiImportedAt);
+
+  let importedStyles = 0;
+  for (const preset of bundle.stylePresets) {
+    if (!opts.overwriteConfig && deletedStyles[preset.id]) continue;
+    if (opts.overwriteConfig || !s.stylePresets[preset.id]) {
+      s.stylePresets[preset.id] = preset;
+      delete deletedStyles[preset.id];
+      importedStyles++;
+    }
+  }
+
+  const nowC8 = new Date().toISOString();
+  s.illust = {
+    ...getIllustConfig(),
+    ...(shouldApplyCfg ? bundle.illustPatch : {}),
+    chatu8ImportedAt: nowC8,
+    ...(shouldApplyCfg ? { updatedAt: nowC8 } : {}),
+  };
+  if (shouldApplyCfg) writeLocalIllustBackup(s.illust);
+
+  // 无损同步智绘姬 Banana 角色预设库（含触发词别名、外貌描述与参考立绘图）到全局角色锁脸库
+  const c8Roster = extractChatu8RosterEntries(ctx().extensionSettings?.[CHATU8_SETTINGS_KEY]);
+  const deletedRoster = s.deleted?.charRoster ?? {};
+  let importedChars = 0;
+  for (const entry of c8Roster.entries) {
+    if (!opts.overwriteConfig && deletedRoster[entry.id]) continue;
+    if (opts.overwriteConfig || !s.charRoster[entry.id]) {
+      const pendingImgId = c8Roster.pendingImageIds[entry.id];
+      let refImage = entry.refImage;
+      if (!refImage && pendingImgId) {
+        refImage = (await readChatu8ConfigImageDataUrl(pendingImgId)) || undefined;
+      }
+      s.charRoster[entry.id] = {
+        ...entry,
+        ...(refImage ? { refImage } : {}),
+      };
+      delete deletedRoster[entry.id];
+      importedChars++;
+    }
+  }
+
+  saveSettings();
+  illustTick.value++;
+
+  const vibeRes = await syncChatu8VibesToStore(bundle.vibeRefs, {
+    overwrite: Boolean(opts.overwriteConfig),
+    onTick: () => { illustTick.value++; },
+  });
+
+  if (!opts.silent) {
+    const parts = [
+      `画师串预设 ${bundle.summary.artistCount} 条${importedStyles ? `（新入库 ${importedStyles}）` : ''}`,
+      bundle.summary.vibeCount > 0 ? `Vibe ${vibeRes.imported} 张${vibeRes.duplicates ? `（去重跳过 ${vibeRes.duplicates}）` : ''}` : '',
+      importedChars > 0 ? `角色锁脸预设 ${importedChars} 位` : '',
+      bundle.summary.naiProfileCount > 0 ? `NAI 档案 ${bundle.summary.naiProfileCount} 套` : '',
+      bundle.summary.hasBanana ? 'Banana/GPT 生图接口' : '',
+      bundle.summary.llmChannelCount > 0 ? `LLM 渠道 ${bundle.summary.llmChannelCount} 条` : '',
+    ].filter(Boolean);
+    toast('success', `已从智绘姬同步：${parts.length ? parts.join(' · ') : '当前配置'}`);
+  }
+
+  return bundle;
+}
+
+export function applyChatu8NaiProfile(prof: Chatu8NaiProfileOption): void {
+  const isOff = prof.url === 'https://image.novelai.net';
+  const patch: Partial<IllustConfig> = {
+    backend: 'novelai',
+    naiMode: prof.key || !isOff ? 'direct' : 'st-proxy',
+    naiApiUrl: prof.url,
+    naiModel: prof.model,
+    sampler: prof.sampler,
+    naiNoiseSchedule: prof.noiseSchedule,
+    steps: prof.steps,
+    cfgScale: prof.cfgScale,
+    naiCfgRescale: prof.cfgRescale,
+    naiVarietyBoost: prof.varietyBoost,
+    naiNormalizeVibeStrength: prof.normalizeVibeStrength,
+    width: prof.width,
+    height: prof.height,
+  };
+  if (prof.key) patch.naiApiKey = prof.key;
+  updateIllustConfig(patch);
+  toast('success', `已套用智绘姬 NAI 档案「${prof.name}」（${prof.model}）`);
+}
+
+export function applyChatu8BananaConfig(): void {
+  const b = inspectChatu8Snapshot().bananaConfig;
+  if (!b) return;
+  updateIllustConfig({
+    backend: 'openai',
+    oaiApiUrl: b.url,
+    ...(b.key ? { oaiApiKey: b.key } : {}),
+    ...(b.model ? { oaiModel: b.model } : {}),
+  });
+  toast('success', `已套用智绘姬 Banana / GPT 生图接口（${b.model}）`);
+}
+
+export function applyChatu8LlmChannel(ch: Chatu8LlmChannelOption): void {
+  updateIllustConfig({
+    directorSource: 'custom',
+    directorApiUrl: ch.url,
+    directorApiKey: ch.key,
+    directorModel: ch.model,
+  });
+  toast('success', `已切换导演副 API 为智绘姬渠道「${ch.name}」（${ch.model}）`);
+}
+
+export async function takeoverFromChatu8(): Promise<void> {
+  await syncFromChatu8({ overwriteConfig: true, silent: true });
+  const extId = activeChatu8ExtId();
+  if (!extId) {
+    toast('success', '已同步智绘姬全部画师串、Vibe 与接口配置，现由星绘接管生图！');
+    return;
+  }
+  try {
+    if (typeof loaded.extensions?.disableExtension === 'function') {
+      await loaded.extensions.disableExtension(extId, false);
+    } else {
+      const es = ctx().extensionSettings;
+      es.disabledExtensions ??= [];
+      if (!es.disabledExtensions.includes(extId)) es.disabledExtensions.push(extId);
+      const mainScript = await stModule('/script.js');
+      if (typeof mainScript?.saveSettings === 'function') await mainScript.saveSettings();
+      else {
+        saveSettings();
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+    location.reload();
+  } catch (e) {
+    toast('error', `自动停用智绘姬失败，请在「扩展 › 管理扩展程序」取消勾选 st-chatu8 后刷新。（${(e as Error).message}）`);
+  }
+}

@@ -1,0 +1,290 @@
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { matchSearch } from '../../core/text';
+import { confirmText, currentCharacter, toast } from '../../st/st';
+import {
+  loadAllScopedRegexes,
+  regexHubTick,
+  saveScopedRegexes,
+  setRegexLocalGroup,
+  type RegexScope,
+  type UnifiedRegexItem,
+} from '../../tools/studio/regexHub';
+import { Empty } from '../common';
+
+const SCOPE_LABELS: Record<'all' | RegexScope, string> = {
+  all: '全部同屏',
+  global: '全局',
+  preset: '当前预设',
+  character: '当前角色',
+};
+
+export function RegexHubSection() {
+  void regexHubTick.value;
+  const char = currentCharacter();
+  const [items, setItems] = useState<UnifiedRegexItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [scope, setScope] = useState<'all' | RegexScope>('all');
+  const [q, setQ] = useState('');
+  const [groupFilter, setGroupFilter] = useState('ALL');
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      setItems(await loadAllScopedRegexes());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void reload();
+  }, [char?.avatar]);
+
+  const counts = useMemo(() => ({
+    all: items.length,
+    global: items.filter((x) => x.scope === 'global').length,
+    preset: items.filter((x) => x.scope === 'preset').length,
+    character: items.filter((x) => x.scope === 'character').length,
+  }), [items]);
+
+  const groups = useMemo(() => {
+    const base = scope === 'all' ? items : items.filter((x) => x.scope === scope);
+    return [...new Set(base.map((x) => x.group).filter(Boolean))];
+  }, [items, scope]);
+
+  const shown = useMemo(() => items.filter((it) => {
+    if (scope !== 'all' && it.scope !== scope) return false;
+    if (groupFilter !== 'ALL' && it.group !== groupFilter) return false;
+    if (q.trim() && !matchSearch(q, it.name, it.group, it.findRegex.slice(0, 1000), it.replaceString.slice(0, 2000))) return false;
+    return true;
+  }), [items, scope, groupFilter, q]);
+
+  const REGEX_CAP = 30;
+  const capped = !q.trim() && !showAll && shown.length > REGEX_CAP;
+  const visibleItems = capped ? shown.slice(0, REGEX_CAP) : shown;
+
+  const toggleItem = async (it: UnifiedRegexItem) => {
+    const next = items.map((x) => (x.scope === it.scope && x.id === it.id ? { ...x, enabled: !x.enabled } : x));
+    setItems(next);
+    await saveScopedRegexes(it.scope, next);
+  };
+
+  const createNew = async () => {
+    const targetScope: RegexScope = scope === 'all' ? 'global' : scope;
+    if (targetScope === 'character' && !char) {
+      toast('warning', '当前未打开角色卡，无法新建角色局部正则');
+      return;
+    }
+    const id = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `rx_${Date.now().toString(36)}`;
+    const created: UnifiedRegexItem = {
+      id,
+      name: '新正则规则',
+      findRegex: '',
+      replaceString: '',
+      enabled: true,
+      scope: targetScope,
+      group: groupFilter !== 'ALL' ? groupFilter : '',
+      raw: {},
+    };
+    const next = [created, ...items];
+    setItems(next);
+    setEditingKey(`${targetScope}:${id}`);
+    await saveScopedRegexes(targetScope, next);
+    toast('success', `已在「${SCOPE_LABELS[targetScope]}」新建正则`);
+  };
+
+  const duplicateItem = async (it: UnifiedRegexItem) => {
+    const id = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `rx_${Date.now().toString(36)}`;
+    const copy: UnifiedRegexItem = {
+      ...it,
+      id,
+      name: `${it.name}（副本）`,
+    };
+    if (it.group) setRegexLocalGroup(it.scope, id, it.group);
+    const next = [copy, ...items];
+    setItems(next);
+    await saveScopedRegexes(it.scope, next);
+    toast('success', '已复制正则规则');
+  };
+
+  const removeItem = async (it: UnifiedRegexItem) => {
+    if (!await confirmText(`删除正则「${it.name}」？`, `将从「${SCOPE_LABELS[it.scope]}」中移除此规则。`, '删除')) return;
+    const next = items.filter((x) => !(x.scope === it.scope && x.id === it.id));
+    setItems(next);
+    setEditingKey(null);
+    await saveScopedRegexes(it.scope, next);
+  };
+
+  const saveEdited = async (it: UnifiedRegexItem) => {
+    setRegexLocalGroup(it.scope, it.id, it.group);
+    await saveScopedRegexes(it.scope, items);
+    setEditingKey(null);
+    toast('success', `已保存正则「${it.name}」`);
+  };
+
+  return (
+    <section class="stm-detail-hero-card stm-regex-hub">
+      <div class="stm-detail-hero-row">
+        <div class="stm-detail-hero-title">
+          <h2>同屏正则快切台</h2>
+          <span class="stm-count-pill">启用 {items.filter((x) => x.enabled).length} / {items.length}</span>
+        </div>
+        <div class="stm-detail-hero-acts">
+          <button type="button" class="stm-ghost-pill" disabled={loading} onClick={() => void reload()}>
+            <i class="fa-solid fa-rotate-right" aria-hidden="true" /> 刷新
+          </button>
+          <button type="button" class="stm-ghost-pill primary" onClick={() => void createNew()}>
+            <i class="fa-solid fa-plus" aria-hidden="true" /> 新建正则
+          </button>
+        </div>
+      </div>
+
+      <div class="stm-folder-pills">
+        {(['all', 'global', 'preset', 'character'] as const).map((sc) => (
+          <button
+            key={sc}
+            type="button"
+            class={`stm-pill ${scope === sc ? 'active' : ''}`}
+            onClick={() => { setScope(sc); setGroupFilter('ALL'); setShowAll(false); }}
+          >
+            {SCOPE_LABELS[sc]} ({counts[sc]})
+          </button>
+        ))}
+      </div>
+
+      <label class="stn-search stm-studio-search">
+        <i class="fa-solid fa-magnifying-glass" />
+        <input
+          type="search"
+          placeholder="搜索正则名称、分组、查找表达式或替换文本…"
+          value={q}
+          onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)}
+        />
+      </label>
+
+      {groups.length > 0 && (
+        <div class="stm-folder-pills">
+          <button type="button" class={`stm-pill ${groupFilter === 'ALL' ? 'active' : ''}`} onClick={() => setGroupFilter('ALL')}>
+            全部分组
+          </button>
+          {groups.map((g) => (
+            <button key={g} type="button" class={`stm-pill ${groupFilter === g ? 'active' : ''}`} onClick={() => setGroupFilter(g)}>
+              <i class="fa-regular fa-folder" aria-hidden="true" /> {g}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {loading ? (
+        <Empty>正在读取全局 / 预设 / 本卡正则…</Empty>
+      ) : !shown.length ? (
+        <Empty>当前筛选下暂无正则规则。</Empty>
+      ) : (
+        <div class="stm-regex-list">
+          {visibleItems.map((it) => {
+            const uKey = `${it.scope}:${it.id}`;
+            const open = editingKey === uKey;
+            return (
+              <div key={uKey} class={`stm-regex-card ${it.enabled ? 'is-on' : 'is-off'}`}>
+                <div class="stm-regex-row" onClick={() => setEditingKey(open ? null : uKey)}>
+                  <div class="stm-regex-main">
+                    <span class={`stm-scope-tag ${it.scope}`}>{SCOPE_LABELS[it.scope]}</span>
+                    <b class="stm-regex-name">{it.name}</b>
+                    {it.group && <span class="stm-greet-grp">{it.group}</span>}
+                  </div>
+                  <div class="stm-greet-acts" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      class="stn-cb"
+                      checked={it.enabled}
+                      aria-label={`启用 ${it.name}`}
+                      onChange={() => void toggleItem(it)}
+                    />
+                  </div>
+                </div>
+
+                {open && (
+                  <div class="stm-greet-editor">
+                    <div class="stm-greet-meta-grid">
+                      <label class="stn-field">
+                        <span class="stn-field-label">规则名称</span>
+                        <input
+                          class="text_pole"
+                          type="text"
+                          value={it.name}
+                          onInput={(e) => {
+                            const v = (e.currentTarget as HTMLInputElement).value;
+                            setItems((prev) => prev.map((x) => (x === it ? { ...x, name: v } : x)));
+                          }}
+                        />
+                      </label>
+                      <label class="stn-field">
+                        <span class="stn-field-label">本地分组标签（不改酒馆原顺序）</span>
+                        <input
+                          class="text_pole"
+                          type="text"
+                          placeholder="如：状态栏 / 排版清理"
+                          value={it.group}
+                          onInput={(e) => {
+                            const v = (e.currentTarget as HTMLInputElement).value;
+                            setItems((prev) => prev.map((x) => (x === it ? { ...x, group: v } : x)));
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <label class="stn-field">
+                      <span class="stn-field-label">查找正则 (findRegex)</span>
+                      <textarea
+                        class="text_pole stm-mono-area"
+                        rows={3}
+                        value={it.findRegex}
+                        onInput={(e) => {
+                          const v = (e.currentTarget as HTMLTextAreaElement).value;
+                          setItems((prev) => prev.map((x) => (x === it ? { ...x, findRegex: v } : x)));
+                        }}
+                      />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-label">替换为 (replaceString)</span>
+                      <textarea
+                        class="text_pole stm-mono-area"
+                        rows={4}
+                        value={it.replaceString}
+                        onInput={(e) => {
+                          const v = (e.currentTarget as HTMLTextAreaElement).value;
+                          setItems((prev) => prev.map((x) => (x === it ? { ...x, replaceString: v } : x)));
+                        }}
+                      />
+                    </label>
+                    <div class="stm-greet-foot">
+                      <button type="button" class="stm-ghost-pill" onClick={() => void duplicateItem(it)}>
+                        <i class="fa-regular fa-copy" aria-hidden="true" /> 复制
+                      </button>
+                      <button type="button" class="stm-ghost-pill danger" onClick={() => void removeItem(it)}>
+                        <i class="fa-regular fa-trash-can" aria-hidden="true" /> 删除
+                      </button>
+                      <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => void saveEdited(it)}>
+                        保存规则
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {capped && (
+            <button type="button" class="stn-btn stn-btn-small" style={{ alignSelf: 'center', marginTop: '6px' }} onClick={() => setShowAll(true)}>
+              展开其余 {shown.length - REGEX_CAP} 条正则规则
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,453 @@
+/**
+ * StarMap 美化的开关和强调色（样式在 look.css）。
+ * 开着时 <html> 上有 stn-look 这个 class；强调色写在 <html> 的 --stnd-accent 上，
+ * 工具箱、三栏界面和美化后的酒馆界面都用它。
+ */
+import { signal } from '@preact/signals';
+import { ctx, saveSettings, settings, toast, escHtml } from '../st/st';
+import { LOOK_COPY, LOOK_NAME } from '../ui/copy';
+import { quoteColor, type LookKind } from '../core/quote';
+import { refreshShade, type BgShade } from './bgShade';
+export { BG_SHADES } from './bgShade';
+
+export const ACCENTS: { id: string; label: string; color: string }[] = [
+  { id: 'starsea', label: '午夜星蓝', color: '#5b8def' },
+  { id: 'glacier', label: '极地冰青', color: '#38b2d6' },
+  { id: 'blue', label: '经典深蓝', color: '#4578f6' },
+  { id: 'purple', label: '静谧雾紫', color: '#8372e8' },
+  { id: 'teal', label: '深海松青', color: '#25968e' },
+  { id: 'gold', label: '暖调琥珀', color: '#b98527' },
+  { id: 'coral', label: '珊瑚暖橘', color: '#d96b52' },
+  { id: 'pink', label: '雾玫瑰粉', color: '#e0486d' },
+  { id: 'green', label: '松石深绿', color: '#2d9f66' },
+  { id: 'graphite', label: '石墨冷灰', color: '#6e7787' },
+];
+
+/** 工具箱自带的三套美化。preview 只用来在「美化」标签里画小样。 */
+export const LOOKS: { id: string; label: string; desc: string; preview: { canvas: string; panel: string; text: string; sub: string } }[] = [
+  { id: 'dark', label: '午夜深海', desc: '苹果风冷调午夜深色，干净克制不刺眼', preview: { canvas: '#0d1117', panel: '#181f2c', text: '#edf0f6', sub: '#8e9bb2' } },
+  { id: 'light', label: '纯净浅昼', desc: '米白书页浅色，白天读长文清爽', preview: { canvas: '#f8f7f3', panel: '#ffffff', text: '#1a1d24', sub: '#6f7685' } },
+  { id: 'warm', label: '护眼暖纸', desc: '暖黄纸色，长篇久看不累', preview: { canvas: '#f4ecd8', panel: '#faf4e4', text: '#3b2f22', sub: '#8d7c63' } },
+];
+export const lookId = signal('dark');
+
+export const lookOn = signal(false);
+/** 卡的美化盖在上面时，自带美化先让开（设置不变，离开那张卡就回来）。见 cardLook.ts */
+export const lookSuspended = signal(false);
+/** 这张卡专用的是星航自带美化的某一套（dark / light / warm）：和这张卡聊天时用它，设置不变。见 cardLook.ts */
+export const lookOverride = signal<string | null>(null);
+/** 现在页面上真的在用自带美化吗（开着或者这张卡专用它，而且没被卡的美化暂时盖住） */
+export function lookShown(): boolean {
+  return (lookOn.value || !!lookOverride.value) && !lookSuspended.value;
+}
+/** Set while the toolbox itself switches ST's theme dropdown, so the watcher below ignores it. */
+let switching = false;
+/** Bumped when the ST theme in use changes, so views re-read it. */
+export const themeTick = signal(0);
+export const accentId = signal('starsea');
+/** 对白颜色（core/quote.ts 的 id），null = 不上色。 */
+export const quoteId = signal<string | null>(null);
+
+export function accentColor(id = accentId.value): string {
+  return (ACCENTS.find((a) => a.id === id) ?? ACCENTS[0]).color;
+}
+
+export function applyLook(): void {
+  const s = settings();
+  lookOn.value = !!s.look;
+  accentId.value = s.accent ?? 'starsea';
+  lookId.value = LOOKS.some((l) => l.id === s.lookId) ? s.lookId! : 'dark';
+  // 这张卡专用星航自带美化的某一套：页面上用它，设置里的 lookId 不动
+  const ov = lookOverride.value;
+  const eff = ov && LOOKS.some((l) => l.id === ov) ? ov : lookId.value;
+  const root = document.documentElement;
+  const shown = lookShown();
+  root.classList.toggle('stn-look', shown);
+  for (const l of LOOKS) root.classList.toggle(`stn-look-${l.id}`, shown && eff === l.id && l.id !== 'dark');
+  root.style.setProperty('--stnd-accent', accentColor());
+  // 对白颜色：同一种颜色在三套美化上各用调好的那个值（写在 <html> 上，盖过 look.css 里的默认）
+  quoteId.value = s.quoteColor ?? null;
+  const qc = shown ? quoteColor(quoteId.value, eff as LookKind) : null;
+  if (qc) root.style.setProperty('--stnd-quote', qc); else root.style.removeProperty('--stnd-quote');
+  // 有背景图时聊天区用深色那套的字，对白也用深色那套调好的值（look.css「有背景图」）
+  const qd = quoteColor(quoteId.value, 'dark');
+  if (qd) root.style.setProperty('--stnd-quote-onbg', qd); else root.style.removeProperty('--stnd-quote-onbg');
+  bgShade.value = s.bgShade ?? 'auto';
+  refreshShade();
+  readWidth.value = s.readWidth ?? 'normal';
+  root.classList.toggle('stn-read-wide', readWidth.value === 'wide');
+  root.classList.toggle('stn-read-full', readWidth.value === 'full');
+  solidSurface();
+}
+
+/** 正文宽度的三档。只给三档、不给滑块：随手拖到很宽或很窄都不好读。 */
+export const READ_WIDTHS = [
+  { id: 'normal', label: '适中（推荐）· 一行约 44 字' },
+  { id: 'wide', label: '宽 · 一行约 60 字' },
+  { id: 'full', label: '铺满' },
+] as const;
+export const readWidth = signal<'normal' | 'wide' | 'full'>('normal');
+
+export function setReadWidth(id: 'normal' | 'wide' | 'full'): void {
+  settings().readWidth = id;
+  saveSettings();
+  applyLook();
+}
+
+export const bgShade = signal<BgShade>('auto');
+export function setBgShade(id: BgShade): void {
+  settings().bgShade = id;
+  bgShade.value = id;
+  saveSettings();
+  refreshShade();
+}
+
+/** 酒馆「用户设置 › 聊天宽度」：屏幕宽度的百分之几（25–100）。别的美化在三栏界面里用它（见 shell.css「正文宽度」）。 */
+export function stChatWidth(): number {
+  return Number(ctx().powerUserSettings?.chat_width) || 50;
+}
+
+/** 改酒馆的聊天宽度：走酒馆自己的滑块，它会存设置、更新那边显示的数字。 */
+export function setStChatWidth(v: number): void {
+  window.jQuery?.('#chat_width_slider').val(v).trigger('input', { forced: true });
+}
+
+/** "rgb(1, 2, 3)" / "rgba(1, 2, 3, 0.5)" / "color(srgb …)" → [r, g, b, a] (0–255, a 0–1). */
+export function rgba(css: string): [number, number, number, number] | null {
+  // 主题里的颜色几乎都写成 rgb() / rgba() / #hex：直接读文字，不用往页面里放东西再量
+  //（量一次浏览器就要把整页样式重算一遍，配上几百 KB 的美化 CSS，换卡时会明显卡一下）
+  const m = css.trim().match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)$/i);
+  if (m) {
+    const a = m[4] === undefined ? 1 : m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+    return [+m[1], +m[2], +m[3], a];
+  }
+  const h = css.trim().match(/^#([\da-f]{3,8})$/i)?.[1];
+  if (h && (h.length === 3 || h.length === 6 || h.length === 8)) {
+    const f = h.length === 3 ? h.split('').map((x) => x + x).join('') : h;
+    return [parseInt(f.slice(0, 2), 16), parseInt(f.slice(2, 4), 16), parseInt(f.slice(4, 6), 16), f.length === 8 ? parseInt(f.slice(6, 8), 16) / 255 : 1];
+  }
+  // 不用 <i>：有的美化给所有 <i>（图标）强制上色（!important），量出来就成了图标的颜色。
+  // 用一个没人会写样式的元素，颜色也写成行内 !important，美化的规则压不过它
+  const probe = document.createElement('stn-color-probe');
+  probe.style.setProperty('color', css, 'important');
+  if (!probe.style.color) return null;
+  document.body.appendChild(probe);
+  const c = getComputedStyle(probe).color;
+  probe.remove();
+  const n = c.match(/[\d.]+/g)?.map(Number);
+  if (!n || n.length < 3) return null;
+  // color(srgb r g b / a) 是 0–1 的小数
+  const k = c.startsWith('color(') ? 255 : 1;
+  return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1];
+}
+
+/**
+ * 别人的主题常把「模糊色调」设成半透明：酒馆原版在它后面加模糊，看起来是毛玻璃。
+ * 三栏界面的左栏、顶栏、面板用这个颜色当底色，后面没有模糊，就成了透明的，字压在聊天上看不清。
+ * 所以没开自带美化时，把它垫在一层实色上（浅色字垫黑、深色字垫白），颜色还是主题的，只是不透明。
+ * 聊天区背后的背景图不受影响（那是 --stnd-canvas）。
+ */
+let lastSolid = '';
+/** 主题的两个颜色：正文、模糊色调（左栏、顶栏和面板）。 */
+export interface SurfaceVars { body?: string; tint?: string }
+/** 卡的美化盖着时，用它的颜色，不用酒馆全局主题的（见 cardLook.ts）。 */
+let override: SurfaceVars | null = null;
+/**
+ * 读主题颜色：卡的美化盖着时直接用它的颜色（不问浏览器，换卡时不用按新 CSS 当场重算整页）；
+ * 平时问浏览器算好的值——全局美化可能在自定义 CSS 里用 !important 改这几个颜色，只看行内样式会读错。
+ */
+function surfaceVars(): Required<SurfaceVars> {
+  const root = document.documentElement;
+  let cs: CSSStyleDeclaration | null = null;
+  const read = (k: string, o?: string) => o?.trim() || (cs ??= getComputedStyle(root)).getPropertyValue(k).trim();
+  return {
+    body: read('--SmartThemeBodyColor', override?.body),
+    tint: read('--SmartThemeBlurTintColor', override?.tint),
+  };
+}
+function solidSurface(): void {
+  const root = document.documentElement;
+  const setVars = (entries: [string, string][], surfaceMode: 'light' | 'dark') => {
+    const key = `${surfaceMode}|${entries.map(([k, v]) => `${k}:${v}`).join('|')}`;
+    if (key === lastSolid) return;
+    lastSolid = key;
+    if (root.dataset.stmSurface !== surfaceMode) {
+      root.dataset.stmSurface = surfaceMode;
+    }
+    for (const [k, v] of entries) {
+      if (v) root.style.setProperty(k, v);
+      else root.style.removeProperty(k);
+    }
+  };
+  const clearKeys: [string, string][] = [
+    ['--stnd-bg1', ''],
+    ['--stnd-canvas-solid', ''],
+    ['--stn-t2', ''],
+    ['--stn-t3', ''],
+    ['--stm-surface-1', ''],
+    ['--stm-surface-2', ''],
+    ['--stm-surface-2h', ''],
+    ['--stm-surface-3', ''],
+    ['--stm-ink-1', ''],
+    ['--stm-ink-2', ''],
+    ['--stm-ink-3', ''],
+    ['--stm-hair', ''],
+    ['--stm-line', ''],
+  ];
+  // 开着自带美化时，底色是自带美化的实色（写在 CSS 里；行内样式会压过它，所以要拿掉）
+  if (lookShown() || !document.body) {
+    const eff = lookOverride.value && LOOKS.some((l) => l.id === lookOverride.value) ? lookOverride.value : lookId.value;
+    setVars(clearKeys, eff === 'dark' ? 'dark' : 'light');
+    ink('');
+    return;
+  }
+  const v = surfaceVars();
+  const text = rgba(v.body);
+  const lightText = !text || (0.299 * text[0] + 0.587 * text[1] + 0.114 * text[2]) > 128;
+  const base = lightText ? 0 : 255;
+  const rawTint = rgba(v.tint);
+  const bgRgb: [number, number, number] = rawTint
+    ? (rawTint[3] >= 0.95
+        ? [Math.round(rawTint[0]), Math.round(rawTint[1]), Math.round(rawTint[2])]
+        : [
+            Math.round(rawTint[0] * rawTint[3] + base * (1 - rawTint[3])),
+            Math.round(rawTint[1] * rawTint[3] + base * (1 - rawTint[3])),
+            Math.round(rawTint[2] * rawTint[3] + base * (1 - rawTint[3])),
+          ])
+    : (lightText ? [18, 23, 32] : [242, 239, 233]);
+  const panel = rawTint && rawTint[3] < 0.95 ? `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})` : '';
+  const isLightSurface = luminance(bgRgb) > 0.42;
+
+  const fix = (bg: [number, number, number]): '' | 'dark' | 'light' => {
+    if (!text) return '';
+    if (contrast(text, bg) >= 3) return '';
+    return isLightSurface ? 'dark' : 'light';
+  };
+  const panelInk = fix(bgRgb);
+  ink(panelInk);
+
+  const fgRgb: readonly number[] = panelInk
+    ? INK[panelInk]
+    : (text ? [Math.round(text[0]), Math.round(text[1]), Math.round(text[2])] : (isLightSurface ? INK.dark : INK.light));
+
+  const t3 = grayNeed([[`rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`, fgRgb]]);
+  const mixRgb = (a: readonly number[], b: readonly number[], wb: number) => [
+    Math.round(a[0] * (1 - wb) + b[0] * wb),
+    Math.round(a[1] * (1 - wb) + b[1] * wb),
+    Math.round(a[2] * (1 - wb) + b[2] * wb),
+  ];
+  const cardRgb = isLightSurface ? mixRgb(bgRgb, [255, 255, 255], 0.55) : mixRgb(bgRgb, [255, 255, 255], 0.055);
+  const hoverRgb = isLightSurface ? mixRgb(bgRgb, fgRgb, 0.08) : mixRgb(bgRgb, [255, 255, 255], 0.105);
+
+  setVars([
+    ['--stnd-bg1', panel],
+    ['--stnd-canvas-solid', panel || v.tint],
+    ['--stn-t2', t3 > T3 ? `${Math.round(Math.max(T2, Math.min(1, t3 + 0.14)) * 100)}%` : ''],
+    ['--stn-t3', t3 > T3 ? `${Math.round(t3 * 100)}%` : ''],
+    ['--stm-surface-1', `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`],
+    ['--stm-surface-2', `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`],
+    ['--stm-surface-2h', `rgb(${hoverRgb[0]}, ${hoverRgb[1]}, ${hoverRgb[2]})`],
+    ['--stm-surface-3', `rgba(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]}, ${isLightSurface ? '0.068' : '0.10'})`],
+    ['--stm-ink-1', `rgb(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]})`],
+    ['--stm-ink-2', `rgba(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]}, ${isLightSurface ? '0.72' : '0.70'})`],
+    ['--stm-ink-3', `rgba(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]}, ${(Math.max(t3, isLightSurface ? 0.52 : 0.48)).toFixed(2)})`],
+    ['--stm-hair', `rgba(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]}, ${isLightSurface ? '0.10' : '0.085'})`],
+    ['--stm-line', `rgba(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]}, ${isLightSurface ? '0.16' : '0.14'})`],
+  ], isLightSurface ? 'light' : 'dark');
+}
+
+/** 面板换成深色 / 浅色字时的字色（和 look.css 的 stn-ink-* 一样）。 */
+const INK = { dark: [29, 29, 31], light: [236, 236, 241] } as const;
+/** 灰字平时有多深（字色的百分之多少，见 look.css）。 */
+const T2 = 0.66, T3 = 0.45;
+
+/** 最浅一级灰字至少要多深，才能在这几种底色（和底色上的卡片）上都达到 4.5:1。底色不是实色的不量。 */
+function grayNeed(surfaces: [string, readonly number[] | null][]): number {
+  let need = T3;
+  for (const [css, fg] of surfaces) {
+    const bg = rgba(css);
+    if (!bg || !fg || bg[3] < 0.95) continue;
+    const card = bg.map((x, i) => (i < 3 ? fg[i] * 0.07 + x * 0.93 : x));
+    for (const b of [bg, card]) {
+      let a = need;
+      while (a < 1 && contrast(fg.map((x, i) => x * a + b[i] * (1 - a)), b) < 4.5) a = Math.round((a + 0.01) * 100) / 100;
+      need = a;
+    }
+  }
+  return need;
+}
+
+/** 相对亮度（WCAG）。 */
+function luminance(c: number[]): number {
+  const f = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+}
+
+/** 对比度（WCAG，1–21）。 */
+function contrast(a: number[], b: number[]): number {
+  const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m);
+  return (x + 0.05) / (y + 0.05);
+}
+
+/** 左栏、顶栏、面板的字要不要换成深色或浅色（CSS 见 look.css 的 stn-ink-*）。 */
+function ink(panel: '' | 'dark' | 'light'): void {
+  const b = document.body;
+  if (!b) return;
+  b.classList.toggle('stn-ink-dark', panel === 'dark');
+  b.classList.toggle('stn-ink-light', panel === 'light');
+}
+
+/** 卡的美化换上 / 拿掉以后重新算一次底色。`vars`：卡的美化的颜色（拿掉时传 null，回到酒馆全局主题的）。 */
+export function refreshSurface(vars?: SurfaceVars | null): void {
+  if (vars !== undefined) override = vars;
+  lastSolid = '';
+  solidSurface();
+}
+
+/** 酒馆换主题、改颜色时把颜色写在 <html style> 上：跟着重新算。 */
+export function watchSurface(): void {
+  let t = 0;
+  new MutationObserver(() => { clearTimeout(t); t = window.setTimeout(solidSurface, 100); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  solidSurface();
+}
+
+export function setLook(on: boolean): void {
+  settings().look = on;
+  saveSettings();
+  applyLook();
+}
+
+export function setQuoteColor(id: string | null): void {
+  if (id) settings().quoteColor = id; else delete settings().quoteColor;
+  saveSettings();
+  applyLook();
+}
+
+export function setAccent(id: string): void {
+  settings().accent = id;
+  saveSettings();
+  applyLook();
+}
+
+const WARN = LOOK_COPY.othersRisk;
+
+/** Before switching to a theme with its own CSS: say what to expect, with 「以后不再提醒」. */
+async function warnThirdParty(name: string): Promise<boolean> {
+  if (settings().themeWarnOff) return true;
+  const t = stThemes.value.find((x) => x.name === name);
+  if (t && !themeHasCss(t)) return true; // 只换颜色的主题不会和布局打架
+  const c = ctx();
+  if (!c.Popup || !c.POPUP_TYPE) return true;
+  const popup = new c.Popup(`<h3>换成「${escHtml(name)}」？</h3><p>${WARN}</p><p>${LOOK_COPY.recommend}随时可以在「全局工具箱 › 美化」里换回来。</p>`, c.POPUP_TYPE.CONFIRM, '', {
+    okButton: '换过去', cancelButton: '取消', customInputs: [{ id: 'stn_theme_warn_off', label: '以后不再提醒' }],
+  });
+  const res = await popup.show();
+  if (!res) return false;
+  if (popup.inputResults?.get('stn_theme_warn_off')) { settings().themeWarnOff = true; saveSettings(); }
+  return true;
+}
+
+/** Switch ST's UI theme (美化) by name; two looks at once fight, so the toolbox's own goes off. */
+export async function useStTheme(name: string): Promise<void> {
+  const $ = window.jQuery;
+  if (!$) return;
+  if (!(await warnThirdParty(name))) return;
+  switching = true;
+  try { $('#themes').val(name).trigger('change'); } finally { switching = false; }
+  if (lookOn.value) setLook(false);
+  themeTick.value++;
+}
+
+/** Whether the ST theme in use carries its own custom CSS (someone else's 美化). */
+export function stThemeHasCss(): boolean {
+  const css = String(ctx().powerUserSettings?.custom_css ?? '');
+  return !!css.trim() && !css.includes('StarMap Dark');
+}
+
+// ------------------------------------------------------- ST themes ---
+// 酒馆的「界面主题」就是别人做的美化（颜色 + 可选的自定义 CSS）。全局工具箱 › 美化 用这些来列出、切换、删除。
+
+export interface StTheme {
+  name: string;
+  custom_css?: string;
+  main_text_color?: string;
+  italics_text_color?: string;
+  quote_text_color?: string;
+  blur_tint_color?: string;
+  chat_tint_color?: string;
+  [k: string]: unknown;
+}
+
+export const stThemes = signal<StTheme[]>([]);
+export const themesLoading = signal(false);
+
+/** All theme files, read the same way ST reads them on start-up (no side effects). */
+export async function loadThemes(): Promise<void> {
+  themesLoading.value = true;
+  try {
+    const res = await fetch('/api/settings/get', { method: 'POST', headers: ctx().getRequestHeaders(), body: '{}' });
+    const j = await res.json();
+    const list: StTheme[] = Array.isArray(j?.themes) ? j.themes : [];
+    stThemes.value = list.filter((t) => t && typeof t.name === 'string').sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  } catch {
+    // Fall back to the names in ST's own dropdown.
+    stThemes.value = [...document.querySelectorAll<HTMLOptionElement>('#themes option')].map((o) => ({ name: o.value }));
+  } finally {
+    themesLoading.value = false;
+  }
+}
+
+export function currentStTheme(): string {
+  void themeTick.value;
+  return String(ctx().powerUserSettings?.theme ?? '');
+}
+
+export function themeHasCss(t: StTheme | undefined): boolean {
+  return !!t?.custom_css?.trim();
+}
+
+/** A theme without custom CSS to sit under the toolbox's own look (so two looks don't fight). */
+function plainTheme(): string | null {
+  const list = stThemes.value;
+  const cur = list.find((t) => t.name === currentStTheme());
+  if (cur && !themeHasCss(cur)) return cur.name;
+  return (list.find((t) => t.name === 'Dark V 1.0' && !themeHasCss(t)) ?? list.find((t) => !themeHasCss(t)))?.name ?? null;
+}
+
+/** Turn the toolbox's own look on (optionally a given one of the three); if the ST theme in use carries its own CSS, switch to a plain one. */
+export async function useBuiltInLook(id?: string): Promise<void> {
+  if (id) settings().lookId = id;
+  if (stThemeHasCss()) {
+    if (!stThemes.value.length) await loadThemes();
+    const plain = plainTheme();
+    const $ = window.jQuery;
+    if (plain && $) { switching = true; try { $('#themes').val(plain).trigger('change'); } finally { switching = false; } }
+  }
+  setLook(true);
+  themeTick.value++;
+}
+
+/**
+ * 在酒馆自己的「用户设置 › 界面主题」里换主题，也算「换成别人的美化」：自带美化的颜色优先级更高，
+ * 不关掉的话换了也看不出来。所以自动关掉，并说一声怎么换回来。
+ */
+export function watchStThemeSwitch(): void {
+  const $ = window.jQuery;
+  if (!$) return;
+  $(document).on('change', '#themes', () => {
+    if (switching) return;
+    themeTick.value++;
+    if (!lookOn.value) return;
+    setLook(false);
+    const name = String($('#themes').val() ?? '');
+    const css = stThemeHasCss();
+    // 这条已经说了可能错位、也能点了换回来，手机上那条「美化改了消息排版」的提醒就不再为这个主题弹
+    for (const key of ['mesLayoutTipThemes', 'lookTipThemes'] as const) {
+      const seen = settings()[key] ?? [];
+      if (!seen.includes(name)) settings()[key] = [...seen, name];
+    }
+    saveSettings();
+    toast('info', LOOK_COPY.switched(name, css && !settings().themeWarnOff), '美化', { onclick: () => { void useBuiltInLook(); }, timeOut: 10000 });
+  });
+}

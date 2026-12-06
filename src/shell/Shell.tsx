@@ -1,0 +1,776 @@
+/**
+ * 三栏外壳：左栏（全局设定 + 最近的聊天）+ 中间顶部导航条 + 右侧聊天工具箱。
+ * 手机（≤ 1000px，body.stn-compact）：同一套东西换个排法——左栏变成 ☰ 打开的抽屉，
+ * 导航条只留 ☰、角色名（点了切换存档）、存档、人设头像（点了打开人设面板）和聊天工具箱；状态栏不显示。
+ * 新聊天在存档列表和输入框左边的 ☰ 菜单里。
+ */
+import { signal } from '@preact/signals';
+import { getCompatStorage } from '../core/legacyCompat';
+import { matchSearch } from '../core/text';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Menu } from '../ui/Menu';
+import { askUpdate, checkForUpdate, checkingUpdate, installedVersion, newVersion } from '../tools/update';
+import { APP_NAME, ILLUSTRATION_NAME } from '../core/name';
+import { ctx, currentCharacter, saveSettings, settings, confirmText } from '../st/st';
+import { openPanel, panelOpen } from '../ui/Panel';
+import { openGacha, openGlobal, openStarPaint, sheetOpen, sheetStandaloneIllust, shellActive } from '../ui/views';
+import { DRAWERS, drawerButtonHandlers, extButtonHandlers, extDrawers, openDrawer, openDrawers, openExt, type DrawerKey } from './drawers';
+import { ToolboxButton } from './EnvStatus';
+import { applyingCard, applyingPreset } from '../tools/env/autoapply';
+import { lookApplying } from '../look/cardLook';
+import { openPersonaPicker, personaStatus, StatusBar, worldStatus } from './StatusBar';
+import { personaThumb } from '../st/personas';
+import { DropHint, installWindowDrop, openImport, windowDrag } from '../ui/quickImport';
+import { StarNavNeedle } from '../ui/TitleBar';
+import { useLazyComponent } from '../ui/LazyMount';
+
+const loadHomeGallery = () => import('./Home');
+import { charsTick, isCurrent as isCurrentChar, listCharacters, openCharacter, sortCharacters, type CharItem } from './characters';
+import { openFloatMenu } from '../ui/floatMenu';
+import {
+  currentChatKey,
+  deleteRecentChat,
+  isCurrentChat,
+  openRecentChat,
+  refreshRecentSoon,
+  prettyChatName,
+  shortSaveName,
+  recentChats,
+  recentLoading,
+  shortTime,
+  timeGroup,
+  togglePinnedChat,
+  type RecentChat,
+} from './recent';
+
+export const shellOn = signal(false);
+export const leftCollapsed = signal(false);
+/** Bumped on chat changes so the nav bar re-reads character / chat name. */
+export const chatTick = signal(0);
+/**
+ * 人设、酒馆设置变了：只有状态栏要重画。和 chatTick 分开，免得编辑人设时每打一个字整个外壳
+ * （导航条、左栏列表、工具箱按钮）都重画一遍；也稍微攒一下，停下来再画。
+ */
+export const personaTick = signal(0);
+let personaTimer: ReturnType<typeof setTimeout> | undefined;
+function bumpPersona(): void {
+  clearTimeout(personaTimer);
+  personaTimer = setTimeout(() => { personaTick.value++; }, 250);
+}
+
+const COLLAPSE_KEY = 'stn-shell-left-collapsed';
+/**
+ * 左栏第一层级精选高频顶栏入口（2×4 共 8 格）：
+ * 只保留每天高频使用的 7 个酒馆核心抽屉 + 第 8 格「星航台」总控；
+ * 低频的「格式化 (AdvancedFormatting)」收进左下角 ⋯，绝不一股脑乱塞。
+ */
+const CURATED_TOPBAR_KEYS: { key: DrawerKey; short: string }[] = [
+  { key: 'preset', short: '预设' },
+  { key: 'extensions', short: '扩展' },
+  { key: 'api', short: 'API' },
+  { key: 'persona', short: '人设' },
+  { key: 'worldinfo', short: '世界书' },
+  { key: 'settings', short: '设置' },
+  { key: 'backgrounds', short: '背景' },
+];
+
+/** Whether the API is connected (ST's online_status). */
+export const apiOnline = signal(true);
+/** True on the home screen (no character or group open). */
+export const homeActive = signal(false);
+/** Phone / narrow window: the left column becomes a drawer opened from ☰. */
+export const compact = signal(false);
+export const navOpen = signal(false);
+const COMPACT_MAX = 1000;
+function readOnline(): void {
+  const st = String(ctx().onlineStatus ?? '');
+  apiOnline.value = !!st && st !== 'no_connection';
+}
+
+/** ST's temporary assistant chat has no character and fires no CHAT_CHANGED; we know it only because we opened it. */
+let inTempChat = false;
+
+// 用媒体查询判断窄屏：读 window.innerWidth 会在酒馆改页面的同时强制重新排版（手机上每次换聊天 6–14 毫秒）
+const compactQuery = typeof matchMedia === 'function' ? matchMedia(`(max-width: ${COMPACT_MAX}px)`) : null;
+
+function applyBodyClasses(): void {
+  const b = document.body.classList;
+  b.toggle('stn-shell', shellOn.value);
+  compact.value = compactQuery ? compactQuery.matches : (window.innerWidth || 1280) <= COMPACT_MAX;
+  if (!compact.value) navOpen.value = false;
+  b.toggle('stn-compact', compact.value);
+  b.toggle('stn-nav-open', navOpen.value);
+  b.toggle('stn-shell-lcollapsed', leftCollapsed.value && !compact.value);
+  const c = ctx();
+  const home = (c.characterId === undefined || c.characterId === null) && !c.groupId && !inTempChat;
+  b.toggle('stn-home', home);
+  homeActive.value = home;
+  shellActive.value = shellOn.value;
+}
+
+export function setShellEnabled(on: boolean): void {
+  shellOn.value = on;
+  settings().shellEnabled = on;
+  saveSettings();
+  applyBodyClasses();
+}
+
+export function setNavOpen(v: boolean): void {
+  navOpen.value = v;
+  applyBodyClasses();
+}
+
+function setCollapsed(v: boolean): void {
+  leftCollapsed.value = v;
+  try { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); } catch { /* ignore */ }
+  applyBodyClasses();
+}
+
+function trigger(selector: string): void {
+  const $ = window.jQuery;
+  if ($) $(selector).first().trigger('click');
+  else document.querySelector<HTMLElement>(selector)?.click();
+}
+
+function inSavedChat(): boolean {
+  const c = ctx();
+  return (c.characterId !== undefined && c.characterId !== null) || !!c.groupId;
+}
+
+function inChat(): boolean {
+  return inSavedChat() || inTempChat;
+}
+
+function goHome(): void {
+  if (inChat()) trigger('#option_close_chat');
+}
+
+/** Only offered inside a chat: a new save for the current character / group (ST asks to confirm). */
+/** 手机顶栏：现在用的人设的头像，点了打开人设面板（和电脑状态栏里的人设一样）。 */
+function PersonaButton() {
+  void personaTick.value; // 酒馆换了人设（人设面板里换、换聊天时自动换）就重画
+  const p = personaStatus();
+  if (!p.avatar) return null;
+  return (
+    <button
+      type="button"
+      class="stn-icon-btn stn-nav-persona"
+      title={`人设快切：${p.name}`}
+      aria-label={`人设快切：${p.name}`}
+      onClick={(e) => openPersonaPicker(e.currentTarget as HTMLElement)}
+    >
+      <img src={personaThumb(p.avatar)} alt="" />
+    </button>
+  );
+}
+
+function newChat(): void {
+  if (inSavedChat()) trigger('#option_start_new_chat');
+}
+
+// ---------------------------------------------------------------- left ---
+
+/** 每一行右下角一个「⋯」：置顶、这张卡的所有存档、删除这个存档。 */
+function recentMenu(r: RecentChat, anchor: HTMLElement): void {
+  openFloatMenu(anchor, `${r.name} · ${prettyChatName(r.chatId, r.name)}`, [
+    { label: r.pinned ? '取消置顶' : '置顶', icon: 'fa-thumbtack', run: () => togglePinnedChat(r) },
+    { label: '所有存档', icon: 'fa-clock-rotate-left', run: async () => {
+      await openRecentChat(r);
+      // 等真的换到这个聊天再打开存档页（大聊天载入慢，不等的话会列出上一张卡的存档）
+      for (let i = 0; i < 50 && String(ctx().getCurrentChatId?.() ?? '') !== r.chatId; i++) await new Promise((ok) => setTimeout(ok, 100));
+      await new Promise((ok) => setTimeout(ok, 300));
+      trigger('#option_select_chat');
+    } },
+    { label: '删除…', icon: 'fa-trash-can', danger: true, run: () => deleteRecentChat(r) },
+  ]);
+}
+
+function RecentRow({ r, current }: { r: RecentChat; current: boolean }) {
+  return (
+    <div class="stn-recent-item">
+    <button type="button" class={`stn-recent-row ${current ? 'current' : ''}`} onClick={() => { void openRecentChat(r); }} title={`${r.name} · ${r.chatId}`}>
+      <img class="stn-recent-avatar" src={r.thumb} alt="" loading="lazy" />
+      <span class="stn-recent-main">
+        <span class="stn-recent-line1">
+          <span class="stn-recent-name">{r.name}</span>
+          <span class="stn-recent-time">{shortTime(r.time)}</span>
+        </span>
+        <span class="stn-recent-preview">{r.preview || prettyChatName(r.chatId, r.name)}</span>
+      </span>
+    </button>
+    <button type="button" class="stn-recent-more" title="置顶、所有存档、删除" aria-label="更多" aria-haspopup="menu" onClick={(e) => { e.stopPropagation(); recentMenu(r, e.currentTarget as HTMLElement); }}>
+      <i class="fa-solid fa-ellipsis" />
+    </button>
+    </div>
+  );
+}
+
+/** 不搜索时先画这么多行，往下有「显示更多」。几百个聊天全画出来，手机上开关侧边栏会卡。 */
+const RECENT_PAGE = 40;
+
+function ChatList({ q }: { q: string }) {
+  void chatTick.value; // re-render current-chat highlight
+  const [limit, setLimit] = useState(RECENT_PAGE);
+  useEffect(() => { if (!recentChats.value.length) refreshRecentSoon(200); }, []);
+  const query = q.trim().toLowerCase();
+  const matched = useMemo(() => recentChats.value.filter((r) => matchSearch(query, r.name, r.preview, r.chatId)), [recentChats.value, query]);
+  const more = query ? 0 : Math.max(0, matched.length - limit);
+  const groups = useMemo(() => {
+    const out: { label: string; items: RecentChat[] }[] = [];
+    for (const r of more ? matched.slice(0, limit) : matched) {
+      const label = timeGroup(r);
+      const last = out[out.length - 1];
+      if (last?.label === label) last.items.push(r);
+      else out.push({ label, items: [r] });
+    }
+    return out;
+  }, [matched, more, limit]);
+  // 当前聊天只算一次，不在每一行里各问一遍酒馆
+  const cur = currentChatKey();
+  return (
+    <div class="stn-recent">
+      {groups.map((g) => (
+        <section key={g.label} class="stn-recent-group">
+          <h4>{g.label}</h4>
+          {g.items.map((r) => <RecentRow key={r.key} r={r} current={isCurrentChat(r, cur)} />)}
+        </section>
+      ))}
+      {more > 0 && <button type="button" class="stn-recent-showmore" onClick={() => setLimit((n) => n + RECENT_PAGE * 2)}>显示更多（还有 {more} 个）</button>}
+      {!groups.length && <div class="stn-recent-empty">{recentLoading.value ? '读取中…' : q ? '没有符合的聊天' : '还没有聊天'}</div>}
+    </div>
+  );
+}
+
+// 左栏列表：最近聊过的聊天，或者最近导入的角色卡（刚导入、还没聊过的卡在「最近聊过」里看不到）
+type LeftMode = 'chats' | 'added';
+const LEFT_MODE_KEY = 'stn-left-mode';
+const leftMode = signal<LeftMode>((() => (getCompatStorage(LEFT_MODE_KEY) === 'added' ? 'added' : 'chats'))());
+function setLeftMode(m: LeftMode): void {
+  leftMode.value = m;
+  try { localStorage.setItem(LEFT_MODE_KEY, m); } catch { /* ignore */ }
+}
+
+function AddedRow({ it }: { it: CharItem }) {
+  const current = isCurrentChar(it);
+  return (
+    <button type="button" class={`stn-recent-row ${current ? 'current' : ''}`} onClick={() => { void openCharacter(it); }} title={it.name}>
+      <img class="stn-recent-avatar" src={it.thumb} alt="" loading="lazy" />
+      <span class="stn-recent-main">
+        <span class="stn-recent-line1">
+          <span class="stn-recent-name">{it.name}</span>
+          <span class="stn-recent-time">{shortTime(it.added)}</span>
+        </span>
+        <span class="stn-recent-preview">{it.lastChat ? `上次聊过 ${shortTime(it.lastChat)}` : '还没聊过'}</span>
+      </span>
+    </button>
+  );
+}
+
+/** Characters by when they were imported, newest first, grouped like the chat list. */
+function AddedList({ q }: { q: string }) {
+  void charsTick.value;
+  void chatTick.value;
+  const groups = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    const items = sortCharacters(listCharacters().filter((i) => i.kind === 'character'), 'added')
+      .filter((i) => matchSearch(query, i.name, i.note));
+    const out: { label: string; items: CharItem[] }[] = [];
+    for (const it of items) {
+      const label = it.added ? timeGroup({ time: it.added } as RecentChat) : '更早';
+      const last = out[out.length - 1];
+      if (last?.label === label) last.items.push(it);
+      else out.push({ label, items: [it] });
+    }
+    return out;
+  }, [q, charsTick.value, chatTick.value]);
+  return (
+    <div class="stn-recent">
+      {groups.map((g) => (
+        <section key={g.label} class="stn-recent-group">
+          <h4>{g.label}导入</h4>
+          {g.items.map((it) => <AddedRow key={it.key} it={it} />)}
+        </section>
+      ))}
+      {!groups.length && <div class="stn-recent-empty">{q ? '没有符合的角色' : '还没有角色卡'}</div>}
+    </div>
+  );
+}
+
+/** 酒馆欢迎页上的东西（临时聊天、文档、版本号），首页中间换成了角色画廊，就挪到左栏底部。 */
+function openTemporaryChat(): void {
+  const click = () => {
+    trigger('.openTemporaryChat');
+    inTempChat = true;
+    applyBodyClasses();
+  };
+  if (!inChat()) { click(); return; }
+  goHome();
+  let n = 0;
+  const wait = () => {
+    if (document.querySelector('.openTemporaryChat')) click();
+    else if (n++ < 30) setTimeout(wait, 100);
+  };
+  setTimeout(wait, 100);
+}
+
+/** Leaving the shell is easy to click by accident, so confirm and say how to come back. */
+export async function leaveShell(): Promise<void> {
+  const ok = await confirmText('切回原版界面？', '想回来时，点输入框旁边的魔法棒 › 打开三栏界面。', '切回原版');
+  if (ok) setShellEnabled(false);
+}
+
+/** ST version for the left footer, read once from ST's own /version endpoint. */
+const stVersion = signal('');
+function loadVersion(): void {
+  fetch('/version').then((r) => r.json()).then((v: { pkgVersion?: string }) => { if (v?.pkgVersion) stVersion.value = v.pkgVersion; }).catch(() => { /* ignore */ });
+}
+
+/** 手机上：当前这张卡的入口（电脑上它们在导航条里）。 */
+
+/**
+ * 左栏第一层级 2×4 无框精选总控：
+ * 7 个真正高频的酒馆顶栏抽屉（预设 / 扩展 / API / 人设 / 世界书 / 设置 / 背景）+ 第 8 格「星航台」总控。
+ * 若装有第三方顶栏插件（如 Novel Inject），在下方以轻量小胶囊紧随显示。
+ */
+function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
+  const apiWarn = !apiOnline.value;
+  const w = worldStatus();
+  const hubOpen = sheetOpen.value && !sheetStandaloneIllust.value;
+  const paintSoloOpen = sheetOpen.value && sheetStandaloneIllust.value;
+  const thirdPartyExts = extDrawers.value.filter(
+    (x) => !/st[_-]persona[_-]wardrobe|st[_-]prompt[_-]stitcher/i.test(x.id),
+  );
+
+  return (
+    <section class="stm-topbar-dock" aria-label="快捷总控">
+      <div class="stm-topbar-bento">
+        {CURATED_TOPBAR_KEYS.map(({ key, short }) => {
+          const d = DRAWERS.find((x) => x.key === key)!;
+          const active = openDrawers.value.includes(key);
+          const h = drawerButtonHandlers(key);
+          const warnText = key === 'api' && apiWarn ? 'API 尚未连接' : key === 'worldinfo' ? w.warn : undefined;
+          const count = key === 'worldinfo' && w.count > 0 ? w.count : 0;
+          return (
+            <button
+              key={key}
+              type="button"
+              class={`stm-topbar-tile ${active ? 'active' : ''}`}
+              title={warnText ? `${short}（${warnText}）` : `打开「${short}」面板`}
+              onPointerDown={h.onPointerDown}
+              onClick={() => { h.onClick(); onAction?.(); }}
+            >
+              <span class="stm-topbar-tile-ico">
+                <i class={`fa-solid ${d.icon} fa-fw`} aria-hidden="true" />
+                {warnText && <span class="stm-util-dot" aria-hidden="true" />}
+              </span>
+              <span class="stm-topbar-tile-lbl">
+                {short}
+                {count > 0 && <em class="stm-topbar-tile-cnt"> {count}</em>}
+              </span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          class={`stm-topbar-tile hub ${hubOpen ? 'active' : ''}`}
+          title="打开星航台（人设衣柜、预设缝合、API库、美化工坊、正则开关）"
+          onClick={() => { openGlobal(); onAction?.(); }}
+        >
+          <span class="stm-topbar-tile-ico">
+            <i class="fa-solid fa-compass fa-fw" aria-hidden="true" />
+          </span>
+          <span class="stm-topbar-tile-lbl">星航台</span>
+        </button>
+      </div>
+
+      <div class="stm-ext-pill-strip" aria-label="快捷直达与第三方顶栏扩展">
+        <button
+          type="button"
+          class={`stm-ext-mini-pill ${paintSoloOpen ? 'active' : ''}`}
+          title={`独立打开「${ILLUSTRATION_NAME}」生图工坊（无需先进入星航台）`}
+          onClick={() => { openStarPaint(); onAction?.(); }}
+        >
+          <i class="fa-solid fa-wand-magic-sparkles fa-fw" aria-hidden="true" />
+          <span>{ILLUSTRATION_NAME}</span>
+        </button>
+        {thirdPartyExts.map((x) => {
+          const active = openExt.value.includes(x.id);
+          const h = extButtonHandlers(x);
+          return (
+            <button
+              key={x.id}
+              type="button"
+              class={`stm-ext-mini-pill ${active ? 'active' : ''}`}
+              title={`打开「${x.label}」`}
+              onPointerDown={h.onPointerDown}
+              onClick={() => { h.onClick(); onAction?.(); }}
+            >
+              <i class={`fa-solid ${x.icon} fa-fw`} aria-hidden="true" />
+              <span>{x.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** 左栏底部的 ⋯：低频的「响应格式（格式化）」与酒馆文档、版本信息。 */
+function FootMore({ version }: { version: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { const t = e.target as Node; if (!ref.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const link = (href: string, icon: string, label: string) => (
+    <a role="menuitem" href={href} target="_blank" rel="noopener" onClick={() => setOpen(false)}><i class={`${icon} fa-fw`} /> {label}</a>
+  );
+  return (
+    <div class="stn-foot-more" ref={ref}>
+      <button type="button" class={'stn-foot-btn' + (open ? ' active' : '')} title="更多低频设置与文档" aria-label="更多" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <i class="fa-solid fa-ellipsis fa-fw" />
+      </button>
+      {open && (
+        <Menu title="更多选项" cls="stn-foot-menu" menuRef={menuRef} onClose={() => setOpen(false)}>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); openDrawer('formatting'); }}>
+            <i class="fa-solid fa-font fa-fw" /> AI 响应格式（格式化）
+          </button>
+          {link('https://docs.sillytavern.app/', 'fa-solid fa-circle-question', '酒馆文档')}
+          {link('https://github.com/SillyTavern/SillyTavern', 'fa-brands fa-github', 'GitHub')}
+          {link('https://discord.gg/sillytavern', 'fa-brands fa-discord', 'Discord')}
+          {version && <div class="stn-menu-caption">SillyTavern {version}</div>}
+        </Menu>
+      )}
+    </div>
+  );
+}
+
+function LeftColumn() {
+  void charsTick.value;
+  const [q, setQ] = useState('');
+  const version = stVersion.value;
+  const phone = compact.value;
+  const charTotal = (ctx().characters?.length ?? 0) + (ctx().groups?.length ?? 0);
+  const autoClose = (e: MouseEvent) => {
+    if (!phone) return;
+    const el = (e.target as HTMLElement).closest('button, a');
+    if (!el || el.closest('.stn-left-head, .stm-left-sec-head, .stn-foot-more, .stn-recent-more')) return;
+    setTimeout(() => setNavOpen(false), 0);
+  };
+
+  return (
+    <aside class="stn-left stm-left-sidebar" aria-label={`${APP_NAME}导航栏`} onClickCapture={autoClose}>
+      <div class="stn-left-head stm-left-head">
+        <div class="stn-left-brand">
+          <button type="button" class="stn-brand stm-brand" title="回到角色书架" onClick={() => { goHome(); if (phone) setNavOpen(false); }}>
+            <StarNavNeedle />
+            <span>{APP_NAME}</span>
+          </button>
+          <Version />
+        </div>
+        <div class="stm-left-head-acts">
+          <button type="button" class="stn-icon-btn" title="导入角色卡、预设、世界书或插件" aria-label="导入文件" onClick={() => { void openImport(); }}>
+            <i class="fa-solid fa-plus" />
+          </button>
+          {phone ? (
+            <button type="button" class="stn-icon-btn" title="关闭侧栏" aria-label="关闭" onClick={() => setNavOpen(false)}>
+              <i class="fa-solid fa-xmark" />
+            </button>
+          ) : (
+            <button type="button" class="stn-icon-btn" title="收起侧栏" aria-label="收起侧栏" onClick={() => setCollapsed(true)}>
+              <i class="fa-solid fa-angles-left" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div class="stm-left-search-wrap">
+        <label class="stn-search stm-left-search">
+          <i class="fa-solid fa-magnifying-glass" />
+          <input type="search" placeholder={leftMode.value === 'chats' ? '搜索对话记录…' : '搜索新导入角色…'} value={q} onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)} />
+        </label>
+      </div>
+
+      {/* 书架主入口 + 随机抽卡 */}
+      <nav class="stm-left-nav stm-master-nav" aria-label="角色书架">
+        <div class={`stm-master-shelf-row ${homeActive.value && !sheetOpen.value ? 'active' : ''}`}>
+          <button
+            type="button"
+            class="stm-left-nav-item stm-master-shelf-main"
+            onClick={() => { goHome(); if (phone) setNavOpen(false); }}
+          >
+            <i class="fa-solid fa-book-open fa-fw stm-left-nav-icon" aria-hidden="true" />
+            <span class="stm-left-nav-label">角色书架</span>
+            {charTotal > 0 && <small class="stm-left-nav-count">{charTotal}</small>}
+          </button>
+          {charTotal > 1 && (
+            <button
+              type="button"
+              class="stm-gacha-chip"
+              title="随机抽一张角色卡"
+              onClick={(e) => { e.stopPropagation(); openGacha(); if (phone) setNavOpen(false); }}
+            >
+              <i class="fa-solid fa-dice-five" aria-hidden="true" />
+              <span>抽卡</span>
+            </button>
+          )}
+        </div>
+      </nav>
+
+      {/* 第一层级精选 2×4 无框总控（7 个核心顶栏面板 + 星航台） */}
+      <TavernTopBarDock onAction={() => { if (phone) setNavOpen(false); }} />
+
+      <div class="stm-left-sec-head" role="tablist" aria-label="列表切换">
+        <span class="stm-left-sec-title">{leftMode.value === 'chats' ? '最近对话' : '新导入角色'}</span>
+        <div class="stm-left-mode-pills">
+          <button type="button" role="tab" class={leftMode.value === 'chats' ? 'active' : ''} aria-selected={leftMode.value === 'chats'} onClick={() => setLeftMode('chats')}>对话</button>
+          <button type="button" role="tab" class={leftMode.value === 'added' ? 'active' : ''} aria-selected={leftMode.value === 'added'} onClick={() => setLeftMode('added')}>新卡</button>
+        </div>
+      </div>
+
+      {leftMode.value === 'chats' ? <ChatList q={q} /> : <AddedList q={q} />}
+
+      <div class="stn-left-foot">
+        <button type="button" class="stn-foot-btn" title="和酒馆助手临时聊几句，不会保存" onClick={openTemporaryChat}>
+          <i class="fa-solid fa-comment-dots fa-fw" /> 临时对话
+        </button>
+        <button type="button" class="stn-foot-btn" title="关掉三栏界面，回到酒馆原来的界面" onClick={() => { void leaveShell(); }}>
+          <i class="fa-solid fa-table-columns fa-fw" /> 原版界面
+        </button>
+        <FootMore version={version} />
+      </div>
+    </aside>
+  );
+}
+
+// ----------------------------------------------------------------- nav ---
+
+/**
+ * 换卡时正在换预设、配套或美化：导航条下沿一条细进度条（0.5 秒内就换完的不显示，见 CSS）。
+ * 换美化时聊天先显示出来，美化下一帧才换上，中间页面可能卡零点几秒：进度条的动画不靠页面脚本，卡着也会走。
+ */
+function SwitchProgress() {
+  const p = applyingPreset.value;
+  const card = applyingCard.value;
+  const look = lookApplying.value;
+  if (p === null && card === null && look === null) return null;
+  const label = p !== null ? `正在换成预设「${p}」` : card !== null ? `正在换成「${card}」的配套` : look ? `正在换上美化「${look}」` : '正在换回全局美化';
+  return <div class="stn-nav-progress" role="progressbar" aria-label={label} title={label} />;
+}
+
+function NavBar() {
+  void chatTick.value;
+  void homeActive.value; // re-render when the temporary chat opens
+  const c = ctx();
+  const char = currentCharacter();
+  const group = c.groupId ? c.groups?.find((g: { id: string }) => g.id === c.groupId) : null;
+  const chatId = String(c.getCurrentChatId?.() ?? '');
+  const home = !char && !group;
+  const name = char?.name ?? group?.name ?? '';
+
+  if (compact.value) {
+    return (
+      <header class="stn-nav stn-nav-phone">
+        <button type="button" class="stn-icon-btn stn-nav-menu" title="星航工作区菜单" aria-label="导航菜单" onClick={() => setNavOpen(true)}>
+          <i class="fa-solid fa-bars" />
+        </button>
+        <div class="stn-nav-title">
+          {home ? (
+            <span class="stn-nav-name stm-mobile-home-brand">
+              <StarNavNeedle /> {inTempChat ? '临时对话' : APP_NAME}
+              {!inTempChat && newVersion.value && <Version />}
+            </span>
+          ) : (
+            <div class="stm-chat-id-group">
+              <button type="button" class="stn-nav-who" title={group ? `编辑群聊「${name}」` : `查看「${name}」本卡配置`} onClick={() => (group ? openDrawer('characters') : openPanel('card'))}>
+                {char && <img class="stn-nav-avatar stm-nav-portrait" src={c.getThumbnailUrl('avatar', char.avatar)} alt="" />}
+                <span class="stn-nav-name">{name}</span>
+              </button>
+              {chatId && (
+                <button type="button" class="stm-save-pill" title="切换或管理聊天存档" onClick={() => trigger('#option_select_chat')}>
+                  <span>{shortSaveName(chatId, name)}</span>
+                  <i class="fa-solid fa-caret-down" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <div class="stn-nav-actions">
+          {home ? (
+            <button type="button" class="stm-nav-pill-btn" title="导入角色卡、预设、世界书或 NAI 原图" onClick={() => { void openImport(); }}>
+              <i class="fa-solid fa-plus" aria-hidden="true" />
+              <span>导入</span>
+            </button>
+          ) : (
+            <>
+              <PersonaButton />
+              <ToolboxButton />
+            </>
+          )}
+        </div>
+        <SwitchProgress />
+      </header>
+    );
+  }
+
+  return (
+    <header class={`stn-nav ${home ? 'stm-nav-home' : ''}`}>
+      {leftCollapsed.value && (
+        <button type="button" class="stn-icon-btn" title="展开侧栏" onClick={() => setCollapsed(false)}>
+          <i class="fa-solid fa-angles-right" />
+        </button>
+      )}
+      <div class="stn-nav-title">
+        {home ? (
+          <span class="stn-nav-name stm-home-crumb">{inTempChat ? '临时对话' : leftCollapsed.value ? `${APP_NAME} · 角色书架` : ''}</span>
+        ) : (
+          <>
+            <button type="button" class="stn-nav-who" title={group ? `编辑群聊「${name}」` : `查看「${name}」本卡配置`} onClick={() => (group ? openDrawer('characters') : openPanel('card'))}>
+              {char && <img class="stn-nav-avatar stm-nav-portrait" src={c.getThumbnailUrl('avatar', char.avatar)} alt="" />}
+              <span class="stn-nav-name">{name}</span>
+            </button>
+            {chatId && (
+              <button type="button" class="stn-gbtn compact stn-nav-save" title={`「${name}」的所有存档：换一个、改名、删除`} onClick={() => trigger('#option_select_chat')}>
+                <span>{shortSaveName(chatId, name)}</span>
+                <i class="fa-solid fa-chevron-down stn-nav-save-chev" />
+              </button>
+            )}
+            <button type="button" class="stn-gbtn compact stn-nav-new" title={`给「${name}」开一个新存档`} onClick={newChat}>
+              <i class="fa-solid fa-plus fa-fw" />
+              <span>新对话</span>
+            </button>
+          </>
+        )}
+      </div>
+      {!home && <StatusBar />}
+      <div class="stn-nav-actions">
+        {!home && <ToolboxButton />}
+      </div>
+      <SwitchProgress />
+    </header>
+  );
+}
+
+// 每块只听自己用到的状态：打开 / 关上手机侧边栏时只画遮罩，不把导航条、左栏列表、首页画廊全部重画一遍
+function WindowDropHint() {
+  const drag = windowDrag.value;
+  return drag !== null ? <DropHint count={drag} full /> : null;
+}
+function LeftScrim() {
+  return compact.value && navOpen.value ? <div class="stn-left-scrim" onClick={() => setNavOpen(false)} /> : null;
+}
+function Left() {
+  return compact.value || !leftCollapsed.value ? <LeftColumn /> : null;
+}
+function Gallery() {
+  const show = homeActive.value && shellActive.value;
+  const HomeComp = useLazyComponent(show, loadHomeGallery);
+  return show && HomeComp ? <HomeComp /> : null;
+}
+
+export function Shell() {
+  const on = shellOn.value;
+  useEffect(() => (on ? installWindowDrop() : undefined), [on]);
+  if (!on) return null;
+  return (
+    <>
+      <WindowDropHint />
+      <LeftScrim />
+      <Left />
+      <NavBar />
+      <Gallery />
+    </>
+  );
+}
+
+/**
+ * 三栏界面里整个页面应该一直待在原位。卡的前端或插件用代码跳到伸出屏幕外的元素时（scrollIntoView），
+ * 浏览器会把最外层推上去，CSS 挡不住；推上去后用户也滚不回来。这里一被推动就拉回去。
+ * 触屏上正在打字时不管：iPhone 弹出键盘时会自己推页面，好让输入框露出来；打完字（焦点离开）再拉回去。
+ * （电脑上酒馆一直把焦点放在输入框里，所以只在触屏上这样做。）
+ */
+function keepPageInPlace(): void {
+  const touch = window.matchMedia?.('(pointer: coarse)');
+  const reset = () => {
+    if (!shellActive.value) return;
+    const b = document.body;
+    if (scrollX || scrollY) scrollTo(0, 0);
+    if (b.scrollTop || b.scrollLeft) { b.scrollTop = 0; b.scrollLeft = 0; }
+  };
+  const editing = () => !!touch?.matches && !!document.activeElement?.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+  document.addEventListener('scroll', (e) => {
+    if ((e.target === document || e.target === document.body) && !editing()) reset();
+  }, { capture: true, passive: true });
+  document.addEventListener('focusout', () => setTimeout(() => { if (!editing()) reset(); }, 300));
+}
+
+export function initShellState(): void {
+  shellOn.value = settings().shellEnabled;
+  keepPageInPlace();
+  leftCollapsed.value = getCompatStorage(COLLAPSE_KEY) === '1';
+  applyBodyClasses();
+  // 媒体查询的 change 事件有的环境不触发（老的 WebView、开发者工具缩放），再用 resize 兜底：
+  // 只在「手机 / 电脑」真的变了时才重排，平时 resize 只读一个布尔值
+  if (compactQuery) {
+    compactQuery.addEventListener?.('change', applyBodyClasses);
+    window.addEventListener('resize', () => { if (compactQuery.matches !== compact.value) applyBodyClasses(); });
+  } else window.addEventListener('resize', applyBodyClasses);
+  // Enable layout transitions only after the first layout, so the page doesn't slide around on load.
+  setTimeout(() => document.body.classList.add('stn-shell-ready'), 800);
+  const c = ctx();
+  const bump = () => {
+    inTempChat = false;
+    chatTick.value++;
+    applyBodyClasses();
+    if (shellActive.value && document.body.classList.contains('stn-home')) panelOpen.value = false;
+  };
+  for (const ev of [c.eventTypes.CHAT_CHANGED, c.eventTypes.CHARACTER_RENAMED, c.eventTypes.CHAT_RENAMED]) {
+    if (ev) c.eventSource.on(ev, bump);
+  }
+  // 状态栏里的人设（只重画状态栏）
+  for (const ev of [c.eventTypes.PERSONA_CHANGED, c.eventTypes.PERSONA_UPDATED, c.eventTypes.PERSONA_RENAMED, c.eventTypes.PERSONA_DELETED, c.eventTypes.SETTINGS_UPDATED]) {
+    if (ev) c.eventSource.on(ev, bumpPersona);
+  }
+  readOnline();
+  loadVersion();
+  for (const ev of [c.eventTypes.ONLINE_STATUS_CHANGED, c.eventTypes.MAIN_API_CHANGED, c.eventTypes.CHATCOMPLETION_SOURCE_CHANGED, c.eventTypes.CONNECTION_PROFILE_LOADED]) {
+    if (ev) c.eventSource.on(ev, () => setTimeout(readOnline, 0));
+  }
+}
+
+/** 左栏品牌旁的版本号：平时点一下手动检查更新；远端有新提交时变成红鸟式「有更新 🔴」胶囊按钮，点击一键拉取。 */
+function Version() {
+  const latest = newVersion.value;
+  const checking = checkingUpdate.value;
+  if (latest) {
+    return (
+      <button
+        type="button"
+        class="stn-ver new"
+        title={`检测到 ${latest.version} · 点击一键更新`}
+        onClick={(e) => { e.stopPropagation(); void askUpdate(latest); }}
+      >
+        有更新<span class="stn-ver-dot" aria-hidden="true" />
+      </button>
+    );
+  }
+  const v = installedVersion();
+  if (!v) return null;
+  return (
+    <button
+      type="button"
+      class="stn-ver stm-ver-btn"
+      disabled={checking}
+      title={checking ? '正在检查远端新版本…' : `当前版本 v${v} · 点击检查更新`}
+      onClick={(e) => { e.stopPropagation(); void checkForUpdate(true); }}
+    >
+      {checking ? '检查中…' : `v${v}`}
+    </button>
+  );
+}

@@ -1,0 +1,14 @@
+{
+  "display_name": "星港",
+  "loading_order": 200,
+  "requires": [],
+  "optional": [],
+  "js": "dist/entry-3.0.0.js",
+  "css": "dist/style-3.0.0.css",
+  "generate_interceptor": "stmThinkInterceptor",
+  "author": "Wellilam",
+  "version": "3.0.0",
+  "auto_update": true,
+  "homePage": "https://github.com/Wellilam/st-starport",
+  "stn_whats_new": "星港 v3.0.0：正式焕新更名「星港」，生图模块独立为一键直达的「星绘」工坊；全面消除生图、聊天侧栏、连接插头与扩展列表的长距离下划，修复正则与脚本切页卡顿，并新增画廊随原图删除自动清理与图库投递联动。"
+}

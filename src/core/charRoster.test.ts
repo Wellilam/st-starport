@@ -1,0 +1,699 @@
+import { describe, expect, it } from 'vitest';
+import {
+  anchorToRosterEntry,
+  buildRosterAutoExtractPrompt,
+  buildRosterJsonExport,
+  emptyRosterFields,
+  extractBaiBaiRosterEntries,
+  extractChatu8RosterEntries,
+  formatRosterForDirectorPrompt,
+  inferCharacterNameFromFileName,
+  looksLikeBookOrCardTitle,
+  makeCardRosterKey,
+  makeRosterEntryId,
+  matchRosterEntrySearch,
+  mergeEffectiveRoster,
+  normalizeSubjectSex,
+  parseDirectorNewCharacters,
+  parseRosterAutoExtractResponse,
+  parseRosterJsonImport,
+  resolveSceneCharacters,
+  stripConflictingLockedHairTags,
+  synthesizeNaturalFaceLock,
+  type RosterCharacterEntry,
+} from './charRoster';
+import {
+  applySwipeIllustrationsToMessage,
+  buildDirectorPrompt,
+  parseAppearanceExtractResponse,
+  parseDirectorPlans,
+  resolveStylePresetSource,
+  resolveSwipeIllustrations,
+  syncMessageIllustOnSwipeOrRegen,
+  toNaiCharCaptionPrompt,
+  validateAndAssemblePrompts,
+  BUILTIN_STYLE_PRESETS,
+  type MessageIllustration,
+} from './illust';
+
+function makeEntry(
+  name: string,
+  partial: Partial<Omit<RosterCharacterEntry, 'fields'>> & { fields?: Partial<RosterCharacterEntry['fields']> } = {},
+): RosterCharacterEntry {
+  return {
+    id: partial.id ?? makeRosterEntryId(name),
+    name,
+    aliases: partial.aliases ?? [],
+    fields: {
+      ...emptyRosterFields(),
+      ...(partial.fields ?? {}),
+    },
+    rawTags: partial.rawTags ?? '',
+    nlLock: partial.nlLock ?? '',
+    ...(partial.refImage ? { refImage: partial.refImage } : {}),
+    source: partial.source ?? 'manual',
+    enabled: partial.enabled !== false,
+    updatedAt: partial.updatedAt ?? '2026-12-04T20:00:00.000Z',
+  };
+}
+
+describe('charRoster — card-shared face-lock library, cover direct lock, on-demand User lock & swipe isolation', () => {
+  it('shares cardEntries across same-card chats, locks global-only entries, and supports direct card cover & on-demand User lock', () => {
+    expect(makeCardRosterKey('card_a.png', '角色甲')).toContain('card_a.png::rc_');
+
+    const globalAlpha = makeEntry('角色甲', {
+      fields: { sex: '1boy', hair: 'short black hair', eyes: 'dark grey eyes', extra: 'silver glasses' },
+      source: 'manual',
+    });
+    const globalBeta = makeEntry('角色乙', {
+      fields: { sex: '1boy', hair: 'silver-blonde hair', eyes: 'amber eyes', extra: 'mole under left eye' },
+      source: 'manual',
+    });
+    // 本角色卡共用库覆盖全局同名项；角色乙未在本卡覆盖，保持全局锁定
+    const cardAlphaOverride = makeEntry('角色甲', {
+      aliases: ['甲先生'],
+      fields: { sex: '1boy', hair: 'medium messy black hair', eyes: 'dark grey eyes', extra: 'scar on brow' },
+      source: 'manual',
+    });
+
+    // 1. 默认 enableUserLock=false 时，不向生图注入 User 固定脸；同时开启 useCardAvatarRef 自动把卡面原图挂给角色甲
+    const whenUserOff = mergeEffectiveRoster({
+      cardEntries: [cardAlphaOverride],
+      globalEntries: [globalAlpha, globalBeta],
+      charName: '角色甲',
+      useCardAvatarRef: true,
+      cardAvatarUrl: '/characters/card_alpha.png',
+      enableUserLock: false,
+      userAnchor: {
+        name: '测试玩家',
+        subjectTag: '1girl',
+        tags: 'long chestnut hair, emerald eyes, petite',
+        outfitTags: 'cream cardigan',
+        updatedAt: '2026-12-04T20:00:00.000Z',
+      },
+      userName: '测试玩家',
+    });
+
+    expect(whenUserOff.entries.map((e) => e.name)).toEqual(['角色甲', '角色乙']);
+    expect(whenUserOff.entries[0].refImage).toBe('/characters/card_alpha.png');
+    expect(whenUserOff.lockedGlobalNames.has('角色乙')).toBe(true);
+    expect(whenUserOff.lockedGlobalNames.has('角色甲')).toBe(false);
+
+    // 2. 开启 enableUserLock=true + useUserAvatarRef=true 时，自动注入测试玩家外貌并挂上 User 头像垫图
+    const whenUserOn = mergeEffectiveRoster({
+      cardEntries: [cardAlphaOverride],
+      globalEntries: [globalAlpha, globalBeta],
+      enableUserLock: true,
+      useUserAvatarRef: true,
+      userAvatarUrl: '/User%20Avatars/u1.png',
+      userAnchor: {
+        name: '测试玩家',
+        subjectTag: '1girl',
+        tags: 'long chestnut hair, emerald eyes, petite',
+        outfitTags: 'cream cardigan',
+        updatedAt: '2026-12-04T20:00:00.000Z',
+      },
+      userName: '测试玩家',
+    });
+
+    expect(whenUserOn.entries.map((e) => e.name)).toEqual(['角色甲', '角色乙', '测试玩家']);
+    expect(whenUserOn.entries[2].refImage).toBe('/User%20Avatars/u1.png');
+
+    const promptBlock = formatRosterForDirectorPrompt(whenUserOn.entries, whenUserOn.lockedGlobalNames);
+    expect(promptBlock).toContain('角色甲（别名/称呼: 甲先生）');
+    expect(promptBlock).toContain('角色乙 [全局锁定]');
+    expect(promptBlock).toContain('测试玩家');
+  });
+
+  it('allows direct card cover face-lock even before any text tags are entered', () => {
+    const coverOnly = mergeEffectiveRoster({
+      charName: '单人卡主角',
+      useCardAvatarRef: true,
+      cardAvatarUrl: '/characters/solo_hero.png',
+      enableUserLock: false,
+    });
+    expect(coverOnly.entries).toHaveLength(1);
+    expect(coverOnly.entries[0].name).toBe('单人卡主角');
+    expect(coverOnly.entries[0].refImage).toBe('/characters/solo_hero.png');
+  });
+
+  it('losslessly imports BaiBai global/chat character libraries including per-floor bbiCharChanges ops', () => {
+    const store = {
+      version: 3,
+      entries: [
+        {
+          name: '学者甲',
+          fields: {
+            fandom: '',
+            sex: '1boy',
+            hair: 'neat dark blue hair',
+            eyes: 'golden eyes',
+            skin: 'pale skin',
+            body: 'tall slender',
+            extra: 'ear piercing',
+            outfit: 'white lab coat',
+          },
+          raw: '',
+          nl: 'A tall pale young man with neat dark-blue hair, golden eyes, and a silver ear piercing.',
+        },
+      ],
+    };
+
+    const mockMessages = [
+      {
+        swipe_id: 0,
+        extra: {
+          bbiCharChanges: {
+            v: 1,
+            swipe: 0,
+            ops: [
+              {
+                kind: 'new',
+                name: '助手乙',
+                fields: { sex: '1girl', hair: 'high ponytail, brown hair', eyes: 'hazel eyes', extra: 'frameless glasses' },
+                raw: '',
+                nl: '',
+              },
+              {
+                kind: 'set',
+                name: '学者甲',
+                field: 'hair',
+                value: 'wet messy dark blue hair',
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    const entries = extractBaiBaiRosterEntries(store, mockMessages);
+    expect(entries).toHaveLength(2);
+    expect(entries[0].name).toBe('学者甲');
+    expect(entries[0].fields.hair).toBe('wet messy dark blue hair');
+    expect(entries[0].nlLock).toContain('neat dark-blue hair');
+    expect(entries[1].name).toBe('助手乙');
+    expect(entries[1].fields.extra).toBe('frameless glasses');
+  });
+
+  it('extracts st-chatu8 bananaCharacterPresets triggers, descriptions, and reference image IDs while skipping empty defaults', () => {
+    const res = extractChatu8RosterEntries({
+      bananaCharacterPresets: {
+        默认: {
+          triggers: '触发词1|触发词2',
+          conversation: { user: { text: '', image: '' }, model: { text: '', image: '' } },
+        },
+        剑客丙: {
+          triggers: '剑客丙|丙大人|小丙',
+          conversation: {
+            user: {
+              text: 'A cold handsome swordsman with long ink-black hair tied in a high crown and crimson eyes.',
+              imageId: 'img_swordsman_01',
+            },
+            model: { text: '' },
+          },
+        },
+      },
+    });
+
+    expect(res.entries).toHaveLength(1);
+    expect(res.entries[0].name).toBe('剑客丙');
+    expect(res.entries[0].aliases).toEqual(['丙大人', '小丙']);
+    expect(res.entries[0].fields.sex).toBe('1boy');
+    expect(res.entries[0].nlLock).toContain('crimson eyes');
+    expect(res.pendingImageIds[res.entries[0].id]).toBe('img_swordsman_01');
+  });
+
+  it('parses AI Director newCharacters auto-profiles while filtering card book titles and global-locked names', () => {
+    expect(looksLikeBookOrCardTitle('群像测试集_精修世界书_全205章')).toBe(true);
+    expect(looksLikeBookOrCardTitle('角色甲')).toBe(false);
+
+    const rawDirector = JSON.stringify({
+      scenes: [
+        {
+          cast: 'both',
+          presentCharacters: [
+            { name: '角色甲', dynamicTags: 'loosening tie, cold gaze, black suit' },
+            { name: '角色乙', dynamicTags: 'leaning on doorframe, smirking, white shirt' },
+          ],
+          orientation: 'landscape',
+          anchorText: '角色甲冷冷抬眸看向倚在门框边的角色乙',
+          captionZh: '走廊对峙',
+          charDynamicTags: 'cold gaze',
+          userDynamicTags: '',
+          interactionTags: 'two men facing each other, tension',
+          sceneTags: 'luxury corridor, warm chandelier',
+          nlSummary: 'In the dimly lit corridor, the two men glare at each other.',
+        },
+      ],
+      newCharacters: [
+        {
+          name: '群像测试集_精修世界书_全205章',
+          sex: '1boy',
+          hair: 'black hair',
+          eyes: 'black eyes',
+        },
+        {
+          name: '路人',
+          sex: '1boy',
+          hair: 'brown hair',
+          eyes: 'brown eyes',
+        },
+        {
+          name: '角色甲',
+          sex: '1boy',
+          hair: 'pink hair',
+          eyes: 'green eyes',
+        },
+        {
+          name: '角色乙',
+          aliases: ['乙少', '阿乙'],
+          sex: '1boy',
+          hair: 'short tousled raven-black hair, parted bangs',
+          eyes: 'narrow dark-amber eyes',
+          skin: 'fair skin',
+          body: 'tall athletic young man',
+          extra: 'tiny mole beneath right eye',
+          nlLock: 'A tall fair-skinned young man with tousled raven-black hair, narrow dark-amber eyes, and a tiny mole beneath his right eye.',
+        },
+      ],
+    });
+
+    const created = parseDirectorNewCharacters(rawDirector, {
+      lockedGlobalNames: new Set(['角色甲']),
+      cardTitleToIgnore: '群像测试集_精修世界书_全205章',
+    });
+
+    expect(created).toHaveLength(1);
+    expect(created[0].name).toBe('角色乙');
+    expect(created[0].aliases).toEqual(['乙少', '阿乙']);
+    expect(created[0].fields.extra).toBe('tiny mole beneath right eye');
+  });
+
+  it('locks multiple appearing characters in GPT natural-language prompts (including alias hits) and builds NAI multi-character partitions', () => {
+    const alpha = makeEntry('角色甲', {
+      aliases: ['甲总'],
+      fields: {
+        sex: '1boy',
+        hair: 'neatly combed silver-grey hair',
+        eyes: 'sharp ice-blue eyes',
+        body: 'tall broad-shouldered man',
+        extra: 'gold-rimmed glasses',
+      },
+      refImage: 'data:image/png;base64,AAA',
+    });
+    const beta = makeEntry('角色乙', {
+      aliases: ['乙少'],
+      fields: {
+        sex: '1boy',
+        hair: 'messy jet-black short hair',
+        eyes: 'narrow crimson eyes',
+        body: 'tall lean build',
+        extra: 'mole under left eye',
+      },
+      nlLock: 'A tall lean young man with messy jet-black short hair and narrow crimson eyes.',
+      refImage: 'data:image/png;base64,BBB',
+    });
+    const player = makeEntry('测试玩家', {
+      fields: {
+        sex: '1girl',
+        hair: 'long wavy chestnut hair, blunt bangs',
+        eyes: 'soft emerald eyes',
+      },
+    });
+
+    const plan = parseDirectorPlans(
+      JSON.stringify({
+        cast: 'both',
+        orientation: 'landscape',
+        anchorText: '甲总摘下手套，冷眼看向推门进来的乙少',
+        captionZh: '休息室交锋',
+        charDynamicTags: 'taking off leather gloves, black overcoat',
+        userDynamicTags: '',
+        interactionTags: 'facing each other, dramatic lighting',
+        sceneTags: 'vip lounge, night window',
+        nlSummary: 'Inside the VIP lounge at night, the two men confront each other by the floor-to-ceiling window.',
+      }),
+      '甲总摘下手套，冷眼看向推门进来的乙少。窗外霓虹闪烁。',
+    )[0];
+
+    const gptAssembled = validateAndAssemblePrompts({
+      plan,
+      roster: [alpha, beta, player],
+      style: BUILTIN_STYLE_PRESETS.find((s) => s.id === 'gpt-cinematic-illust'),
+      backend: 'openai',
+      oaiModel: 'image-2',
+      oaiPromptMode: 'auto',
+      charName: '群像世界书卡',
+      userName: '测试玩家',
+    });
+
+    const lockIdx = gptAssembled.fullPrompt.indexOf('[CHARACTER IDENTITY LOCK');
+    const sceneIdx = gptAssembled.fullPrompt.indexOf('Scene:');
+    expect(lockIdx).toBeGreaterThan(0);
+    expect(sceneIdx).toBeGreaterThan(lockIdx);
+    expect(gptAssembled.fullPrompt).toContain('角色甲 (aliases: 甲总)');
+    expect(gptAssembled.fullPrompt).toContain('neatly combed silver-grey hair');
+    expect(gptAssembled.fullPrompt).toContain('gold-rimmed glasses');
+    expect(gptAssembled.fullPrompt).toContain('角色乙 (aliases: 乙少)');
+    expect(gptAssembled.fullPrompt).toContain('mole under left eye');
+    expect(gptAssembled.fullPrompt).not.toContain('测试玩家');
+    expect(gptAssembled.refImages).toEqual([
+      { name: '角色甲', imageUrl: 'data:image/png;base64,AAA' },
+      { name: '角色乙', imageUrl: 'data:image/png;base64,BBB' },
+    ]);
+
+    const trioPlan = {
+      ...plan,
+      presentCharacters: [
+        { name: '角色甲', dynamicTags: 'black suit' },
+        { name: '角色乙', dynamicTags: 'white shirt' },
+        { name: '测试玩家', dynamicTags: 'evening dress' },
+      ],
+    };
+    const naiTrio = validateAndAssemblePrompts({
+      plan: trioPlan,
+      roster: [alpha, beta, player],
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+      naiUseCharPrompts: true,
+    });
+    expect(naiTrio.basePrompt).toContain('1girl, 2boys');
+    expect(naiTrio.characterPrompts).toHaveLength(3);
+    expect(naiTrio.characterPrompts.every((cp) => cp.center.x === 0.5 && cp.center.y === 0.5)).toBe(true);
+  });
+
+  it('keeps both characters in NovelAI V4.5 two-person scenes even when User face-lock is disabled or card cover lock has no text tags', () => {
+    const lockedChar = makeEntry('角色甲', {
+      fields: {
+        sex: '1boy',
+        hair: 'short silver-grey hair',
+        eyes: 'sharp ice-blue eyes',
+      },
+    });
+
+    // 1. 默认 enableUserLock=false：roster 只有角色甲，没有测试玩家；双人同框绝不能注入 solo，必须补齐 2 个分区且居中 (0.5, 0.5)
+    const duoPlan = parseDirectorPlans(
+      JSON.stringify({
+        cast: 'both',
+        orientation: 'landscape',
+        anchorText: '角色甲低头握住测试玩家微凉的指尖',
+        captionZh: '灯下牵手',
+        charDynamicTags: 'solo, gentle smile, black coat',
+        userDynamicTags: 'solo, blushing, looking up, cream sweater, chestnut hair',
+        interactionTags: 'holding hands, facing each other, upper body',
+        sceneTags: 'warm indoor lighting, window',
+      }),
+      '角色甲低头握住测试玩家微凉的指尖。窗外夜色温柔。',
+    )[0];
+
+    const naiDuo = validateAndAssemblePrompts({
+      plan: duoPlan,
+      roster: [lockedChar],
+      userSexHint: '女，20岁，温柔细腻',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+      naiUseCharPrompts: true,
+      charName: '角色甲',
+      userName: '测试玩家',
+    });
+
+    expect(naiDuo.basePrompt).toContain('1girl, 1boy');
+    expect(naiDuo.basePrompt).not.toContain('solo');
+    expect(naiDuo.characterPrompts).toHaveLength(2);
+    expect(naiDuo.characterPrompts[0].prompt).toContain('1boy, short hair, short silver-grey hair, sharp ice-blue eyes, gentle smile, black coat');
+    expect(naiDuo.characterPrompts[1].prompt).toContain('1girl, blushing, looking up, cream sweater, chestnut hair');
+    expect(naiDuo.characterPrompts[0].center).toEqual({ x: 0.5, y: 0.5 });
+    expect(naiDuo.characterPrompts[1].center).toEqual({ x: 0.5, y: 0.5 });
+
+    // 验证发给 NovelAI V4/V4.5/V5 char_captions 的单数主体词转换（对齐官方分区语法，不混入 1boy/1girl/solo）
+    expect(toNaiCharCaptionPrompt(naiDuo.characterPrompts[0].prompt)).toBe(
+      'boy, short hair, short silver-grey hair, sharp ice-blue eyes, gentle smile, black coat',
+    );
+    expect(toNaiCharCaptionPrompt(naiDuo.characterPrompts[1].prompt)).toBe(
+      'girl, blushing, looking up, cream sweater, chestnut hair',
+    );
+
+    // 2. 开启「直接用本卡封面锁脸」(仅 refImage 无文字字段) + 单槽 charAnchor 兜底 + 关闭 User 锁脸
+    const coverOnlyState = mergeEffectiveRoster({
+      charName: '角色甲',
+      useCardAvatarRef: true,
+      cardAvatarUrl: '/characters/card_alpha.png',
+      enableUserLock: false,
+      charAnchor: { name: '角色甲', subjectTag: '1boy', tags: 'silver hair, blue eyes', updatedAt: '2026-12-04T20:00:00Z' },
+    });
+    const naiCoverDuo = validateAndAssemblePrompts({
+      plan: duoPlan,
+      roster: coverOnlyState.entries,
+      charAnchor: { name: '角色甲', subjectTag: '1boy', tags: 'silver hair, blue eyes', updatedAt: '2026-12-04T20:00:00Z' },
+      userSexHint: '少女',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+      naiUseCharPrompts: true,
+      charName: '角色甲',
+      userName: '测试玩家',
+    });
+    expect(naiCoverDuo.basePrompt).toContain('1girl, 1boy');
+    expect(naiCoverDuo.basePrompt).not.toContain('solo');
+    expect(naiCoverDuo.characterPrompts).toHaveLength(2);
+    expect(naiCoverDuo.characterPrompts[0].prompt).toContain('1boy, silver hair, blue eyes');
+    expect(naiCoverDuo.characterPrompts[1].prompt).toContain('1girl, blushing');
+
+    // 3. 若导演误填 cast: "char" 但 presentCharacters 明确列出了 2 人，自动纠正为双人 'both'
+    const mislabeledDuo = parseDirectorPlans(
+      JSON.stringify({
+        cast: 'char',
+        presentCharacters: [
+          { name: '角色甲', dynamicTags: 'black suit' },
+          { name: '测试玩家', dynamicTags: 'white dress' },
+        ],
+        anchorText: '角色甲与测试玩家并肩站在露台上',
+        captionZh: '露台并肩',
+        charDynamicTags: 'black suit',
+        userDynamicTags: 'white dress',
+        interactionTags: 'standing side by side',
+        sceneTags: 'balcony, night sky',
+      }),
+      '角色甲与测试玩家并肩站在露台上。',
+    )[0];
+    expect(mislabeledDuo.cast).toBe('both');
+  });
+
+  it('builds and parses 1-click full-story roster extraction prompts', () => {
+    const built = buildRosterAutoExtractPrompt({
+      cardName: '群像世界书版',
+      cardDesc: '现代都市群像。',
+      worldInfoText: '【角色甲】28岁，银灰短发，冰蓝瞳，金丝眼镜。',
+      userName: '测试玩家',
+      userDesc: '栗色长卷发，绿瞳少女。',
+    });
+    expect(built.user).toContain('角色甲');
+    expect(built.system).toContain('nlLock');
+
+    const extracted = parseRosterAutoExtractResponse(
+      '```json\n{"characters":[{"name":"角色甲","aliases":["甲总"],"sex":"1boy","hair":"short silver-grey hair","eyes":"ice-blue eyes","extra":"gold-rimmed glasses","nlLock":"A tall man with short silver-grey hair, ice-blue eyes, and gold-rimmed glasses."},{"name":"群像世界书版","sex":"1boy","hair":"black hair"}]}\n```',
+      '群像世界书版',
+    );
+    expect(extracted).toHaveLength(1);
+    expect(extracted[0].name).toBe('角色甲');
+    expect(extracted[0].aliases).toEqual(['甲总']);
+  });
+
+  it('isolates illustrations strictly per swipe and strips overswipe ghost clones on Roll / Regenerate', () => {
+    const sampleIllust: MessageIllustration = {
+      id: 'ill_swipe0_unique',
+      createdAt: '2026-12-04T21:00:00Z',
+      imageUrl: 'user/images/demo/1.png',
+      backend: 'openai',
+      model: 'image-2',
+      seed: 42,
+      width: 1024,
+      height: 1024,
+      plan: {
+        cast: 'char',
+        anchorText: '夜雨敲打着老旧站台的铁皮顶棚',
+        captionZh: '雨夜站台',
+        charDynamicTags: 'umbrella',
+        userDynamicTags: '',
+        interactionTags: 'upper body',
+        sceneTags: 'rain, night',
+      },
+      assembled: {
+        basePrompt: 'test',
+        fullPrompt: 'test',
+        negativePrompt: '',
+        characterPrompts: [],
+        warnings: [],
+      },
+    };
+
+    // 1. 在第 0 版回复 (swipe_id = 0) 生成插图
+    const message: Record<string, unknown> = {
+      mes: '夜雨敲打着老旧站台的铁皮顶棚，他撑开黑伞静静伫立。\n\n远处传来末班电车的鸣笛声。',
+      swipe_id: 0,
+      swipes: ['夜雨敲打着老旧站台的铁皮顶棚，他撑开黑伞静静伫立。\n\n远处传来末班电车的鸣笛声。'],
+      swipe_info: [{ extra: {} }],
+      extra: {},
+    };
+    applySwipeIllustrationsToMessage(message, [sampleIllust]);
+    expect(resolveSwipeIllustrations(message)).toHaveLength(1);
+
+    // 2. 模拟酒馆右滑新 Roll (overswipe → swipe_id = 1)：
+    //    即使酒馆 syncMesToSwipe 把 message.extra 里的旧图克隆到了 swipe_info[1].extra，也能识别为旧 Swipe 残影并彻底隐藏！
+    message.swipe_id = 1;
+    message.mes = '清晨的阳光洒满烘焙坊的木桌，热牛角包散发着黄油香气。';
+    (message.swipe_info as Array<Record<string, unknown>>)[1] = {
+      extra: structuredClone(message.extra),
+    };
+    expect(resolveSwipeIllustrations(message)).toEqual([]);
+
+    // 3. 左滑切回第 0 版回复 (swipe_id = 0)：原来的插图完好无损显示！
+    message.swipe_id = 0;
+    message.mes = '夜雨敲打着老旧站台的铁皮顶棚，他撑开黑伞静静伫立。\n\n远处传来末班电车的鸣笛声。';
+    expect(resolveSwipeIllustrations(message)).toHaveLength(1);
+
+    // 4. 在第 0 版局部修改错别字（锚点句仍在）：插图继续保留！
+    message.mes = '夜雨敲打着老旧站台的铁皮顶棚，他撑开黑伞静静站着。\n\n远处传来电车的鸣笛与风声。';
+    expect(resolveSwipeIllustrations(message)).toHaveLength(1);
+
+    // 5. 点击「重新生成 (regenerate)」原地将第 0 版替换成完全无关的新剧情：旧插图自动清空！
+    syncMessageIllustOnSwipeOrRegen(message, { isRegenerate: true, pendingGeneration: true });
+    message.mes = '正午的海滩上浪花翻涌，海鸥掠过蔚蓝的天际线。';
+    expect(resolveSwipeIllustrations(message)).toEqual([]);
+
+    // 6. 验证传统单槽转换
+    const converted = anchorToRosterEntry(
+      {
+        name: '艾琳',
+        subjectTag: '1girl',
+        tags: '1girl, solo, masterpiece, long silver hair, blunt bangs, golden eyes, mole under eye, slender',
+        outfitTags: 'black gothic dress',
+        updatedAt: '2026-12-04T20:00:00Z',
+      },
+      'char',
+      '艾琳',
+    )!;
+    expect(converted.fields.hair).toBe('long silver hair, blunt bangs');
+    expect(synthesizeNaturalFaceLock(converted)).not.toContain('masterpiece');
+    expect(resolveSceneCharacters({ cast: 'char', roster: [converted], charName: '艾琳' })).toHaveLength(1);
+  });
+
+  it('prevents gender flips, long-to-short hair drift, background NPC hijacking, and style preset source mixing (v2.9.3)', () => {
+    // 1. 修复 "female"/"woman" 被误匹配到 "male"/"man" 导致女变男，以及“男，对女主偏执”被误判成女的问题
+    expect(parseAppearanceExtractResponse('{"subjectTag":"female","tags":"long black hair","outfitTags":"white dress"}').subjectTag).toBe('1girl');
+    expect(parseAppearanceExtractResponse('{"subjectTag":"woman","tags":"wavy hair","outfitTags":""}').subjectTag).toBe('1girl');
+    expect(normalizeSubjectSex('男，27岁，对女主极其护短偏执', '1girl')).toBe('1boy');
+    expect(normalizeSubjectSex('女，21岁，及腰乌黑长发，比男友矮一个头', '1boy')).toBe('1girl');
+
+    // 2. 锁死长发不被导演动态词里的 short hair 篡改，且反序 "black short hair" 自动补齐标准原子词
+    expect(stripConflictingLockedHairTags('smiling, short hair, bob cut, white sweater', 'long black hair, hime cut')).toBe(
+      'smiling, white sweater',
+    );
+    const maleLead = makeEntry('角色甲', {
+      fields: { sex: '1boy', hair: 'black short hair', eyes: 'amber eyes' },
+    });
+    const shavedNpc = makeEntry('配角大师兄', {
+      fields: { sex: '1boy', hair: 'shaved head', eyes: 'brown eyes' },
+    });
+
+    // 3. 1男1女双人戏里顺嘴提到场外光头男配名字时，绝不把场外男配抓进来顶替长发女 User（防双男乱窜！）
+    const sceneHits = resolveSceneCharacters({
+      cast: 'both',
+      presentCharacters: [
+        { name: '角色甲', dynamicTags: 'holding lantern' },
+        { name: '测试玩家', dynamicTags: 'long black hair, white shawl' },
+      ],
+      anchorText: '角色甲替测试玩家拢紧披肩',
+      paragraphText: '角色甲替测试玩家拢紧披肩，轻声提起配角大师兄方才送来的热茶。',
+      captionZh: '夜廊拢肩',
+      roster: [maleLead, shavedNpc],
+      charName: '群像测试卡',
+      userName: '测试玩家',
+    });
+    expect(sceneHits.map((s) => s.entry.name)).toEqual(['角色甲']);
+
+    const assembledGpt = validateAndAssemblePrompts({
+      plan: {
+        cast: 'both',
+        presentCharacters: [
+          { name: '角色甲', dynamicTags: 'holding lantern' },
+          { name: '测试玩家', dynamicTags: 'long black hair, white shawl' },
+        ],
+        anchorText: '角色甲替测试玩家拢紧披肩',
+        captionZh: '夜廊拢肩',
+        charDynamicTags: 'holding lantern',
+        userDynamicTags: 'long black hair, white shawl, blushing',
+        interactionTags: 'close together',
+        sceneTags: 'corridor, warm lantern light',
+        nlSummary: 'Under the lantern light, he drapes the white shawl over her shoulders.',
+      },
+      roster: [maleLead, shavedNpc],
+      userPersonaDesc: '女，及腰乌黑长发，杏眼白肤',
+      backend: 'openai',
+      oaiModel: 'image-2',
+      charName: '群像测试卡',
+      userName: '测试玩家',
+    });
+    expect(assembledGpt.fullPrompt).toContain('角色甲');
+    expect(assembledGpt.fullPrompt).toContain('测试玩家: female');
+    expect(assembledGpt.fullPrompt).toContain('long black hair');
+    expect(assembledGpt.fullPrompt).not.toContain('配角大师兄');
+
+    // 4. 导演提示词完整携带 User 人设描述、角色卡描述与激活世界书上下文
+    const dir = buildDirectorPrompt({
+      messageText: '他低头看向怀里的你。',
+      charName: '角色甲',
+      userName: '测试玩家',
+      cardDesc: '角色甲：黑短发高大青年。',
+      userPersonaDesc: '测试玩家：女性，及腰乌黑长卷发。',
+      worldInfoContext: '【人物设定】角色甲常穿深色风衣。',
+    });
+    expect(dir.user).toContain('及腰乌黑长卷发');
+    expect(dir.user).toContain('黑短发高大青年');
+    expect(dir.user).toContain('常穿深色风衣');
+
+    // 5. 画师串来源精准区分（即使早期导入写成 custom 的 chatu8_* 也自动归回 chatu8）
+    expect(resolveStylePresetSource({ id: 'chatu8_1oqaybu', source: 'custom' })).toBe('chatu8');
+    expect(resolveStylePresetSource({ id: 'bb_art_123', source: 'baibai' })).toBe('baibai');
+    expect(resolveStylePresetSource({ id: 'my_own_1', source: 'custom' })).toBe('custom');
+  });
+
+  it('infers clean character names from image filenames, filters roster search, and imports/exports StarMap, BaiBai, and Chatu8 character packs', () => {
+    expect(inferCharacterNameFromFileName('沈砚_20261205_142033.png')).toBe('沈砚');
+    expect(inferCharacterNameFromFileName('苏晚 (2).webp')).toBe('苏晚');
+    expect(inferCharacterNameFromFileName('illust_20261205_120000_123.png')).toBe('');
+    expect(inferCharacterNameFromFileName('微信图片_20261205120000.jpg')).toBe('');
+
+    const charA = makeEntry('沈砚', {
+      aliases: ['沈总', '砚哥'],
+      fields: { sex: '1boy', hair: 'short black hair', eyes: 'golden eyes', extra: 'silver glasses' },
+      refImage: 'user/images/shen.png',
+    });
+    expect(matchRosterEntrySearch(charA, '砚哥')).toBe(true);
+    expect(matchRosterEntrySearch(charA, 'golden')).toBe(true);
+    expect(matchRosterEntrySearch(charA, 'pink hair')).toBe(false);
+
+    // 导出并重新导入星航仪标准 JSON
+    const exported = buildRosterJsonExport([charA], 'global');
+    const reimported = parseRosterJsonImport(exported);
+    expect(reimported).toHaveLength(1);
+    expect(reimported[0].name).toBe('沈砚');
+    expect(reimported[0].aliases).toEqual(['沈总', '砚哥']);
+    expect(reimported[0].refImage).toBe('user/images/shen.png');
+
+    // 直接导入智绘姬纯参考图角色预设字典
+    const c8Imported = parseRosterJsonImport(
+      JSON.stringify({
+        阿黎: {
+          triggers: '阿黎|小黎',
+          conversation: {
+            user: { text: '', image: 'data:image/png;base64,iVBORw0KGgo=' },
+          },
+        },
+      }),
+    );
+    expect(c8Imported).toHaveLength(1);
+    expect(c8Imported[0].name).toBe('阿黎');
+    expect(c8Imported[0].aliases).toEqual(['小黎']);
+    expect(c8Imported[0].refImage).toBe('data:image/png;base64,iVBORw0KGgo=');
+  });
+});

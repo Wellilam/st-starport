@@ -1,0 +1,242 @@
+/**
+ * 工具箱的所有视图和"在哪里打开"的唯一规则：
+ * - 聊天工具箱（右侧）= 当前这个聊天和这张卡：角色档案、信息流、变量（边玩边看）；
+ * - 全局工具箱 = 按酒馆自己的东西分：预设、世界书、正则、插件、美化，加一个备份。
+ *   三栏外壳开着时是居中的大 overlay；没有外壳（手机、或关掉了外壳）时是聊天工具箱里的一个标签。
+ * - 在全局工具箱里点一张卡 / 一个预设 / 一本世界书：就地打开详情，带「‹ 返回」，不跳到别处。
+ */
+import { signal } from '@preact/signals';
+import { useEffect } from 'preact/hooks';
+
+export type ViewId = 'flow' | 'vars' | 'card' | 'greetings' | 'illust' | 'global';
+export type GlobalTab = 'cards' | 'presets' | 'models' | 'personas' | 'illust' | 'worlds' | 'regex' | 'scripts' | 'plugins' | 'looks' | 'backup';
+
+export const VIEW_LABELS: Record<ViewId, string> = {
+  card: '本卡配套',
+  greetings: '开场白',
+  illust: '星绘',
+  flow: '用量明细',
+  vars: '变量状态',
+  global: '星航台',
+};
+
+export const VIEW_ICONS: Record<ViewId, string> = {
+  card: 'fa-id-card',
+  greetings: 'fa-comments',
+  illust: 'fa-wand-magic-sparkles',
+  flow: 'fa-coins',
+  vars: 'fa-compass-drafting',
+  global: 'fa-globe',
+};
+
+export interface GlobalTabGroup {
+  id: 'create' | 'prompt' | 'ext' | 'data';
+  label: string;
+  shortLabel: string;
+  icon: string;
+  tabs: GlobalTab[];
+}
+
+export const GLOBAL_TAB_GROUPS: GlobalTabGroup[] = [
+  { id: 'create', label: '角色与生图', shortLabel: '角色与生图', icon: 'fa-wand-magic-sparkles', tabs: ['cards', 'personas', 'illust'] },
+  { id: 'prompt', label: '预设与世界', shortLabel: '预设与世界', icon: 'fa-book-atlas', tabs: ['presets', 'worlds', 'models', 'regex'] },
+  { id: 'ext', label: '美化与插件', shortLabel: '美化与插件', icon: 'fa-compass', tabs: ['looks', 'plugins', 'scripts'] },
+  { id: 'data', label: '存档与备份', shortLabel: '备份', icon: 'fa-box-archive', tabs: ['backup'] },
+];
+
+export const GLOBAL_TABS: GlobalTab[] = ['cards', 'presets', 'models', 'personas', 'illust', 'worlds', 'regex', 'looks', 'plugins', 'scripts', 'backup'];
+export const GLOBAL_TAB_LABELS: Record<GlobalTab, string> = {
+  cards: '角色总表',
+  presets: '预设',
+  models: '模型与API',
+  personas: '人设衣柜',
+  illust: '星绘',
+  worlds: '世界书',
+  regex: '正则',
+  scripts: '脚本',
+  plugins: '扩展',
+  looks: '主题美化',
+  backup: '备份',
+};
+/** 电脑上全局工具箱左边竖排标签的图标（和导入窗口、左栏用的同一套）。 */
+export const GLOBAL_TAB_ICONS: Record<GlobalTab, string> = {
+  cards: 'fa-address-card',
+  presets: 'fa-sliders',
+  models: 'fa-plug',
+  personas: 'fa-face-smile',
+  illust: 'fa-image',
+  worlds: 'fa-book-atlas',
+  regex: 'fa-code',
+  scripts: 'fa-scroll',
+  plugins: 'fa-puzzle-piece',
+  looks: 'fa-palette',
+  backup: 'fa-box-archive',
+};
+
+/** Whether the 全局工具箱 overlay is shown (shell mode, or standalone 星绘 on any screen). */
+export const sheetOpen = signal(false);
+/** 为 true 时以无侧栏独立大面板打开「星绘」，免绕道先进星航台再切页。 */
+export const sheetStandaloneIllust = signal(false);
+export const globalTab = signal<GlobalTab>('cards');
+/** True when the three-column shell is active (desktop and switched on). Kept in sync by Shell. */
+export const shellActive = signal(false);
+/** 顶栏点人设头像时置 true，由「角色档案 › 用户人设」接住并展开人设选择框。 */
+export const pickPersona = signal(false);
+/** 角色书架「随机抽卡」弹窗开关。 */
+export const gachaOpen = signal(false);
+export function openGacha(): void { gachaOpen.value = true; }
+export function closeGacha(): void { gachaOpen.value = false; }
+
+/** 角色分类管理弹窗开关（可传入默认选中的分类名）。 */
+export const charFolderModalState = signal<{ open: boolean; focusFolder?: string }>({ open: false });
+export function openCharFolderManager(focusFolder?: string): void {
+  charFolderModalState.value = { open: true, focusFolder };
+}
+export function closeCharFolderManager(): void {
+  charFolderModalState.value = { open: false };
+}
+
+type Opener = (view: ViewId) => void;
+let openInDock: Opener = () => {};
+let beforeSheet: () => void = () => {};
+
+/** Wiring from index.tsx, so this module has no imports and no cycles. */
+export function configureViews(opts: { openInDock: Opener; beforeSheet: () => void }): void {
+  openInDock = opts.openInDock;
+  beforeSheet = opts.beforeSheet;
+}
+
+/** Older names still used by  and call sites. */
+const LEGACY: Record<string, { view: ViewId; tab?: GlobalTab }> = {
+  env: { view: 'card' }, cards: { view: 'card' },
+  paint: { view: 'global', tab: 'illust' }, draw: { view: 'global', tab: 'illust' },
+  maintain: { view: 'global', tab: 'backup' },
+  bindings: { view: 'global', tab: 'cards' }, table: { view: 'global', tab: 'cards' },
+  presets: { view: 'global', tab: 'presets' }, models: { view: 'global', tab: 'models' }, worlds: { view: 'global', tab: 'worlds' },
+  regex: { view: 'global', tab: 'regex' }, scripts: { view: 'global', tab: 'scripts' }, plugins: { view: 'global', tab: 'plugins' }, backup: { view: 'global', tab: 'backup' },
+  looks: { view: 'global', tab: 'looks' }, themes: { view: 'global', tab: 'looks' },
+};
+
+export function resolveView(name: string): { view: ViewId; tab?: GlobalTab } | null {
+  if ((Object.keys(VIEW_LABELS) as string[]).includes(name)) return { view: name as ViewId };
+  return LEGACY[name] ?? null;
+}
+
+export function openGlobal(tab?: GlobalTab): void {
+  if (tab) globalTab.value = tab;
+  sheetStandaloneIllust.value = false;
+  detailStack.value = [];
+  if (shellActive.value) {
+    beforeSheet(); // one focus at a time: close any open ST panel first
+    sheetOpen.value = true;
+    return;
+  }
+  openInDock('global');
+}
+
+/** 一键直达独立「星绘」生图工坊大界面（电脑居中大窗、手机全屏页，不带星航台 11 栏侧边导航） */
+export function openStarPaint(): void {
+  beforeSheet();
+  detailStack.value = [];
+  globalTab.value = 'illust';
+  sheetStandaloneIllust.value = true;
+  sheetOpen.value = true;
+}
+
+export function openView(view: ViewId): void {
+  if (view === 'global') { openGlobal(); return; }
+  // 一个时刻只看一样：要在右侧面板里看的东西，先把全局工具箱收起来，不然会被挡住
+  sheetOpen.value = false;
+  sheetStandaloneIllust.value = false;
+  detailStack.value = [];
+  openInDock(view);
+}
+
+/**
+ * 打开详情时要滚到哪一块（那一块的标题，比如「正则」「预设自带正则」）：那一块自己滚过去、闪一下，然后清掉。
+ * 从「正则」「脚本」标签右边那块点进来时用，不然进去还得自己找。
+ */
+export const focusSection = signal<string | null>(null);
+
+export function closeSheet(): void {
+  focusSection.value = null;
+  sheetOpen.value = false;
+  sheetStandaloneIllust.value = false;
+  detailStack.value = [];
+}
+
+export function setGlobalTab(tab: GlobalTab): void {
+  sheetStandaloneIllust.value = false;
+  globalTab.value = tab;
+  detailStack.value = [];
+}
+
+// ------------------------------------------------------------ detail ---
+
+export type Detail = { kind: 'card'; avatar: string } | { kind: 'preset'; name: string } | { kind: 'world'; name: string } | { kind: 'theme'; name: string }
+  | { kind: 'persona'; id: string } | { kind: 'persona-new'; forCard?: string; forChat?: string };
+interface DetailEntry {
+  d: Detail;
+  back: string;
+  closeSheetOnBack?: boolean;
+  onBack?: () => void;
+}
+
+/** A stack, so card → preset → card can go back step by step. Cleared when switching tabs. */
+export const detailStack = signal<DetailEntry[]>([]);
+export function currentDetail(): DetailEntry | null {
+  const st = detailStack.value;
+  return st[st.length - 1] ?? null;
+}
+
+/**
+ * `back` names where 「‹」 returns to, e.g. the tab name or the previous detail title.
+ * 若从全局管理弹窗外部（如角色书架或今日选卡）直接点进详情，自动拉起弹窗，点返回时原路收起。
+ */
+export function openDetail(d: Detail, back: string, focus?: string, onBack?: () => void): void {
+  focusSection.value = focus ?? null;
+  let closeSheetOnBack = false;
+  if (shellActive.value) {
+    if (!sheetOpen.value) {
+      beforeSheet();
+      sheetOpen.value = true;
+      closeSheetOnBack = detailStack.value.length === 0;
+    }
+  } else {
+    openInDock('global');
+  }
+  detailStack.value = [...detailStack.value, { d, back, closeSheetOnBack, onBack }];
+}
+
+/**
+ * 一块的标题是要滚到的那一块，而且它在刚打开的详情页里（data-stn-detail）：滚过去、闪一下；收起的那块先展开（onHit）。
+ * 聊天工具箱里同名的「正则」「脚本」不算，免得旁边那栏也跟着跳。
+ */
+export function useFocusSection(title: string, ref: { current: HTMLElement | null }, onHit?: () => void): void {
+  const want = focusSection.value;
+  useEffect(() => {
+    if (want !== title || !ref.current?.closest('[data-stn-detail]')) return;
+    focusSection.value = null;
+    onHit?.();
+    // 等展开、排好版再滚
+    setTimeout(() => {
+      const el = ref.current;
+      if (!el) return;
+      el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      el.classList.add('stn-flash');
+      setTimeout(() => el.classList.remove('stn-flash'), 1800);
+    }, 120);
+  }, [want]);
+}
+
+export function goBack(): void {
+  focusSection.value = null;
+  const cur = detailStack.value;
+  const popped = cur[cur.length - 1];
+  const next = cur.slice(0, -1);
+  detailStack.value = next;
+  if (next.length === 0 && popped?.closeSheetOnBack) {
+    sheetOpen.value = false;
+  }
+  popped?.onBack?.();
+}

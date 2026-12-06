@@ -1,0 +1,57 @@
+import { transformWithEsbuild } from 'vite';
+import { defineConfig } from 'vitest/config';
+
+const isPublicEdition =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.STARMAP_EDITION === 'public';
+
+// Builds a slim startup entry (dist/index.js) + deterministic lazy UI chunks (dist/chunk-*.js) + dist/style.css.
+// SillyTavern's own modules (/scripts/...) are imported at runtime and must never be bundled.
+export default defineConfig({
+  define: {
+    __PRIVATE_EDITION__: JSON.stringify(!isPublicEdition),
+  },
+  plugins: [{
+    // Vite 打 ES 库时不去空白（为了保留 /*#__PURE__*/ 注释）；整体压缩并开启原生 UTF-8，避免中文变成 6 字节 \uXXXX
+    name: 'stn-minify-es',
+    apply: 'build',
+    renderChunk: {
+      order: 'post',
+      handler: (code, chunk) => transformWithEsbuild(code, chunk.fileName, {
+        minify: true,
+        charset: 'utf8',
+        format: 'esm',
+        target: 'es2022',
+        sourcemap: true,
+        legalComments: 'none',
+      }),
+    },
+  }],
+  esbuild: {
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+    charset: 'utf8',
+  },
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    target: 'es2022',
+    sourcemap: true,
+    minify: true,
+    lib: {
+      entry: 'src/index.tsx',
+      formats: ['es'],
+      fileName: () => 'index.js',
+      cssFileName: 'style',
+    },
+    rollupOptions: {
+      external: [/^\/scripts\//],
+      output: {
+        entryFileNames: 'index.js',
+        chunkFileNames: 'chunk-[name]-[hash].js',
+      },
+    },
+  },
+  test: {
+    include: ['src/**/*.test.ts'],
+  },
+});

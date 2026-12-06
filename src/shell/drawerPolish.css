@@ -1,0 +1,1220 @@
+/* ============================================================================
+   酒馆原生 7 大顶栏抽屉（预设 / 扩展 / API / 人设 / 世界书 / 设置 / 背景）深度星航仪化重排样式
+   ----------------------------------------------------------------------------
+   设计铁律：
+   1. 统一挂在 `body.stn-shell #top-settings-holder` 下，不论开着「内置适配美化」还是第三方酒馆主题，
+      都自动走星航仪自适应表面色阶（--stm-surface-* / --stnd-*），彻底消灭简陋原版酒馆观感。
+   2. 严守非破坏式 DOM 显隐边界：绝不对受酒馆 jQuery `.toggle()` / `data-source` 控制的容器强写 `display: ... !important`，
+      确保所有切换渠道、展开折叠块、第三方插件注入条（如柏宝箱、小白X、API 切换器）100% 原生可用。
+   ============================================================================ */
+
+/* ---- 红鸟式更新横幅与左栏版本按钮补充 ---- */
+.stn-ver.stm-ver-btn {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.stn-ver.stm-ver-btn:hover {
+  background: color-mix(in srgb, var(--stnd-text1, #ececf1) 8%, transparent);
+  color: var(--stnd-text1, inherit);
+}
+
+button.stn-ver.new {
+  border-color: color-mix(in srgb, var(--stnd-accent, #5b8def) 36%, transparent);
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 14%, transparent);
+  color: var(--stnd-accent, #5b8def);
+  font-weight: 600;
+}
+
+button.stn-ver.new:hover {
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 22%, transparent);
+}
+
+.stm-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--stnd-accent, #5b8def) 26%, transparent);
+  color: var(--stnd-text1, inherit);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.stm-update-banner-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e5484d;
+  box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.2);
+}
+
+/* ---- 对比度兜底同步覆盖原生抽屉 ---- */
+body.stn-ink-dark #top-settings-holder .drawer-content { --stn-ink: 29, 29, 31; }
+body.stn-ink-light #top-settings-holder .drawer-content { --stn-ink: 236, 236, 241; }
+
+/* ============================================================================
+   0. 所有酒馆原生抽屉共享的星航仪表面令牌与排版底座
+   ============================================================================ */
+body.stn-shell #top-settings-holder .drawer-content {
+  --stm-dw-bg: var(--stm-surface-1, var(--stnd-bg1, #0b0f17));
+  --stm-dw-card: var(--stm-surface-2, var(--stnd-bg2, #161d2b));
+  --stm-dw-card-h: var(--stm-surface-2h, var(--stnd-bg2-hover, #1e2739));
+  --stm-dw-field: var(--stm-surface-3, var(--stnd-bg3, rgba(148, 170, 212, 0.105)));
+  --stm-dw-t1: var(--stm-ink-1, var(--stnd-text1, #edf1f8));
+  --stm-dw-t2: var(--stm-ink-2, var(--stnd-text2, rgba(230, 236, 248, 0.72)));
+  --stm-dw-t3: var(--stm-ink-3, var(--stnd-text3, rgba(202, 214, 238, 0.50)));
+  --stm-dw-hair: var(--stm-hair, var(--stnd-hairline, rgba(196, 214, 248, 0.085)));
+  --stm-dw-line: var(--stm-line, var(--stnd-line, rgba(196, 214, 248, 0.14)));
+
+  background: var(--stm-dw-bg) !important;
+  color: var(--stm-dw-t1) !important;
+  border-color: var(--stm-dw-hair) !important;
+  box-shadow: 0 24px 68px rgba(0, 0, 0, 0.46) !important;
+  font-family: var(--stnd-font, inherit);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--stm-dw-line) transparent;
+}
+
+body.stn-shell #top-settings-holder .drawer-content::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content::-webkit-scrollbar-thumb {
+  background: var(--stm-dw-line);
+  border-radius: 999px;
+}
+
+/* ---- 抽屉置顶标题栏（标题 + 状态胶囊 + 星航台直达按钮 + ✕） ---- */
+body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 calc(-1 * var(--stnd-inset, 24px)) 16px;
+  padding: 13px var(--stnd-inset, 24px);
+  background: color-mix(in srgb, var(--stm-dw-bg) 92%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stn-titlebar-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--stm-dw-t1);
+  flex-shrink: 0;
+}
+
+body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stn-titlebar-title > i {
+  font-size: 14px;
+  color: var(--stnd-accent, #5b8def);
+}
+
+body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stn-sheet-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--stm-dw-t2);
+  font-size: 12px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stn-sheet-note:empty {
+  display: block;
+  flex: 1 1 auto;
+}
+
+/* 顶栏右侧跳往星航仪增强工作台的轻量胶囊（带 :not(#stn-g) 防御第三方美化对抽屉内 button 的通配覆盖） */
+body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) > .stn-sheet-head .stm-drawer-jump {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 30px !important;
+  padding: 0 11px !important;
+  margin-left: auto;
+  border: 1px solid color-mix(in srgb, var(--stnd-accent, #5b8def) 30%, var(--stm-dw-hair)) !important;
+  border-radius: 999px !important;
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 11%, transparent) !important;
+  color: var(--stnd-accent, #5b8def) !important;
+  font: inherit;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) > .stn-sheet-head .stm-drawer-jump:hover {
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 19%, transparent) !important;
+  border-color: color-mix(in srgb, var(--stnd-accent, #5b8def) 48%, transparent) !important;
+}
+
+body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) > .stn-sheet-head .stm-drawer-jump:active {
+  transform: scale(0.97);
+}
+
+body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stm-drawer-jump-arr {
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) > .stn-sheet-head .stn-titlebar-x {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  min-height: 30px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--stm-dw-t2) !important;
+  font-size: 15px !important;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) > .stn-sheet-head .stn-titlebar-x:hover {
+  background: var(--stm-dw-card-h) !important;
+  color: var(--stm-dw-t1) !important;
+}
+
+/* API 顶栏实时状态胶囊 + 快捷连接按钮 */
+.stm-drawer-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stm-drawer-status-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stm-drawer-status-pill.ok {
+  background: rgba(48, 209, 88, 0.13);
+  border: 1px solid rgba(48, 209, 88, 0.28);
+  color: #34c759;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-drawer-status-pill.ok {
+  color: #1f7a37;
+}
+
+.stm-drawer-status-pill.warn {
+  background: rgba(240, 164, 58, 0.14);
+  border: 1px solid rgba(240, 164, 58, 0.30);
+  color: #f0a43a;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-drawer-status-pill.warn {
+  color: #a85b00;
+}
+
+.stm-drawer-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) .stm-drawer-connect-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  min-height: 28px !important;
+  padding: 0 11px !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: var(--stnd-accent, #5b8def) !important;
+  color: #fff !important;
+  font: inherit;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+
+.stm-drawer-connect-btn:hover {
+  filter: brightness(1.08);
+}
+
+.stm-drawer-connect-btn:active {
+  transform: scale(0.96);
+}
+
+/* ---- 隐藏酒馆重复的面板一级标题与浮动拖柄（顶栏已统一呈现） ---- */
+body.stn-shell #top-settings-holder .drawer-content > .drag-grabber,
+body.stn-shell #top-settings-holder #left-nav-panel > #clickSlidersTips,
+body.stn-shell #top-settings-holder #left-nav-panel > a.topRightInset,
+body.stn-shell #top-settings-holder #rm_api_block > #title_api,
+body.stn-shell #top-settings-holder #PersonaManagement > .flex-container:first-of-type .flex1:has(> h3),
+body.stn-shell #top-settings-holder #rm_extensions_block > .extensions_block > .flex-container:first-of-type > h3,
+body.stn-shell #top-settings-holder #user-settings-block [name="userSettingsRowOne"] > .flex-container:first-child:has(h3),
+body.stn-shell #top-settings-holder #Backgrounds #bg-header-fixed .bg-header-row-1 > h3,
+body.stn-shell #top-settings-holder #Backgrounds #bg-header-fixed .bg-header-row-1 > .expander,
+body.stn-shell #top-settings-holder #AdvancedFormatting > .flex-container:first-of-type:has(h3) > h3 {
+  display: none !important;
+}
+
+/* ============================================================================
+   1. 全原生抽屉通用星航仪控件语言（输入框、下拉、按钮、勾选、滑块、提示框）
+   ============================================================================ */
+body.stn-shell #top-settings-holder .drawer-content :is(
+  input.text_pole,
+  input[type="text"],
+  input[type="password"],
+  input[type="search"],
+  input[type="url"],
+  input[type="number"]:not(.range-block-counter input),
+  select,
+  textarea
+) {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: 9px !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  background-color: var(--stm-dw-field) !important;
+  background-image: none !important;
+  color: var(--stm-dw-t1) !important;
+  font-family: var(--stnd-font, inherit);
+  font-size: 13px;
+  box-shadow: none !important;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder .drawer-content textarea {
+  padding: 9px 12px;
+  line-height: 1.55;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(
+  input.text_pole,
+  input[type="text"],
+  input[type="password"],
+  input[type="search"],
+  input[type="url"],
+  input[type="number"],
+  select,
+  textarea
+):focus {
+  outline: none !important;
+  border-color: var(--stnd-accent, #5b8def) !important;
+  box-shadow: 0 0 0 3px var(--stnd-accent-soft, rgba(91, 141, 239, 0.18)) !important;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(input, textarea)::placeholder {
+  color: var(--stm-dw-t3) !important;
+  opacity: 1;
+}
+
+body.stn-shell #top-settings-holder .drawer-content select option,
+body.stn-shell #top-settings-holder .drawer-content select optgroup {
+  background-color: var(--stm-dw-bg);
+  color: var(--stm-dw-t1);
+}
+
+/* Select2 多选框（世界书全局多选等） */
+body.stn-shell #top-settings-holder .drawer-content span.select2.select2-container .select2-selection {
+  min-height: 38px;
+  background-color: var(--stm-dw-field) !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  border-radius: 9px !important;
+  color: var(--stm-dw-t1) !important;
+}
+
+body.stn-shell #top-settings-holder .drawer-content span.select2.select2-container .select2-selection__choice {
+  background-color: var(--stm-dw-card) !important;
+  border: 1px solid var(--stm-dw-line) !important;
+  border-radius: 6px !important;
+  color: var(--stm-dw-t1) !important;
+}
+
+/* 按钮（绝不改被酒馆隐藏元素的 display，也绝不覆盖自身带 FontAwesome 图标类按钮的图标字体） */
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button) {
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: 8.5px !important;
+  border: 1px solid var(--stm-dw-line) !important;
+  background-color: var(--stm-dw-card) !important;
+  background-image: none !important;
+  color: var(--stm-dw-t1) !important;
+  box-shadow: none !important;
+  filter: none !important;
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button):not(.fa):not(.fas):not(.far):not(.fab):not(.fa-solid):not(.fa-regular):not(.fa-brands) {
+  font-family: var(--stnd-font, inherit);
+  font-weight: 500;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button):is(.fa, .fas, .fa-solid) {
+  font-family: "Font Awesome 6 Free", "Font Awesome 5 Free" !important;
+  font-weight: 900 !important;
+  font-size: 13px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button):is(.far, .fa-regular) {
+  font-family: "Font Awesome 6 Free", "Font Awesome 5 Free" !important;
+  font-weight: 400 !important;
+  font-size: 13px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button):is(.fab, .fa-brands) {
+  font-family: "Font Awesome 6 Brands", "Font Awesome 5 Brands" !important;
+  font-weight: 400 !important;
+  font-size: 13px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button):not(.disabled):not([disabled]):hover {
+  background-color: var(--stm-dw-card-h) !important;
+  border-color: color-mix(in srgb, var(--stm-dw-t1) 22%, transparent) !important;
+}
+
+/* 纯图标 .menu_button（自身带 FontAwesome 类且未被隐藏时居中成圆角图标键） */
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button, .right_menu_button):is(.fa, .fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands):not(.displayNone):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 0 9px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content .menu_button_icon:not(.displayNone):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button.redWarningBG, .menu_button.red_button, .menu_button.caution) {
+  background-color: rgba(255, 69, 58, 0.13) !important;
+  border-color: rgba(255, 69, 58, 0.30) !important;
+  color: #ff5b52 !important;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(.menu_button.redWarningBG, .menu_button.red_button, .menu_button.caution):hover {
+  background-color: rgba(255, 69, 58, 0.22) !important;
+}
+
+/* 勾选框与滑块 */
+body.stn-shell #top-settings-holder .drawer-content input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px !important;
+  background-color: var(--stm-dw-field) !important;
+  border: 1px solid var(--stm-dw-line) !important;
+  box-shadow: none !important;
+  filter: none !important;
+  cursor: pointer;
+}
+
+body.stn-shell #top-settings-holder .drawer-content input[type="checkbox"]:checked {
+  background-color: var(--stnd-accent, #5b8def) !important;
+  border-color: transparent !important;
+}
+
+body.stn-shell #top-settings-holder .drawer-content input[type="checkbox"]::before {
+  box-shadow: inset 1em 1em #fff !important;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(input[type="range"], input[type="radio"]) {
+  accent-color: var(--stnd-accent, #5b8def);
+}
+
+body.stn-shell #top-settings-holder .drawer-content label.checkbox_label {
+  column-gap: 8px;
+  align-items: center;
+  color: var(--stm-dw-t1);
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 3px 0;
+}
+
+body.stn-shell #top-settings-holder .drawer-content .toggle-description,
+body.stn-shell #top-settings-holder .drawer-content small {
+  color: var(--stm-dw-t3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+body.stn-shell #top-settings-holder .drawer-content .range-block {
+  margin-bottom: 14px;
+}
+
+body.stn-shell #top-settings-holder .drawer-content .range-block-title {
+  margin-bottom: 5px;
+  text-align: left;
+  justify-content: flex-start;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--stm-dw-t1);
+}
+
+body.stn-shell #top-settings-holder .drawer-content .range-block-counter input {
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: 7px !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  background-color: var(--stm-dw-field) !important;
+  color: var(--stm-dw-t1) !important;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+body.stn-shell #top-settings-holder .drawer-content :is(hr, .sysHR) {
+  border: 0 !important;
+  border-top: 1px solid var(--stm-dw-hair) !important;
+  background: none !important;
+  margin: 12px 0;
+  opacity: 1;
+}
+
+body.stn-shell #top-settings-holder .drawer-content .standoutHeader {
+  background-image: none !important;
+  background-color: var(--stm-dw-card) !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  border-radius: 10px !important;
+  padding: 9px 13px;
+  color: var(--stm-dw-t1);
+  font-weight: 600;
+}
+
+body.stn-shell #top-settings-holder .drawer-content a:not(.menu_button) {
+  color: var(--stnd-accent, #5b8def);
+  text-decoration: none;
+}
+
+body.stn-shell #top-settings-holder .drawer-content a:not(.menu_button):hover {
+  text-decoration: underline;
+}
+
+/* 原版刺眼的黄红警告大字块收成克制的星航仪提示条 */
+body.stn-shell #top-settings-holder .drawer-content :is(.reverse_proxy_warning, .reverse_proxy_conflict_warning, .neutral_warning) {
+  padding: 9px 12px !important;
+  margin: 8px 0 !important;
+  border-radius: 9px !important;
+  background: color-mix(in srgb, var(--stm-gold, #d4a853) 10%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--stm-gold, #d4a853) 24%, transparent) !important;
+  color: var(--stm-dw-t2) !important;
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+}
+
+/* ============================================================================
+   2. 面板一：「API」(#rm_api_block) —— 分组卡片化 + 主操作高亮
+   ============================================================================ */
+@media (min-width: 1001px) {
+  body.stn-shell #top-settings-holder #rm_api_block {
+    --stn-sheet-w: min(780px, calc(100dvw - 64px));
+    height: min(86dvh, 900px) !important;
+    max-height: min(86dvh, 900px) !important;
+  }
+}
+
+/* 顶部接口大类切换卡（聊天补全 / 文本补全 / NovelAI） */
+body.stn-shell #top-settings-holder #rm_api_block #main-API-selector-block {
+  position: relative;
+  padding: 32px 16px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #main-API-selector-block::before {
+  content: '接口大类（对话补全 / 文本补全）';
+  position: absolute;
+  top: 11px;
+  left: 16px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--stm-dw-t3);
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #main_api {
+  width: 100% !important;
+  margin: 0 !important;
+  font-weight: 600;
+}
+
+/* 连接预设块（Connection Profiles）及第三方渠道快切块自动卡片化 */
+body.stn-shell #top-settings-holder #rm_api_block :is(#connection-profiles-block, #st_api_switcher_block) {
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+/* Chat Completion 主区域内部卡片拆分：渠道选择、API 端点折叠卡、各渠道密钥模型表单、自定义参数区 */
+body.stn-shell #top-settings-holder #rm_api_block #openai_api > h4:first-of-type {
+  margin: 4px 2px 6px !important;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--stm-dw-t3);
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #chat_completion_source {
+  width: 100% !important;
+  margin-bottom: 12px !important;
+  font-weight: 600;
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #openai_api > .inline-drawer,
+body.stn-shell #top-settings-holder #rm_api_block #openai_api > form,
+body.stn-shell #top-settings-holder #rm_api_block :is(#custom_api_settings, #textgenerationwebui_api-settings, #novel_api-settings, #kobold_api-settings, #kobold_horde_block) {
+  padding: 14px 16px;
+  margin: 0 0 12px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #openai_api > .inline-drawer > .inline-drawer-header {
+  padding: 2px 0;
+  margin: 0;
+  background: transparent !important;
+  border: 0 !important;
+  cursor: pointer;
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #openai_api h4 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--stm-dw-t1);
+}
+
+body.stn-shell #top-settings-holder #rm_api_block #openai_api > form > h4:first-child {
+  margin-top: 0;
+}
+
+/* 连接 / 测试消息主操作栏与底部状态条 */
+body.stn-shell #top-settings-holder #rm_api_block .api_button:not(.displayNone):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) {
+  min-height: 38px;
+  padding: 0 22px !important;
+  border-radius: 9px !important;
+  border-color: transparent !important;
+  background: var(--stnd-accent, #5b8def) !important;
+  color: #fff !important;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+body.stn-shell #top-settings-holder #rm_api_block .api_button:hover {
+  filter: brightness(1.08) !important;
+}
+
+body.stn-shell #top-settings-holder #rm_api_block .online_status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+  font-size: 12.5px;
+}
+
+body.stn-shell #top-settings-holder #rm_api_block > .flex-container:last-child {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--stm-dw-hair);
+}
+
+/* ============================================================================
+   3. 面板二：「预设」(#left-nav-panel) —— 全主题下生效的分段卡片与提示词列表美化
+   ============================================================================ */
+@media (min-width: 1001px) {
+  body.stn-shell #top-settings-holder #left-nav-panel {
+    --stn-sheet-w: min(840px, calc(100dvw - 64px));
+  }
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel :is(
+  #openai_api-presets,
+  #textgenerationwebui_api-presets,
+  #novel_api-presets,
+  #kobold_api-presets,
+  #range_block_openai,
+  #openai_settings > div:first-child:not(#bai_bai_toolkit_preset_interface_collapse_wrapper),
+  #openai_settings > #bai_bai_toolkit_preset_interface_collapse_wrapper + div,
+  #openai_settings > .range-block.m-t-1,
+  #openai_settings > .range-block.m-b-1,
+  #completion_prompt_manager
+) {
+  background-color: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel :is(#openai_api-presets, #textgenerationwebui_api-presets, #novel_api-presets, #kobold_api-presets) .standoutHeader {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 0 8px !important;
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel :is(#range_block_openai, #openai_settings) .inline-drawer {
+  border: 1px solid var(--stm-dw-hair);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--stm-dw-bg) 35%, var(--stm-dw-card));
+  padding: 0 12px;
+  margin: 8px 0;
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel :is(#range_block_openai, #openai_settings) .inline-drawer > .inline-drawer-toggle.inline-drawer-header:not(.standoutHeader) {
+  margin: 0 -12px;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel #completion_prompt_manager #completion_prompt_manager_list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt {
+  border: 1px solid var(--stm-dw-hair) !important;
+  border-radius: 9px !important;
+  background: color-mix(in srgb, var(--stm-dw-bg) 42%, var(--stm-dw-card)) !important;
+  padding: 7px 10px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder #left-nav-panel #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt:hover {
+  background: var(--stm-dw-card-h) !important;
+  border-color: var(--stm-dw-line) !important;
+}
+
+/* ============================================================================
+   4. 面板三：「扩展」(#rm_extensions_block) —— 顶部操作栏 + 即时搜索 + 双栏风琴卡
+   ============================================================================ */
+body.stn-shell #top-settings-holder #rm_extensions_block > .extensions_block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block > .extensions_block > .flex-container:first-of-type {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block #third_party_extension_button {
+  background: var(--stnd-accent, #5b8def) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+  font-weight: 600;
+}
+
+/* 扩展面板即时搜索栏 */
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-row {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-box {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+  color: var(--stm-dw-t3);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-box:focus-within {
+  border-color: var(--stnd-accent, #5b8def);
+  box-shadow: 0 0 0 3px var(--stnd-accent-soft, rgba(91, 141, 239, 0.18));
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 34px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--stm-dw-t1) !important;
+  font-size: 13px;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-clear {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--stm-dw-t3);
+  cursor: pointer;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-clear:hover {
+  background: var(--stm-dw-field);
+  color: var(--stm-dw-t1);
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block .stm-ext-search-count {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--stm-dw-t3);
+  white-space: nowrap;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block [data-stm-ext-filtered="1"] {
+  display: none !important;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) {
+  flex: 1 1 calc(50% - 6px);
+  min-width: min(340px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) .extension_container:empty {
+  display: none;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) > * > .inline-drawer,
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) > .inline-drawer {
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+  overflow: hidden;
+  margin: 0 !important;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) .inline-drawer > .inline-drawer-toggle.inline-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  margin: 0 !important;
+  padding: 10px 14px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--stm-dw-t1) !important;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) .inline-drawer > .inline-drawer-toggle.inline-drawer-header:hover {
+  background: var(--stm-dw-card-h) !important;
+}
+
+body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) .inline-drawer > .inline-drawer-content {
+  padding: 12px 14px 14px !important;
+  border-top: 1px solid var(--stm-dw-hair) !important;
+  background: transparent !important;
+}
+
+/* ============================================================================
+   5. 面板四：「人设」(#PersonaManagement) —— 双栏星航工作台
+   ============================================================================ */
+body.stn-shell #top-settings-holder #PersonaManagement > .flex-container:first-of-type > .flex-container:first-child {
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement #persona-management-block {
+  gap: 16px !important;
+  align-items: flex-start;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement .persona_management_left_column,
+body.stn-shell #top-settings-holder #PersonaManagement .persona_management_current_persona {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement .persona_management_current_persona > .standoutHeader {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 0 10px !important;
+  border-bottom: 1px solid var(--stm-dw-hair) !important;
+  border-radius: 0 !important;
+  margin-bottom: 12px;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement #create_dummy_persona {
+  background: var(--stnd-accent, #5b8def) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+  font-weight: 600;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement #user_avatar_block .avatar-container {
+  border-radius: 11px !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  background: color-mix(in srgb, var(--stm-dw-bg) 42%, var(--stm-dw-card)) !important;
+  padding: 8px 10px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement #user_avatar_block .avatar-container:hover {
+  background: var(--stm-dw-card-h) !important;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement #user_avatar_block .avatar-container.selected {
+  border-color: var(--stnd-accent, #5b8def) !important;
+  background: var(--stnd-accent-soft, rgba(91, 141, 239, 0.14)) !important;
+}
+
+body.stn-shell #top-settings-holder #PersonaManagement .persona_controls_buttons_block {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ============================================================================
+   6. 面板五：「世界书」(#WorldInfo) —— 桌面与手机统一卡片化工具条与条目列表
+   ============================================================================ */
+body.stn-shell #top-settings-holder #WorldInfo #wiTopBlock {
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #WorldInfo #WIMultiSelector {
+  margin-bottom: 0;
+}
+
+body.stn-shell #top-settings-holder #WorldInfo #world_popup > .world_popup_toolbar {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+  gap: 8px;
+}
+
+body.stn-shell #top-settings-holder #WorldInfo #world_create_button,
+body.stn-shell #top-settings-holder #WorldInfo #world_popup_new {
+  background: var(--stnd-accent, #5b8def) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+}
+
+body.stn-shell #top-settings-holder #WorldInfo #world_create_button {
+  font-weight: 600;
+}
+
+/* 世界书核心操作按钮补充简短中文词（::before 保持 FontAwesome 图标，::after 用正文字体显示中文，触屏不用悬停也能一眼认清） */
+body.stn-shell #top-settings-holder #WorldInfo :is(
+  #world_import_button,
+  #world_popup_export,
+  #world_popup_name_button,
+  #world_duplicate,
+  #world_popup_delete,
+  #world_popup_new
+)::after {
+  font-family: var(--stnd-font, sans-serif);
+  font-weight: 500;
+  font-size: 12px;
+  line-height: 1;
+  margin-left: 5px;
+}
+
+body.stn-shell #top-settings-holder #WorldInfo #world_import_button::after { content: '导入'; }
+body.stn-shell #top-settings-holder #WorldInfo #world_popup_export::after { content: '导出'; }
+body.stn-shell #top-settings-holder #WorldInfo #world_popup_name_button::after { content: '改名'; }
+body.stn-shell #top-settings-holder #WorldInfo #world_duplicate::after { content: '复制'; }
+body.stn-shell #top-settings-holder #WorldInfo #world_popup_delete::after { content: '删除'; }
+body.stn-shell #top-settings-holder #WorldInfo #world_popup_new::after { content: '新条目'; font-weight: 600; }
+
+/* 桌面端世界书条目同样享受圆角卡片外观（避开第三方世界书重排扩展 .stn-wi-off） */
+@media (min-width: 1001px) {
+  body.stn-shell #top-settings-holder #WorldInfo:not(.stn-wi-off) #world_popup_entries_list .world_entry {
+    margin-bottom: 8px;
+  }
+
+  body.stn-shell #top-settings-holder #WorldInfo:not(.stn-wi-off) #world_popup_entries_list .world_entry > .world_entry_form {
+    border: 1px solid var(--stm-dw-hair) !important;
+    border-radius: 11px !important;
+    background: var(--stm-dw-card) !important;
+    padding: 6px 12px !important;
+    transition: border-color 0.14s ease;
+  }
+
+  body.stn-shell #top-settings-holder #WorldInfo:not(.stn-wi-off) #world_popup_entries_list .world_entry > .world_entry_form:hover {
+    border-color: var(--stm-dw-line) !important;
+  }
+}
+
+/* ============================================================================
+   7. 面板六：「设置」(#user-settings-block) —— 顶部胶囊工具栏 + 分栏卡片化
+   ============================================================================ */
+body.stn-shell #top-settings-holder #user-settings-block [name="userSettingsRowOne"],
+body.stn-shell #top-settings-holder #user-settings-block [name="UserSettingsRowTwo"] {
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+body.stn-shell #top-settings-holder #user-settings-block #account_controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+body.stn-shell #top-settings-holder #user-settings-block #user-settings-block-content {
+  gap: 14px !important;
+  align-items: flex-start;
+}
+
+body.stn-shell #top-settings-holder #user-settings-block #user-settings-block-content > div {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #user-settings-block h4 {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--stm-dw-hair) !important;
+  border-radius: 0 !important;
+  padding: 0 0 8px !important;
+  margin: 14px 0 10px !important;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--stm-dw-t1);
+}
+
+body.stn-shell #top-settings-holder #user-settings-block #user-settings-block-content > div > :first-child > h4:first-child,
+body.stn-shell #top-settings-holder #user-settings-block #user-settings-block-content > div > h4:first-child {
+  margin-top: 0 !important;
+}
+
+/* ============================================================================
+   8. 面板七：「背景」(#Backgrounds) —— 分段标签页 + 星航画廊圆角缩略卡
+   ============================================================================ */
+body.stn-shell #top-settings-holder #Backgrounds #bg-header-fixed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+body.stn-shell #top-settings-holder #Backgrounds .bg-header-row-1,
+body.stn-shell #top-settings-holder #Backgrounds .bg-header-row-2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #add_background_button_top {
+  margin-left: auto;
+  background: var(--stnd-accent, #5b8def) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+  font-weight: 600;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg-filter {
+  flex: 1 1 200px;
+  margin: 0 !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs > ul.bg_tabs_list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px !important;
+  margin: 0 0 12px !important;
+  border-radius: 11px !important;
+  background: var(--stm-dw-card) !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  list-style: none;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs > ul.bg_tabs_list > li.bg_tab_button {
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs > ul.bg_tabs_list > li.bg_tab_button > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 16px !important;
+  border-radius: 8px;
+  color: var(--stm-dw-t2) !important;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs > ul.bg_tabs_list > li.bg_tab_button.ui-tabs-active {
+  background: var(--stnd-accent-soft, rgba(91, 141, 239, 0.16)) !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs > ul.bg_tabs_list > li.bg_tab_button.ui-tabs-active > a {
+  color: var(--stnd-accent, #5b8def) !important;
+  font-weight: 600;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs > ul.bg_tabs_list > .heading-controls {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds #bg_tabs .bg_tab_panel {
+  padding: 4px 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds .bg_example {
+  border-radius: 12px !important;
+  border: 1px solid var(--stm-dw-hair) !important;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18) !important;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds .bg_example:hover {
+  transform: translateY(-2px);
+  border-color: var(--stm-dw-line) !important;
+}
+
+body.stn-shell #top-settings-holder #Backgrounds .bg_example.selected {
+  border-color: var(--stnd-accent, #5b8def) !important;
+  box-shadow: 0 0 0 2px var(--stnd-accent, #5b8def) !important;
+}
+
+/* ============================================================================
+   9. 面板八：「AI 响应格式 / 格式化」(#AdvancedFormatting) 与移动端响应式适配
+   ============================================================================ */
+body.stn-shell #top-settings-holder #AdvancedFormatting .flex-container > .flex1 {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--stm-dw-card);
+  border: 1px solid var(--stm-dw-hair);
+}
+
+@media (max-width: 1000px) {
+  body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head {
+    padding: 10px var(--stnd-inset, 16px);
+  }
+
+  body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stm-drawer-jump {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  body.stn-shell #top-settings-holder #rm_extensions_block :is(#extensions_settings, #extensions_settings2) {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  body.stn-shell #top-settings-holder #PersonaManagement #persona-management-block,
+  body.stn-shell #top-settings-holder #user-settings-block #user-settings-block-content {
+    flex-direction: column !important;
+  }
+
+  body.stn-shell #top-settings-holder #PersonaManagement .persona_management_left_column,
+  body.stn-shell #top-settings-holder #PersonaManagement .persona_management_current_persona,
+  body.stn-shell #top-settings-holder #user-settings-block #user-settings-block-content > div {
+    width: 100% !important;
+    box-sizing: border-box;
+  }
+}

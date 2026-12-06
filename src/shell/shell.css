@@ -1,0 +1,2685 @@
+/* =====================================================================
+   三栏外壳：左栏 + 导航条 + 酒馆面板的位置。
+   电脑上是三栏；≤ 1000px 时（文件最后）换成手机排法：☰ 抽屉 + 一行导航 + 全屏面板。
+   颜色全部走主题变量（--stnd-*），没有 StarMap Dark 时用回退值。
+   选择器统一带 `body.stn-shell #top-settings-holder #面板id`（两个 id），
+   这样能稳定压过主题里 `#top-settings-holder #…` 一类的规则。
+   ===================================================================== */
+
+.stn-left, .stn-nav { display: none; }
+.stn-sheet-head { display: none; }
+/* 魔法棒菜单：原版界面里显示「打开星航三栏界面」，三栏界面里显示「关闭星航三栏界面」 */
+body.stn-shell :is(#stm_shell_button, #stn_shell_button) .stn-wand-open,
+body:not(.stn-shell) :is(#stm_shell_button, #stn_shell_button) .stn-wand-close { display: none; }
+
+body.stn-shell {
+  --stn-nav-h: 48px;
+  --stn-L: 260px;
+  --stn-R: 0px;
+  --stn-chat-w: calc(100dvw - var(--stn-L) - var(--stn-R));
+  --topBarBlockSize: var(--stn-nav-h);
+  --sheldWidth: var(--stn-chat-w);
+}
+body.stn-shell.stn-shell-lcollapsed { --stn-L: 0px; }
+/* 右侧只给工具箱侧边栏留位置（面板都是 overlay，不占位置） */
+body.stn-shell.stn-docked { --stn-R: var(--stn-dock-w, 440px); }
+
+/* ---- 整个页面永远不能被拖动 ----
+   三栏界面里所有东西都在屏幕之内。美化常把背景图层放大一点（模糊边缘用），或者给某块写死宽度，
+   卡的前端或别的插件也会挂出伸到屏幕外的东西。最外层能滚的话，聊天滚到头后滚轮 / 手指接着推整个页面：
+   左栏顶部被切、底下一大段空白，固定在屏幕上的工具箱、顶栏也跟着错位。
+   最外层横竖都不让滚（和原版酒馆一样）。用代码推动的（scrollIntoView）由 Shell.tsx 的 keepPageInPlace 拉回去。 */
+html:has(> body.stn-shell) { overflow: hidden !important; overscroll-behavior: none !important; }
+body.stn-shell { overflow-x: clip !important; overscroll-behavior: none !important; }
+
+/* ---- 背景图层永远纯展示：以角色卡为背景（#bg1 指向 characters/...）或叠加滤镜子图时，绝不拦截鼠标或显示手型光标 ---- */
+html body.stn-shell :is(#bg1, #bg_custom, #bg_animation, #bg_menu),
+html body.stn-shell :is(#bg1, #bg_custom, #bg_animation) * {
+  pointer-events: none !important;
+  cursor: default !important;
+  user-select: none !important;
+}
+
+/* ---- 原顶栏：图标不显示，面板本身保留（它们都在 #top-settings-holder 里） ---- */
+html body.stn-shell #top-bar {
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  background: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+html body.stn-shell #top-settings-holder {
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+}
+html body.stn-shell #top-settings-holder > .drawer > .drawer-toggle,
+html body.stn-shell #top-settings-holder > :not(.drawer):not(.stn-ext-drawer),
+html body.stn-shell > :is(.clawd-rail-grip, .cw-v4-newchat-top, .cw-v4-more-top, .cw-v4-temporary) {
+  display: none !important;
+  pointer-events: none !important;
+}
+/* 原顶栏的外壳永远不接收点击，只有打开着的面板能点。
+   这些外壳层级比聊天工具箱、顶栏都高（酒馆给的 3005），三栏界面只是把高度设成 0 来藏它们；
+   但美化（如 claude-web 左栏）会给里面的抽屉外壳或插入的最近记录行写宽度、高度和 pointer-events: auto + cursor: pointer，
+   导致透明盖在角色卡背景图上使鼠标变成小手甚至误点切档。这里统一锁死外壳指针穿透，仅放行已展开的面板本体。 */
+html body.stn-shell #top-bar,
+html body.stn-shell #top-bar *,
+html body.stn-shell #top-settings-holder,
+html body.stn-shell #top-settings-holder > .drawer,
+html body.stn-shell #top-settings-holder > .drawer > .drawer-toggle {
+  pointer-events: none !important;
+}
+html body.stn-shell #top-settings-holder .drawer-content.openDrawer { pointer-events: auto !important; }
+/* 外壳也不画任何东西（美化常给顶栏、抽屉外壳加底色和阴影，会变成一条挡在页面上的色块） */
+body.stn-shell #top-settings-holder,
+body.stn-shell #top-settings-holder > .drawer { background: none !important; box-shadow: none !important; border: 0 !important; }
+/* 美化挂在原顶栏上的装饰（比如左上角的标志）：原顶栏高度是 0，它们却是绝对定位的，层级又比顶栏高，会压在顶栏的角色名上 */
+body.stn-shell :is(#top-bar, #top-settings-holder)::before,
+body.stn-shell :is(#top-bar, #top-settings-holder)::after { content: none !important; }
+
+/* ---- 聊天栏：占左栏和工具箱之外的全部宽度 ---- */
+body.stn-shell #sheld {
+  top: var(--stn-nav-h) !important;
+  left: var(--stn-L) !important;
+  right: auto !important;
+  margin: 0 !important;
+  width: var(--stn-chat-w) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: calc(100dvh - var(--stn-nav-h)) !important;
+  max-height: calc(100dvh - var(--stn-nav-h)) !important;
+  transition: none;
+}
+body.stn-shell.stn-resizing #sheld { transition: none !important; }
+/* ---- 聊天栏宽度（电脑上，用别的美化时）：和关掉三栏界面时一样 ----
+   酒馆按「用户设置 › 聊天宽度」收窄整个聊天栏（消息和输入栏一起），美化都是照这个样子设计的。
+   这里也一样：聊天栏按这个宽度摆在中间一栏的正中，里面怎么排全交给美化。
+   不分别给消息、输入栏加宽度：美化写了边距时那种规则只生效一半，消息和输入栏会对不齐。
+   body 上的 --sheldWidth 被上面占成了中间一栏的宽度；酒馆把滑块的值写在 html 上，在那里先记下来。
+   星航适配美化有自己的「阅读宽度」，聊天栏照样铺满中间一栏。 */
+html { --stn-st-chat-w: var(--sheldWidth, 50vw); }
+html:not(.stn-look) body.stn-shell:not(.stn-compact) #sheld {
+  --stn-sheld-w: min(var(--stn-st-chat-w), var(--stn-chat-w));
+  --sheldWidth: var(--stn-sheld-w);
+  left: calc(var(--stn-L) + (var(--stn-chat-w) - var(--stn-sheld-w)) / 2) !important;
+  width: var(--stn-sheld-w) !important;
+}
+/* 首页不显示输入框 */
+body.stn-shell.stn-home #form_sheld { display: none !important; }
+
+/* ---- 工具箱侧边栏：外壳里从屏幕顶部开始；桌面无宿主弹窗时抬高至 100020 压过美化全屏装饰层 ---- */
+body.stn-shell .stn-dock { top: 0; height: 100dvh; }
+@media (min-width: 1001px) {
+  body.stn-shell:not(.stn-open-modal) .stn-dock { z-index: 100020; }
+  .stn-sheet.stm-sheet-standalone { width: min(860px, calc(100dvw - 64px)); }
+}
+
+/* ---- 面板通用：标题栏 ---- */
+body.stn-shell .stn-sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--stnd-s-2);
+  /* 面板有左右内边距，标题栏伸到两边贴边；标题文字和内容左边对齐 */
+  margin: 0 calc(-1 * var(--stnd-inset)) var(--stnd-s-4);
+  padding: var(--stnd-s-3) var(--stnd-inset);
+  background: var(--stnd-bg1, var(--SmartThemeBlurTintColor, #17191e));
+  border-bottom: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+}
+.stn-sheet-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--SmartThemeBodyColor);
+}
+.stn-sheet-title i { color: var(--stnd-text3, #6b707a); }
+.stn-sheet-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font-size: 14px;
+  cursor: pointer;
+}
+.stn-sheet-close:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 8%, transparent)); color: var(--SmartThemeBodyColor); }
+
+/* ---- 所有面板：居中的大 overlay ----
+   每个时刻用户只关注一件事：打开面板就是要专心调它，所以给足空间，不和聊天挤在一起。
+   API 是单栏表单，用窄的；其余都用宽的，酒馆面板内部的分栏才排得开。 */
+body.stn-shell #top-settings-holder #left-nav-panel,
+body.stn-shell #top-settings-holder #PersonaManagement,
+body.stn-shell #top-settings-holder #rm_extensions_block,
+body.stn-shell #top-settings-holder #right-nav-panel,
+body.stn-shell #top-settings-holder #WorldInfo,
+body.stn-shell #top-settings-holder #rm_api_block,
+body.stn-shell #top-settings-holder #user-settings-block,
+body.stn-shell #top-settings-holder #Backgrounds,
+body.stn-shell #top-settings-holder #AdvancedFormatting,
+body.stn-shell #top-settings-holder .drawer-content.stn-ext-drawer {
+  --stn-sheet-w: min(1320px, calc(100dvw - 96px));
+  /* 酒馆按 --sheldWidth 算面板里的分栏，要减掉左右内边距 */
+  --sheldWidth: calc(var(--stn-sheet-w) - 2 * var(--stnd-inset));
+  position: fixed !important;
+  /* 屏幕正中：用 dvh / dvw，不用 50%（见下面「工具箱自己的大 overlay」的说明） */
+  top: 50dvh !important;
+  left: 50dvw !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate(-50%, -50%) !important;
+  width: var(--stn-sheet-w) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: min(90dvh, 1040px) !important;
+  max-height: min(90dvh, 1040px) !important;
+  margin: 0 !important;
+  /* 酒馆自己是 5px，在这么大的面板里内容几乎贴边 */
+  padding: 0 var(--stnd-inset) var(--stnd-s-6) !important;
+  border: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 8%, transparent)) !important;
+  border-radius: var(--stnd-r-l) !important;
+  box-shadow: none !important;
+  background: var(--stnd-bg1, var(--SmartThemeBlurTintColor, #17191e)) !important;
+}
+/* API：单栏表单，太宽反而难填；高度跟内容走 */
+body.stn-shell #top-settings-holder #rm_api_block {
+  --stn-sheet-w: min(760px, calc(100dvw - 64px));
+  height: auto !important;
+}
+/* 预设：也是一栏表单（一串滑块 + 提示词列表），铺满整屏时滑块长得没法看，和 API 一样宽 */
+body.stn-shell #top-settings-holder #left-nav-panel {
+  --stn-sheet-w: min(760px, calc(100dvw - 64px));
+}
+/* 面板变成 overlay 后"钉住"就没有意义了，隐藏酒馆的钉住按钮 */
+body.stn-shell #lm_button_panel_pin_div,
+body.stn-shell #rm_button_panel_pin_div,
+body.stn-shell #WI_panel_pin_div { display: none !important; }
+/* TT 手机：全屏面板打开时藏起聊天背景图、底色换成面板色，TT 就把状态栏和底部横条涂成面板色（见 ttBackdrop.ts） */
+body.stn-tt-cover { background-color: var(--stn-tt-cover) !important; background-image: none !important; }
+body.stn-tt-cover :is(#bg1, #bg_custom) { visibility: hidden !important; }
+/* 压暗背景。点它就是"点在面板外"，酒馆自己会把面板关掉。层级抬高到 2147481000+ 以压过第三方悬浮胶囊（如 z-index:999999 的提示词球），同时保持低于星航全局面板与弹窗 */
+body.stn-shell.stn-open-modal::after {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100dvw;
+  height: 100dvh;
+  z-index: 2147481000;
+  background: rgba(0, 0, 0, 0.6);
+}
+body.stn-shell.stn-open-modal #top-settings-holder {
+  z-index: 2147481001 !important;
+}
+/* 重要：SillyTavern 点击预设条目弹出的 #completion_prompt_manager_popup、以及 #shadow_popup / #character_popup / #shadow_select_chat_popup 等全部直接挂在 <body> 下，
+   必须统一抬高至 2147483645+ 压过 #top-settings-holder (2147481001) 与星航台 .stn-sheet (2147483613)，否则点预设条目会弹在当前页面背面！ */
+body :is(
+  #toast-container,
+  #completion_prompt_manager_popup,
+  #shadow_popup,
+  #dialogue_popup,
+  #shadow_select_chat_popup,
+  #select_chat_popup,
+  #character_popup,
+  #export_format_popup,
+  .popup:not(dialog),
+  #movingDivs > *,
+  #stm_ps_confirm_dialog,
+  .st-ps-async-dialog
+) {
+  z-index: 2147483645 !important;
+}
+body #completion_prompt_manager_popup {
+  pointer-events: auto !important;
+}
+body .select2-container--open,
+body .select2-container--open .select2-dropdown {
+  z-index: 2147483646 !important;
+}
+
+/* =================================================== 左栏 === */
+body.stn-shell .stn-left {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: var(--stn-L);
+  height: 100dvh;
+  color: var(--SmartThemeBodyColor);
+  background: var(--stnd-bg1, var(--SmartThemeBlurTintColor, #17191e));
+  border-right: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+  font-family: var(--stnd-font, inherit);
+  font-size: 13px;
+}
+body.stn-shell.stn-shell-lcollapsed .stn-left { display: none; }
+
+.stn-left-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--stn-nav-h);
+  padding: 0 8px 0 12px;
+  flex-shrink: 0;
+}
+.stn-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--SmartThemeBodyColor);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stn-brand:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
+.stn-brand-mark { font-size: 16px; color: var(--stnd-accent, #7c8cff); } /* 品牌标志 */
+.stn-left-brand { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.stn-ver { font-size: 11.5px; color: var(--stnd-text3, #6b707a); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 有新版本：普通按钮（浅底、细边、圆角矩形），右上角一个红点 */
+button.stn-ver.new {
+  position: relative; display: inline-flex; align-items: center; margin: 0 0 0 4px; padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--stnd-text1, #888) 18%, transparent); border-radius: var(--stnd-r-s, 8px);
+  background: color-mix(in srgb, var(--stnd-text1, #888) 6%, transparent); color: var(--SmartThemeBodyColor);
+  font-size: 12px; font-weight: 500; cursor: pointer;
+}
+button.stn-ver.new:hover { background: color-mix(in srgb, var(--stnd-text1, #888) 12%, transparent); }
+.stn-ver-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 2px var(--stnd-bg1, var(--SmartThemeBlurTintColor)); }
+@media (max-width: 1000px) { button.stn-ver.new { min-height: 32px; padding: 0 11px; } }
+
+.stn-icon-btn {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  cursor: pointer;
+}
+.stn-icon-btn:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); color: var(--SmartThemeBodyColor); }
+
+/* 全局设定：4 列图标 + 文字 */
+.stn-globals {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 4px 12px 12px;
+  flex-shrink: 0;
+}
+.stn-gbtn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 2px 6px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.stn-gbtn i { font-size: 15px; }
+.stn-gbtn:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); color: var(--SmartThemeBodyColor); }
+.stn-gbtn.active { background: var(--stnd-accent-soft, rgba(226, 114, 91, 0.14)); color: var(--stnd-accent, #e2725b); }
+.stn-gbtn.compact { flex-direction: row; gap: 6px; padding: var(--stnd-s-1) var(--stnd-s-3); font-size: 13px; }
+.stn-gbtn.compact i { font-size: 13px; }
+
+/* 工具区和聊天列表之间一条细线分组 */
+.stn-left-actions { display: flex; flex-direction: column; gap: 10px; margin: 0 12px; padding: 12px 0 8px; border-top: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 7%, transparent)); flex-shrink: 0; }
+.stn-newchat { display: flex; gap: 4px; }
+.stn-newchat-main, .stn-newchat-alt {
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+  color: var(--SmartThemeBodyColor);
+  font: inherit;
+  cursor: pointer;
+}
+.stn-newchat-main { flex: 1; display: flex; align-items: center; gap: 8px; padding: 9px 12px; font-weight: 600; }
+.stn-newchat-alt { width: 38px; color: var(--stnd-text2, #9ca1aa); }
+.stn-newchat-main:hover, .stn-newchat-alt:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 10%, transparent)); color: var(--SmartThemeBodyColor); }
+
+.stn-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: var(--stnd-r-s);
+  background: var(--stnd-bg3, rgba(0, 0, 0, 0.25));
+  color: var(--stnd-text3, #6b707a);
+}
+.stn-search:focus-within { box-shadow: 0 0 0 1px var(--stnd-accent, #e2725b); }
+.stn-search input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--SmartThemeBodyColor);
+  font: inherit;
+}
+
+.stn-recent { flex: 1; overflow-y: auto; padding: var(--stnd-s-1) var(--stnd-s-1) var(--stnd-s-3); }
+.stn-recent-group h4 {
+  margin: var(--stnd-s-3) var(--stnd-s-2) var(--stnd-s-1);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--stnd-text3, #6b707a);
+}
+.stn-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: var(--stnd-s-2);
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--SmartThemeBodyColor);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stn-recent-row:hover { background: color-mix(in srgb, var(--stnd-text1, #ececf1) 5%, transparent); }
+/* 正在看的这条：中性灰（用文字色调出来，深浅主题都看得见），比悬停深一档，不用主题色（主题色留给按钮） */
+.stn-recent-row.current { background: color-mix(in srgb, var(--stnd-text1, #ececf1) 8%, transparent); }
+.stn-recent-avatar { width: 32px; height: 32px; flex-shrink: 0; border-radius: 50%; object-fit: cover; }
+.stn-recent-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.stn-recent-line1 { display: flex; align-items: baseline; gap: 6px; }
+.stn-recent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.stn-recent-time { flex-shrink: 0; font-size: 11px; color: var(--stnd-text3, #6b707a); }
+.stn-recent-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--stnd-text2, #9ca1aa);
+}
+/* 列表最下面的「显示更多（还有 N 个）」。别和每行的「⋯」（.stn-recent-more）共用样式 */
+.stn-recent-showmore {
+  display: block; width: 100%; min-height: 36px; margin-top: var(--stnd-s-1); padding: var(--stnd-s-2);
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--stnd-text3, #6b707a); font: inherit; font-size: 13px; cursor: pointer;
+}
+.stn-recent-showmore:hover { background: color-mix(in srgb, var(--stnd-text1, #ececf1) 5%, transparent); color: var(--stnd-text1, inherit); }
+.stn-recent-empty { padding: 24px 8px; text-align: center; color: var(--stnd-text3, #6b707a); }
+
+.stn-left-foot {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+}
+.stn-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text3, #6b707a);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.stn-foot-btn:hover { color: var(--SmartThemeBodyColor); background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
+
+/* =================================================== 导航条 === */
+body.stn-shell .stn-nav {
+  position: fixed;
+  top: 0;
+  left: var(--stn-L);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: var(--stn-chat-w);
+  height: var(--stn-nav-h);
+  padding: 0 var(--stnd-s-4);
+  box-sizing: border-box;
+  color: var(--SmartThemeBodyColor);
+  /* 别人的美化：look.ts 给 --stnd-canvas-solid（垫成实色的模糊色调，和左栏、面板同色）；自带美化：聊天区的颜色 */
+  background: var(--stnd-canvas-solid, var(--stnd-canvas, var(--SmartThemeBlurTintColor, #0f1013)));
+  border-bottom: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+  font-family: var(--stnd-font, inherit);
+  font-size: 13px;
+  transition: none;
+}
+.stn-nav-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.stn-nav-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
+.stn-nav-name { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stn-nav-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: var(--stnd-s-1) var(--stnd-s-3);
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.stn-nav-save i { font-size: 10px; }
+.stn-nav-save:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); color: var(--SmartThemeBodyColor); }
+.stn-nav-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.stn-tb-short { display: none; }
+
+/* 导航条变窄时（右侧开着面板）：右边按钮只留图标，把位置让给角色名和存档名 */
+body.stn-shell .stn-nav { container-type: inline-size; }
+@container (max-width: 680px) {
+  .stn-nav-actions .stn-gbtn span { display: none; }
+  .stn-nav-actions .stn-gbtn.compact { padding: 6px 8px; }
+}
+@container (max-width: 460px) {
+  .stn-nav-avatar { display: none; }
+}
+.stn-nav-name { flex-shrink: 0; max-width: 50%; }
+
+/* 鼠标点击不显示焦点框，只有键盘操作时显示 */
+.stn-left button:focus, .stn-nav button:focus, .stn-sheet-close:focus { outline: none; }
+.stn-left button:focus-visible, .stn-nav button:focus-visible, .stn-sheet-close:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--stnd-accent, #e2725b);
+}
+
+body.stn-shell.stn-shell-ready #sheld,
+body.stn-shell.stn-shell-ready .stn-nav { transition: left 0.18s ease, width 0.18s ease; }
+
+/* ============================================ 左栏：聊天 / 角色 === */
+.stn-left-actions .stn-newchat-main { width: 100%; }
+
+/* 「最近聊过 / 最近导入」：像小标题一样的文字切换，不做成一条按钮 */
+.stn-segctl { display: flex; align-items: baseline; gap: var(--stnd-s-4); padding: 0 var(--stnd-s-1); }
+.stn-segctl button {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--stnd-text3, #6b707a);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stn-segctl button:hover { color: var(--stnd-text2, #9ca1aa); }
+.stn-segctl button.active { color: var(--SmartThemeBodyColor); }
+
+.stn-char-tools { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 0 12px 6px; flex-shrink: 0; }
+.stn-mini-select {
+  min-width: 0;
+  height: 28px;
+  margin: 0 !important;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  font-size: 12px;
+}
+.stn-char-lib { display: flex; gap: 4px; padding: 0 12px 4px; flex-shrink: 0; }
+.stn-lib-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  height: 28px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.stn-lib-btn.icon { flex: 0 0 30px; }
+.stn-lib-btn:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent)); color: var(--SmartThemeBodyColor); }
+
+.stn-char-row { position: relative; display: flex; align-items: center; border-radius: var(--stnd-r-s); }
+.stn-char-row:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
+.stn-char-row.current { background: var(--stnd-accent-soft, rgba(226, 114, 91, 0.14)); }
+.stn-char-row.current .stn-recent-name { color: var(--stnd-accent, #e2725b); }
+.stn-char-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--SmartThemeBodyColor);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stn-char-open .stn-recent-name { display: block; }
+.stn-char-favmark { margin-right: 4px; font-size: 10px; color: var(--stnd-accent, #e2725b); }
+.stn-char-tags { display: flex; gap: 4px; margin-top: 2px; overflow: hidden; }
+.stn-char-tag {
+  flex-shrink: 0;
+  max-width: 90px;
+  padding: 0 6px;
+  border-radius: var(--stnd-r-xs);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+  color: var(--stnd-text3, #6b707a);
+  font-size: 11px;
+  line-height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 行内操作：平时隐藏，鼠标移上去才出现，浮在行的右侧 */
+.stn-char-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  display: none;
+  gap: 2px;
+  transform: translateY(-50%);
+  padding-left: 12px;
+  background: linear-gradient(90deg, transparent, var(--stnd-bg2, #1f2228) 12px);
+}
+.stn-char-row.current .stn-char-actions { background: linear-gradient(90deg, transparent, var(--stnd-bg2, #1f2228) 12px); }
+.stn-char-row:hover .stn-char-actions,
+.stn-char-row:focus-within .stn-char-actions { display: flex; }
+.stn-row-act {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font-size: 12px;
+  cursor: pointer;
+}
+.stn-row-act:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 10%, transparent)); color: var(--SmartThemeBodyColor); }
+.stn-row-act.on { color: var(--stnd-accent, #e2725b); }
+
+/* ============================================ 当前环境 === */
+.stn-chip-ok { color: var(--stnd-text3, #6b707a); }
+.stn-chip-warn { color: #e0a040; }
+
+/* 标题栏里的说明：比如世界书面板写清楚这张卡实际加载了哪些书 */
+.stn-sheet-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--stnd-text2, #9ca1aa);
+}
+.stn-sheet-note:empty { display: none; }
+
+/* ============================ 工具箱自己的大 overlay（这张卡 / 全局 / 维护） === */
+/* 用屏幕宽高（dvw / dvh）定位，不用 50% 和 inset：酒馆有时会把页面根元素变成 0×0 的框，
+   固定定位的东西就以它为参照，50% 变成 0，面板以屏幕最顶上为中心打开、上半截跑出屏幕。见 DESIGN.md「弹窗、底部菜单和整页」 */
+.stn-sheet-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100dvw;
+  height: 100dvh;
+  z-index: 2147483612;
+  background: rgba(0, 0, 0, 0.6);
+}
+.stn-sheet {
+  position: fixed;
+  top: 50dvh;
+  left: 50dvw;
+  z-index: 2147483613;
+  display: flex;
+  flex-direction: column;
+  width: min(1320px, calc(100dvw - 96px));
+  /* 固定高度：换标签时窗口大小不变，只换里面的内容（大小跳来跳去会让人找不着北） */
+  height: min(90dvh, 1040px);
+  max-height: min(90dvh, 1040px);
+  transform: translate(-50%, -50%);
+  background: var(--stnd-bg1, var(--SmartThemeBlurTintColor, #17191e));
+  border: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 8%, transparent));
+  border-radius: var(--stnd-r-m);
+  overflow: hidden;
+  font-family: var(--stnd-font, inherit);
+  container-type: inline-size;
+}
+html[data-cw-v4] .stn-sheet-backdrop,
+html[data-claude-mode] .stn-sheet-backdrop { z-index: 2147483612; }
+html[data-cw-v4] .stn-sheet:not(.stn-imp):not(.stm-nai-sheet),
+html[data-claude-mode] .stn-sheet:not(.stn-imp):not(.stm-nai-sheet) { z-index: 2147483613; }
+.stn-sheet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--stnd-s-2);
+  padding: var(--stnd-s-3) var(--stnd-inset);
+  border-bottom: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+  flex-shrink: 0;
+}
+.stn-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; padding: var(--stnd-s-4) var(--stnd-inset) var(--stnd-s-6); }
+/* 电脑：左边竖排标签，右边内容。内容区自己当宽度容器，里面按宽度换布局的地方量的是内容区的宽 */
+.stn-sheet-main { flex: 1 1 auto; min-height: 0; display: flex; }
+.stn-sheet-main > .stn-sheet-body { flex: 1 1 auto; min-width: 0; container-type: inline-size; }
+.stn-sheet-rail {
+  flex: none; width: 152px; display: flex; flex-direction: column; gap: 2px;
+  padding: var(--stnd-s-3) var(--stnd-s-2); overflow-y: auto;
+  border-right: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
+}
+.stn-sheet-rail button {
+  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px;
+  border: 0; border-radius: var(--stnd-r-s); background: transparent;
+  color: var(--stnd-text2, #9ca1aa); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.stn-sheet-rail button i { color: var(--stnd-text3, #6b7079); }
+.stn-sheet-rail button:hover { color: var(--SmartThemeBodyColor); background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
+.stn-sheet-rail button.active { color: var(--SmartThemeBodyColor); font-weight: 600; background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 8%, transparent)); }
+.stn-sheet-rail button.active i { color: var(--SmartThemeBodyColor); }
+
+.stn-char-problem {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #e0a040;
+}
+.stn-globals .stn-gbtn span { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* ============================ 输入框上方的快捷按钮：收成一行 ===
+   酒馆的快速回复组和酒馆助手脚本按钮，每一组默认各占一整行，输入框会被顶得很高。
+   改成所有按钮排在同一行，放不下就左右滑动。 */
+body.stn-shell #qr--bar {
+  flex-wrap: nowrap !important;
+  justify-content: flex-start !important;
+  align-items: center;
+  gap: 4px !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding: 2px 4px !important;
+}
+body.stn-shell #qr--bar > .qr--buttons {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  flex-wrap: nowrap !important;
+  gap: 4px !important;
+  margin: 0 !important;
+}
+body.stn-shell #qr--bar .qr--button,
+body.stn-shell #qr--bar .qr--buttons > .menu_button,
+body.stn-shell #qr--bar #qr--popoutTrigger {
+  flex: 0 0 auto;
+  margin: 0 !important;
+  padding: 2px 8px !important;
+  font-size: 12px !important;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* ============================ 快速回复的「弹出窗口」：手机上收成顶栏下面一条 ===
+   酒馆的弹出窗口是给电脑做的（手机上酒馆不显示打开它的按钮），可设置是电脑手机共用的：在电脑上打开后，
+   手机上它会盖住大半个屏幕，按钮还一个字一行。三栏界面的手机上把它收成顶栏下面一条：
+   高度跟着按钮走，按钮横着排，右上角的 ✕ 一直看得见（点了变回输入框上方那一排）。
+   酒馆会记住拖过的位置和大小（写在元素上），所以手机上要用 !important 盖掉。 */
+/* 电脑上酒馆把它放在左下角，层级比左栏低，整个被左栏盖住（按钮和 ✕ 都点不到）。抬到左栏上面，还能拖走 */
+body.stn-shell #qr--popout { z-index: 41; }
+@media screen and (max-width: 1000px) {
+  body.stn-shell #qr--popout {
+    position: fixed !important;
+    top: calc(var(--stn-nav-h) + 6px) !important;
+    left: 8px !important;
+    right: 8px !important;
+    bottom: auto !important;
+    width: auto !important;
+    height: auto !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    max-height: 30vh !important;
+  }
+  body.stn-shell #qr--popout .qr--button { flex: 0 0 auto; white-space: nowrap; }
+}
+
+/* ============================ 状态点（例如 API 没连上） === */
+.stn-gbtn { position: relative; }
+.stn-dot {
+  position: absolute;
+  top: 5px;
+  right: calc(50% - 16px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e0a040;
+  box-shadow: 0 0 0 2px var(--stnd-bg1, #17191e);
+}
+.stn-nav-new { color: var(--stnd-text2, #9ca1aa); }
+
+/* 世界书面板标题栏里的书名：可以点，点了在编辑器里打开 */
+.stn-note-book {
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--stnd-r-xs);
+  background: transparent;
+  color: var(--SmartThemeBodyColor);
+  font: inherit;
+  cursor: pointer;
+}
+.stn-note-book:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent)); }
+.stn-note-book.active { color: var(--stnd-accent, #e2725b); }
+
+/* 全局工具箱的两个标签（全局 / 维护） */
+.stn-sheet-bar .stn-sheet-title { flex-shrink: 0; }
+.stn-sheet-tabs { display: inline-flex; gap: 2px; margin: 0 auto 0 14px; padding: 2px; border-radius: var(--stnd-r-s); background: var(--stnd-bg3, rgba(0, 0, 0, 0.22)); }
+.stn-sheet-tabs button {
+  padding: var(--stnd-s-1) var(--stnd-s-3);
+  font-size: 12px !important;
+  border: 0;
+  border-radius: calc(var(--stnd-r-s) - 2px);
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  cursor: pointer;
+}
+.stn-sheet-tabs button:hover { color: var(--SmartThemeBodyColor); }
+.stn-sheet-tabs button.active { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 8%, transparent)); color: var(--SmartThemeBodyColor); font-weight: 600; }
+
+/* 「全局工具箱」：工具箱自己的入口，单独一行，和下面酒馆自带的入口分开 */
+.stn-gtool-row { padding: 0 12px 10px; flex-shrink: 0; }
+/* 「导入文件」「全局工具箱」：并排两个真正的按钮（填色、居中、等高），
+   和下面的文字切换、搜索框一眼分开 */
+.stn-gtool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--stnd-r-s);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 8%, transparent));
+  box-shadow: inset 0 0 0 1px var(--stnd-line, color-mix(in srgb, var(--stnd-text1) 12%, transparent));
+  color: var(--SmartThemeBodyColor);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.stn-gtool > i { font-size: 13px; opacity: 0.85; }
+.stn-gtool:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 12%, transparent)); }
+.stn-gtool.active { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 12%, transparent)); box-shadow: inset 0 0 0 1px var(--stnd-text3, #6b707a); }
+
+/* =================================================== 首页：角色画廊 ===
+   图片是视觉中心：竖版大卡片、立绘铺满；底部用图片自己的颜色渐变 + 模糊托住名字。
+   层级只靠图片、底色和字重，没有边框和阴影。 */
+body.stn-shell.stn-home #sheld { visibility: hidden; }
+
+.stn-home-gallery {
+  position: fixed;
+  top: var(--stn-nav-h);
+  left: var(--stn-L);
+  width: var(--stn-chat-w);
+  height: calc(100dvh - var(--stn-nav-h));
+  z-index: 31;
+  overflow-y: auto;
+  padding: var(--stnd-s-6) var(--stnd-inset) var(--stnd-s-6);
+  box-sizing: border-box;
+  background: var(--stnd-canvas, #0f1012);
+  color: var(--SmartThemeBodyColor);
+}
+
+.stn-home-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: var(--stnd-s-4); }
+.stn-home-head h1 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; }
+.stn-home-head h1 small { margin-left: 6px; font-size: 15px; font-weight: 500; color: var(--stnd-text3, #6b707a); }
+.stn-home-search { width: 260px; }
+.stn-home-actions { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.stn-home-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 14px; border: 0; border-radius: 999px;
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 7%, transparent));
+  color: var(--SmartThemeBodyColor); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.stn-home-btn:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 12%, transparent)); }
+/* 「导入文件」：只在手机上出现（电脑上用左栏那个），和左栏一样是主题色浅底 */
+.stn-home-btn.accent { background: var(--stnd-accent, #0a84ff); color: #fff; }
+.stn-home-btn.accent i { opacity: 1; }
+.stn-home-btn.accent:hover { background: color-mix(in srgb, var(--stnd-accent, #0a84ff) 88%, #fff); }
+.stn-home-import { display: none !important; }
+/* 手机上的菜单：底部弹出的面板（标题 + 选项 + 取消），不在原地弹小框 */
+/* 三栏界面里页面根元素高度是 0，所以用 top/left + 100dvw/100dvh 铺满（和导入窗口一样），不能用 inset/bottom */
+.stn-asheet-wrap {
+  position: fixed; top: 0; left: 0; width: 100dvw; height: 100dvh; z-index: 2147483640; box-sizing: border-box;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); background: rgba(0, 0, 0, 0.45);
+}
+.stn-asheet { display: flex; flex-direction: column; gap: 8px; font-family: var(--stnd-font, inherit); }
+.stn-asheet-items { display: flex; flex-direction: column; overflow: hidden; border-radius: var(--stnd-r-l, 16px); background: var(--stnd-bg1, #1e1e21); }
+.stn-asheet-title {
+  padding: 14px 16px 10px; border-radius: var(--stnd-r-l, 16px) var(--stnd-r-l, 16px) 0 0; margin-bottom: -8px;
+  background: var(--stnd-bg1, #1e1e21); color: var(--stnd-text3, #8a8f98); font-size: 13px; font-weight: 600; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 一张角色卡的菜单：顶上是头像和全名（表格里名字可能被截断，这里写全） */
+.stn-asheet-title.who { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 16px; color: var(--stnd-text1, #e6e6e6); font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+.stn-asheet-title.who img { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; }
+.stn-asheet-title + .stn-asheet-items { border-top-left-radius: 0; border-top-right-radius: 0; border-top: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.07)); }
+.stn-asheet-items button {
+  display: flex; align-items: center; justify-content: center; gap: 8px; height: 54px; padding: 0 16px;
+  border: 0; border-bottom: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.07)); background: none;
+  color: var(--stnd-accent, #0a84ff); font: inherit; font-size: 17px; cursor: pointer;
+}
+.stn-asheet-items button:last-child { border-bottom: 0; }
+.stn-asheet-items button i { font-size: 15px; opacity: 0.85; }
+.stn-asheet-items button.danger { color: #ff453a; }
+.stn-asheet-cancel {
+  height: 54px; border: 0; border-radius: var(--stnd-r-l, 16px); background: var(--stnd-bg1, #1e1e21);
+  color: var(--stnd-accent, #0a84ff); font: inherit; font-size: 17px; font-weight: 600; cursor: pointer;
+}
+
+/* 只用在管理条的「完成」：首页本身不放实心主按钮 */
+.stn-home-btn.primary { background: var(--stnd-accent, #e2725b); color: #fff; }
+.stn-home-btn.primary:hover { filter: brightness(1.08); }
+/* 「＋ 新建」和它的菜单 */
+.stn-home-new { position: relative; }
+.stn-home-new-chev { font-size: 9px !important; opacity: 0.6 !important; margin-left: 2px; }
+.stn-home-newmenu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 30;
+  display: flex; flex-direction: column; min-width: 160px; padding: var(--stnd-s-1);
+  border-radius: var(--stnd-r-m); background: var(--stnd-bg1, #1e1e21);
+  box-shadow: 0 0 0 1px var(--stnd-line, rgba(255, 255, 255, 0.1)), 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+.stn-home-newmenu button {
+  display: flex; align-items: center; gap: var(--stnd-s-2); height: 34px; padding: 0 var(--stnd-s-2);
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--SmartThemeBodyColor); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.stn-home-newmenu button:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 12%, transparent)); }
+.stn-home-newmenu button i { font-size: 12px; opacity: 0.75; }
+.stn-home-btn i { font-size: 12px; opacity: 0.85; }
+
+/* 电脑：筛选、排序、管理在搜索框下面，靠右 */
+.stn-home-filters { display: flex; align-items: center; justify-content: flex-end; margin-bottom: var(--stnd-s-5); }
+.stn-home-select {
+  width: auto !important; min-width: 0; margin: 0 !important;
+  padding: 5px 10px !important; border: 0 !important; border-radius: 999px !important;
+  background: transparent !important;
+  color: var(--stnd-text2, #9ca1aa) !important; font-size: 13px !important; cursor: pointer;
+}
+.stn-home-select:hover { color: var(--SmartThemeBodyColor) !important; background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)) !important; }
+/* 有卡出问题时「筛选」前面的琥珀色小点，和卡片上的提醒同色 */
+.stn-home-dot { width: 6px; height: 6px; border-radius: 50%; background: #f0a43a; flex: none; }
+/* 大图 / 列表：搜索框右边两个图标，亮的是现在的 */
+.stn-home-view { display: flex; flex: none; gap: 2px; padding: 2px; border-radius: 999px; background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 7%, transparent)); }
+.stn-home-view button {
+  display: grid; place-items: center; width: 32px; height: 28px; padding: 0; margin: 0;
+  border: 0; border-radius: 999px; background: transparent; color: var(--stnd-text2, #9ca1aa); font-size: 13px; cursor: pointer;
+}
+.stn-home-view button:hover { color: var(--SmartThemeBodyColor); }
+.stn-home-view button.active { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 16%, transparent)); color: var(--SmartThemeBodyColor); }
+.stn-home-select.active { color: var(--SmartThemeBodyColor) !important; background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 12%, transparent)) !important; }
+/* 排序和「管理」：管的是下面这一列卡片，放在一起 */
+.stn-home-tools { display: flex; align-items: center; gap: var(--stnd-s-2); flex: none; }
+.stn-home-manage { display: inline-flex; align-items: center; gap: 6px; font: inherit; }
+.stn-home-manage i { font-size: 12px; }
+.stn-home-manage.active { color: var(--stnd-accent, #0a84ff) !important; background: var(--stnd-accent-soft, rgba(10, 132, 255, 0.18)) !important; }
+.stn-home-note { margin: -8px 0 20px; font-size: 13px; color: var(--stnd-text2, #9ca1aa); line-height: 1.6; }
+.stn-linkbtn { padding: 0 2px; border: 0; background: none; color: var(--stnd-accent, #e2725b); font: inherit; cursor: pointer; }
+.stn-home-empty { padding: 80px 0; text-align: center; color: var(--stnd-text3, #6b707a); }
+
+/* ---- 卡片（移除逐卡 backdrop-filter: blur(22px) 以根治百张角色卡时的 GPU 掉帧卡死，改用通透暗角与苹果式左对齐书封排版） ---- */
+.stn-home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
+  gap: 20px 16px;
+}
+.stn-hcard {
+  --tint: #141a26;
+  position: relative;
+  aspect-ratio: 2 / 3;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.075), 0 6px 18px rgba(0, 0, 0, 0.18);
+  content-visibility: auto;
+  contain-intrinsic-size: 196px 294px;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.22s ease;
+}
+.stn-hcard:hover {
+  transform: translateY(-3px);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 14px 30px rgba(0, 0, 0, 0.34);
+}
+.stn-hcard-hit {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.stn-hcard-hit:focus-visible { outline: 2px solid var(--stnd-accent, #5b8def); outline-offset: -2px; border-radius: 16px; }
+.stn-hcard-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; object-position: 50% 18%;
+  transition: transform 0.38s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.stn-hcard:hover .stn-hcard-img { transform: scale(1.03); }
+/* 底部轻盈通透暗角：零毛玻璃滤镜开销，不糊立绘细节，衬出干净白字 */
+.stn-hcard-shade {
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(8, 11, 18, 0) 48%, rgba(8, 11, 18, 0.56) 74%, rgba(8, 11, 18, 0.92) 100%);
+}
+.stn-hcard-text {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 0 14px 14px;
+  color: #fff;
+}
+.stn-hcard-name {
+  font-size: 16.5px; font-weight: 600; line-height: 1.28; letter-spacing: -0.01em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.stn-hcard-meta {
+  max-width: 100%; font-size: 11.5px; color: rgba(235, 240, 252, 0.72);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 名字上面：状态小胶囊（无逐卡 backdrop-filter） */
+.stn-hcard-pill {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; margin-bottom: 3px;
+  padding: 3px 9px 3px 8px; border-radius: 999px;
+  background: rgba(12, 16, 26, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #fff; font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.stn-hcard-tags {
+  max-width: 100%; font-size: 11.5px; color: rgba(226, 234, 250, 0.78);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.stn-hcard-tag + .stn-hcard-tag::before { content: ' · '; }
+.stn-hcard-tag.more { display: none; }
+.stn-home-grid:not(.list) .stn-hcard-meta.time { display: none; }
+.stn-home-grid.list .stn-hcard-meta.added { display: none; }
+.stn-hcard-pill.warn > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #f0a43a; }
+.stn-hcard-pill > i.fa-solid { font-size: 10.5px; opacity: 0.9; }
+
+.stn-hcard-acts {
+  position: absolute; top: 10px; right: 10px; z-index: 2;
+  display: flex; gap: 6px;
+}
+.stn-hcard-act {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 50%;
+  background: rgba(12, 16, 26, 0.68);
+  color: rgba(255, 255, 255, 0.9); font-size: 12px; cursor: pointer;
+  transition: background 0.14s ease;
+}
+.stn-hcard-act:hover { background: rgba(12, 16, 26, 0.9); }
+.stn-hcard-act.on { color: #ffd45e; }
+/* 「⋯」菜单：贴在按钮下面，毛玻璃，和右上角按钮同一个语言 */
+.stn-hcard-menu {
+  position: absolute; top: 48px; right: 12px; z-index: 3;
+  display: flex; flex-direction: column; min-width: 140px; padding: var(--stnd-s-1);
+  border-radius: var(--stnd-r-m);
+  background: rgba(20, 20, 24, 0.82);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3);
+}
+.stn-hcard-menu button {
+  display: flex; align-items: center; gap: var(--stnd-s-2); height: 32px; padding: 0 var(--stnd-s-2);
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: #fff; font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.stn-hcard-menu button:hover { background: rgba(255, 255, 255, 0.12); }
+.stn-hcard-menu button i { font-size: 12px; opacity: 0.8; }
+.stn-hcard-menu button.danger { color: #ff8a80; }
+/* 管理模式：卡片不再浮起，点一下是选择；左上角一个圆形勾选 */
+.stn-hcard.managing:hover { transform: none; }
+.stn-hcard.managing:hover .stn-hcard-img { transform: none; }
+.stn-hcard.selected { box-shadow: 0 0 0 3px var(--stnd-accent, #0a84ff); }
+.stn-hcard.managing:not(.selected) .stn-hcard-img { filter: brightness(0.82); }
+.stn-hcard.disabled { opacity: 0.4; }
+.stn-hcard.disabled .stn-hcard-hit { cursor: default; }
+.stn-hcard-check {
+  position: absolute; top: 12px; left: 12px; z-index: 2; pointer-events: none;
+  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background: rgba(20, 20, 24, 0.35);
+  color: #fff; font-size: 12px;
+}
+.stn-hcard.selected .stn-hcard-check { border-color: var(--stnd-accent, #0a84ff); background: var(--stnd-accent, #0a84ff); }
+/* ---- 列表：一行一张卡，放认卡用的信息（和酒馆角色列表一样：版本号或作者、作者简介、带颜色的标签），一屏看到更多，找卡快。
+   和大图是同一个卡片，只换样式（Home.tsx 的「显示」）。大图里不显示版本号和简介；列表里不显示同名卡的添加日期 ---- */
+.stn-hcard-aux, .stn-hcard-note { display: none; }
+.stn-home-grid.list { grid-template-columns: minmax(0, 1fr); gap: var(--stnd-s-2); }
+.stn-home-grid.list .stn-hcard {
+  aspect-ratio: auto; overflow: visible;
+  border-radius: var(--stnd-r-l);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1, #fff) 6%, transparent));
+}
+.stn-home-grid.list .stn-hcard:hover { transform: none; background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1, #fff) 10%, transparent)); }
+.stn-home-grid.list .stn-hcard.menu-open { z-index: 6; }
+/* 电脑：头像 | 名字、简介 | 标签 | 最近聊天和提醒，每一栏宽度固定，上下对齐 */
+.stn-home-grid.list .stn-hcard-hit {
+  position: relative; display: grid; height: auto; min-height: 64px;
+  grid-template-columns: 48px minmax(0, 1fr) 260px 120px;
+  grid-template-areas: 'img name tags time' 'img note tags pill';
+  align-content: center; align-items: center; column-gap: 12px; row-gap: 2px;
+  padding: 8px 52px 8px 8px; border-radius: inherit; text-align: left;
+}
+.stn-home-grid.list .stn-hcard-text { display: contents; }
+.stn-home-grid.list .stn-hcard-img { position: static; grid-area: img; width: 48px; height: 48px; border-radius: var(--stnd-r-m); }
+.stn-home-grid.list .stn-hcard:hover .stn-hcard-img { transform: none; }
+.stn-home-grid.list .stn-hcard-shade { display: none; }
+.stn-home-grid.list .stn-hcard-name { grid-area: name; max-width: 100%; font-size: 15px; -webkit-line-clamp: 1; color: var(--stnd-text1, inherit); }
+.stn-home-grid.list .stn-hcard-aux { display: inline; margin-left: 6px; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--stnd-text3, #6b707a); }
+.stn-home-grid.list .stn-hcard-meta { grid-area: time; justify-self: end; color: var(--stnd-text2, #9ca1aa); }
+.stn-home-grid.list .stn-hcard-note {
+  display: block; grid-area: note; min-width: 0;
+  font-size: 12px; color: var(--stnd-text2, #9ca1aa); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.stn-home-grid.list .stn-hcard-tags { display: flex; grid-area: tags; gap: 4px; min-width: 0; text-shadow: none; }
+.stn-home-grid.list .stn-hcard-tag {
+  flex: none; max-width: 120px; padding: 1px 8px; border-radius: 999px;
+  background: var(--tag-bg, var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1, #fff) 10%, transparent))); color: var(--tag-fg, var(--stnd-text2, #9ca1aa));
+  line-height: 18px; overflow: hidden; text-overflow: ellipsis;
+}
+.stn-home-grid.list .stn-hcard-tag + .stn-hcard-tag::before { content: none; }
+.stn-home-grid.list .stn-hcard-tag.more { display: block; background: none; padding: 1px 2px; color: var(--stnd-text2, #9ca1aa); }
+.stn-home-grid.list .stn-hcard-pill {
+  grid-area: pill; justify-self: end; max-width: 120px; margin: 0; padding: 0;
+  background: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+  color: var(--stnd-text2, #9ca1aa); font-weight: 500;
+}
+.stn-home-grid.list .stn-hcard-acts { top: 50%; right: 8px; transform: translateY(-50%); }
+.stn-home-grid.list .stn-hcard-act { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; color: var(--stnd-text2, #9ca1aa); }
+.stn-home-grid.list .stn-hcard-act:hover { background: var(--stnd-hairline, rgba(127, 127, 127, 0.15)); color: var(--stnd-text1, inherit); }
+.stn-home-grid.list .stn-hcard-menu { top: calc(50% + 24px); right: 8px; }
+.stn-home-grid.list .stn-hcard-check { top: 50%; left: 19px; transform: translateY(-50%); }
+/* 手机：名字和最近聊天一行，简介一行，标签和提醒一行 */
+@media (max-width: 1000px) {
+  .stn-home-grid.list .stn-hcard-hit {
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    grid-template-areas: 'img name time' 'img note note' 'img tags pill';
+    row-gap: 4px; padding-right: 48px;
+  }
+  .stn-home-grid.list .stn-hcard-img { align-self: start; }
+  .stn-home-grid.list .stn-hcard-check { top: 32px; }
+}
+/* 管理模式底部的操作条：贴在画廊底部 */
+.stn-manage-bar {
+  position: sticky; bottom: var(--stnd-s-4); z-index: 5;
+  display: flex; align-items: center; gap: var(--stnd-s-2); flex-wrap: wrap;
+  margin-top: var(--stnd-s-5); padding: var(--stnd-s-2) var(--stnd-s-2) var(--stnd-s-2) var(--stnd-s-4);
+  border-radius: var(--stnd-r-l);
+  background: var(--stnd-bg1, #1e1e21);
+  box-shadow: 0 0 0 1px var(--stnd-hairline, rgba(255, 255, 255, 0.07)), 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+.stn-manage-count { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.stn-manage-gap { flex: 1; }
+.stn-home-btn.active { background: var(--stnd-accent-soft, rgba(10, 132, 255, 0.18)); color: var(--stnd-accent, #0a84ff); }
+.stn-home-btn.danger { color: #ff8a80; }
+.stn-home-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* ---- 左栏：标题、底部的酒馆链接 ---- */
+.stn-left-title { font-size: 12px; font-weight: 600; color: var(--stnd-text2, #9ca1aa); padding: 2px 2px 0; }
+.stn-left-foot { display: flex; align-items: center; gap: 4px; }
+.stn-left-foot > .stn-foot-btn + .stn-foot-btn { margin-left: 0; }
+.stn-foot-more { position: relative; margin-left: auto; }
+.stn-foot-more .stn-foot-btn { margin: 0; padding: 6px 8px; }
+.stn-foot-btn.active { color: var(--SmartThemeBodyColor); background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
+/* 电脑上：⋯ 的菜单往上弹，样式和「＋ 新建」的菜单一样 */
+.stn-foot-menu {
+  position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 30;
+  display: flex; flex-direction: column; min-width: 180px; padding: var(--stnd-s-1);
+  border-radius: var(--stnd-r-m); background: var(--stnd-bg1, #1e1e21);
+  box-shadow: 0 0 0 1px var(--stnd-line, rgba(255, 255, 255, 0.1)), 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+.stn-foot-menu a {
+  display: flex; align-items: center; gap: var(--stnd-s-2); height: 34px; padding: 0 var(--stnd-s-2);
+  border-radius: var(--stnd-r-s); color: var(--SmartThemeBodyColor); font-size: 13px; text-decoration: none;
+}
+.stn-foot-menu a:hover { background: var(--stnd-bg2-hover, color-mix(in srgb, var(--stnd-text1) 12%, transparent)); }
+.stn-foot-menu a i { font-size: 12px; opacity: 0.75; }
+.stn-menu-caption { padding: 6px var(--stnd-s-2) 4px; font-size: 11.5px; color: var(--stnd-text3, #6b707a); }
+.stn-asheet-items .stn-menu-caption { padding: 12px 16px; text-align: center; font-size: 13px; }
+.stn-asheet-items a {
+  display: flex; align-items: center; justify-content: center; gap: 8px; height: 54px; padding: 0 16px;
+  border-bottom: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.07));
+  color: var(--stnd-accent, #0a84ff); font-size: 17px; text-decoration: none;
+}
+
+/* 酒馆的 .menu_button 是 width: min-content，中文会一个字一行；按钮文字不换行 */
+#stn_settings .menu_button,
+body.stn-shell #top-settings-holder .menu_button { white-space: nowrap; }
+
+/* ===== 顶栏右边的状态栏（Mac 菜单栏右上角那种）：预设 · 模型 · 世界书 · 人设 =====
+   每一项一样高、一样的内边距；字只露一点点（够看出是不是空的、是不是那个），完整的在悬停提示里。
+   和推荐的不一样时右上角一个琥珀色小点。 */
+.stn-statusbar { display: flex; align-items: center; gap: var(--stnd-s-1); flex: 0 1 auto; min-width: 0; }
+.stn-stat {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0;
+  height: 28px; padding: 0 var(--stnd-s-2); border: 0; border-radius: var(--stnd-r-s); background: transparent;
+  color: var(--stnd-text2, #9ca1aa); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+}
+.stn-stat:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent)); color: var(--SmartThemeBodyColor); }
+.stn-stat.active { background: var(--stnd-accent-soft, rgba(10, 132, 255, 0.18)); color: var(--stnd-accent, #0a84ff); }
+.stn-stat.warn { color: var(--SmartThemeBodyColor); }
+.stn-stat > i:first-child { flex: none; width: 14px; font-size: 12px; text-align: center; }
+.stn-stat-img { flex: none; width: 18px; height: 18px; border-radius: 50%; object-fit: cover; }
+.stn-stat-spin { width: 12px; height: 12px; margin: 0 1px; } /* 占的宽和图标一样，转圈时字不挪 */
+.stn-stat-text { min-width: 0; max-width: 6em; overflow: hidden; text-overflow: ellipsis; }
+.stn-stat-badge { flex: none; font-size: 9px; opacity: 0.7; }
+.stn-stat-dot { position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: #e0a040; }
+/* 顶栏里所有按钮一个高度、一样的内边距和字号（编辑角色、存档、新聊天、聊天工具箱、状态栏） */
+.stn-nav :is(.stn-gbtn.compact, .stn-nav-save) { height: 28px; padding: 0 var(--stnd-s-2); font-size: 12.5px; }
+.stn-nav .stn-gbtn.compact i { font-size: 12px; }
+.stn-nav-actions { gap: var(--stnd-s-1); }
+/* 窄的时候按重要程度收：先藏模型名，再藏预设名和人设名，最后只剩图标（世界书的数字很短，一直留着） */
+@container (max-width: 900px) {
+  .stn-stat-model .stn-stat-text { display: none; }
+}
+@container (max-width: 760px) {
+  .stn-stat-preset .stn-stat-text,
+  .stn-stat-persona .stn-stat-text { display: none; }
+}
+@container (max-width: 560px) {
+  .stn-statusbar .stn-stat-text { display: none; }
+}
+
+/* =================================================== 手机 ===
+   同一套界面换个排法（参考 ChatGPT / Claude 手机版）：
+   - 左栏变成 ☰ 打开的抽屉；导航条只有一行：☰、角色名（点了切换存档）、新聊天、聊天工具箱；
+   - 酒馆面板、聊天工具箱、全局工具箱、导入窗口都全屏，标题栏带 ✕；
+   - 双栏变单栏；状态栏不显示。
+   注意：手机上酒馆会把 <html> 设成 position:fixed + transform，right/bottom/inset 会塌掉，
+   所以这里一律用 top/left + dvw/dvh 定尺寸。 */
+@media (max-width: 1000px) {
+  /* 手机：面板边距、分区内边距小一档，可点的行高一档（手指比鼠标粗） */
+  :root { --stnd-inset: var(--stnd-s-4); --stnd-card: var(--stnd-s-3); --stnd-row-y: var(--stnd-s-3); }
+  body.stn-shell { --stn-nav-h: 52px; --stn-L: 0px; --stn-R: 0px; }
+  body.stn-shell.stn-docked { --stn-R: 0px; }
+
+  /* ---- 左栏 → 抽屉 ---- */
+  body.stn-shell .stn-left {
+    display: flex !important;
+    width: min(86dvw, 330px);
+    z-index: 3200;
+    transform: translateX(-102%);
+    transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* 单独一层、内容和外面互不影响：滑进滑出只移动这一层，不重新排版、重画整页 */
+    will-change: transform;
+    contain: layout paint style;
+    border-right: 0;
+    font-size: 14px;
+  }
+  body.stn-shell.stn-nav-open .stn-left { transform: none; }
+  .stn-left-scrim { position: fixed; top: 0; left: 0; width: 100dvw; height: 100dvh; z-index: 3150; background: rgba(0, 0, 0, 0.5); animation: stn-fade-in 0.2s ease-out; }
+  .stn-left-head { height: 52px; }
+  .stn-left .stn-icon-btn { width: 40px; height: 40px; font-size: 17px; }
+  /* 手指比鼠标粗：按钮和行都加高 */
+  .stn-gbtn { padding: 10px 2px 8px; font-size: 12px; }
+  .stn-gbtn i { font-size: 17px; }
+  .stn-gtool { height: 42px; font-size: 14px; }
+  .stn-recent-row { padding: var(--stnd-s-3) var(--stnd-s-2); }
+  .stn-recent-avatar { width: 38px; height: 38px; }
+  .stn-search input { height: 38px; font-size: 16px; } /* 16px：iPhone 点进输入框时不会自动放大页面 */
+  .stn-foot-btn { padding: 9px 8px; font-size: 13px; }
+
+  /* ---- 导航条：一行 ---- */
+  body.stn-shell .stn-nav { left: 0; width: 100dvw; padding: 0 4px; gap: 2px; z-index: 50; }
+  .stn-nav-phone .stn-icon-btn { width: 40px; height: 40px; font-size: 17px; }
+  .stn-nav-phone .stn-nav-title { justify-content: flex-start; }
+  .stn-nav-phone > .stn-nav-title > .stn-nav-name { padding-left: 6px; }
+  .stn-nav-who {
+    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%;
+    padding: 6px 8px; border: 0; border-radius: var(--stnd-r-s); background: transparent;
+    color: var(--SmartThemeBodyColor); font: inherit; cursor: pointer;
+  }
+  .stn-nav-who > i { flex: none; font-size: 10px; color: var(--stnd-text3, color-mix(in srgb, var(--stnd-text1) 40%, transparent)); }
+  .stn-nav-phone .stn-nav-avatar { display: block; width: 28px; height: 28px; }
+  .stn-nav-phone .stn-nav-name { max-width: none; flex-shrink: 1; min-width: 0; font-size: 16px; }
+  .stn-nav-phone .stn-nav-actions .stn-gbtn.compact { width: 40px; height: 40px; padding: 0; justify-content: center; }
+  .stn-nav-phone .stn-nav-actions .stn-gbtn.compact i { font-size: 17px; }
+  .stn-nav-phone .stn-nav-actions .stn-gbtn > span:not(.stn-dot) { display: none; }
+  .stn-nav-phone .stn-dot { top: 6px; right: 6px; }
+  /* 聊天工具箱：手机上也带字（「工具箱」），只有图标认不出来 */
+  .stn-nav-phone .stn-nav-actions .stn-toolbox-btn.compact { width: auto; padding: 0 10px; gap: 5px; }
+  .stn-nav-phone .stn-nav-actions .stn-toolbox-btn > span.stn-tb-short { display: inline; font-size: 14px; }
+
+  /* ---- 酒馆的面板：全屏 ---- */
+  body.stn-shell #top-settings-holder #left-nav-panel,
+  body.stn-shell #top-settings-holder #PersonaManagement,
+  body.stn-shell #top-settings-holder #rm_extensions_block,
+  body.stn-shell #top-settings-holder #right-nav-panel,
+  body.stn-shell #top-settings-holder #WorldInfo,
+  body.stn-shell #top-settings-holder #rm_api_block,
+  body.stn-shell #top-settings-holder #user-settings-block,
+  body.stn-shell #top-settings-holder #Backgrounds,
+  body.stn-shell #top-settings-holder #AdvancedFormatting,
+  body.stn-shell #top-settings-holder .drawer-content.stn-ext-drawer {
+    --stn-sheet-w: 100dvw;
+    top: 0 !important;
+    left: 0 !important;
+    transform: none !important;
+    width: 100dvw !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  body.stn-shell #top-settings-holder #rm_api_block { height: 100dvh !important; }
+  body.stn-shell .stn-sheet-head { padding: var(--stnd-s-2) var(--stnd-s-2) var(--stnd-s-2) var(--stnd-inset); }
+  body.stn-shell .stn-sheet-close { width: 40px; height: 40px; font-size: 17px; }
+  body.stn-shell.stn-open-modal::after { inset: auto; top: 0; left: 0; width: 100dvw; height: 100dvh; }
+
+  /* ---- 全局工具箱：全屏，标签单独一行 ---- */
+  .stn-sheet-backdrop { inset: auto; top: 0; left: 0; width: 100dvw; height: 100dvh; }
+  .stn-sheet {
+    top: 0; left: 0; transform: none;
+    width: 100dvw; height: 100dvh; max-height: none;
+    border: 0; border-radius: 0;
+  }
+  .stn-sheet-bar { flex-wrap: wrap; row-gap: var(--stnd-s-2); padding: var(--stnd-s-2) var(--stnd-s-2) var(--stnd-s-3) var(--stnd-inset); }
+  .stn-sheet-bar .stn-sheet-title { flex: 1; }
+  .stn-sheet-tabs { order: 3; display: flex; width: calc(100% - 8px); margin: 0; overflow-x: auto; scrollbar-width: none; }
+  .stn-sheet-tabs::-webkit-scrollbar { display: none; }
+  /* 放不下时：还有标签的那一边淡出，提示可以滑 */
+  .stn-sheet-tabs.more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+  .stn-sheet-tabs.more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
+  .stn-sheet-tabs.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+  .stn-sheet-tabs button { flex: 1 0 auto; padding: 7px 6px; font-size: 13px !important; }
+  .stn-sheet-body { padding: var(--stnd-s-3) var(--stnd-inset) var(--stnd-s-6); }
+
+  /* ---- 标题栏里的说明（比如世界书面板列出的已加载世界书）：手机上换到第二行、自动折行，不撑出横向滚动 ---- */
+  body.stn-shell .stn-sheet-head { flex-wrap: wrap; row-gap: 4px; }
+  body.stn-shell .stn-sheet-note:not(:empty) { order: 100; flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; white-space: normal; }
+  /* 世界书面板列出的已加载世界书：放在标题栏下面，跟着页面滚走（书多时不挡住内容，见 worldNote.ts） */
+  body.stn-shell .stn-world-loaded:not(:empty) { margin: calc(-1 * var(--stnd-s-2)) 0 var(--stnd-s-3); }
+
+  /* ---- 手机上的点击区域：酒馆面板里的图标按钮、输入框至少 36px（DESIGN.md「按钮」） ---- */
+  /* 只设最小尺寸，不改 display：酒馆用 display:none 藏起来的按钮必须保持藏着 */
+  body.stn-shell :is(#right-nav-panel, #WorldInfo, #select_chat_popup) :is(.menu_button, .right_menu_button) { min-width: 34px; min-height: 34px; }
+  body.stn-shell :is(#right-nav-panel, #WorldInfo, #select_chat_popup) :is(input.text_pole, select.text_pole, textarea.text_pole) { min-height: 36px !important; }
+  body.stn-shell :is(#right-nav-panel, #WorldInfo) :is(.editor_maximize, .notes-link, .switch_input_type_icon, #hideCharPanelAvatarButton, .fa-ranking-star) { min-width: 32px; min-height: 32px; text-align: center; line-height: 32px; }
+  body.stn-shell .stn-sheet-note .stn-note-book { min-height: 32px; }
+
+  /* ---- 编辑角色顶上：Token 数一行垂直居中；头像右边的图标行左对齐，和下面的「更多…」对齐 ---- */
+  body.stn-shell #right-nav-panel #result_info { align-items: center; gap: 8px; }
+  body.stn-shell #right-nav-panel #result_info > * { margin: 0 !important; }
+
+  /* ---- 存档：整页，和其他面板一样（手机上不用中间的弹窗） ---- */
+  html body.stn-shell #select_chat_popup {
+    position: fixed !important; width: 100dvw !important; height: 100dvh !important; max-height: none !important;
+    top: 0 !important; left: 0 !important; margin: 0 !important; border-radius: 0 !important; border: 0 !important; padding: 0 var(--stnd-inset) var(--stnd-inset) !important;
+  }
+
+  /* ---- 导入窗口：全屏 ---- */
+  .stn-sheet.stn-imp { top: 0; left: 0; transform: none; width: 100dvw; height: 100dvh; max-height: none; border-radius: 0; }
+  .stn-imp-backdrop { inset: auto; top: 0; left: 0; width: 100dvw; height: 100dvh; }
+  .stn-imp .stn-sheet-bar { flex-wrap: nowrap; }
+  .stn-imp .stn-sheet-close { width: 40px; height: 40px; font-size: 17px; }
+  .stn-imp .stn-sheet-body { padding: 12px; }
+  .stn-imp-item { padding: 14px; }
+  .stn-imp-foot > small { display: none; }
+  .stn-imp-kinds > span:first-child { flex-basis: 100%; text-align: center; }
+  .stn-sheet.stn-imp.stn-imp-pick { width: 100dvw; }
+  .stn-imp-kinds { gap: 5px; }
+  .stn-imp-kind { padding: 3px 8px; }
+  .stn-imp-pick .stn-imp-foot { justify-content: center; }
+  .stn-imp-foot { justify-content: flex-end; }
+  .stn-imp-foot .stn-btn { padding: 9px 18px; font-size: 14px; }
+
+  /* ---- 首页：角色画廊手机一行两张；iPad 竖着这种宽度按宽度排（一行三到五张），两张太大 ---- */
+  .stn-home-gallery { padding: var(--stnd-s-4) var(--stnd-inset) var(--stnd-s-6); }
+  .stn-home-head { gap: 10px; }
+  .stn-home-head h1 { font-size: 22px; }
+  .stn-home-search { order: 3; width: 100%; }
+  .stn-home-actions { order: 2; margin-left: auto; flex-wrap: nowrap; }
+  .stn-home-import { display: inline-flex !important; }
+  .stn-home-actions::-webkit-scrollbar { display: none; }
+  .stn-home-btn { flex: none; }
+  .stn-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (min-width: 600px) { .stn-home-grid:not(.list) { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); } }
+  .stn-home-view button { width: 40px; height: 36px; }
+  .stn-hcard { border-radius: var(--stnd-r-l); }
+  .stn-hcard:hover { transform: none; }
+  .stn-hcard:hover .stn-hcard-img { transform: none; }
+  .stn-hcard-text { padding: 0 10px 14px; }
+  .stn-hcard-name { font-size: 16px; }
+  .stn-hcard-pill { padding: 4px 9px 4px 8px; font-size: 11px; }
+  /* 手机：右上角的「⋯」大一点，好点 */
+  .stn-hcard-acts { top: 6px; right: 6px; }
+  .stn-hcard-act { width: 36px; height: 36px; font-size: 14px; }
+
+  /* ---- 聊天：头像小一点、消息左右留白少一点，宽度留给正文 ---- */
+  body.stn-shell #chat { --avatar-base-width: 32px; --avatar-base-height: 32px; }
+  html.stn-look body.stn-shell #chat .mes { padding: var(--stnd-s-3) var(--stnd-s-3) var(--stnd-s-2); }
+
+  /* ---- 状态：手机上不显示状态栏 ---- */
+  .stn-statusbar { display: none; }
+}
+
+/* =================================================== 和别人的美化冲突时：骨架以三栏界面为准 ===
+   别人的美化（酒馆主题里的自定义 CSS）可以改颜色、字体、消息里的排版、输入框的形状；
+   但骨架——左栏、导航条、聊天区和输入区放在哪、多大、谁挨着谁、面板和工具箱的位置——以三栏界面为准。
+   例：有的主题把输入区改成浮在聊天内容上面（position:absolute），会盖住最后几行，这里改回上下排。
+   :not(#stn-a):not(#stn-b) 给选择器多加两个 ID 的权重，配合 !important，压得过主题里的 !important。 */
+body.stn-shell #sheld:not(#stn-a):not(#stn-b) {
+  position: absolute !important;
+  display: flex !important;
+  flex-direction: column !important;
+  margin: 0 !important;
+  transform: none !important;
+}
+body.stn-shell #sheld #chat:not(#stn-a):not(#stn-b) {
+  position: relative !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  max-width: none !important;
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding-bottom: 0 !important;
+  transform: none !important;
+}
+body.stn-shell #sheld #form_sheld:not(#stn-a):not(#stn-b) {
+  position: relative !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  transform: none !important;
+}
+/* 酒馆原来的顶栏在三栏界面里不显示，主题再怎么改也别让它冒出来 */
+body.stn-shell #top-bar:not(#stn-a):not(#stn-b) { height: 0 !important; min-height: 0 !important; overflow: hidden !important; padding: 0 !important; border: 0 !important; }
+body.stn-shell #top-settings-holder > .drawer > .drawer-toggle:not(#stn-a):not(#stn-b) { display: none !important; }
+
+/* =================================================== 酒馆自己的弹窗：限宽 ===
+   酒馆的不少弹窗按聊天栏的宽度（--sheldWidth）来定宽；三栏界面里聊天栏很宽，弹窗就被拉成一长条。
+   这里按内容给固定的最大宽度，居中。 */
+body.stn-shell #select_chat_popup { width: min(760px, calc(100dvw - 32px)) !important; max-width: none !important; margin-left: auto !important; margin-right: auto !important; }
+/* 存档：用工具箱的标题栏（「存档 · 名字」+ ✕），藏掉酒馆原来的标题和半透明的 ⊗ */
+body.stn-shell #select_chat_popup { padding: 0 var(--stnd-inset) var(--stnd-inset) !important; }
+body.stn-shell #select_chat_popup > .stn-chats-head { align-self: stretch; margin-bottom: var(--stnd-s-3); }
+body.stn-shell #selectChatPopupHeaderText, body.stn-shell #select_chat_cross { display: none !important; }
+/* 存档顶上一排（新聊天、导入聊天、备份）：用工具箱的按钮样式，左对齐、间距 8px；搜索框占满下一行 */
+body.stn-shell #select_chat_popup > [name="selectChatPopupHeader"] { flex-wrap: wrap; justify-content: flex-start !important; gap: 8px !important; margin-bottom: var(--stnd-s-3); }
+body.stn-shell #select_chat_popup > [name="selectChatPopupHeader"] .menu_button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; margin: 0 !important; padding: 0 12px !important;
+  border: 0 !important; border-radius: var(--stnd-r-s) !important;
+  background: color-mix(in srgb, var(--stnd-text1) 9%, transparent) !important;
+  box-shadow: inset 0 0 0 1px var(--stnd-line, color-mix(in srgb, var(--stnd-text1) 14%, transparent)) !important;
+  color: var(--SmartThemeBodyColor) !important; font-size: 13px !important; font-weight: 500; filter: none !important; opacity: 1 !important;
+}
+body.stn-shell #select_chat_popup > [name="selectChatPopupHeader"] .menu_button:hover { background: color-mix(in srgb, var(--stnd-text1) 14%, transparent) !important; }
+body.stn-shell #select_chat_popup > [name="selectChatPopupHeader"] .menu_button i { font-size: 12px; opacity: 0.85; }
+body.stn-shell #select_chat_popup > [name="selectChatPopupHeader"] > *:has(.menu_button) { display: flex; gap: 8px; margin: 0 !important; }
+body.stn-shell #select_chat_search { flex: 1 1 100% !important; order: 9; height: 36px; margin: 0 !important; }
+/* 「新聊天」的图标和顶栏一致：方框加笔 */
+body.stn-shell #newChatFromManageScreenButton i.fa-plus::before { content: "\f044"; }
+
+/* 编辑角色：藏掉酒馆角色面板顶上的角色列表按钮、收藏头像那一排和重复的名字（标题栏已经写了「编辑角色 · 名字」，换角色在首页） */
+body.stn-shell #right-nav-panel #CharListButtonAndHotSwaps,
+body.stn-shell #right-nav-panel #rm_button_selected_ch { display: none !important; }
+body.stn-shell #right-nav-panel #rm_PinAndTabs { justify-content: flex-end; }
+body.stn-shell #character_popup { max-width: min(900px, calc(100dvw - 32px)) !important; }
+body.stn-shell .popup.wide_dialogue_popup { min-width: min(720px, calc(100dvw - 32px)) !important; max-width: min(880px, calc(100dvw - 32px)) !important; }
+body.stn-shell .popup.large_dialogue_popup { max-width: min(1200px, 92dvw) !important; }
+
+/* 世界书面板：标题栏已经写了「世界书」，藏掉酒馆自己重复的标题（和三栏界面里用不到的钉住开关） */
+body.stn-shell #WorldInfo > .flex-container.gap10px:has(> #WI_panel_pin_div) { display: none !important; }
+
+/* 手机上的点击区域（DESIGN.md「按钮」）：首页和左栏的按钮、筛选、下拉都至少 32–36px 高 */
+@media (max-width: 1000px) {
+  .stn-home-btn { min-height: 36px; }
+  .stn-home-select { min-height: 32px !important; }
+  .stn-segctl button { min-height: 32px; }
+  .stn-brand { min-height: 36px; }
+  .stn-foot-btn { min-height: 36px; }
+  .stn-foot-more .stn-foot-btn { min-width: 36px; justify-content: center; }
+  /* 世界书底部的翻页 */
+  body.stn-shell #WorldInfo .paginationjs-pages li a { min-width: 32px; min-height: 32px; display: inline-grid; place-items: center; }
+  body.stn-shell #WorldInfo .J-paginationjs-size-select { min-height: 32px; }
+  /* 「已启用的世界书」的标签：删除 × 放大到 32px 后不能再浮在名字上，改成排在名字左边；右边留出「全部清除 ×」的位置 */
+  body.stn-shell #WorldInfo .select2-selection__clear { min-width: 32px; min-height: 32px; display: grid; place-items: center; top: 5px !important; }
+  body.stn-shell #WorldInfo .select2-selection--multiple.select2-selection--clearable { padding-right: 44px !important; }
+  body.stn-shell #WorldInfo .select2-selection__choice { display: inline-flex !important; align-items: center; min-height: 32px; padding: 0 6px 0 0 !important; vertical-align: middle; }
+  body.stn-shell #WorldInfo .select2-selection__choice__remove { position: static !important; flex: none; min-width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0 !important; }
+  body.stn-shell #WorldInfo .select2-selection__choice__display { padding: 0 4px !important; margin: 0 !important; }
+}
+
+/* 世界书面板（电脑和手机都适用）：条目标题和状态垂直居中；顶上几行统一间距 */
+body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus { align-items: center !important; }
+body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus > * { margin-top: 0 !important; margin-bottom: 0 !important; align-self: center; }
+/* #world_popup 没选世界书时会被酒馆藏起来，所以不改它的 display，间距用子元素的外边距 */
+body.stn-shell #WorldInfo #world_popup > * { margin-top: 0 !important; margin-bottom: 0 !important; }
+body.stn-shell #WorldInfo #world_popup > * + * { margin-top: 10px !important; }
+body.stn-shell #WorldInfo #world_popup > hr { display: none; }
+body.stn-shell #WorldInfo #world_popup > .flex-container > * { margin-top: 0 !important; margin-bottom: 0 !important; }
+@media (max-width: 1000px) {
+  body.stn-shell #right-nav-panel .tag { min-height: 32px; align-items: center; }
+}
+
+/* 编辑角色：头像右边那排图标按钮左对齐、间距一致，放不下时换行也从左边排起（和下面的「更多…」左边对齐） */
+body.stn-shell #right-nav-panel .form_create_bottom_buttons_block { justify-content: flex-start !important; gap: 6px !important; }
+body.stn-shell #right-nav-panel .form_create_bottom_buttons_block > .menu_button { margin: 0 !important; }
+body.stn-shell #right-nav-panel #avatar_controls { gap: 8px; align-items: stretch; }
+@media (max-width: 1000px) {
+  body.stn-shell #right-nav-panel #avatar_div { gap: 12px; }
+  body.stn-shell #right-nav-panel .inline-drawer-icon, body.stn-shell #WorldInfo .inline-drawer-icon, body.stn-shell #WorldInfo .inline-drawer-toggle { min-width: 32px; min-height: 32px; text-align: center; line-height: 32px; }
+}
+/* 标题栏第二行的说明：文字和书名按钮垂直居中 */
+body.stn-shell .stn-sheet-note { align-items: center; }
+@media (max-width: 1000px) {
+  /* 「?」帮助链接是行内元素，设最小尺寸要先变成 inline-block（它不会被酒馆藏起来，所以这里可以改 display） */
+  body.stn-shell :is(#right-nav-panel, #WorldInfo) a.notes-link { display: inline-block; vertical-align: middle; }
+}
+
+
+/* ================================================================ 世界书条目 ===
+   规则：不改酒馆会用来显示 / 隐藏的元素的 display（.inline-drawer-content、表单字段），
+   否则「展开后收不回去」「藏起来的东西露出来」。要排间距，就在不会被隐藏的外层容器上用 gap。
+   只排还是酒馆原样的条目（标题区里直接是 .world_entry_thin_controls）。别的扩展重排过的条目（比如柏宝箱的「世界书新布局」）
+   我们不排版，也不显示「更多设置」，否则两套排法叠在一起，标题被挤没。不为某个扩展单独适配。
+   美化或别的扩展只用 CSS 把条目的开关 / 按钮挪了位置（position: absolute）时也一样：worldEntries.ts 给面板加 .stn-wi-off，整段都不生效。
+   （按钮的最小点击区域这类通用规则仍然作用在它们上面。）不支持 :has 的老浏览器上整段都不生效，条目保持酒馆原样。 */
+
+/* 「更多设置」（电脑和手机都有）：展开后先只放常用的，其余收起来 */
+body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls):not(.stn-wi-adv) :is(
+  [name="keywordsAndLogicBlock"] > :not(.keyprimary),
+  [name="perEntryOverridesBlock"],
+  .world_entry_edit > .flex-container.flexGap10,
+  [name="WIEntryBottomControls"],
+  .world_entry_edit > .inline-drawer,
+  label:has(> input:is([name="excludeRecursion"], [name="preventRecursion"], [name="delay_until_recursion"], [name="ignoreBudget"]))
+) { display: none !important; }
+/* 按钮默认藏着，只在上面那条收起规则生效的条目里出现：两者同进同退，不会出现点了没反应的按钮 */
+body.stn-shell #WorldInfo .stn-wi-more { display: none; }
+body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .stn-wi-more {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; margin: 4px 0 0;
+  border: 0; border-radius: var(--stnd-r-s); background: transparent; color: var(--stnd-accent, #0a84ff); font: inherit; font-size: 13px; cursor: pointer;
+}
+body.stn-shell #WorldInfo .stn-wi-more:hover { background: color-mix(in srgb, var(--stnd-accent, #0a84ff) 10%, transparent); }
+body.stn-shell #WorldInfo .stn-wi-more i { font-size: 11px; }
+/* 摘要行只在手机上、收起时显示 */
+body.stn-shell #WorldInfo .stn-wi-sum { display: none; }
+
+@media (max-width: 1000px) {
+  body.stn-shell #WorldInfo { overflow-x: hidden !important; }
+
+  /* ---- 顶上的工具：先一整行选世界书，下面按钮；搜索占一整行；刷新跟着排序，不单独掉到第三行 ---- */
+  body.stn-shell #WorldInfo #world_popup > .flex-container { flex-wrap: wrap; row-gap: 8px; }
+  body.stn-shell #WorldInfo #world_popup > .flex-container:first-of-type > small,
+  body.stn-shell #WorldInfo #world_popup .world_popup_primary_picker > small { display: none !important; }
+  body.stn-shell #WorldInfo #world_popup .world_popup_primary_picker { flex-wrap: wrap; row-gap: 8px; }
+  body.stn-shell #WorldInfo #world_popup > .flex-container:first-of-type .select2-container,
+  body.stn-shell #WorldInfo #world_popup .world_popup_primary_select { order: -1; flex: 1 1 100% !important; min-width: 0 !important; width: 100% !important; }
+  body.stn-shell #WorldInfo #world_info_search { flex: 1 1 100% !important; order: 9; }
+  body.stn-shell #WorldInfo #world_info_sort_order { flex: 1 1 90px !important; width: auto !important; min-width: 0 !important; }
+  body.stn-shell #WorldInfo #world_popup .menu_button { min-width: 36px; min-height: 34px; height: auto; }
+
+  /* ---- 条目卡片 ---- */
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) { margin-bottom: 10px; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) > .world_entry_form { border: 0 !important; border-radius: var(--stnd-r-m) !important; background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 6%, transparent)) !important; padding: 0 !important; }
+
+  /* 标题区：12 格。第一行 展开 | 开关 | 标题 + 触发方式；收起时第二行是摘要；展开后第二行 位置 + 移动/复制/删除，第三行 深度/顺序/概率 */
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) > form > .inline-drawer > .inline-drawer-header {
+    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: center;
+    column-gap: 6px; row-gap: 10px; padding: 10px 10px 12px !important;
+  }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_thin_controls:not([name]),
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_thin_controls:not([name]) > .flex-container,
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEnteryHeaderControls { display: contents; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header > .world_entry_thin_controls > .inline-drawer-toggle { grid-column: 1; grid-row: 1; justify-self: center; font-size: 20px; min-width: 32px; min-height: 32px; display: grid; place-items: center; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .killSwitch { grid-column: 2; grid-row: 1; justify-self: center; font-size: 20px; min-width: 32px; min-height: 32px; display: grid; place-items: center; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus { grid-column: 3 / -1; grid-row: 1; min-width: 0; display: flex; align-items: center !important; gap: 6px; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus > * { margin: 0 !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus > .flex-container { flex: 1 1 auto; min-width: 0; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) textarea[name="comment"] { width: 100% !important; height: 36px !important; min-height: 36px !important; resize: none !important; overflow: hidden; white-space: nowrap; font-size: 15px !important; font-weight: 600; line-height: 1.4 !important; padding-top: 7px !important; padding-bottom: 7px !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) select[name="entryStateSelector"] { height: 36px !important; min-height: 36px !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .stn-wi-sum {
+    grid-column: 1 / -1; grid-row: 2; display: block; padding: 0 2px 0 4px;
+    font-size: 12.5px; line-height: 1.45; color: var(--stnd-text3, #8a8f98);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) [name="PositionBlock"] { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) [name="PositionBlock"] select { width: 100% !important; }
+  /* 第四行：左边拖动排序（只在「自定义」排序时有），右边 移动 / 复制 / 删除，每个占两格，不再挤在一起 */
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header > .menu_button { grid-row: 4; justify-self: end; margin: 0 !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header > .move_entry_button { grid-column: 7 / 9; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header > .duplicate_entry_button { grid-column: 9 / 11; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header > .delete_entry_button { grid-column: 11 / 13; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header > .drag-handle { grid-column: 1 / 3; grid-row: 4; justify-self: start; min-width: 32px; min-height: 32px; display: grid; place-items: center; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEnteryHeaderControls > .world_entry_form_control:not([name="PositionBlock"]) { grid-row: 3; min-width: 0; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEnteryHeaderControls > .world_entry_form_control:nth-child(2) { grid-column: 1 / 5; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEnteryHeaderControls > .world_entry_form_control:nth-child(3) { grid-column: 5 / 9; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEnteryHeaderControls > .world_entry_form_control:nth-child(4) { grid-column: 9 / -1; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_form_control:has(> input[name="depth"]:disabled) { display: none !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header:has(input[name="depth"]:disabled) .WIEnteryHeaderControls > .world_entry_form_control:nth-child(3) { grid-column: 1 / 7; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .inline-drawer-header:has(input[name="depth"]:disabled) .WIEnteryHeaderControls > .world_entry_form_control:nth-child(4) { grid-column: 7 / -1; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .wi-enter-footer-text input { width: 100% !important; max-width: none !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryHeaderTitleMobile { display: block; margin: 0 0 6px !important; font-size: 12px !important; color: var(--stnd-text3, #8a8f98); }
+
+  /* 收起时：标题区只留第一行和摘要；展开后摘要换成可编辑的字段（只加 display:none，不改酒馆自己的 display） */
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls):has(> form > .inline-drawer > .inline-drawer-header .inline-drawer-icon.down) .inline-drawer-header :is([name="PositionBlock"], .wi-enter-footer-text, .menu_button, .drag-handle) { display: none !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls):has(> form > .inline-drawer > .inline-drawer-header .inline-drawer-icon.up) .stn-wi-sum { display: none; }
+
+  /* ---- 展开后：字段一行一个，说明在上；间距用外层的 gap，不碰会被酒馆藏起来的元素 ---- */
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) > form > .inline-drawer > .inline-drawer-content { padding: 0 10px 12px !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit { display: flex; flex-direction: column; gap: 12px; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit .flex-container { flex-wrap: wrap !important; gap: 12px !important; margin: 0 !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit .world_entry_form_control { flex: 1 1 100% !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit .world_entry_form_control > label,
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit .world_entry_form_control > small { display: block; margin: 0 0 6px !important; font-size: 12px !important; color: var(--stnd-text3, #8a8f98); text-align: left !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) :is(input.text_pole, select.text_pole) { height: 36px !important; min-height: 36px; font-size: 15px !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) :is(textarea.keyprimarytextpole, textarea.keysecondarytextpole) { min-height: 36px !important; padding-top: 7px !important; padding-bottom: 7px !important; font-size: 15px !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) textarea[name="content"] { min-height: 180px; font-size: 15px !important; }
+  /* 「更多设置」里的两排小设置（包含组 / 组权重 / 黏性 / 冷却 / 延迟，角色绑定 / 生成类型）：手机上一行两个，不挤成五等分 */
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit > .flex-container.flexGap10 > * { flex: 1 1 calc(50% - 6px) !important; min-width: 0 !important; }
+  body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .world_entry_edit > .flex-container.flexGap10 > .flex4 { flex-basis: 100% !important; }
+}
+
+/* ============================================================ 预设：单条提示词编辑器 ===
+   酒馆的编辑器（#completion_prompt_manager_popup）不在预设面板里面，是盖在上面的一层。
+   - 取消 / 重置 / 保存挪到最上面：手机上原来在屏幕最底下，常落在系统手势条和浏览器底栏下面，点不准；
+   - 编辑器开着时，藏掉我们面板标题栏的 ✕（它会关掉整个预设面板），只留酒馆自己的「取消」，免得两个 ✕；
+   - 「编辑」小标题和面板标题重复，藏掉。只改排版，不碰酒馆的显示 / 隐藏。 */
+body.stn-shell #completion_prompt_manager_popup .completion_prompt_manager_popup_entry_form_footer { order: -1; margin: 0 0 var(--stnd-s-3) !important; }
+body.stn-shell #completion_prompt_manager_popup_edit > h3 { display: none; }
+body.stn-shell:has(#completion_prompt_manager_popup[style*="block"]) #left-nav-panel > .stn-sheet-head .stn-titlebar-x { visibility: hidden; }
+
+@keyframes stn-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* ============================================================ 手机：首页卡片不用毛玻璃 ===
+   每张卡底部、左上角标签、右上角按钮各有一层背景模糊。手机显卡每一帧都要把它们重算一遍，
+   侧边栏滑过、页面滚动时会掉帧。手机上换成半透明底色（卡片底部本来就有图片颜色的渐变托着名字）。 */
+@media (max-width: 1000px) {
+  .stn-hcard-shade, .stn-hcard-pill, .stn-hcard-act, .stn-hcard-menu { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .stn-hcard-shade { background: linear-gradient(to bottom, transparent 38%, color-mix(in srgb, var(--tint) 78%, transparent) 66%, var(--tint) 100%); }
+  .stn-hcard-pill { background: rgba(20, 20, 24, 0.6); }
+  .stn-hcard-act { background: rgba(20, 20, 24, 0.68); }
+  .stn-hcard-menu { background: rgba(20, 20, 24, 0.94); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .stn-hcard-shade, .stn-hcard-pill, .stn-hcard-act, .stn-hcard-menu { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* ============================================================ 换卡时：正在换预设 ===
+   导航条下沿一条细的来回走的进度条。0.5 秒内就换完的（电脑上一般 0.3 秒左右）不显示，免得一闪而过。 */
+body.stn-shell .stn-nav-progress {
+  position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none;
+  opacity: 0; animation: stn-fade-in 0.2s ease-out 0.5s forwards;
+}
+body.stn-shell .stn-nav-progress::before {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; border-radius: 2px;
+  background: var(--stnd-accent, #0a84ff);
+  animation: stn-progress-sweep 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@keyframes stn-progress-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  body.stn-shell .stn-nav-progress::before { width: 100%; animation: none; opacity: 0.6; }
+}
+
+
+/* 卡片上的标签：文字太长时省略，不截断半个字。置顶的卡名字前有个图钉（电脑、手机一样）。
+   卡片右上角只有一个「⋯」，一直显示（群组是「编辑」），不用鼠标悬停才出现。 */
+.stn-hcard-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stn-hcard-namefav { margin-right: 5px; font-size: 0.8em; color: #ffd45e; vertical-align: 0.08em; }
+
+/* ============================================================ 顶栏：存档 ===
+   电脑：和「编辑角色」「新聊天」一样是带图标的按钮，写明「存档 · 11-06 02:45 ▾」，和存档页同一个图标。
+   手机：名字下面一行灰字写存档名；「存档」是右边和编辑角色、新聊天一样的图标按钮。 */
+.stn-nav .stn-nav-save { gap: 6px; max-width: 260px; }
+.stn-nav .stn-nav-save > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stn-nav .stn-nav-save > .stn-nav-save-chev { font-size: 9px; opacity: 0.7; }
+.stn-nav-who-text { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; overflow: hidden; line-height: 1.2; }
+/* 名字和下面的存档名都不能比这一列宽：竖排的 flex 里，靠左对齐的子元素会按完整长度排开，
+   长卡名就冲出按钮、盖住后面的存档和新聊天图标。限宽后放不下的显示省略号 */
+.stn-nav-who-text > .stn-nav-name,
+.stn-nav-who-text > .stn-nav-sub { max-width: 100%; min-width: 0; }
+/* 存档名一行：要显示省略号得是普通的块（flex 里的文字不会出省略号） */
+.stn-nav-who-text > .stn-nav-sub { display: block; }
+.stn-nav-sub { display: flex; align-items: center; gap: 4px; max-width: 100%; font-size: 11px; color: var(--stnd-text3, color-mix(in srgb, var(--stnd-text1) 50%, transparent)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 左栏图标格里插件的按钮：插件给的是图片图标时，和字体图标一样大 */
+.stn-gbtn-img { width: 18px; height: 18px; object-fit: contain; }
+.stn-gbtn-n { margin-left: 3px; font-size: inherit; font-weight: 400; color: var(--stnd-text3, color-mix(in srgb, currentColor 55%, transparent)); }
+
+/* ============================================================ 管理：批量标签 ===
+   电脑上从「标签」按钮往上弹出；手机上是底部菜单（Menu 组件）。每行整行可点，勾选框大一点。 */
+.stn-tag-anchor { position: relative; display: inline-flex; }
+.stn-tag-menu {
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 10;
+  display: flex; flex-direction: column; gap: var(--stnd-s-2); width: 260px; max-height: 360px; padding: var(--stnd-s-2);
+  border-radius: var(--stnd-r-m); background: var(--stnd-bg1, #1e1e21);
+  box-shadow: 0 0 0 1px var(--stnd-hairline, rgba(255, 255, 255, 0.08)), 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.stn-tag-new { display: flex; gap: var(--stnd-s-2); }
+.stn-tag-new .stn-input { flex: 1; min-width: 0; margin: 0; }
+.stn-tag-list { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; }
+.stn-tag-row {
+  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 var(--stnd-s-2);
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.stn-tag-row:hover { background: var(--stnd-bg2, rgba(255, 255, 255, 0.06)); }
+.stn-tag-box { font-size: 18px; color: var(--stnd-text3, rgba(255, 255, 255, 0.45)); }
+.stn-tag-row.all .stn-tag-box, .stn-tag-row.some .stn-tag-box { color: var(--stnd-accent, #0a84ff); }
+@media (max-width: 1000px) {
+  .stn-tag-row { min-height: 44px; font-size: 15px; }
+  .stn-asheet .stn-tag-new, .stn-asheet .stn-tag-list { padding: 0 var(--stnd-s-3); }
+  .stn-asheet .stn-tag-list { max-height: 50dvh; }
+}
+/* 手机底部菜单里的标签列表：和别的底部菜单项（居中、蓝字）不一样，是左对齐的勾选列表 */
+.stn-asheet-items .stn-tag-new { display: flex; align-items: center; gap: var(--stnd-s-2); padding: var(--stnd-s-3); border-bottom: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.07)); }
+.stn-asheet-items .stn-tag-new .stn-input { flex: 1; min-width: 0; height: 40px; margin: 0; font-size: 16px; }
+.stn-asheet-items .stn-tag-new button { flex: none; width: auto; min-height: 40px; padding: 0 var(--stnd-s-4); border: 0; border-radius: var(--stnd-r-s); justify-content: center; font-size: 15px; }
+.stn-asheet-items .stn-tag-list { padding: 0; overflow-y: auto; }
+.stn-asheet-items .stn-tag-list .stn-tag-row { justify-content: flex-start; gap: 12px; padding: 0 var(--stnd-s-4); color: var(--stnd-text1, inherit); text-align: left; }
+.stn-asheet-items .stn-tag-list .stn-tag-row .stn-tag-box { font-size: 20px; opacity: 1; }
+
+/* ============================================================ 手机：消息的排法 ===
+   挪位置是 mesActions.ts 做的，这里只排版。不改这些按钮的 display（酒馆用它显示 / 隐藏）。
+   - 头像、名字、时间一行，在正文上面；正文用满整个宽度。
+   - 最后一条：正文下面一行「‹ 2/5 › ✎ ⋯」；其他消息：右上角只有「⋯」，编辑收在里面。
+   - 所有按钮一样大（36×36），图标一样大。 */
+html body.stn-shell.stn-compact.stn-mes-layout #chat .mes { padding: 10px 10px 8px; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .mes_block { padding-left: 0; width: 100%; min-width: 0; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .mes_text { padding-right: 0; }
+/* 名字这一行：头像 → 名字和时间 → 右边的「⋯」；点开「⋯」的按钮另起一行 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name { align-items: center; flex-wrap: wrap; gap: 0 8px; min-height: 36px; margin-bottom: 4px; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name > .flex-container { min-width: 0; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name > .mesAvatarWrapper { display: flex; padding: 0; margin: 0; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name > .mesAvatarWrapper .avatar { width: 32px; height: 32px; flex: none; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name > .mesAvatarWrapper .avatar img { width: 32px; height: 32px; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .mes_buttons { display: contents; }
+/* 点开「⋯」的按钮接在同一行后面，手机宽度不够时才换到下一行。
+   酒馆展开时给它加 .visible、收起时去掉；只在展开时把这一组「拆开」排进行里（拆开的盒子自己不占位置）。
+   设置里开了「总是展开」时没有 .visible，就作为一整组接在后面，组内自己换行。 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .extraMesButtons { order: 4; flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: flex-start; gap: 0; overflow: visible; padding: 0; }
+/* 其他消息：展开的按钮在名字那一行下面另起一行 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name > .extraMesButtons,
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name > .mes_buttons > .extraMesButtons { flex: 1 1 100%; order: 99; }
+/* 编辑中：酒馆那排图标藏起来，换成工具箱的「取消 ……… ⋯ 保存」（mesActions.ts 加的），
+   贴在这条消息顶上：编辑长消息往下滚时也一直在。 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .mes_edit_buttons { display: none !important; }
+/* 酒馆的消息块 overflow:hidden 会让「贴住」失效；只在编辑这一条时放开 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .mes_block:has(> .stn-edit-bar) { overflow: visible; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-edit-bar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px;
+  margin: 0 -10px 4px; padding: 6px 10px; background: var(--stnd-bg1, var(--SmartThemeBlurTintColor, #1c1c1e));
+  border-bottom: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.08));
+}
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-edit-bar .stn-btn { min-height: 40px; min-width: 64px; margin: 0; padding: 0 14px; border: 0; border-radius: var(--stnd-r-s, 8px); font-size: 15px; box-shadow: none; }
+/* 取消：普通文字；保存：主色实心（一眼看出哪个是保存） */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-edit-bar .stn-edit-cancel { background: none; color: var(--stnd-text1, inherit); padding-left: 4px; justify-content: flex-start; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-edit-bar .stn-edit-save { background: var(--stnd-accent, #0a84ff); color: #fff; font-weight: 600; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-edit-bar .stn-edit-spacer { flex: 1; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-edit-bar .stn-edit-more {
+  display: grid; place-items: center; width: 40px; height: 40px; padding: 0; margin: 0; border: 0; border-radius: var(--stnd-r-s, 8px);
+  background: none; color: var(--stnd-text2, inherit); font-size: 16px; cursor: pointer;
+}
+/* 编辑框：酒馆限高 75% 屏幕、框里自己滚，光标还放在最后。手机上框里滚和聊天滚叠在一起，很难滚回开头。
+   改成框跟着内容一样高，只有聊天在滚。 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes :is(.edit_textarea, .reasoning_edit_textarea) { max-height: none; overflow-y: hidden; }
+/* 按钮一样大 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes :is(.mes_button, .extraMesButtons > div),
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-mes-swipes :is(.swipe_left, .swipe_right) {
+  box-sizing: border-box; width: 36px; height: 36px; padding: 0; margin: 0;
+  font-size: 15px; line-height: 36px; text-align: center; opacity: 0.55; filter: none;
+}
+/* 最后一条：正文下面一行 */
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0 2px; margin: 2px 0 0; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .mes_edit { order: 1; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .extraMesButtonsHint { order: 2; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .mes_bookmark { order: 3; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-swipes { display: flex; align-items: center; }
+/* 正在生成、正在换回复时这一行不能用（酒馆自己也把最后一条的按钮藏起来，这一行是挪出来的，要另外藏） */
+body:is([data-generating="true"], [data-swiping="true"]).stn-shell.stn-compact.stn-mes-layout #chat .last_mes .stn-mes-actions { display: none; }
+body.stn-shell.stn-compact.stn-mes-layout .mes:not(.last_mes):not(.swipes_visible) .stn-mes-swipes { display: none; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-swipes :is(.swipe_left, .swipe_right) { position: static; display: flex; align-items: center; justify-content: center; font-size: 17px; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-swipes .swipeRightBlock { position: static; flex-direction: row-reverse; align-items: center; pointer-events: auto; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-swipes .swipes-counter { margin: 0; height: auto; min-width: 30px; padding: 0 2px; font-size: 13px; opacity: 0.7; }
+/* 1/1 或第一条回复时，左箭头也留着，只是变灰、点不了（位置不跳） */
+body.stn-shell.stn-compact.stn-mes-layout .mes:not(.swipes_visible) .stn-mes-swipes .swipe_left,
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-swipes .swipe_left[hidden] { visibility: visible; opacity: 0.2 !important; pointer-events: none; }
+
+/* ============================================================ 输入框两边的按钮 ===
+   酒馆的 ☰、魔法棒、发送（停止、继续、代写）图标有 28px，在输入框旁边显得笨重。
+   图标缩到 18px，可以点的范围保持 40×40（不改 display：酒馆用它切换发送 / 停止）。 */
+/* 两个图标挨得近一点：每个按钮 34 宽（够手指点），按钮之间不再留空 */
+/* 两边的图标保持一行：酒馆默认把 ☰ 和魔法棒上下叠放，输入栏会被撑成两行（加上快捷回复就是三行）。
+   以前只在星航适配美化里改，换成别人的美化又叠回去了；现在开着三栏界面就一直是一行。
+   美化常给这两块写宽度，所以宽度和换行用 !important（不碰 display） */
+body.stn-shell #send_form :is(#leftSendForm, #rightSendForm) { gap: 0; flex-wrap: nowrap !important; flex-shrink: 0; width: auto !important; }
+body.stn-shell #send_form :is(#leftSendForm, #rightSendForm) > div {
+  box-sizing: border-box; width: 34px; height: 40px; min-width: 34px; margin: 0;
+  font-size: 18px; justify-content: center; align-items: center;
+}
+body.stn-shell #send_form :is(#leftSendForm, #rightSendForm) > div::before { font-size: 18px; }
+/* 名字下面一行写时间（手机上一行放不下名字加完整日期） */
+/* 名字（隐藏消息时后面有个小幽灵）一行；时间、楼层、计时、token 数是一类，在名字下面一行，灰色小字 */
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name .alignItemsBaseline { flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-mes-meta { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-mes-meta > * {
+  margin: 0; padding: 0; font-size: 11px; line-height: 1.3; font-weight: 400; white-space: nowrap; color: var(--stnd-text3, inherit);
+}
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-mes-meta > :empty { display: none; }
+body.stn-shell.stn-compact.stn-mes-layout #chat .mes .ch_name .name_text { line-height: 1.25; }
+
+/* 首页第一行：「角色 36」在左；搜索和新建在右（都是对整个角色库的操作） */
+.stn-home-head .stn-home-search { margin-left: auto; }
+.stn-home-head .stn-home-actions { margin-left: 0; }
+@media (max-width: 1000px) {
+  .stn-home-head .stn-home-search { margin-left: 0; }
+  .stn-home-head .stn-home-actions { margin-left: auto; }
+  .stn-home-tools { flex: 1 1 100%; justify-content: flex-start; flex-wrap: wrap; }
+}
+
+/* 顶栏的头像 + 名字可以点（打开编辑角色）：电脑上也是按钮，样子不变，悬停时有底色 */
+.stn-nav .stn-nav-who {
+  display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px 4px 4px; margin: 0;
+  border: 0; border-radius: var(--stnd-r-s); background: transparent; color: var(--SmartThemeBodyColor); font: inherit; cursor: pointer;
+}
+/* 名字在按钮里：按百分比限宽会和按钮宽度互相等，结果名字被截得很短；改成固定上限 */
+.stn-nav .stn-nav-who > .stn-nav-name { flex-shrink: 1; min-width: 0; max-width: 240px; }
+/* 电脑上名字在 .stn-nav-who-text 里面，上面那条管不到：整块限一个上限 */
+.stn-nav:not(.stn-nav-phone) .stn-nav-who-text { max-width: 240px; }
+.stn-nav .stn-nav-who:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
+
+/* ============================================================ 存档页：每一条 ===
+   存档名 ………… ⋯
+   最后一条消息（两行）
+   11/7 15:37 · 3.6 KB · 7 条消息
+   chatSaves.ts 给每条加了「⋯」和最后一行；酒馆原来的小图标和那行英文日期藏起来。 */
+body.stn-shell #select_chat_div .select_chat_block {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name more" "mes mes" "meta meta";
+  align-items: center; column-gap: var(--stnd-s-2); row-gap: 4px; padding: 12px 8px 12px 16px; margin: 0;
+}
+body.stn-shell #select_chat_div .select_chat_block > .flex-container,
+body.stn-shell #select_chat_div .select_chat_block > .flex-container > .flex-container { display: contents; }
+/* 酒馆给存档名写了 width: fit-content：名字长了会撑出这一格，盖住「⋯」。宽度跟着格子走，放不下就显示省略号 */
+body.stn-shell #select_chat_div .select_chat_block .select_chat_block_filename {
+  grid-area: name; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; font-weight: 600; color: var(--stnd-text1, var(--SmartThemeBodyColor)); opacity: 1;
+}
+body.stn-shell #select_chat_div .select_chat_block :is(.renameChatButton, .select_chat_info, .select_chat_actions) { display: none; }
+body.stn-shell #select_chat_div .select_chat_block .select_chat_block_mes {
+  grid-area: mes; margin: 0; padding: 0; font-size: 13.5px; line-height: 1.5; color: var(--stnd-text2, color-mix(in srgb, var(--stnd-text1) 70%, transparent));
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; word-break: break-word;
+}
+body.stn-shell #select_chat_div .stn-chat-meta { grid-area: meta; font-size: 12px; color: var(--stnd-text3, color-mix(in srgb, var(--stnd-text1) 45%, transparent)); }
+body.stn-shell #select_chat_div .stn-chat-more {
+  grid-area: more; align-self: start; display: grid; place-items: center; width: 36px; height: 32px; margin: -6px 0 -6px 0; padding: 0;
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--stnd-text2, inherit); font-size: 14px; cursor: pointer; opacity: 0.7;
+}
+body.stn-shell #select_chat_div .stn-chat-more:hover { opacity: 1; background: var(--stnd-bg2, rgba(255, 255, 255, 0.06)); }
+/* 电脑上的小菜单 */
+.stn-float-menu {
+  position: fixed; z-index: 2147483640; display: flex; flex-direction: column; min-width: 180px; padding: var(--stnd-s-1);
+  border-radius: var(--stnd-r-m); background: var(--stnd-bg1, #1e1e21);
+  box-shadow: 0 0 0 1px var(--stnd-hairline, rgba(255, 255, 255, 0.08)), 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.stn-float-menu > div { display: flex; flex-direction: column; }
+.stn-float-menu button {
+  display: flex; align-items: center; gap: var(--stnd-s-2); height: 34px; padding: 0 var(--stnd-s-2);
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--stnd-text1, inherit); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.stn-float-menu button:hover { background: var(--stnd-bg2, rgba(255, 255, 255, 0.08)); }
+.stn-float-menu button.danger { color: #ff453a; }
+.stn-float-asheet { z-index: 2147483640; }
+@media (max-width: 1000px) {
+  body.stn-shell #select_chat_div .select_chat_block { padding: 14px 8px 14px 16px; }
+  body.stn-shell #select_chat_div .stn-chat-more { width: 40px; height: 36px; }
+}
+body:not(.stn-shell) :is(.stn-chat-more, .stn-chat-meta) { display: none; }
+
+/* 左栏「最近聊过」每行右下角的「⋯」（所有存档、删除）。一直显示，手机上也点得到 */
+.stn-recent-item { position: relative; }
+.stn-recent-item .stn-recent-preview { padding-right: 26px; }
+.stn-recent-more {
+  position: absolute; right: 2px; bottom: 4px; display: grid; place-items: center; width: 30px; height: 26px; padding: 0;
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--stnd-text3, inherit); font-size: 12px; cursor: pointer; opacity: 0.8;
+}
+.stn-recent-more:hover { opacity: 1; background: var(--stnd-bg2, rgba(255, 255, 255, 0.08)); color: var(--stnd-text1, inherit); }
+@media (max-width: 1000px) {
+  .stn-recent-more { width: 36px; height: 32px; bottom: 2px; font-size: 14px; }
+  .stn-recent-item .stn-recent-preview { padding-right: 32px; }
+}
+
+/* ============================================================ 首页：筛选 / 排序 / 管理 ===
+   图标 + 文字，点开是工具箱自己的选择菜单。 */
+.stn-home-picker { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+/* 排序、按标签筛选的选择菜单：电脑上贴着按钮右边往下展开（按钮在页面右边）；手机上从底部弹出（stn-menu-portal） */
+.stn-home-picker { font-family: inherit; }
+.stn-pick.stn-home-pop .stn-menu { left: auto; right: 0; width: 240px; }
+.stn-home-picker-chev { font-size: 9px; opacity: 0.7; }
+.stn-home-manage { display: inline-flex; align-items: center; gap: 6px; }
+/* 搜索框这一行：电脑上和「新建」一起靠右；手机上占满一行 */
+.stn-home-searchrow { display: flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; }
+.stn-home-head .stn-home-searchrow .stn-home-search { margin-left: 0; }
+@media (max-width: 1000px) {
+  .stn-home-searchrow { order: 3; width: 100%; margin-left: 0; }
+  .stn-home-searchrow .stn-home-search { order: 0; flex: 1 1 auto; width: auto; min-width: 0; }
+  /* 筛选 / 排序 / 管理：搜索框下面单独一行，图标加字；选了标签时「筛选」换成标签名，太长就截断 */
+  .stn-home-head .stn-home-tools { order: 4; width: 100%; justify-content: flex-start; flex-wrap: nowrap; gap: 4px; }
+  .stn-home-tools :is(.stn-home-picker, .stn-home-manage) { min-height: 40px !important; min-width: 0; }
+  /* 筛选、排序外面包着弹出菜单的容器，要它能缩，字才会截断（窄手机上一行放得下） */
+  .stn-home-tools > .stn-home-pop { flex: 0 1 auto; min-width: 0; }
+  .stn-home-tools .stn-home-picker { flex: 0 1 auto; max-width: 100%; }
+  .stn-home-tools .stn-home-picker-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 「管理」靠右，和电脑上一样；筛选、排序在左边 */
+  .stn-home-tools .stn-home-manage { flex: none; margin-left: auto !important; }
+}
+
+/* 编辑角色：酒馆顶上那行 token 数 + 奖杯 + 眼睛藏起来，token 数挪到标题栏（drawers.ts） */
+body.stn-shell #right-nav-panel #result_info { display: none !important; }
+body.stn-shell .stn-sheet-head .stn-char-tokens { font-size: 12px; color: var(--stnd-text3, color-mix(in srgb, var(--stnd-text1) 50%, transparent)); white-space: nowrap; }
+body.stn-shell .stn-sheet-head .stn-char-stats {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; margin-left: 2px;
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--stnd-text3, inherit); font-size: 13px; cursor: pointer;
+}
+body.stn-shell .stn-sheet-head .stn-char-stats:hover { background: var(--stnd-bg2, rgba(255, 255, 255, 0.08)); color: var(--stnd-text1, inherit); }
+/* 编辑角色标题栏里的 token 数：电脑上靠右，挨着 ✕ */
+@media (min-width: 1001px) {
+  body.stn-shell .stn-sheet-head .stn-sheet-note:has(.stn-char-tokens) { display: flex; justify-content: flex-end; }
+}
+/* 首页第一行（电脑）：「＋ 新建」挨着「角色 N」（新建的就是这一类东西），搜索框放右边，和下面的筛选、排序对齐 */
+@media (min-width: 1001px) {
+  .stn-home-head .stn-home-actions { order: 1; }
+  .stn-home-head .stn-home-searchrow { order: 2; margin-left: auto; }
+}
+
+/* ============================================================ 新建角色 ===
+   和编辑角色是同一个面板。标题写「新建角色」（drawers.ts）；
+   酒馆那个只有图标的「创建」（一个带勾的人像）改成写着「创建角色」的主按钮；
+   「←」是回到酒馆原来的角色列表，三栏界面里没有那个列表，藏掉。 */
+body.stn-shell.stn-creating-char #rm_button_back { display: none !important; }
+body.stn-shell #create_button_label {
+  width: auto; min-width: 0; padding: 0 14px; gap: 6px;
+  background: var(--stnd-accent, #0a84ff) !important; color: #fff !important; opacity: 1;
+}
+body.stn-shell #create_button_label::after { content: '创建角色'; font-family: var(--stnd-font, var(--mainFontFamily, sans-serif)); font-weight: 600; font-size: 14px; }
+
+/* 设置里开了「每条消息都能切换回复」时，手机上其他消息的箭头（酒馆放在两边、盖在正文上）藏掉；只有最后一条在下面那一行切换 */
+body.stn-shell.stn-compact.stn-mes-layout .mes:not(.last_mes) > :is(.swipe_left, .swipeRightBlock) { display: none; }
+/* 编辑角色标题栏的 token 数：卡太大时和酒馆一样标黄 */
+body.stn-shell .stn-sheet-head .stn-char-tokens.warn { color: #f0a43a; }
+
+/* 点自己消息的头像打开人设面板 */
+body.stn-shell #chat .mes[is_user="true"] .avatar { cursor: pointer; }
+
+/* 工具箱按钮上「需要注意」的项数（琥珀色小圆，和状态点同色） */
+.stn-tb-count {
+  display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; margin-left: 2px;
+  border-radius: 9px; background: #e0a040; color: #1d1d1f; font-size: 11px; font-weight: 700; line-height: 1;
+}
+.stn-nav-phone .stn-nav-actions .stn-gbtn > span.stn-tb-count { display: inline-grid; }
+
+/* 背景面板：手机上每行 3 张（酒馆给手机的默认也是 3）。
+   面板里的「−」「+」会把列数存成电脑、手机共用的一个设置，在电脑上调成 5 张，手机上每张就小得没法选。
+   手机上固定 3 张，那两个按钮在手机上按了也不会变，就不显示；电脑上照常可以调 */
+body.stn-shell.stn-compact #Backgrounds :is(#bg_menu_content, #bg_custom_content, .bg_folder_grid) {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+body.stn-shell.stn-compact #Backgrounds :is(#bg_thumb_zoom_in, #bg_thumb_zoom_out) { display: none !important; }
+/* 手机顶栏的人设头像：和图标按钮一样大，圆形 */
+.stn-nav-persona img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; display: block; }
+
+/* ============================================================ 星航仪 · 苹果午夜侧栏与角色书架架构 === */
+
+.stm-left-head {
+  padding: 0 10px 0 14px;
+}
+
+.stm-brand {
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.stm-brand .stm-needle-mark {
+  width: 15px;
+  height: 15px;
+  color: var(--stnd-accent, #5b8def);
+}
+
+.stm-left-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.stm-left-search-wrap {
+  padding: 2px 12px 10px;
+  flex-shrink: 0;
+}
+
+.stm-left-search {
+  height: 32px;
+  border-radius: 8px;
+}
+
+/* macOS / Linear 风格主导航行（替代旧版双大方框 + 八宫格图标墙） */
+.stm-left-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 10px 10px;
+  flex-shrink: 0;
+}
+
+.stm-left-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.stm-left-nav-item:hover {
+  background: var(--stnd-bg2, rgba(255, 255, 255, 0.05));
+  color: var(--SmartThemeBodyColor);
+}
+
+.stm-left-nav-item.active {
+  background: rgba(255, 255, 255, 0.085);
+  color: var(--SmartThemeBodyColor);
+  font-weight: 600;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-left-nav-item.active {
+  background: rgba(0, 0, 0, 0.07);
+}
+
+.stm-left-nav-icon {
+  font-size: 13px;
+  color: var(--stnd-text3, #6b707a);
+  transition: color 0.12s ease;
+}
+
+.stm-left-nav-item.active .stm-left-nav-icon,
+.stm-left-nav-item.has-active .stm-left-nav-icon {
+  color: var(--stnd-accent, #5b8def);
+}
+
+.stm-left-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stm-left-nav-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--stnd-text3, #6b707a);
+}
+
+.stm-left-nav-arrow,
+.stm-native-chev {
+  font-size: 10px;
+  color: var(--stnd-text3, #6b707a);
+  transition: transform 0.16s ease;
+}
+
+.stm-native-chev.open {
+  transform: rotate(90deg);
+}
+
+.stm-inline-warn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e0a040;
+  flex: none;
+}
+
+/* 左栏 36px 紧凑纯图标工具条 + 第三方顶栏扩展独立胶囊（替代旧版双列折叠大黑框） */
+.stm-utility-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 12px 10px;
+  flex-shrink: 0;
+}
+
+.stm-utility-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.038);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-utility-strip {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.stm-util-ico-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 1 1 0%;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6.5px;
+  background: transparent;
+  color: var(--stnd-text3, #7a8291);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.stm-util-ico-btn:hover {
+  background: rgba(255, 255, 255, 0.075);
+  color: var(--SmartThemeBodyColor);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-util-ico-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.stm-util-ico-btn.active {
+  background: var(--stnd-accent-soft, rgba(91, 141, 239, 0.18));
+  color: var(--stnd-accent, #5b8def);
+}
+
+.stm-util-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f0a43a;
+  box-shadow: 0 0 0 1.5px var(--stnd-bg1, #0b0f17);
+}
+
+.stm-ext-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.stm-ext-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-ext-chip {
+  background: rgba(0, 0, 0, 0.045);
+}
+
+.stm-ext-chip:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--SmartThemeBodyColor);
+}
+
+.stm-ext-chip.active {
+  background: var(--stnd-accent-soft, rgba(91, 141, 239, 0.18));
+  color: var(--stnd-accent, #5b8def);
+}
+
+.stm-ext-chip i {
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+
+.stm-ext-chip-img {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+/* 修复浅色第三方美化（如月色书房/白昼博客）在搜索框上注入白色文字或 SVG 占位图导致看不清的问题 */
+.stn-search input,
+.stm-left-search input {
+  color: var(--stnd-text1, var(--t1, inherit)) !important;
+  background-image: none !important;
+  -webkit-text-fill-color: currentColor !important;
+}
+
+.stn-search input::placeholder,
+.stm-left-search input::placeholder {
+  color: var(--stnd-text3, var(--t3, color-mix(in srgb, currentColor 48%, transparent))) !important;
+  -webkit-text-fill-color: var(--stnd-text3, var(--t3, color-mix(in srgb, currentColor 48%, transparent))) !important;
+  opacity: 1 !important;
+}
+
+/* 左栏第一层级：双主控 + 酒馆顶栏 4 列带字宫格 */
+.stm-master-shelf-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9px;
+}
+
+.stm-master-shelf-row.active .stm-master-shelf-main {
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 14%, transparent);
+  color: var(--stnd-text1, inherit);
+  font-weight: 600;
+}
+
+.stm-master-shelf-row.active .stm-master-shelf-main .stm-left-nav-icon {
+  color: var(--stnd-accent, #5b8def);
+  opacity: 1;
+}
+
+.stm-master-shelf-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.stm-gacha-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--stnd-accent, #5b8def) 28%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 10%, transparent);
+  color: var(--stnd-accent, #5b8def);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+
+.stm-gacha-chip:hover {
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 18%, transparent);
+}
+
+.stm-gacha-chip:active {
+  transform: scale(0.96);
+}
+
+.stm-topbar-dock {
+  margin: 2px 8px 6px;
+  padding: 2px 0;
+}
+
+.stm-topbar-bento {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.stm-topbar-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 46px;
+  padding: 6px 2px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--stnd-text2, inherit);
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.stm-topbar-tile:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--stnd-text1, inherit);
+}
+
+.stm-topbar-tile.active {
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 15%, transparent);
+  color: var(--stnd-accent, #5b8def);
+  font-weight: 600;
+}
+
+.stm-topbar-tile.hub .stm-topbar-tile-ico {
+  color: var(--stnd-accent, #5b8def);
+}
+
+.stm-topbar-tile-ico {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14.5px;
+  line-height: 1;
+}
+
+.stm-topbar-tile-cnt {
+  font-style: normal;
+  opacity: 0.62;
+  font-weight: 500;
+}
+
+.stm-topbar-tile-lbl {
+  max-width: 100%;
+  font-size: 11.5px;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stm-ext-pill-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 4px 0;
+}
+
+.stm-ext-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 5.5%, transparent);
+  color: var(--stnd-text2, inherit);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.stm-ext-mini-pill:hover,
+.stm-ext-mini-pill.active {
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 15%, transparent);
+  color: var(--stnd-accent, #5b8def);
+}
+
+/* 顶栏最右侧纯图标检查器开关 + 紧凑版角色头与导入胶囊 */
+.stm-chat-id-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stm-nav-portrait {
+  border-radius: 7px !important;
+}
+
+.stm-save-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--stnd-text2, inherit);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.stm-save-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stm-save-pill > i {
+  font-size: 10px;
+  opacity: 0.65;
+  flex: none;
+}
+
+.stm-nav-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.stm-nav-pill-btn:hover {
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.stm-inspector-toggle {
+  position: relative;
+}
+
+.stm-inspector-toggle.active {
+  background: var(--stnd-accent-soft, rgba(91, 141, 239, 0.18)) !important;
+  color: var(--stnd-accent, #5b8def) !important;
+}
+
+.stm-inspector-ico {
+  display: block;
+}
+
+.stm-inspector-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3.5px;
+  border-radius: 999px;
+  background: #e0a040;
+  color: #14161b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--stnd-bg1, #0b0f17);
+}
+
+/* 左栏列表分组眉标与迷你切换胶囊 */
+.stm-left-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px;
+  padding: 10px 2px 6px;
+  border-top: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.07));
+  flex-shrink: 0;
+}
+
+.stm-left-sec-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--stnd-text3, #6b707a);
+}
+
+.stm-left-mode-pills {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--stnd-bg3, rgba(255, 255, 255, 0.06));
+}
+
+.stm-left-mode-pills button {
+  border: 0;
+  border-radius: 4.5px;
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--stnd-text3, #6b707a);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.stm-left-mode-pills button:hover {
+  color: var(--SmartThemeBodyColor);
+}
+
+.stm-left-mode-pills button.active {
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--SmartThemeBodyColor);
+  font-weight: 600;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-left-mode-pills button.active {
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* 最近对话行：微方圆角头像与克制的选中态 */
+.stn-recent-avatar {
+  border-radius: 8px;
+}
+
+.stn-recent-row {
+  border-radius: 9px;
+}
+
+.stn-recent-row.current {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stn-recent-row.current {
+  background: rgba(0, 0, 0, 0.065);
+}
+
+/* 顶栏：在角色书架页自动消隐底部分割线，与书架画布融为一体 */
+body.stn-shell .stn-nav.stm-nav-home {
+  border-bottom-color: transparent;
+}
+
+.stm-mobile-home-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stm-nav-toggle {
+  border-radius: 8px;
+  background: var(--stnd-bg3, rgba(255, 255, 255, 0.06));
+}
+
+.stm-nav-toggle .stm-needle-mark {
+  width: 14px;
+  height: 14px;
+}
+
+.stm-nav-global-pill {
+  border-radius: 8px;
+  background: var(--stnd-bg3, rgba(255, 255, 255, 0.06));
+}
+
+/* 角色书架首页头部：Apple Books 式两层清爽编排 */
+.stm-home-gallery > .stm-companion-banner {
+  margin-bottom: 16px;
+}
+
+.stm-home-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.stm-home-title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.stm-home-title-row h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.stm-home-quick-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2.5px;
+  border-radius: 9px;
+  background: var(--stnd-bg3, rgba(255, 255, 255, 0.07));
+}
+
+.stm-home-quick-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6.5px;
+  background: transparent;
+  color: var(--stnd-text2, #9ca1aa);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.stm-home-quick-tabs button small {
+  font-size: 11px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.stm-home-quick-tabs button:hover {
+  color: var(--SmartThemeBodyColor);
+}
+
+.stm-home-quick-tabs button.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--SmartThemeBodyColor);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .stm-home-quick-tabs button.active {
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09);
+}
+
+.stm-home-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stm-home-search {
+  width: min(300px, 100%);
+  border-radius: 9px;
+}
+
+.stm-home-more {
+  display: flex;
+  justify-content: center;
+  padding: 24px 0 8px;
+}
+
+@media (max-width: 1000px) {
+  .stm-home-head {
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .stm-home-title-row h1 {
+    font-size: 20px;
+  }
+
+  .stm-home-quick-tabs {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .stm-home-quick-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .stm-home-quick-tabs button {
+    flex: 1 0 auto;
+    justify-content: center;
+  }
+
+  .stm-home-search {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .stm-home-toolbar .stn-home-tools {
+    width: 100%;
+    justify-content: space-between;
+  }
+}

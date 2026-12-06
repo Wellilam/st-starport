@@ -1,0 +1,89 @@
+/**
+ * 星航仪三合一内嵌工作台宿主：
+ * - 将完整版「User 人设衣柜」原地挂载进「全局 › 人设」页签；
+ * - 将完整版「预设与世界书缝合 / 自由排序管理器」原地挂载进「全局 › 预设」与「全局 › 世界书」页签；
+ * - 两个重型内核均为独立按需懒加载分包，进站 0 阻塞，点开对应页签秒级挂载。
+ */
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { activeStandaloneCompanionExts, ecosystemTick, takeoverStandaloneCompanions } from '../tools/ecosystem';
+
+export function CompanionTakeoverBanner() {
+  void ecosystemTick.value;
+  const active = activeStandaloneCompanionExts();
+  if (!active.length) return null;
+  const names = active.map((a) => a.label).join('、');
+  return (
+    <div class="stm-companion-banner">
+      <div class="stm-companion-banner-text">
+        <b>星港已完整内置「人设衣柜」与「预设/世界书缝合管理」</b>
+        <small>检测到独立旧插件（{names}）仍在同时运行；一键停用旧插件后原数据 100% 共用，进酒馆还能少加载近 1MB。</small>
+      </div>
+      <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => { void takeoverStandaloneCompanions(); }}>
+        一键停用旧独立插件
+      </button>
+    </div>
+  );
+}
+
+export function EmbeddedWardrobeView() {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    let unmountFn: (() => void) | undefined;
+    void import('../bundled/wardrobe').then(async (m) => {
+      if (!alive || !hostRef.current) return;
+      unmountFn = m.unmountInlineWardrobe;
+      await m.mountInlineWardrobe(hostRef.current);
+      if (alive) setLoading(false);
+    }).catch((err) => {
+      console.error('[StarNav] failed to mount inline wardrobe', err);
+      if (alive) setLoading(false);
+    });
+    return () => {
+      alive = false;
+      try { unmountFn?.(); } catch { /* ignore */ }
+    };
+  }, []);
+
+  return (
+    <div class="stm-embedded-host">
+      <CompanionTakeoverBanner />
+      {loading && <div class="stn-empty">正在载入内置人设衣柜…</div>}
+      <div ref={hostRef} class="stm-inline-wb-slot" />
+    </div>
+  );
+}
+
+export function EmbeddedStitcherView({ domain }: { domain: 'preset' | 'worldbook' }) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    let unmountFn: (() => void) | undefined;
+    const mode = domain === 'preset' ? 'manage_preset' : 'manage_wb';
+    setLoading(true);
+    void import('../bundled/stitcher').then(async (m) => {
+      if (!alive || !hostRef.current) return;
+      unmountFn = m.unmountInlineStitcher;
+      await m.mountInlineStitcher(hostRef.current, mode);
+      if (alive) setLoading(false);
+    }).catch((err) => {
+      console.error('[StarNav] failed to mount inline stitcher', err);
+      if (alive) setLoading(false);
+    });
+    return () => {
+      alive = false;
+      try { unmountFn?.(); } catch { /* ignore */ }
+    };
+  }, [domain]);
+
+  return (
+    <div class="stm-embedded-host">
+      {loading && <div class="stn-empty">正在载入内置{domain === 'preset' ? '预设' : '世界书'}工作台…</div>}
+      <div ref={hostRef} class="stm-inline-wb-slot" />
+    </div>
+  );
+}

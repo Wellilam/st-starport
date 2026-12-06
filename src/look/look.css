@@ -1,0 +1,606 @@
+/* =====================================================================
+   StarMap 美化：苹果风深色。只改「长什么样」——颜色、字体、字号、间距、圆角；
+   不改布局（布局由三栏界面负责），不碰消息里卡片自己渲染的 HTML 的样式。
+
+   两层：
+   1. 颜色变量（--stnd-*）一直都在：工具箱和三栏界面都用它，所以两边永远是同一套颜色。
+      用 :where(:root) 写，优先级为 0，别的主题自己定义了同名变量时让给它。
+   2. html.stn-look：「美化」开关打开时，才把酒馆自己的界面（面板、按钮、输入框、
+      消息、弹窗、提示）换成同一套颜色和质感。关掉就是酒馆主题本来的样子。
+
+   层级只靠底色深浅 + 留白 + 字重/字色；线只用在有意义的地方（面板和聊天的分界、输入焦点）。
+   ===================================================================== */
+
+/* ---------- 1. 颜色变量 ----------
+   默认（没开美化、用的是别人的主题）：从酒馆主题自己的颜色算出来——浅色主题就是浅底深字，
+   这样三栏界面和工具箱永远和主题一致，不会出现深底深字。
+   开着美化时（下面 html.stn-look）：换成固定的苹果风深色。 */
+:where(:root) {
+  --stnd-canvas: var(--SmartThemeChatTintColor);
+  --stnd-bg1: var(--SmartThemeBlurTintColor);
+  --stnd-bg2: color-mix(in srgb, var(--SmartThemeBodyColor) 7%, transparent);
+  --stnd-bg2-hover: color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent);
+  --stnd-bg3: color-mix(in srgb, var(--SmartThemeBodyColor) 8%, transparent);
+  --stnd-text1: var(--SmartThemeBodyColor);
+  /* 灰字有多深：look.ts 按这套主题的底色算，保证至少 4.5:1 */
+  --stnd-text2: color-mix(in srgb, var(--SmartThemeBodyColor) var(--stn-t2, 66%), transparent);
+  --stnd-text3: color-mix(in srgb, var(--SmartThemeBodyColor) var(--stn-t3, 45%), transparent);
+  --stnd-hairline: color-mix(in srgb, var(--SmartThemeBodyColor) 10%, transparent);
+  --stnd-line: color-mix(in srgb, var(--SmartThemeBodyColor) 15%, transparent);
+  /* 唯一强调色：当前 / 焦点 / 可操作。脚本会把它写在 <html> 上 */
+  --stnd-accent: #4578f6;
+  --stnd-accent-soft: color-mix(in srgb, var(--stnd-accent) 16%, transparent);
+  /* 星盘副点缀金（仅用于星盘徽标、收藏星标与细微刻度，不抢主按钮色） */
+  --stm-gold: #d4a853;
+  /* 你的消息的底色：中性的一点点，只用来分清轮次。不用强调色——强调色只表示「当前 / 可以点」 */
+  --stnd-user-tint: color-mix(in srgb, var(--SmartThemeBodyColor) 2.5%, transparent);
+  /* 圆角只有这一套：小标记 4 / 按钮、输入框、列表行 8 / 卡片、消息、提示 12 / 弹窗、大面板、输入栏 16 / 首页角色卡 20。
+     嵌套时里面一层 = 外层 − 间距（同心），比如分段标签：外框 8、内边距 2、按钮 6。 */
+  --stnd-r-xs: 4px;
+  --stnd-r-s: 8px;
+  --stnd-r-m: 12px;
+  --stnd-r-l: 16px;
+  --stnd-r-xl: 20px;
+  /* 间距也只有这一套，4 的倍数：
+     4 点和字、图标和字 / 8 行内、行上下、相邻控件 / 12 控件横向、小块 / 16 分区内边距、分区之间 /
+     24 电脑上面板边 → 内容、两栏之间 / 32 页面级的收尾 */
+  --stnd-s-1: 4px;
+  --stnd-s-2: 8px;
+  --stnd-s-3: 12px;
+  --stnd-s-4: 16px;
+  --stnd-s-5: 24px;
+  --stnd-s-6: 32px;
+  /* 按用途取（手机上在 shell.css 的 body.stn-compact 里换成小一档） */
+  --stnd-inset: var(--stnd-s-5);       /* 大面板：边 → 内容 */
+  --stnd-card: var(--stnd-s-4);        /* 分区（一组设置 / 一块卡片）的内边距 */
+  --stnd-row-y: var(--stnd-s-2);       /* 可点的一行的上下 */
+  /* 阅读栏：正文一行 44 个字左右（再宽眼睛换行时容易找错行），加上头像那一列 */
+  --stnd-read-w: calc(44em + 96px);
+  /* 「阅读宽度」选了宽 / 铺满时换掉（全局工具箱 › 美化） */
+  --stnd-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Noto Sans", sans-serif;
+}
+
+/* 工具箱自带的美化，三套：深色（默认）/ 浅色 / 护眼。
+   深色：底色越往上越亮；浅色和护眼：底色是纸，卡片比纸更白。文字三级，线很淡。
+   两级灰字在聊天区、面板、卡片三种底色上都至少 4.5:1（WCAG 小字的标准），所以浅色、护眼的灰比看起来该有的深。 */
+html.stn-look {
+  color-scheme: dark;
+  --stnd-canvas: #111722;     /* 中央阅读画布与角色书架：微抬的午夜石板页 */
+  --stnd-bg1: #0b0f17;        /* 左右侧栏与弹窗外框：深沉内凹的苹果午夜墨色 */
+  --stnd-bg2: #161d2b;        /* 分组卡片与次级块面 */
+  --stnd-bg2-hover: #1e2739;
+  --stnd-bg3: rgba(148, 170, 212, 0.105); /* 输入框与分段槽：无框轻填充 */
+  --stnd-text1: #edf1f8;
+  --stnd-text2: rgba(230, 236, 248, 0.70);
+  --stnd-text3: rgba(202, 214, 238, 0.48);
+  --stnd-hairline: rgba(196, 214, 248, 0.08);
+  --stnd-line: rgba(196, 214, 248, 0.13);
+  --stnd-user-tint: rgba(196, 214, 248, 0.028);
+  --stm-gold: #c9a255;
+  /* 正文里的斜体（动作、旁白）浅一级，引号里的话（对白）用正文色。
+     聊天内容区全是中性色：强调色只用在工具栏、面板这些「可以点」的地方 */
+  --stnd-em: #b0bcd0;
+  --stnd-quote: #f5f7fc;
+}
+/* 浅色：星纸浅昼，白天读长文 */
+html.stn-look.stn-look-light {
+  color-scheme: light;
+  --stnd-canvas: #f8f7f3;
+  --stnd-bg1: #f0eee8;
+  --stnd-bg2: #ffffff;
+  --stnd-bg2-hover: #f5f3ed;
+  --stnd-bg3: rgba(88, 98, 120, 0.1);
+  --stnd-text1: #1a1d24;
+  --stnd-text2: rgba(42, 48, 60, 0.85);
+  --stnd-text3: rgba(56, 64, 80, 0.72);
+  --stnd-hairline: rgba(24, 30, 44, 0.08);
+  --stnd-line: rgba(24, 30, 44, 0.13);
+  --stnd-user-tint: rgba(24, 30, 44, 0.022);
+  --stm-gold: #9b6d17;
+  --stnd-em: #646b78;
+  --stnd-quote: #1a1d24;
+  /* 酒馆把「浅一点的字、图标、边框」写死成半透明白色（关掉的提示词、提示词列表的图标……），只适合深色底。
+     浅底上换成半透明的正文色，透明度不变 */
+  --white20a: rgba(29, 29, 31, 0.2);
+  --white30a: rgba(29, 29, 31, 0.3);
+  --white50a: rgba(29, 29, 31, 0.5);
+  --white60a: rgba(29, 29, 31, 0.6);
+  --white70a: rgba(29, 29, 31, 0.7);
+}
+/* 护眼：暖黄纸色，对比度低一点，久看不累 */
+html.stn-look.stn-look-warm {
+  color-scheme: light;
+  --stnd-canvas: #f4ecd8;
+  --stnd-bg1: #ece2ca;
+  --stnd-bg2: #faf4e4;
+  --stnd-bg2-hover: #f3ebd6;
+  --stnd-bg3: rgba(91, 70, 40, 0.1);
+  --stnd-text1: #3b2f22;
+  --stnd-text2: rgba(59, 47, 34, 0.86);
+  --stnd-text3: rgba(59, 47, 34, 0.72);
+  --stnd-hairline: rgba(59, 47, 34, 0.1);
+  --stnd-line: rgba(59, 47, 34, 0.16);
+  --stnd-user-tint: rgba(91, 70, 40, 0.04);
+  --stnd-em: #7a6a55;
+  --stnd-quote: #3b2f22;
+  /* 同浅色：酒馆写死的半透明白色换成半透明的正文色 */
+  --white20a: rgba(59, 47, 34, 0.2);
+  --white30a: rgba(59, 47, 34, 0.3);
+  --white50a: rgba(59, 47, 34, 0.5);
+  --white60a: rgba(59, 47, 34, 0.6);
+  --white70a: rgba(59, 47, 34, 0.7);
+}
+/* 浅底上，提醒 / 正常 / 出错这几个状态色要深一点才看得清 */
+html.stn-look:is(.stn-look-light, .stn-look-warm) .stn-scope,
+html.stn-look:is(.stn-look-light, .stn-look-warm) .stn-panel { --ok: #248a3d; --warnc: #b25000; --bad: #d70015; --stm-gold: #9b6d17; }
+
+/* ---------- 2. 把酒馆的主题变量换成这一套 ----------
+   酒馆把主题颜色直接写在 <html style="…"> 上，所以这里要 !important 才压得过。
+   酒馆里由这些变量算出来的颜色（思考过程的字色等）会跟着一起变。 */
+html.stn-look {
+  --SmartThemeBodyColor: var(--stnd-text1) !important;
+  --SmartThemeEmColor: var(--stnd-em) !important;
+  --SmartThemeUnderlineColor: var(--stnd-text1) !important;
+  --SmartThemeQuoteColor: var(--stnd-quote) !important;
+  --SmartThemeBlurTintColor: var(--stnd-bg1) !important;
+  --SmartThemeChatTintColor: var(--stnd-canvas) !important;
+  --SmartThemeUserMesBlurTintColor: var(--stnd-user-tint) !important;
+  --SmartThemeBotMesBlurTintColor: transparent !important;
+  --SmartThemeShadowColor: transparent !important;
+  --SmartThemeBorderColor: var(--stnd-hairline) !important;
+  --SmartThemeFastUIBGColor: var(--stnd-bg1) !important;
+  --interactable-outline-color: var(--stnd-accent);
+  --mainFontFamily: var(--stnd-font);
+}
+
+/* 背景模糊：自带美化的底色都是不透明的实色，模糊看不出来，却让每打一个字都要重新模糊一遍输入栏背后的内容，
+   打字会卡（实测每个字到画面刷新从约 25ms 变成 38–69ms）。所以全部关掉。 */
+html.stn-look :is(#chat, #send_form, #form_sheld, #top-bar, .drawer-content, #left-nav-panel, #right-nav-panel, .popup, #shadow_popup, #select_chat_popup, #character_popup, .mes) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.stn-look body {
+  background-color: var(--stnd-canvas);
+  -webkit-font-smoothing: antialiased;
+}
+/* 聊天区和输入区留一点透明，让背景图透出来（不加模糊，见上面）。没设背景图时透出来的是 body 的同一个底色，看起来不变 */
+html.stn-look :is(#chat, #form_sheld) { background-color: color-mix(in srgb, var(--stnd-canvas) 82%, transparent); }
+/* 有背景图（<html> 上有 stn-has-bg，见 bgShade.ts）：三套美化都一样，聊天区盖一层黑，
+   深浅按图的亮度算（--stnd-shade，30%–70%，暗图盖 30%，亮图盖得多），
+   正文换成深色那套的浅色字，加一圈暗光晕托住图里局部很亮的地方。没有背景图时上面那条不变。 */
+/* 黑色盖在背景图那一层上，图画到哪就盖到哪：只盖聊天区和输入区的话，iOS 上图比这两块大，左右和底下会露出没盖的图 */
+html.stn-look :is(#bg1, #bg_custom, #bg_animation),
+html.stn-look :is(#bg1, #bg_custom, #bg_animation) * {
+  pointer-events: none !important;
+  cursor: default !important;
+}
+html.stn-look.stn-has-bg :is(#chat, #form_sheld) { background-color: transparent; }
+html.stn-look.stn-has-bg #bg1::after { content: ''; position: absolute; inset: 0; pointer-events: none; background-color: rgba(0, 0, 0, var(--stnd-shade, 0.4)); }
+html.stn-look.stn-has-bg #chat {
+  color-scheme: dark;
+  --stnd-text1: #ececf1;
+  --stnd-text2: rgba(235, 235, 245, 0.7);
+  --stnd-text3: rgba(235, 235, 245, 0.54);
+  --stnd-hairline: rgba(255, 255, 255, 0.07);
+  --stnd-line: rgba(255, 255, 255, 0.1);
+  --stnd-user-tint: rgba(255, 255, 255, 0.022);
+  --stnd-em: #b9b9c3;
+  --stnd-quote: var(--stnd-quote-onbg, #f5f5f7);
+  --white20a: rgba(255, 255, 255, 0.2);
+  --white30a: rgba(255, 255, 255, 0.3);
+  --white50a: rgba(255, 255, 255, 0.5);
+  --white60a: rgba(255, 255, 255, 0.6);
+  --white70a: rgba(255, 255, 255, 0.7);
+  /* 酒馆的颜色变量在 <html> 上就算好了，往下传的是算好的值：这里要重新写一遍才会变 */
+  --SmartThemeBodyColor: #ececf1 !important;
+  --SmartThemeEmColor: #b9b9c3 !important;
+  --SmartThemeUnderlineColor: #ececf1 !important;
+  --SmartThemeQuoteColor: var(--stnd-quote-onbg, #f5f5f7) !important;
+}
+html.stn-look.stn-has-bg #chat .mes :is(.mes_text, .TH-streaming, .name_text, .mes_reasoning) { text-shadow: 0 0 2px rgba(0, 0, 0, 0.8), 0 0 8px rgba(0, 0, 0, 0.5); }
+html.stn-look ::selection { background-color: color-mix(in srgb, var(--stnd-accent) 40%, transparent); }
+
+/* ---------- 3. 顶栏和面板 ---------- */
+html.stn-look #top-bar {
+  background-color: var(--stnd-bg1);
+  border-color: transparent;
+  box-shadow: none;
+}
+html.stn-look #top-settings-holder .drawer-icon { color: var(--stnd-text2); }
+html.stn-look #top-settings-holder .drawer-icon:hover { color: var(--stnd-text1); }
+html.stn-look #top-settings-holder .drawer-icon.openIcon { color: var(--stnd-accent); }
+
+html.stn-look .drawer-content,
+html.stn-look #left-nav-panel,
+html.stn-look #right-nav-panel {
+  background-color: var(--stnd-bg1);
+  border-color: var(--stnd-hairline);
+  box-shadow: none;
+}
+html.stn-look .drawer-content h3,
+html.stn-look .drawer-content h4 { font-weight: 600; letter-spacing: 0; }
+
+/* 分组标题条（扩展列表、用户设置的栏目）：去掉渐变和描边，只用第 2 层底色 */
+html.stn-look :is(#extensions_settings, #extensions_settings2) .inline-drawer-toggle.inline-drawer-header,
+html.stn-look #user-settings-block h4,
+html.stn-look .standoutHeader {
+  background-image: none;
+  background-color: var(--stnd-bg2);
+  border-color: transparent;
+  border-radius: var(--stnd-r-m);
+  padding: var(--stnd-s-2) var(--stnd-s-3);
+  font-weight: 600;
+}
+html.stn-look :is(#extensions_settings, #extensions_settings2) .inline-drawer-toggle.inline-drawer-header:hover,
+html.stn-look .standoutHeader.inline-drawer-header:hover {
+  filter: none;
+  background-color: var(--stnd-bg2-hover);
+}
+html.stn-look .inline-drawer-header .inline-drawer-icon { filter: none; color: var(--stnd-text3); }
+html.stn-look .standoutHeader ~ .inline-drawer-content { border-color: transparent; background-color: transparent; }
+html.stn-look hr,
+html.stn-look .sysHR {
+  border: 0;
+  border-top: 1px solid var(--stnd-hairline);
+  background: none;
+  opacity: 1;
+}
+
+/* ---------- 4. 控件 ---------- */
+/* 输入框：填充色就是它的形状；获得焦点时出现强调色的细圈 */
+html.stn-look .text_pole,
+html.stn-look select,
+html.stn-look textarea:not(#send_textarea) {
+  background-color: var(--stnd-bg3);
+  border-color: transparent;
+  border-radius: var(--stnd-r-s);
+  color: var(--stnd-text1);
+}
+html.stn-look .text_pole::placeholder,
+html.stn-look textarea::placeholder { color: var(--stnd-text3); }
+html.stn-look .text_pole:focus,
+html.stn-look select:focus,
+html.stn-look textarea:not(#send_textarea):focus {
+  outline: none;
+  border-color: var(--stnd-accent);
+  box-shadow: 0 0 0 3px var(--stnd-accent-soft);
+}
+html.stn-look select option { background-color: var(--stnd-bg1); color: var(--stnd-text1); }
+/* 酒馆的多选框（比如「已启用的世界书」）：框和输入框一样，选中的每一项是一个小块。
+   酒馆给的是半透明黑底，只适合深色，浅色和护眼下是一片深灰、字看不清 */
+html.stn-look span.select2.select2-container .select2-selection { background-color: var(--stnd-bg3); border-color: transparent; border-radius: var(--stnd-r-s); color: var(--stnd-text1); }
+html.stn-look span.select2.select2-container .select2-selection__choice { background-color: var(--stnd-bg2); border-color: var(--stnd-hairline); color: var(--stnd-text1); }
+html.stn-look span.select2.select2-container :is(.select2-selection__choice__display, .select2-selection__choice__remove) { background-color: transparent; color: inherit; }
+/* 酒馆面板里的表单：原来每个标题离上一个控件和离自己的控件一样近（5–8px），看不出哪个标题管哪个框，
+   就显得挤。改成「标题贴着自己的控件（8），和上一组拉开（24）」，一眼按组看。
+   只管不在横排里的标题，横排（标题 + 按钮）里加上边距会错位。 */
+html.stn-look .drawer-content :not(.flex-container, .inline-drawer-header) > :is(h3, h4) { margin: var(--stnd-s-5) 0 var(--stnd-s-2); }
+html.stn-look .drawer-content h4 { font-size: 14px; }
+/* 并排几栏（用户设置、格式化）：每栏最顶上的标题不留上边距，几栏才能顶端对齐。
+   「最顶上」= 从并排的那一行往下，一路都是第一个子元素；栏中间的分组标题不受影响 */
+html.stn-look .drawer-content .flex-container:not(.flexFlowColumn) > * > :is(h3, h4):first-child,
+html.stn-look .drawer-content .flex-container:not(.flexFlowColumn) > * > :first-child > :is(h3, h4):first-child,
+html.stn-look .drawer-content .flex-container:not(.flexFlowColumn) > * > :first-child > :first-child > :is(h3, h4):first-child { margin-top: 0; }
+html.stn-look .drawer-content :is(.text_pole, select) { margin-block: 0 var(--stnd-s-2); }
+html.stn-look .drawer-content .flex-container { gap: var(--stnd-s-2); }
+/* 滑块（预设里的温度、上下文长度…）：一个滑块一组，组和组之间拉开；名字靠左，和别的标题对齐 */
+html.stn-look .drawer-content .range-block { margin-bottom: var(--stnd-s-4); }
+html.stn-look .drawer-content .range-block-title { margin-bottom: var(--stnd-s-1); text-align: left; justify-content: flex-start; }
+
+/* 按钮：底色即形状，悬停变亮；不再整体变灰 */
+html.stn-look .menu_button {
+  filter: none;
+  background-color: var(--stnd-bg2);
+  border-color: transparent;
+  border-radius: var(--stnd-r-s);
+  color: var(--stnd-text1);
+}
+html.stn-look .menu_button:not(.disabled):not([disabled]):hover,
+html.stn-look .menu_button:not(.disabled):not([disabled]).active {
+  background-color: var(--stnd-bg2-hover);
+}
+html.stn-look .menu_button.redWarningBG,
+html.stn-look .menu_button.caution { background-color: color-mix(in srgb, #ff453a 70%, var(--stnd-bg2)); }
+
+/* 勾选框：没勾是浅填充，勾上是强调色 + 白勾 */
+html.stn-look input[type='checkbox'] {
+  background-color: var(--stnd-bg3);
+  border-color: var(--stnd-line);
+  outline: none;
+  box-shadow: none;
+  filter: none;
+  border-radius: var(--stnd-r-xs);
+}
+html.stn-look input[type='checkbox']:checked {
+  background-color: var(--stnd-accent);
+  border-color: transparent;
+}
+html.stn-look input[type='checkbox']::before { box-shadow: inset 1em 1em #fff; }
+html.stn-look input[type='range'],
+html.stn-look input[type='radio'] { accent-color: var(--stnd-accent); }
+
+/* 细滚动条 */
+html.stn-look ::-webkit-scrollbar { width: 8px; height: 8px; }
+html.stn-look ::-webkit-scrollbar-track { background: transparent; }
+html.stn-look ::-webkit-scrollbar-thumb {
+  background-color: var(--stnd-bg2-hover);
+  border: 2px solid transparent;
+  border-radius: var(--stnd-r-s);
+  background-clip: padding-box;
+}
+html.stn-look ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--stnd-text1) 30%, transparent); }
+
+/* ---------- 5. 聊天 ---------- */
+/* AI 的消息不加底，正文直接排在底色上；你的消息用很淡的强调色底区分轮次 */
+/* 聊天是一篇连续的文字，不是一张张卡片：消息不加圆角（气泡模式也一样） */
+html.stn-look #chat .mes {
+  padding: 14px 16px 10px;
+  margin-bottom: 4px;
+  border-color: transparent;
+  border-radius: 0;
+}
+html.stn-look #chat .mes[is_user="true"] { background-color: var(--stnd-user-tint); }
+/* 阅读栏：整条消息（头像、名字、正文）作为一栏居中，名字和正文左边对齐；卡片自己画的界面也在这一栏里 */
+html.stn-look #chat .mes { max-width: var(--stnd-read-w); margin-left: auto; margin-right: auto; }
+html.stn-look #chat .mes .mes_block { min-width: 0; }
+html.stn-look #chat .mes .name_text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--stnd-text1);
+}
+html.stn-look #chat .mes .timestamp,
+html.stn-look #chat .mes .mesIDDisplay,
+html.stn-look #chat .mes .tokenCounterDisplay,
+html.stn-look #chat .mes .mes_timer {
+  font-size: 11.5px;
+  color: var(--stnd-text3);
+}
+/* 电脑上楼层号、用时、token 数排在头像下面：和头像隔开一点，不贴着 */
+html.stn-look #chat .mes > .mesAvatarWrapper > .avatar { margin-bottom: 6px; }
+/* 消息操作按钮是次要的：平时淡，移到消息上才清楚 */
+html.stn-look #chat .mes .mes_buttons,
+html.stn-look #chat .mes .extraMesButtonsHint { opacity: 0.4; transition: opacity 0.15s; }
+html.stn-look #chat .mes:hover .mes_buttons,
+html.stn-look #chat .mes:hover .extraMesButtonsHint { opacity: 1; }
+/* 正文：只调段落的行距和段距，卡片自己的 HTML 不碰 */
+html.stn-look #chat :is(.mes_text, .TH-streaming > div) > p { line-height: 1.8; margin: 0 0 0.75em; }
+html.stn-look #chat :is(.mes_text, .TH-streaming > div) > p:last-child { margin-bottom: 0; }
+html.stn-look #chat :is(.mes_text, .TH-streaming > div) > pre,
+html.stn-look #chat :is(.mes_text, .TH-streaming > div) > p > code {
+  border-radius: var(--stnd-r-s);
+  background-color: var(--stnd-bg2);
+}
+html.stn-look #chat .mes.smallSysMes { color: var(--stnd-text3); }
+html.stn-look .mes_reasoning_details { border-radius: var(--stnd-r-m); }
+
+/* 输入区：和阅读栏对齐，四周留白、四角都圆，像一条浮着的输入栏（不贴屏幕边） */
+html.stn-look #form_sheld {
+  padding: 4px max(12px, calc((100% - var(--stnd-read-w)) / 2)) 12px !important;
+  box-sizing: border-box;
+}
+html.stn-look #send_form {
+  background-color: var(--stnd-bg1);
+  border-color: var(--stnd-hairline);
+  border-radius: var(--stnd-r-l);
+}
+html.stn-look #send_form.no-connection { border-color: color-mix(in srgb, #ff453a 50%, transparent); }
+html.stn-look #send_textarea { background-color: transparent; border-color: transparent; }
+/* 输入栏两边的图标保持一行，不要因为栏变窄就挤成两行把输入栏撑高 */
+html.stn-look #leftSendForm, html.stn-look #rightSendForm { flex-wrap: nowrap; flex-shrink: 0; width: auto; }
+html.stn-look #send_textarea::placeholder { color: var(--stnd-text3); }
+html.stn-look #leftSendForm .fa-solid,
+html.stn-look #rightSendForm .fa-solid { color: var(--stnd-text2); }
+html.stn-look #leftSendForm .fa-solid:hover,
+html.stn-look #rightSendForm .fa-solid:hover { color: var(--stnd-text1); }
+
+/* ---------- 6. 角色列表、首页 ---------- */
+html.stn-look .character_select,
+html.stn-look .group_select,
+html.stn-look .bogus_folder_select { border-radius: var(--stnd-r-m); }
+html.stn-look .character_select:hover,
+html.stn-look .group_select:hover,
+html.stn-look .bogus_folder_select:hover { background-color: var(--stnd-bg2); }
+html.stn-look .character_select.selected,
+html.stn-look .group_select.selected { background-color: var(--stnd-accent-soft); }
+html.stn-look .ch_name { font-weight: 600; }
+
+html.stn-look .welcomePanel { background: transparent; border-color: transparent; }
+html.stn-look .welcomePanel .recentChat {
+  padding: 12px 14px;
+  background-color: var(--stnd-bg2);
+  border-color: transparent;
+  border-radius: var(--stnd-r-m);
+}
+html.stn-look .welcomePanel .recentChat:hover { background-color: var(--stnd-bg2-hover); }
+html.stn-look .welcomePanel .recentChat .chatDate,
+html.stn-look .welcomePanel .recentChat .chatStats { color: var(--stnd-text3); }
+html.stn-look .welcomePanel .recentChat .chatMessage { color: var(--stnd-text2); }
+
+/* ---------- 7. 弹窗和提示 ---------- */
+/* 弹窗浮在最上层：这里的阴影是「它在上面」的意思，不是装饰 */
+html.stn-look .popup {
+  background-color: var(--stnd-bg1);
+  border-color: var(--stnd-hairline);
+  border-radius: var(--stnd-r-l);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  padding: var(--stnd-s-4) var(--stnd-s-5);
+}
+html.stn-look .popup .popup-content { padding: 0; }
+html.stn-look .popup .popup-controls { gap: var(--stnd-s-3); }
+html.stn-look .popup::backdrop { background-color: rgba(0, 0, 0, 0.5); }
+
+/* 通知：像系统通知一样的圆角卡片，一圈细边；类型用左边一个有颜色的图标表示（不再用左边那条色条）；右上角 ✕ 可以关掉 */
+/* 底色和字色都加 !important：开着星航适配美化时，提示的颜色全由这里定。
+   别的样式（留下来的美化 CSS、插件、脚本）只盖掉其中一样的话，会变成深色底配深色字，看不清（玩家截图：深红底、正文几乎看不见） */
+html.stn-look #toast-container > div {
+  position: relative;
+  padding: 12px 38px 12px 46px;
+  background-color: var(--stnd-bg2) !important;
+  background-image: none !important;
+  color: var(--stnd-text1) !important;
+  border: 1px solid var(--stnd-line);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  opacity: 1;
+  font-family: var(--stnd-font);
+  font-size: 13px;
+  line-height: 1.5;
+}
+html.stn-look #toast-container > div:hover { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); }
+html.stn-look #toast-container .toast-title { margin-bottom: 2px; font-size: 13.5px; font-weight: 600; color: var(--stnd-text1) !important; }
+html.stn-look #toast-container .toast-message { color: var(--stnd-text2) !important; }
+html.stn-look #toast-container > div::before {
+  position: absolute; left: 16px; top: 13px;
+  font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 17px; line-height: 1;
+  content: "\f05a"; color: var(--stnd-accent);
+}
+html.stn-look #toast-container > .toast-success::before { content: "\f058"; color: #30d158; }
+html.stn-look #toast-container > .toast-warning::before { content: "\f071"; color: #ff9f0a; }
+html.stn-look #toast-container > .toast-error::before { content: "\f057"; color: #ff453a; }
+html.stn-look #toast-container .toast-close-button {
+  position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; margin: 0; padding: 0;
+  border-radius: 50%; background: none; color: var(--stnd-text3); text-shadow: none; opacity: 1;
+  font-size: 18px; font-weight: 400; line-height: 22px; text-align: center;
+}
+html.stn-look #toast-container .toast-close-button:hover { background: var(--stnd-bg2-hover); color: var(--stnd-text1); }
+
+/* ---------- 8. 酒馆自带面板：间距、悬停、能点的地方 ----------
+   只改样子，不改顺序、内容和控件。
+   - 分组标题条（「对话补全预设」）和它下面那一行控件分开，不再贴在一起。
+   - 能展开的一行（「快速提示词编辑」「实用提示词」「角色名称行为」…）整行都能点：
+     悬停时整行变亮、箭头变亮，光标是手指；行和行之间留出一点空。
+   - 勾选框和标题左边对齐，说明文字和上下拉开一点。
+   - 滑块右边的数字框和别的输入框同一个样子。
+   - 提示词列表每一行悬停时变亮，边框变淡。
+   世界书条目和扩展设置有自己的排法，不在这里改。 */
+html.stn-look .drawer-content .standoutHeader:not(.inline-drawer-header) { margin-bottom: var(--stnd-s-2); }
+
+html.stn-look .drawer-content :not(#WorldInfo *, #extensions_settings, #extensions_settings *, #extensions_settings2, #extensions_settings2 *) > .inline-drawer > .inline-drawer-toggle.inline-drawer-header:not(.standoutHeader) {
+  margin: 2px calc(-1 * var(--stnd-s-2));
+  padding: var(--stnd-s-2);
+  border-radius: var(--stnd-r-s);
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+html.stn-look .drawer-content :not(#WorldInfo *, #extensions_settings, #extensions_settings *, #extensions_settings2, #extensions_settings2 *) > .inline-drawer > .inline-drawer-toggle.inline-drawer-header:not(.standoutHeader):hover {
+  background-color: var(--stnd-bg2);
+}
+html.stn-look .drawer-content .inline-drawer-header:hover .inline-drawer-icon { color: var(--stnd-text1); }
+html.stn-look .drawer-content .inline-drawer-icon { transition: color 0.12s; }
+/* 能展开的几行连在一起；后面跟着别的东西时（比如「实用提示词」下面的「种子」）拉开一点 */
+html.stn-look .drawer-content :not(#WorldInfo *, #extensions_settings, #extensions_settings2) > .inline-drawer + :not(.inline-drawer) { margin-top: var(--stnd-s-3); }
+/* 展开后，内容和标题之间留一点空 */
+html.stn-look .drawer-content :not(#WorldInfo *) > .inline-drawer > .inline-drawer-content { padding-top: var(--stnd-s-1); }
+
+/* 勾选框：和标题左边对齐，框和字之间 8px，框和第一行字居中 */
+html.stn-look .drawer-content label.checkbox_label { column-gap: var(--stnd-s-2); align-items: center; }
+html.stn-look .drawer-content label.checkbox_label > input[type='checkbox'] { margin: 0; flex: none; }
+html.stn-look .drawer-content .toggle-description { margin: 2px 0 var(--stnd-s-1); color: var(--stnd-text3); line-height: 1.45; }
+html.stn-look .drawer-content .checkbox_label + .toggle-description,
+html.stn-look .drawer-content .checkbox_label + small { margin-top: 2px; }
+
+/* 滑块右边的数字框 */
+html.stn-look .range-block-counter input {
+  background-color: var(--stnd-bg3);
+  border-color: transparent;
+  border-radius: var(--stnd-r-s);
+  color: var(--stnd-text1);
+}
+html.stn-look .range-block-counter input:focus { outline: none; border-color: var(--stnd-accent); box-shadow: 0 0 0 3px var(--stnd-accent-soft); }
+
+/* 提示词列表（预设里的「提示词」） */
+/* 多写一个 #completion_prompt_manager：关掉的那几行酒馆另给了边框，要盖过它，开着关着边框一样 */
+html.stn-look #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt {
+  border-color: var(--stnd-hairline);
+  border-radius: var(--stnd-r-s);
+  transition: background-color 0.12s;
+}
+html.stn-look #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt:hover { background-color: var(--stnd-bg2-hover); }
+/* 行里的小图标（编辑、开关、断开）：悬停时变亮，看得出能点 */
+html.stn-look #completion_prompt_manager_list :is(.prompt-manager-edit-action, .prompt-manager-toggle-action, .prompt-manager-detach-action, .prompt-manager-inspect-action) { transition: color 0.12s, opacity 0.12s; }
+html.stn-look #completion_prompt_manager_list :is(.prompt-manager-edit-action, .prompt-manager-toggle-action, .prompt-manager-detach-action, .prompt-manager-inspect-action):hover { color: var(--stnd-text1); opacity: 1; }
+
+/* 面板里没有底色的图标按钮（.interactable）：悬停时有底色，键盘选中时有圈 */
+html.stn-look .drawer-content .interactable:not(.menu_button, input, select, textarea, label, .inline-drawer-toggle) { border-radius: var(--stnd-r-xs); transition: background-color 0.12s, color 0.12s; }
+html.stn-look .drawer-content .interactable:not(.menu_button, input, select, textarea, label, .inline-drawer-toggle):hover { background-color: var(--stnd-bg2-hover); color: var(--stnd-text1); }
+html.stn-look .drawer-content .interactable:focus-visible { outline: 2px solid var(--stnd-accent); outline-offset: 1px; }
+/* 标题和问号图标排成一行的（「API 连接配置 ?」）：这一行和下面的控件分开 */
+html.stn-look .drawer-content .flex-container:not(.flexFlowColumn):has(> :is(h3, h4):first-child) { margin-bottom: var(--stnd-s-2); }
+/* 手机：一长串勾选框（用户设置）每行够高，手指好点 */
+@media (max-width: 1000px) {
+  html.stn-look .drawer-content label.checkbox_label { min-height: 36px; }
+}
+
+/* ---------- 9. 酒馆的预设面板（对话补全）：信息层级 ----------
+   酒馆原来整块排下来，只有一条横线分开「长度」和「采样」，看不出哪个设置属于哪块；
+   能展开的行（快速提示词编辑、实用提示词）展开后，内容和下面的「种子」连在一起。
+   这里不挪顺序、不改控件，只做三件事：
+   1. 每块一张卡片：预设、长度和采样、高级、Logit 偏置、提示词。
+   2. 加三个灰色小标题：「上下文和回复长度」「生成参数」（替掉那条横线）「高级」。
+      小标题用 ::before 画（不往酒馆的面板里插东西），绝对定位，不受那一行是横排还是竖排影响。
+   3. 能展开的行自成一张小卡片：标题和展开后的内容在同一张卡片里。
+   只改「对话补全」的预设面板（#openai_*、#range_block_openai），其他 API 的面板不动。 */
+html.stn-look :is(#openai_api-presets, #range_block_openai, #openai_settings > div:first-child:not(#bai_bai_toolkit_preset_interface_collapse_wrapper), #openai_settings > #bai_bai_toolkit_preset_interface_collapse_wrapper + div, #openai_settings > .range-block.m-t-1, #openai_settings > .range-block.m-b-1) {
+  background-color: var(--stnd-bg2);
+  border-radius: var(--stnd-r-m);
+  padding: var(--stnd-s-3) var(--stnd-s-4);
+  margin-bottom: var(--stnd-s-3);
+}
+/* 卡片里：标题条不再自己是一块（卡片就是它的底） */
+html.stn-look #openai_api-presets .standoutHeader { background-color: transparent; padding-left: 0; padding-right: 0; }
+/* 卡片里的输入框比卡片亮一档 */
+html.stn-look :is(#openai_api-presets, #range_block_openai, #openai_settings) :is(.text_pole, select, textarea, .range-block-counter input) { background-color: var(--stnd-bg3, color-mix(in srgb, var(--stnd-text1) 10%, transparent)); }
+
+/* 小标题 */
+/* 上面卡片那条规则里有更具体的选择器，这里把 id 写两遍，才能盖过它的上内边距 */
+html.stn-look #range_block_openai#range_block_openai,
+html.stn-look #openai_settings#openai_settings > div:first-child:not(#bai_bai_toolkit_preset_interface_collapse_wrapper),
+html.stn-look #openai_settings#openai_settings > #bai_bai_toolkit_preset_interface_collapse_wrapper + div { position: relative; padding-top: calc(var(--stnd-s-3) + 26px); }
+html.stn-look #range_block_openai::before,
+html.stn-look #openai_settings > div:first-child:not(#bai_bai_toolkit_preset_interface_collapse_wrapper)::before,
+html.stn-look #openai_settings > #bai_bai_toolkit_preset_interface_collapse_wrapper + div::before,
+html.stn-look #range_block_openai > hr + .range-block::before {
+  position: absolute;
+  left: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--stnd-text3);
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+html.stn-look #range_block_openai::before { content: '上下文和回复长度'; top: var(--stnd-s-3); left: var(--stnd-s-4); }
+html.stn-look #openai_settings > div:first-child:not(#bai_bai_toolkit_preset_interface_collapse_wrapper)::before,
+html.stn-look #openai_settings > #bai_bai_toolkit_preset_interface_collapse_wrapper + div::before { content: '高级'; top: var(--stnd-s-3); left: var(--stnd-s-4); }
+html.stn-look #range_block_openai > hr { visibility: hidden; height: 0; margin: var(--stnd-s-3) 0 0; }
+html.stn-look #range_block_openai > hr + .range-block { position: relative; margin-top: calc(var(--stnd-s-4) + 14px); }
+html.stn-look #range_block_openai > hr + .range-block::before { content: '生成参数'; top: -22px; }
+
+/* 能展开的行：自成一张小卡片，标题和展开的内容在一起 */
+html.stn-look :is(#range_block_openai, #openai_settings) .inline-drawer {
+  border: 1px solid var(--stnd-hairline);
+  border-radius: var(--stnd-r-s);
+  padding: 0 var(--stnd-s-3);
+  margin: var(--stnd-s-2) 0;
+}
+html.stn-look :is(#range_block_openai, #openai_settings) .inline-drawer > .inline-drawer-toggle.inline-drawer-header:not(.standoutHeader) { margin: 0 calc(-1 * var(--stnd-s-3)); padding: var(--stnd-s-2) var(--stnd-s-3); }
+html.stn-look :is(#range_block_openai, #openai_settings) .inline-drawer > .inline-drawer-content { padding-bottom: var(--stnd-s-3); }
+
+/* 保底：别人的美化让工具箱面板的字和底色太接近（比如白字白底）时，look.ts 给 body 加 stn-ink-* ，
+   面板里的字换成深色或浅色。只在看不清时才加，看得清的美化不受影响。 */
+body.stn-ink-dark :is(.stn-left, .stn-nav, .stn-panel, .stn-scope) { --stn-ink: 29, 29, 31; }
+body.stn-ink-light :is(.stn-left, .stn-nav, .stn-panel, .stn-scope) { --stn-ink: 236, 236, 241; }
+:is(body.stn-ink-dark, body.stn-ink-light) :is(.stn-left, .stn-nav, .stn-panel, .stn-scope) {
+  --SmartThemeBodyColor: rgb(var(--stn-ink));
+  --stnd-text1: rgb(var(--stn-ink));
+  --stnd-text2: color-mix(in srgb, rgb(var(--stn-ink)) var(--stn-t2, 66%), transparent);
+  --stnd-text3: color-mix(in srgb, rgb(var(--stn-ink)) var(--stn-t3, 45%), transparent);
+  --stnd-hairline: rgba(var(--stn-ink), 0.08);
+  --stnd-bg2: rgba(var(--stn-ink), 0.05);
+  --stnd-bg2-hover: rgba(var(--stn-ink), 0.09);
+  color: rgb(var(--stn-ink));
+}
+
+/* 阅读宽度的另外两档（默认「适中」见上面的 --stnd-read-w） */
+html.stn-read-wide { --stnd-read-w: calc(60em + 96px); }
+html.stn-read-full { --stnd-read-w: 100%; }
