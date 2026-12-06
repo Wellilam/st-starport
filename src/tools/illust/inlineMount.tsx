@@ -7,7 +7,7 @@
  * 4. 插图卡支持：点击大图灯箱预览、展开分槽 Tag 微调重绘、一键设为当前 User 头像、用此图新建人设、下载与删除。
  */
 import { render } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import {
   DISPLAY_SIZE_HEIGHTS,
@@ -81,6 +81,8 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
   void illustTick.value;
   const cfg = getIllustConfig();
   const [editing, setEditing] = useState(false);
+  const [quickRailOpen, setQuickRailOpen] = useState(false);
+  const railRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<boolean>(
     () => manualCollapseMap.get(item.id) ?? Boolean(item.collapsed ?? cfg.autoCollapse),
   );
@@ -112,6 +114,17 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
       setCollapsed(item.collapsed);
     }
   }, [item.collapsed, item.id]);
+
+  useEffect(() => {
+    if (!quickRailOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      if (railRef.current && !railRef.current.contains(e.target as Node)) {
+        setQuickRailOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [quickRailOpen]);
 
   const cardBusy = generatingIllusts.value[item.id];
   const cardErr = illustErrors.value[item.id];
@@ -228,36 +241,81 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
           style={maxHeightPx ? { maxHeight: `${maxHeightPx}px`, objectFit: 'contain' } : undefined}
           onError={() => { void reconcileMissingChatIllustrations([item.imageUrl]); }}
         />
-        <div class="stm-img-top-actions" onClick={(e) => e.stopPropagation()} role="group" aria-label="插图快捷操作">
-          <button
-            type="button"
-            class="stm-img-act-btn"
-            disabled={Boolean(cardBusy)}
-            title={cardBusy ? cardBusy : '重新生成此图（换新随机种子重画，旧图自动保留）'}
-            aria-label="重新生成"
-            onClick={onQuickRegenerate}
-          >
-            <i class={`fa-solid fa-rotate-right ${cardBusy ? 'fa-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            class="stm-img-act-btn"
-            title="下载保存原图"
-            aria-label="下载原图"
-            onClick={() => downloadImage(item.imageUrl, item.plan.captionZh || 'illust')}
-          >
-            <i class="fa-solid fa-download" />
-          </button>
-          <button
-            type="button"
-            class="stm-img-act-btn stm-img-hide-btn"
-            title="隐藏收起此插图（点击折叠细条可随时展开）"
-            aria-label="隐藏插图"
-            onClick={() => toggleCollapse(true)}
-          >
-            <i class="fa-solid fa-eye-slash" />
-            <span>隐藏</span>
-          </button>
+        <div
+          ref={railRef}
+          class={`stm-img-top-actions ${quickRailOpen ? 'is-open' : 'is-folded'} ${cardBusy ? 'is-busy' : ''}`}
+          onClick={(e) => e.stopPropagation()}
+          role="group"
+          aria-label="插图快捷操作"
+        >
+          {!quickRailOpen ? (
+            <button
+              type="button"
+              class="stm-img-orb-trigger"
+              aria-expanded={false}
+              aria-label="展开插图快捷操作"
+              title={cardBusy ? cardBusy : '展开快捷操作（重绘 / 原图 / 隐藏）'}
+              onClick={() => setQuickRailOpen(true)}
+            >
+              {cardBusy ? (
+                <i class="fa-solid fa-rotate-right fa-spin" aria-hidden="true" />
+              ) : (
+                <span class="stm-orb-star" aria-hidden="true">✦</span>
+              )}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                class="stm-img-act-btn"
+                disabled={Boolean(cardBusy)}
+                title={cardBusy ? cardBusy : '重新生成此图（换新随机种子重画，旧图自动保留）'}
+                aria-label="重新生成"
+                onClick={() => {
+                  setQuickRailOpen(false);
+                  onQuickRegenerate();
+                }}
+              >
+                <i class={`fa-solid fa-rotate-right ${cardBusy ? 'fa-spin' : ''}`} />
+                <span>重绘</span>
+              </button>
+              <button
+                type="button"
+                class="stm-img-act-btn"
+                title="下载保存原图"
+                aria-label="下载原图"
+                onClick={() => {
+                  setQuickRailOpen(false);
+                  downloadImage(item.imageUrl, item.plan.captionZh || 'illust');
+                }}
+              >
+                <i class="fa-solid fa-download" />
+                <span>原图</span>
+              </button>
+              <button
+                type="button"
+                class="stm-img-act-btn"
+                title="隐藏收起此插图（点击折叠细条可随时展开）"
+                aria-label="隐藏插图"
+                onClick={() => {
+                  setQuickRailOpen(false);
+                  toggleCollapse(true);
+                }}
+              >
+                <i class="fa-solid fa-eye-slash" />
+                <span>隐藏</span>
+              </button>
+              <button
+                type="button"
+                class="stm-img-act-btn stm-img-rail-close"
+                title="收起快捷条"
+                aria-label="收起快捷条"
+                onClick={() => setQuickRailOpen(false)}
+              >
+                <i class="fa-solid fa-xmark" />
+              </button>
+            </>
+          )}
         </div>
         {verCount > 1 && (
           <div class="stm-ver-overlay" onClick={(e) => e.stopPropagation()} role="group" aria-label="切换重绘版本">

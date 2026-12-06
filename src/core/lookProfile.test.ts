@@ -72,5 +72,65 @@ describe('look profile packing', () => {
     const parsed = parseLookProfileJson(serializeLookProfile(withCloudFont));
     expect(parsed.activeCloudFont?.url).toBe('https://cdn.example.invalid/lxgw.css');
     expect(applyLookProfile(parsed).settings.chatBgFile).toBeUndefined();
+    // 旧版未带 bigAvatar 字段的方案默认回退至 off，带 bigAvatar 的方案无损保留
+    expect(applyLookProfile(parsed).bigAvatar.mode).toBe('off');
+
+    const withPoster = packLookProfile(
+      '海报方案',
+      {
+        ...source,
+        bigAvatar: {
+          mode: 'poster',
+          size: 94,
+          bannerHeight: 140,
+          posterHeight: 380,
+          posterTitle: 'StarPort.',
+          posterTitleOpacity: 38,
+          focusY: 22,
+          radius: 50,
+          bannerRadius: 16,
+          watermarkOpacity: 0,
+          cardFrame: false,
+          frameGlow: true,
+          hiResExternal: true,
+          autoFitExternal: true,
+          externalScale: 112,
+        },
+        materialLab: {
+          enabled: true,
+          mode: 'liquid',
+          tintMode: 'dark',
+          blur: 20,
+          opacity: 34,
+          specular: 82,
+          radius: 18,
+          pierceBg: true,
+          ambientMesh: true,
+          seedColor: '#6b8afd',
+          scopeMessages: true,
+          scopeInput: true,
+          scopeQr: true,
+          scopePopups: false,
+        },
+        themeMods: {
+          DemoTheme: {
+            palette: {
+              mainText: '#222222',
+              hueShift: 45,
+              colorMap: { '#ff6699': '#6699ff' },
+            },
+          },
+        },
+      },
+      'look_3',
+      '2026-12-06T00:00:00.000Z',
+    );
+    const parsedPoster = parseLookProfileJson(serializeLookProfile(withPoster));
+    expect(applyLookProfile(parsedPoster).bigAvatar.mode).toBe('poster');
+    expect(applyLookProfile(parsedPoster).bigAvatar.posterTitle).toBe('StarPort.');
+    expect(applyLookProfile(parsedPoster).materialLab.enabled).toBe(true);
+    expect(applyLookProfile(parsedPoster).materialLab.ambientMesh).toBe(true);
+    expect(applyLookProfile(parsedPoster).themeMods.DemoTheme.palette?.hueShift).toBe(45);
+    expect(applyLookProfile(parsedPoster).themeMods.DemoTheme.palette?.colorMap).toEqual({ '#ff6699': '#6699ff' });
   });
 });

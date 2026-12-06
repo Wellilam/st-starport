@@ -80,6 +80,7 @@ import {
 import { openIllustrationLightbox } from '../../tools/illust/inlineMount';
 import { createStyleThumbnail, openNaiInspector } from '../../tools/illust/naiInspect';
 import { privateGalleryAddon } from '../../privateSlot';
+import { illustStudioTab, type IllustStudioTab } from '../views';
 import { apiVaultEntries, ensureApiVaultLoaded } from '../../tools/studio/apiVault';
 import { CharacterRosterSection } from '../CharacterRosterSection';
 import { Tag, Toggle } from '../common';
@@ -200,7 +201,8 @@ export function IllustGlobalPage() {
   const [oaiRemoteModels, setOaiRemoteModels] = useState<string[]>([]);
   const [fetchingOaiModels, setFetchingOaiModels] = useState(false);
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
-  const [illustTab, setIllustTab] = useState<'conn' | 'styles' | 'director' | 'roster'>('conn');
+  const rawIllustTab = illustStudioTab.value;
+  const setIllustTab = (next: IllustStudioTab) => { illustStudioTab.value = next; };
   const [promptModTab, setPromptModTab] = useState<'naiSpec' | 'naiThinking' | 'jailbreak'>('naiSpec');
   const [styleQuery, setStyleQuery] = useState('');
   const [styleSrcFilter, setStyleSrcFilter] = useState<'all' | 'custom' | 'baibai' | 'chatu8' | 'builtin'>('all');
@@ -210,6 +212,7 @@ export function IllustGlobalPage() {
   const externalPluginsRef = useRef<HTMLDetailsElement>(null);
   const savedProfiles = allIllustProfiles();
   const privAddon = privateGalleryAddon.value;
+  const illustTab: IllustStudioTab = rawIllustTab === 'delivery' && !privAddon?.Component ? 'conn' : rawIllustTab;
 
   const openExternalPlugins = () => {
     setIllustTab('conn');
@@ -393,7 +396,28 @@ export function IllustGlobalPage() {
 
   return (
     <div class="stn-page stm-illust-studio">
-      {/* 顶部一体化总控与通道切换条 */}
+      <div class="stm-studio-segbar" role="tablist" aria-label="星绘配置分区">
+        <button type="button" role="tab" aria-selected={illustTab === 'conn'} class={illustTab === 'conn' ? 'active' : ''} onClick={() => setIllustTab('conn')}>
+          <i class="fa-solid fa-plug" aria-hidden="true" /> 接口与连接
+        </button>
+        <button type="button" role="tab" aria-selected={illustTab === 'styles'} class={illustTab === 'styles' ? 'active' : ''} onClick={() => setIllustTab('styles')}>
+          <i class="fa-solid fa-palette" aria-hidden="true" /> 画风预设 ({presets.length})
+        </button>
+        <button type="button" role="tab" aria-selected={illustTab === 'director'} class={illustTab === 'director' ? 'active' : ''} onClick={() => setIllustTab('director')}>
+          <i class="fa-solid fa-clapperboard" aria-hidden="true" /> AI 导演与规则
+        </button>
+        <button type="button" role="tab" aria-selected={illustTab === 'roster'} class={illustTab === 'roster' ? 'active' : ''} onClick={() => setIllustTab('roster')}>
+          <i class="fa-solid fa-address-card" aria-hidden="true" /> 角色库
+        </button>
+        {privAddon?.Component && (
+          <button type="button" role="tab" aria-selected={illustTab === 'delivery'} class={illustTab === 'delivery' ? 'active' : ''} onClick={() => setIllustTab('delivery')}>
+            <i class={`fa-solid ${privAddon.icon || 'fa-paper-plane'}`} aria-hidden="true" /> {privAddon.label}
+          </button>
+        )}
+      </div>
+
+      {/* 顶部一体化总控与通道切换条（进入私享图库投递页时自动让位，释放整屏照片墙空间） */}
+      {illustTab !== 'delivery' && (
       <div class="stm-illust-top-bar">
         <div class="stm-illust-top-row">
           <div class="stm-illust-master">
@@ -510,7 +534,7 @@ export function IllustGlobalPage() {
               </select>
             </label>
 
-            {privAddon && (
+            {privAddon && !privAddon.Component && (
               <button
                 type="button"
                 class="stn-btn stn-btn-small"
@@ -712,23 +736,10 @@ export function IllustGlobalPage() {
           </div>
         )}
       </div>
-
-      <div class="stm-studio-segbar" role="tablist" aria-label="剧情生图配置分区">
-        <button type="button" role="tab" aria-selected={illustTab === 'conn'} class={illustTab === 'conn' ? 'active' : ''} onClick={() => setIllustTab('conn')}>
-          <i class="fa-solid fa-plug" aria-hidden="true" /> 接口与连接
-        </button>
-        <button type="button" role="tab" aria-selected={illustTab === 'styles'} class={illustTab === 'styles' ? 'active' : ''} onClick={() => setIllustTab('styles')}>
-          <i class="fa-solid fa-palette" aria-hidden="true" /> 画风预设 ({presets.length})
-        </button>
-        <button type="button" role="tab" aria-selected={illustTab === 'director'} class={illustTab === 'director' ? 'active' : ''} onClick={() => setIllustTab('director')}>
-          <i class="fa-solid fa-clapperboard" aria-hidden="true" /> AI 导演与规则
-        </button>
-        <button type="button" role="tab" aria-selected={illustTab === 'roster'} class={illustTab === 'roster' ? 'active' : ''} onClick={() => setIllustTab('roster')}>
-          <i class="fa-solid fa-address-card" aria-hidden="true" /> 角色库
-        </button>
-      </div>
+      )}
 
       <div class="stn-page-group">
+        {illustTab === 'delivery' && privAddon?.Component && <privAddon.Component />}
         {illustTab === 'conn' && (
           <>
           {/* 1. NovelAI 通道配置 */}

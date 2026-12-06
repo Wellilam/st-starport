@@ -10,6 +10,8 @@ export interface ScannedDecorText {
   label: string;
 }
 
+export type TextDecoStyle = 'none' | 'marker' | 'dashed' | 'wavy' | 'mist';
+
 export interface TypographyConfig {
   fontSize: number;      // 0 = unset, else 12..26 px
   lineHeight: number;    // 0 = unset, else 1.2..2.4
@@ -17,7 +19,122 @@ export interface TypographyConfig {
   letterSpacing: number; // -99 = unset, else -0.5..3 px
   fontFamily: string;
   scope: 'chat' | 'all';
+  /** 首行缩进 2 字符（同时覆盖 <p> 与单换行 <br> 软分段） */
+  firstLineIndent?: boolean;
+  /** 微信读书级中文两端对齐 */
+  justifyText?: boolean;
+  /** 将中文斜体（*心理/旁白*）转为端正正体防发虚 */
+  uprightItalics?: boolean;
+  /** 对话引号（“…”）重点装饰款式 */
+  quoteDeco?: TextDecoStyle;
+  /** 旁白/内心（*…*）重点装饰款式 */
+  emDeco?: TextDecoStyle;
+  /** 独立覆盖正文色（空串跟随当前主题） */
+  customBodyColor?: string;
+  /** 独立覆盖引号对话色（空串跟随当前主题） */
+  customQuoteColor?: string;
+  /** 独立覆盖内心旁白色（空串跟随当前主题） */
+  customEmColor?: string;
 }
+
+export interface TextStyleRecipe {
+  id: string;
+  tone: 'dark' | 'light';
+  label: string;
+  desc: string;
+  patch: Pick<TypographyConfig, 'customBodyColor' | 'customQuoteColor' | 'quoteDeco' | 'customEmColor' | 'emDeco' | 'uprightItalics'>;
+}
+
+export const TEXT_STYLE_RECIPES: TextStyleRecipe[] = [
+  {
+    id: 'night_gold',
+    tone: 'dark',
+    label: '静夜暖金',
+    desc: '深底经典：柔霜白正文 · 暖杏金对话 · 月影灰内心',
+    patch: { customBodyColor: '#ece8df', customQuoteColor: '#e2caa5', quoteDeco: 'none', customEmColor: '#9da3ae', emDeco: 'none', uprightItalics: false },
+  },
+  {
+    id: 'night_glow',
+    tone: 'dark',
+    label: '暗夜流萤',
+    desc: '深底清冷：柔霜白正文 · 雾霭蓝荧光笔对话 · 浅檀紫细虚线正体内心',
+    patch: { customBodyColor: '#ece8df', customQuoteColor: '#9db4c4', quoteDeco: 'marker', customEmColor: '#b8aac9', emDeco: 'dashed', uprightItalics: true },
+  },
+  {
+    id: 'night_rose',
+    tone: 'dark',
+    label: '晚樱微醺',
+    desc: '深底温柔：柔霜白正文 · 干枯玫瑰细虚线对话 · 月影灰正体内心',
+    patch: { customBodyColor: '#ece8df', customQuoteColor: '#cfa5a5', quoteDeco: 'dashed', customEmColor: '#9da3ae', emDeco: 'none', uprightItalics: true },
+  },
+  {
+    id: 'night_sage',
+    tone: 'dark',
+    label: '竹影清霜',
+    desc: '深底护眼：柔霜白正文 · 鼠尾草荧光笔对话 · 燕麦米正体内心',
+    patch: { customBodyColor: '#ece8df', customQuoteColor: '#a5bda8', quoteDeco: 'marker', customEmColor: '#c8b89d', emDeco: 'none', uprightItalics: true },
+  },
+  {
+    id: 'dream_sky',
+    tone: 'light',
+    label: '晴空梦幻',
+    desc: '浅底通透：浓墨正文 · 晴空雾蓝荧光笔对话 · 松烟灰正体内心',
+    patch: { customBodyColor: '#262422', customQuoteColor: '#3d6082', quoteDeco: 'marker', customEmColor: '#6b655e', emDeco: 'none', uprightItalics: true },
+  },
+  {
+    id: 'summer_sage',
+    tone: 'light',
+    label: '草木盛夏',
+    desc: '清新书页：浓墨正文 · 草木灰绿半截荧光笔对话 · 松烟灰正体内心',
+    patch: { customBodyColor: '#262422', customQuoteColor: '#5d6b54', quoteDeco: 'marker', customEmColor: '#6b655e', emDeco: 'none', uprightItalics: true },
+  },
+  {
+    id: 'rain_book',
+    tone: 'light',
+    label: '雨夜书卷',
+    desc: '文艺纸书：浓墨正文 · 晴空雾蓝细虚线对话 · 松烟灰正体内心',
+    patch: { customBodyColor: '#262422', customQuoteColor: '#3d6082', quoteDeco: 'dashed', customEmColor: '#6b655e', emDeco: 'none', uprightItalics: true },
+  },
+  {
+    id: 'sakura_note',
+    tone: 'light',
+    label: '樱雾手账',
+    desc: '温柔手账：浓墨正文 · 豆沙胭脂柔雾底框对话 · 暮山紫细虚线内心',
+    patch: { customBodyColor: '#262422', customQuoteColor: '#845659', quoteDeco: 'mist', customEmColor: '#635975', emDeco: 'dashed', uprightItalics: true },
+  },
+];
+
+export interface SlicedCloudFontPreset {
+  id: string;
+  name: string;
+  family: string;
+  url: string;
+  desc: string;
+}
+
+export const INSTANT_SLICED_FONTS: SlicedCloudFontPreset[] = [
+  {
+    id: 'stm_zeo_huiwen',
+    name: '汇文明朝体（分片秒开）',
+    family: 'Huiwen-mincho',
+    url: 'https://fontsapi.zeoseven.com/256/main/result.css',
+    desc: '复古铅印书卷感，按当前屏显汉字分片加载（仅数 KB）',
+  },
+  {
+    id: 'stm_zeo_serif',
+    name: '思源屏显宋体（分片秒开）',
+    family: 'Noto Serif CJK',
+    url: 'https://fontsapi.zeoseven.com/285/main/result.css',
+    desc: '温润清晰小说正文字体，补齐手机缺失宋体',
+  },
+  {
+    id: 'stm_zeo_wenkai',
+    name: '霞鹜文楷（分片秒开）',
+    family: 'LXGW WenKai',
+    url: 'https://fontsapi.zeoseven.com/292/main/result.css',
+    desc: '手写书信与古风仙侠绝配，零整包等待',
+  },
+];
 
 export const DEFAULT_TYPOGRAPHY: TypographyConfig = {
   fontSize: 0,
@@ -26,7 +143,225 @@ export const DEFAULT_TYPOGRAPHY: TypographyConfig = {
   letterSpacing: -99,
   fontFamily: '',
   scope: 'chat',
+  firstLineIndent: false,
+  justifyText: false,
+  uprightItalics: false,
+  quoteDeco: 'none',
+  emDeco: 'none',
+  customBodyColor: '',
+  customQuoteColor: '',
+  customEmColor: '',
 };
+
+export type BigAvatarMode = 'off' | 'poster' | 'polaroid' | 'side-portrait' | 'banner' | 'top-center' | 'top-left';
+
+export interface BigAvatarConfig {
+  mode: BigAvatarMode;
+  /** 头像尺寸（px，52..180，用于 top-center / top-left / side-portrait / polaroid） */
+  size: number;
+  /** 横幅/全画幅卡头高度（px，80..620，用于 banner） */
+  bannerHeight: number;
+  /** 杂志三联海报高度（px，220..520，用于 poster） */
+  posterHeight: number;
+  /** 杂志三联海报封面标题（默认 "Tavern."，留空隐藏） */
+  posterTitle: string;
+  /** 杂志三联海报标题不透明度（10..100 %，默认 38 半透明防挡画面） */
+  posterTitleOpacity: number;
+  /** 竖图脸部上下对焦百分比（0..100，默认 20 对准眼睛与脸部防切头） */
+  focusY: number;
+  /** 头像圆角比例（0..50 %：50=正圆，22=超椭圆，12=圆角卡，0=直角） */
+  radius: number;
+  /** 横幅卡片外框圆角（px，0..28，用于 banner） */
+  bannerRadius: number;
+  /** 消息图层底部的低透明度角色头像暗纹（0..30 %，侧边渐隐立绘默认 12%） */
+  watermarkOpacity: number;
+  /** 是否为每条消息套上微光圆角卡片框（侧边融卡与宽幅卡头默认开启，其余版式可自由开关） */
+  cardFrame: boolean;
+  /** 是否开启细腻描边与轻柔阴影 */
+  frameGlow: boolean;
+  /** 关闭内置版式（使用外部第三方大头美化）时，是否强制将聊天缩略图升级为无损高清原图 */
+  hiResExternal: boolean;
+  /** 使用外部第三方美化时，是否自动检测「大相框内缩成 50px 小方块」并自动切换长方形档位及 100% 铺满相框 */
+  autoFitExternal: boolean;
+  /** 使用外部第三方美化时的手动头像尺寸缩放百分比（50..220 %，默认 100 表示原始/自动铺满） */
+  externalScale: number;
+}
+
+export const DEFAULT_BIG_AVATAR: BigAvatarConfig = {
+  mode: 'off',
+  size: 96,
+  bannerHeight: 320,
+  posterHeight: 360,
+  posterTitle: 'Tavern.',
+  posterTitleOpacity: 38,
+  focusY: 20,
+  radius: 50,
+  bannerRadius: 16,
+  watermarkOpacity: 0,
+  cardFrame: false,
+  frameGlow: true,
+  hiResExternal: true,
+  autoFitExternal: true,
+  externalScale: 100,
+};
+
+const VALID_BIG_AVATAR_MODES = new Set<BigAvatarMode>(['off', 'poster', 'polaroid', 'side-portrait', 'banner', 'top-center', 'top-left']);
+
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+export function normalizeBigAvatarConfig(raw?: Partial<BigAvatarConfig> | null): BigAvatarConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_BIG_AVATAR };
+  const mode = VALID_BIG_AVATAR_MODES.has(raw.mode as BigAvatarMode) ? (raw.mode as BigAvatarMode) : 'off';
+  return {
+    mode,
+    size: Math.round(clampNum(raw.size, 52, 180, DEFAULT_BIG_AVATAR.size)),
+    bannerHeight: Math.round(clampNum(raw.bannerHeight, 80, 620, DEFAULT_BIG_AVATAR.bannerHeight)),
+    posterHeight: Math.round(clampNum(raw.posterHeight, 220, 520, DEFAULT_BIG_AVATAR.posterHeight)),
+    posterTitle: typeof raw.posterTitle === 'string' ? raw.posterTitle.slice(0, 40) : DEFAULT_BIG_AVATAR.posterTitle,
+    posterTitleOpacity: Math.round(clampNum(raw.posterTitleOpacity, 10, 100, DEFAULT_BIG_AVATAR.posterTitleOpacity)),
+    focusY: Math.round(clampNum(raw.focusY, 0, 100, DEFAULT_BIG_AVATAR.focusY)),
+    radius: Math.round(clampNum(raw.radius, 0, 50, DEFAULT_BIG_AVATAR.radius)),
+    bannerRadius: Math.round(clampNum(raw.bannerRadius, 0, 28, DEFAULT_BIG_AVATAR.bannerRadius)),
+    watermarkOpacity: Math.round(clampNum(raw.watermarkOpacity, 0, 30, DEFAULT_BIG_AVATAR.watermarkOpacity)),
+    cardFrame: typeof raw.cardFrame === 'boolean' ? raw.cardFrame : mode === 'banner',
+    frameGlow: typeof raw.frameGlow === 'boolean' ? raw.frameGlow : DEFAULT_BIG_AVATAR.frameGlow,
+    hiResExternal: typeof raw.hiResExternal === 'boolean' ? raw.hiResExternal : DEFAULT_BIG_AVATAR.hiResExternal,
+    autoFitExternal: typeof raw.autoFitExternal === 'boolean' ? raw.autoFitExternal : DEFAULT_BIG_AVATAR.autoFitExternal,
+    externalScale: Math.round(clampNum(raw.externalScale, 50, 220, DEFAULT_BIG_AVATAR.externalScale)),
+  };
+}
+
+/**
+ * 检测第三方主题 CSS 是否包含大头美化特征：
+ * - `needsBigAvatarsClass`: 主题 CSS 里写了 `.big-avatars` 选择器（酒馆切换主题 JSON 不会自动切 `avatar_style=1`，不帮开就会导致头像缩成 50px 小方块）；
+ * - `stylesAvatarContainer`: 主题 CSS 直接改写了 `.mesAvatarWrapper` 或 `.mes .avatar` 的尺寸/旋转相框。
+ */
+export function detectExternalBigAvatarHints(rawCss: string): {
+  needsBigAvatarsClass: boolean;
+  stylesAvatarContainer: boolean;
+} {
+  const clean = String(rawCss ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+  if (!clean.trim()) return { needsBigAvatarsClass: false, stylesAvatarContainer: false };
+  const needsBigAvatarsClass = /\.big-avatars\b/.test(clean);
+  const stylesAvatarContainer =
+    /\.mesAvatarWrapper\s*\{[^}]*\b(?:width|height|aspect-ratio|transform|clip-path|mask-image)\s*:/i.test(clean) ||
+    /(?:\.mes\b[^{]*\.avatar|\.mesAvatarWrapper\s+>\s*\.avatar)\s*\{[^}]*\b(?:width|height|aspect-ratio|transform)\s*:/i.test(clean);
+  return { needsBigAvatarsClass, stylesAvatarContainer };
+}
+
+export type ExternalAvatarFitAction = 'none' | 'fill-avatar' | 'fill-wrapper';
+
+/**
+ * 根据真实 DOM 测量值判断第三方主题是否出现了「相框很大（如拍立得框 200×200），但里面头像缩成 50×50 小方块」的失配：
+ * - `'fill-wrapper'`：`.mesAvatarWrapper` 被主题做成了大相框，但里面的 `.avatar` 和 `img` 卡在默认 50×50；
+ * - `'fill-avatar'`：`.avatar` 已经是主题大尺寸，但里面的 `img` 被酒馆默认 `50×50` / `90×135` 锁小了；
+ * - `'none'`：普通小头像主题，或尺寸已经严丝合缝，不做多余干预。
+ */
+export function classifyAvatarFrameMismatch(box: {
+  wrapW: number;
+  wrapH: number;
+  avW: number;
+  avH: number;
+  imgW: number;
+  imgH: number;
+  wrapHasFrameStyle: boolean;
+}): ExternalAvatarFitAction {
+  const { wrapW, wrapH, avW, avH, imgW, imgH, wrapHasFrameStyle } = box;
+
+  // 情况 1：.mesAvatarWrapper 本身是明显的大相框（宽、高均 >= 88px 且非整列无限拉高），但内部 .avatar 远小于相框
+  if (
+    wrapW >= 88 &&
+    wrapH >= 88 &&
+    wrapH <= 720 &&
+    wrapHasFrameStyle &&
+    avW > 0 &&
+    avH > 0 &&
+    (avW < wrapW * 0.78 || avH < wrapH * 0.78)
+  ) {
+    return 'fill-wrapper';
+  }
+
+  // 情况 2：.avatar 容器本身已放大（>= 80px），但内部 <img> 仍被酒馆默认 var(--avatar-base-width) 锁在 50px 等小尺寸
+  if (
+    avW >= 80 &&
+    avH >= 80 &&
+    imgW > 0 &&
+    imgH > 0 &&
+    (imgW < avW * 0.85 || imgH < avH * 0.85)
+  ) {
+    return 'fill-avatar';
+  }
+
+  return 'none';
+}
+
+/**
+ * 生成外部第三方主题（`mode === 'off'` 且非星港内置外观）专用的自适应铺满与手动缩放/对焦样式。
+ */
+export function buildExternalAvatarAssistCss(rawCfg: BigAvatarConfig, externalThemeActive: boolean): string {
+  if (!externalThemeActive) return '';
+  const cfg = normalizeBigAvatarConfig(rawCfg);
+  if (cfg.mode !== 'off') return '';
+
+  const rules: string[] = [];
+  const M = 'html body #chat .mes:not(.smallSysMes):not([is_system="true"])';
+  const scaleFactor = Number((cfg.externalScale / 100).toFixed(3));
+
+  if (cfg.autoFitExternal) {
+    rules.push(
+      /* 当检测到 .mesAvatarWrapper 是拍立得/大相框而内部 .avatar 缩在左上角时，自动 100% 铺满相框内膛 */
+      `${M} .mesAvatarWrapper.stm-ext-fill-wrapper > .avatar { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; margin: 0 !important; padding: 0 !important; flex: 0 0 auto !important; border-radius: inherit !important; overflow: hidden !important; display: block !important; }`,
+      `${M} .mesAvatarWrapper.stm-ext-fill-wrapper > .avatar > img { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; margin: 0 !important; object-fit: cover !important; object-position: 50% ${cfg.focusY}% !important; border: none !important; box-shadow: none !important; border-radius: inherit !important; display: block !important; }`,
+      /* 当 .avatar 自身已是大框而内部 img 缩在左上角时，仅让 img 100% 铺满 .avatar */
+      `${M} .mesAvatarWrapper .avatar.stm-ext-fill-avatar > img { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; margin: 0 !important; object-fit: cover !important; object-position: 50% ${cfg.focusY}% !important; border-radius: inherit !important; display: block !important; }`,
+    );
+  }
+
+  // 对所有大头态或自定义对焦，同步竖图上下对焦防切额头
+  if (cfg.autoFitExternal || cfg.focusY !== 50) {
+    rules.push(
+      `html body.big-avatars #chat .mes:not(.smallSysMes) .mesAvatarWrapper .avatar img { object-position: 50% ${cfg.focusY}% !important; }`,
+    );
+  }
+
+  // 手动缩放滑块（50% ~ 220%）：同时缩放酒馆原生基准变量与相框内图像比例
+  if (cfg.externalScale !== 100) {
+    const basePx = Math.round(50 * scaleFactor);
+    rules.push(
+      `html body #chat { --avatar-base-width: ${basePx}px !important; --avatar-base-height: ${basePx}px !important; }`,
+      `${M} .mesAvatarWrapper.stm-ext-fill-wrapper > .avatar > img, ${M} .mesAvatarWrapper .avatar.stm-ext-fill-avatar > img { transform: scale(${scaleFactor}) !important; transform-origin: 50% ${cfg.focusY}% !important; }`,
+    );
+  }
+
+  return rules.join('\n');
+}
+
+/**
+ * 将酒馆默认的 96×144 压缩缩略图地址（/thumbnail?type=avatar|persona&file=...）
+ * 解析为无损原图路径（/characters/... 或 /User Avatars/...），放大时不发糊。
+ */
+export function resolveHighResAvatarUrl(src: string): string | null {
+  if (!src || !src.includes('thumbnail?')) return null;
+  try {
+    const u = new URL(src, 'https://st.local');
+    if (!u.pathname.endsWith('/thumbnail') && u.pathname !== 'thumbnail') return null;
+    const type = u.searchParams.get('type');
+    const file = u.searchParams.get('file');
+    if (!file) return null;
+    const prefix = u.pathname.slice(0, Math.max(0, u.pathname.length - '/thumbnail'.length));
+    const t = u.searchParams.get('t');
+    const suffix = t ? `?t=${encodeURIComponent(t)}` : '';
+    const encFile = file.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+    if (type === 'avatar') return `${prefix}/characters/${encFile}${suffix}`;
+    if (type === 'persona') return `${prefix}/User Avatars/${encFile}${suffix}`;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -189,14 +524,26 @@ export function generateHarmonyPalette(seedHex: string, mode: 'light' | 'dark'):
   };
 }
 
+function buildTextDecoDecl(style: TextDecoStyle | undefined): string {
+  if (!style || style === 'none') return '';
+  if (style === 'marker') {
+    return 'background-color: transparent !important; background-image: linear-gradient(to top, color-mix(in srgb, currentColor 25%, transparent) 0% 44%, transparent 44%) !important; -webkit-box-decoration-break: clone !important; box-decoration-break: clone !important; padding-inline: 2px !important; border-radius: 2px !important; text-decoration: none !important;';
+  }
+  if (style === 'mist') {
+    return 'background-color: color-mix(in srgb, currentColor 15%, transparent) !important; background-image: none !important; -webkit-box-decoration-break: clone !important; box-decoration-break: clone !important; padding: 1px 4px !important; border-radius: 4px !important; text-decoration: none !important;';
+  }
+  return `background-color: transparent !important; background-image: none !important; text-decoration-line: underline !important; text-decoration-style: ${style} !important; text-decoration-thickness: 1px !important; text-underline-offset: ${style === 'wavy' ? '3px' : '4px'} !important; text-decoration-skip-ink: none !important; text-decoration-color: color-mix(in srgb, currentColor 62%, transparent) !important;`;
+}
+
 export function buildTypographyCss(cfg: TypographyConfig): string {
   const rules: string[] = [];
   if (cfg.fontFamily.trim()) {
     const fam = cfg.fontFamily.replace(/[;{}]/g, '').trim();
+    const stack = `"${fam}", system-ui, -apple-system, "PingFang SC", sans-serif`;
     if (cfg.scope === 'all') {
-      rules.push(`body, #chat .mes_text, #send_textarea { font-family: "${fam}", system-ui, sans-serif !important; }`);
+      rules.push(`body, #chat .mes_text, #chat .mes_text :not(:is(pre, code, kbd, samp, .fa, .fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands, i[class*="fa-"])), #send_textarea { font-family: ${stack} !important; }`);
     } else {
-      rules.push(`#chat .mes_text, #chat .mes_text p, #send_textarea { font-family: "${fam}", system-ui, sans-serif !important; }`);
+      rules.push(`#chat .mes_text, #chat .mes_text :not(:is(pre, code, kbd, samp, .fa, .fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands, i[class*="fa-"])), #send_textarea { font-family: ${stack} !important; }`);
     }
   }
   const typoDecls: string[] = [];
@@ -210,5 +557,218 @@ export function buildTypographyCss(cfg: TypographyConfig): string {
     rules.push(`#chat .mes_text p + p { margin-top: ${cfg.paraGap}em !important; }`);
     rules.push(`#chat .mes_text p { margin-bottom: ${cfg.paraGap}em !important; }`);
   }
+  if (cfg.firstLineIndent) {
+    rules.push(
+      `#chat .mes:not(.smallSysMes) .mes_text p:not(:is(blockquote p, details p, li p, td p, th p, .stm-illust-mount p)) { text-indent: 2em !important; }`,
+      `#chat .mes:not(.smallSysMes) .mes_text .stm-br-indent { display: inline-block !important; width: 2em !important; height: 0 !important; line-height: 0 !important; user-select: none !important; -webkit-user-select: none !important; pointer-events: none !important; }`,
+    );
+  }
+  if (cfg.justifyText) {
+    rules.push(
+      `#chat .mes:not(.smallSysMes) .mes_text p:not([align]):not([style*="text-align"]):not(:is(blockquote p, details p, td p, th p)) { text-align: justify !important; text-justify: inter-ideograph; }`,
+    );
+  }
+  if (cfg.uprightItalics) {
+    rules.push(
+      `#chat .mes:not(.smallSysMes) .mes_text :is(em, i):not(q *):not([class*="fa-"]):not(.fa):not(.fas):not(.far):not(.fab) { font-style: normal !important; }`,
+    );
+  }
+  if (cfg.customBodyColor && /^#[0-9a-fA-F]{6}$/.test(cfg.customBodyColor)) {
+    rules.push(
+      `#chat .mes:not(.smallSysMes) .mes_text, #chat .mes:not(.smallSysMes) .mes_text > :is(p, ul, ol):not([style*="color"]) { color: ${cfg.customBodyColor} !important; }`,
+    );
+  }
+  if (cfg.customQuoteColor && /^#[0-9a-fA-F]{6}$/.test(cfg.customQuoteColor)) {
+    rules.push(
+      `#chat .mes:not(.smallSysMes) .mes_text q:not([style*="color"]) { color: ${cfg.customQuoteColor} !important; }`,
+    );
+  }
+  if (cfg.customEmColor && /^#[0-9a-fA-F]{6}$/.test(cfg.customEmColor)) {
+    rules.push(
+      `#chat .mes:not(.smallSysMes) .mes_text :is(em, i):not(q *):not([class*="fa-"]):not(.fa):not(.fas):not(.far):not(.fab):not([style*="color"]) { color: ${cfg.customEmColor} !important; }`,
+    );
+  }
+  const qDeco = buildTextDecoDecl(cfg.quoteDeco);
+  if (qDeco) {
+    rules.push(`#chat .mes:not(.smallSysMes) .mes_text q:not([style*="background"]) { ${qDeco} }`);
+  }
+  const eDeco = buildTextDecoDecl(cfg.emDeco);
+  if (eDeco) {
+    rules.push(`#chat .mes:not(.smallSysMes) .mes_text :is(em, i):not(q *):not([class*="fa-"]):not(.fa):not(.fas):not(.far):not(.fab):not([style*="background"]) { ${eDeco} }`);
+  }
+  return rules.join('\n');
+}
+
+export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
+  const cfg = normalizeBigAvatarConfig(rawCfg);
+  if (cfg.mode === 'off') return '';
+
+  const M = 'html body #chat .mes:not(.smallSysMes):not([is_system="true"]):not([hidden]):not([style*="display: none"]):not([style*="display:none"])';
+  const glowDecl = cfg.frameGlow
+    ? 'border: 2px solid color-mix(in srgb, var(--stnd-accent, var(--SmartThemeQuoteColor, #7aa2f7)) 42%, rgba(255, 255, 255, 0.55)) !important; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), 0 0 0 3px color-mix(in srgb, var(--stnd-accent, var(--SmartThemeQuoteColor, #7aa2f7)) 12%, transparent) !important;'
+    : 'border: 1px solid var(--stnd-hairline, var(--SmartThemeBorderColor, rgba(128, 128, 140, 0.22))) !important; box-shadow: none !important;';
+
+  const rules: string[] = [
+    /* 关键：#chat 是纵向 flex 容器，必须锁死 flex-shrink: 0 防止消息高度被压缩成细横条 */
+    `${M} { flex: 0 0 auto !important; position: relative !important; }`,
+    /* 高清原图铺满防拉伸 + 竖版立绘脸部精准对焦防切头 */
+    `${M} .mesAvatarWrapper .avatar img { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; object-fit: cover !important; object-position: 50% ${cfg.focusY}% !important; display: block !important; border: none !important; box-shadow: none !important; }`,
+    /* 去除酒馆原生最后一条消息头像下方预留的空白高垫层 */
+    `${M}.last_mes .mesAvatarWrapper { padding-bottom: 0 !important; }`,
+    /* 楼层号、时间、计时、Token 统一归拢在名字下方一行 */
+    `${M} .ch_name .alignItemsBaseline { display: flex !important; flex-wrap: wrap !important; align-items: baseline !important; gap: 2px 8px !important; min-width: 0 !important; }`,
+    `${M} .stn-mes-meta { flex: 1 1 100% !important; display: flex !important; flex-wrap: wrap !important; align-items: baseline !important; gap: 0 8px !important; min-width: 0 !important; margin-top: 2px !important; }`,
+    `${M} .stn-mes-meta > * { margin: 0 !important; padding: 0 !important; font-size: 11.5px !important; line-height: 1.35 !important; font-weight: 400 !important; white-space: nowrap !important; opacity: 0.72; }`,
+    `${M} .stn-mes-meta > :empty { display: none !important; }`,
+    `${M} .mesAvatarWrapper > :is(.mesIDDisplay, .mes_timer, .tokenCounterDisplay, .stn-mes-usage) { display: none !important; }`,
+  ];
+
+  /* 侧边立绘直接融入酒馆原生楼层底框，彻底抛弃嵌套卡片外框（避免「楼层框里又套一层卡片框」） */
+  const useCardSurface = cfg.mode === 'banner' || (cfg.cardFrame && cfg.mode !== 'side-portrait');
+  const cardR = cfg.mode === 'banner' ? cfg.bannerRadius : 16;
+
+  if (useCardSurface && cfg.mode !== 'banner') {
+    rules.push(
+      `${M} { padding: 14px 16px 14px 16px !important; margin-bottom: 14px !important; border-radius: ${cardR}px !important; background-color: var(--stnd-bg1, var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.72))) !important; background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 48%) !important; border: 1px solid var(--stnd-hairline, var(--SmartThemeBorderColor, rgba(160, 175, 205, 0.16))) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 20px rgba(0, 0, 0, 0.14) !important; }`,
+      `html.stn-look body #chat .mes[is_user="true"]:not(.smallSysMes):not([is_system="true"]):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) { background-color: color-mix(in srgb, var(--stnd-accent) 7%, var(--stnd-bg1)) !important; }`,
+    );
+  }
+
+  /* 图层底部低透明度角色立绘暗纹（使用 --stm-mes-avatar 柔和径向羽化叠在右下底层，严格贴合卡片右下圆角不外溢） */
+  if (cfg.watermarkOpacity > 0) {
+    const wmAlpha = (cfg.watermarkOpacity / 100).toFixed(3);
+    const wmBottomR = useCardSurface ? `0 0 ${cardR}px 0` : '0';
+    rules.push(
+      `${M} > .mesAvatarWrapper, ${M} > .mes_block { position: relative; z-index: 1; }`,
+      `${M}::after { content: "" !important; position: absolute !important; right: 0 !important; bottom: 0 !important; width: min(56%, 248px) !important; height: 100% !important; max-height: 280px !important; border-radius: ${wmBottomR} !important; background-image: var(--stm-mes-avatar) !important; background-repeat: no-repeat !important; background-size: cover !important; background-position: 50% ${cfg.focusY}% !important; opacity: ${wmAlpha} !important; pointer-events: none !important; z-index: 0 !important; filter: saturate(0.92); -webkit-mask-image: radial-gradient(ellipse 88% 86% at 84% 86%, #000 10%, rgba(0, 0, 0, 0.46) 52%, transparent 92%) !important; mask-image: radial-gradient(ellipse 88% 86% at 84% 86%, #000 10%, rgba(0, 0, 0, 0.46) 52%, transparent 92%) !important; }`,
+    );
+  }
+
+  if (cfg.mode === 'poster') {
+    const stageW = Math.round(cfg.posterHeight * 0.78);
+    const title = cfg.posterTitle.trim();
+    const titleAlpha = (cfg.posterTitleOpacity / 100).toFixed(2);
+    const strokeAlpha = Math.min(0.72, (cfg.posterTitleOpacity / 100) * 1.25).toFixed(2);
+    const subAlpha = Math.min(0.75, (cfg.posterTitleOpacity / 100) * 1.05).toFixed(2);
+    rules.push(
+      `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; padding-top: 20px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { align-self: center !important; position: relative !important; display: block !important; width: ${stageW}px !important; max-width: 92% !important; height: ${cfg.posterHeight}px !important; padding: 0 !important; margin: 4px auto 14px auto !important; flex: 0 0 auto !important; overflow: visible !important; }`,
+      `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: 0 !important; border: none !important; box-shadow: none !important; overflow: hidden !important; -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000), linear-gradient(#000, #000) !important; -webkit-mask-repeat: no-repeat, no-repeat, no-repeat !important; -webkit-mask-size: 28.5% 62%, 37% 100%, 28.5% 58% !important; -webkit-mask-position: 0% 68%, 50% 0%, 100% 33% !important; mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000), linear-gradient(#000, #000) !important; mask-repeat: no-repeat, no-repeat, no-repeat !important; mask-size: 28.5% 62%, 37% 100%, 28.5% 58% !important; mask-position: 0% 68%, 50% 0%, 100% 33% !important; }`,
+      `${M} .mesAvatarWrapper .avatar img { border-radius: 0 !important; }`,
+      ...(title
+        ? [
+            /* 下移至三联画幅中下部 74% 处避开立绘五官，并采用半透明微描边玻璃质感 */
+            `${M} .mesAvatarWrapper::before { content: "EDITORIAL · ARCHIVE" !important; position: absolute !important; left: 50% !important; top: 65% !important; transform: translateX(-50%) !important; font-size: 9px !important; font-weight: 600 !important; letter-spacing: 0.18em !important; color: rgba(255, 255, 255, ${subAlpha}) !important; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important; pointer-events: none !important; white-space: nowrap !important; z-index: 3 !important; }`,
+            `${M} .mesAvatarWrapper::after { content: "${escapeCssString(title)}" !important; position: absolute !important; left: 50% !important; top: 74% !important; transform: translate(-50%, -50%) !important; font-family: Georgia, "Times New Roman", "Songti SC", serif !important; font-weight: 800 !important; font-size: clamp(30px, 8vw, 46px) !important; line-height: 1 !important; letter-spacing: -0.02em !important; color: rgba(255, 255, 255, ${titleAlpha}) !important; -webkit-text-stroke: 0.8px rgba(255, 255, 255, ${strokeAlpha}); text-shadow: 0 4px 18px rgba(0, 0, 0, 0.28) !important; pointer-events: none !important; white-space: nowrap !important; z-index: 3 !important; }`,
+          ]
+        : []),
+      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; }`,
+      `${M} > .mes_block > .ch_name { display: flex !important; justify-content: center !important; align-items: center !important; text-align: center !important; margin-bottom: 12px !important; min-height: 0 !important; }`,
+      `${M} > .mes_block > .ch_name > .flex-container { flex: 0 1 auto !important; justify-content: center !important; }`,
+      `${M} > .mes_block > .ch_name .alignItemsBaseline, ${M} > .mes_block > .ch_name .stn-mes-meta { justify-content: center !important; }`,
+      `${M} > .mes_block > .ch_name .name_text { font-size: 16px !important; font-weight: 700 !important; letter-spacing: 0.03em; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { display: flex !important; align-items: center !important; flex-wrap: wrap !important; justify-content: flex-end !important; position: absolute !important; top: 10px !important; right: 10px !important; max-width: calc(100% - 20px) !important; z-index: 4; }`,
+    );
+  } else if (cfg.mode === 'polaroid') {
+    /* 图三同款「拍立得手账便签贴」：
+       左侧微倾 3.4° 白边拍立得相纸（顶部附半透明胶带贴饰）+ 右侧叠压手账便签卡（含英文花体眉题、角色名与括号统计项），正文 clear:both 在拼贴下方 100% 满宽铺开 */
+    const pw = Math.max(92, Math.round(cfg.size * 1.18));
+    const ph = Math.round(pw * 1.32);
+    const noteOverlap = Math.max(68, pw - 14);
+    const decoTitle = cfg.posterTitle.trim() || 'LOVE · Archive';
+    rules.push(
+      `${M} { display: flow-root !important; padding-top: 18px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { float: left !important; position: relative !important; z-index: 3 !important; display: block !important; width: ${pw}px !important; height: ${ph}px !important; padding: 6px 6px 20px 6px !important; margin: 2px 0 14px 4px !important; box-sizing: border-box !important; background: #f7f4ee !important; border-radius: 3px !important; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.18) !important; transform: rotate(-3.4deg) !important; overflow: visible !important; }`,
+      `${M} > .mesAvatarWrapper::before { content: "" !important; position: absolute !important; top: -7px !important; left: 26% !important; width: 44% !important; height: 14px !important; background: rgba(235, 228, 212, 0.58) !important; border: 1px solid rgba(255, 255, 255, 0.35) !important; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12) !important; transform: rotate(2.5deg) !important; pointer-events: none !important; z-index: 4 !important; }`,
+      `${M}:has(.stn-edit-bar) > .mesAvatarWrapper { float: none !important; transform: none !important; margin: 0 0 10px 0 !important; }`,
+      `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: 1.5px !important; overflow: hidden !important; border: 1px solid rgba(0, 0, 0, 0.08) !important; box-shadow: none !important; }`,
+      `${M} .mesAvatarWrapper .avatar img { border-radius: 1.5px !important; }`,
+      `${M} > .mes_block { display: block !important; width: auto !important; min-width: 0 !important; padding-left: 0 !important; overflow: visible !important; }`,
+      `${M} > .mes_block > .ch_name { position: relative !important; z-index: 2 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: flex-start !important; min-height: ${Math.max(84, ph - 16)}px !important; margin: 8px 0 14px ${noteOverlap}px !important; padding: 14px 16px 12px 26px !important; box-sizing: border-box !important; border-radius: 4px 10px 10px 4px !important; background: color-mix(in srgb, var(--stnd-bg2, var(--SmartThemeBlurTintColor, #252834)) 88%, rgba(255, 252, 245, 0.14)) !important; border: 1px solid var(--stnd-hairline, rgba(180, 185, 200, 0.2)) !important; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16) !important; }`,
+      `${M} > .mes_block > .ch_name::before { content: "${escapeCssString(decoTitle)}" !important; display: block !important; font-family: Georgia, "Times New Roman", cursive, serif !important; font-style: italic !important; font-weight: 700 !important; font-size: clamp(16px, 3.8vw, 22px) !important; letter-spacing: 0.04em !important; opacity: 0.46 !important; margin-bottom: 4px !important; line-height: 1.1 !important; pointer-events: none !important; }`,
+      `${M} > .mes_block > .ch_name .name_text { font-family: "Songti SC", "Noto Serif SC", Georgia, serif !important; font-size: 16.5px !important; font-weight: 700 !important; letter-spacing: 0.06em !important; }`,
+      `${M} > .mes_block > .ch_name .stn-mes-meta { margin-top: 6px !important; gap: 4px 10px !important; }`,
+      `${M} > .mes_block > .ch_name .stn-mes-meta > :not(:empty)::before { content: "「"; opacity: 0.65; }`,
+      `${M} > .mes_block > .ch_name .stn-mes-meta > :not(:empty)::after { content: "」"; opacity: 0.65; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; top: 8px !important; right: 8px !important; display: flex !important; align-items: center !important; z-index: 4 !important; }`,
+      `${M} > .mes_block > .mes_text, ${M} > .mes_block > .mes_reasoning_details { clear: both !important; padding-top: 4px !important; }`,
+      `${M} .stn-mes-actions { clear: both !important; padding-top: 4px; }`,
+      `@media (max-width: 640px) { ${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { width: min(${pw}px, 36vw) !important; height: calc(min(${pw}px, 36vw) * 1.32) !important; padding: 5px 5px 16px 5px !important; } ${M} > .mes_block > .ch_name { margin-left: calc(min(${pw}px, 36vw) - 12px) !important; min-height: calc(min(${pw}px, 36vw) * 1.2) !important; padding: 10px 10px 10px 20px !important; } }`,
+    );
+  } else if (cfg.mode === 'top-center') {
+    rules.push(
+      `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; padding-top: 18px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { align-self: center !important; display: flex !important; justify-content: center !important; align-items: center !important; padding: 0 !important; margin: 0 0 10px 0 !important; width: auto !important; flex: 0 0 auto !important; }`,
+      `${M} .mesAvatarWrapper .avatar { width: ${cfg.size}px !important; height: ${cfg.size}px !important; flex: 0 0 auto !important; margin: 0 !important; border-radius: ${cfg.radius}% !important; overflow: hidden !important; ${glowDecl} }`,
+      `${M} .mesAvatarWrapper .avatar img { border-radius: ${cfg.radius}% !important; }`,
+      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; }`,
+      `${M} > .mes_block > .ch_name { display: flex !important; justify-content: center !important; align-items: center !important; text-align: center !important; margin-bottom: 10px !important; min-height: 0 !important; }`,
+      `${M} > .mes_block > .ch_name > .flex-container { flex: 0 1 auto !important; justify-content: center !important; }`,
+      `${M} > .mes_block > .ch_name .alignItemsBaseline, ${M} > .mes_block > .ch_name .stn-mes-meta { justify-content: center !important; }`,
+      `${M} > .mes_block > .ch_name .name_text { font-size: 15.5px !important; font-weight: 700 !important; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { display: flex !important; align-items: center !important; flex-wrap: wrap !important; justify-content: flex-end !important; position: absolute !important; top: 10px !important; right: 10px !important; max-width: calc(100% - 20px) !important; z-index: 3; }`,
+    );
+  } else if (cfg.mode === 'top-left') {
+    rules.push(
+      `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; }`,
+      `${M} .ch_name { display: flex !important; align-items: center !important; flex-wrap: wrap !important; gap: 8px 14px !important; margin-bottom: 10px !important; min-height: ${cfg.size}px !important; }`,
+      `${M} .mesAvatarWrapper { display: flex !important; padding: 0 !important; margin: 0 !important; flex: 0 0 auto !important; width: auto !important; }`,
+      `${M} .mesAvatarWrapper .avatar { width: ${cfg.size}px !important; height: ${cfg.size}px !important; flex: 0 0 auto !important; margin: 0 !important; border-radius: ${cfg.radius}% !important; overflow: hidden !important; ${glowDecl} }`,
+      `${M} .mesAvatarWrapper .avatar img { border-radius: ${cfg.radius}% !important; }`,
+      `${M} .ch_name .name_text { font-size: 15.5px !important; font-weight: 700 !important; }`,
+    );
+  } else if (cfg.mode === 'banner') {
+    /* 图二同款「全画幅/宽幅大卡头」：支持拉高至 620px 竖幅大画幅，底部奶油长缓渐隐 + 居中衬线署名 + 疏朗字距时间线 + 月相分割饰线 */
+    const overlap = Math.min(54, Math.max(24, Math.round(cfg.bannerHeight * 0.16)));
+    const topR = `${cfg.bannerRadius}px ${cfg.bannerRadius}px 0 0`;
+    rules.push(
+      `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; padding: 0 16px 14px 16px !important; margin-bottom: 14px !important; border-radius: ${cfg.bannerRadius}px !important; overflow: visible !important; background-color: var(--stnd-bg1, var(--SmartThemeBlurTintColor, rgba(24, 25, 32, 0.72))); border: 1px solid var(--stnd-hairline, var(--SmartThemeBorderColor, rgba(128, 128, 140, 0.16))) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.16); }`,
+      `html.stn-look body #chat .mes[is_user="true"]:not(.smallSysMes):not([is_system="true"]):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) { background-color: color-mix(in srgb, var(--stnd-accent) 7%, var(--stnd-bg1)) !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 32px !important; }`,
+      `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { display: block !important; width: calc(100% + 32px) !important; height: ${cfg.bannerHeight}px !important; margin: 0 -16px !important; padding: 0 !important; flex: 0 0 auto !important; position: relative !important; border-radius: ${topR} !important; overflow: hidden !important; }`,
+      `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: ${topR} !important; border: none !important; box-shadow: none !important; -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 50%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.54) 77%, rgba(0, 0, 0, 0.22) 89%, transparent 100%) !important; mask-image: linear-gradient(to bottom, #000 0%, #000 50%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.54) 77%, rgba(0, 0, 0, 0.22) 89%, transparent 100%) !important; }`,
+      `${M} .mesAvatarWrapper .avatar img { border-radius: ${topR} !important; }`,
+      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; margin-top: -${overlap}px !important; position: relative !important; z-index: 2 !important; }`,
+      `${M} > .mes_block > .ch_name { position: relative !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; text-align: center !important; margin-bottom: 12px !important; padding-bottom: 2px !important; }`,
+      `${M} > .mes_block > .ch_name > .flex-container { flex: 0 1 auto !important; justify-content: center !important; }`,
+      `${M} > .mes_block > .ch_name .alignItemsBaseline, ${M} > .mes_block > .ch_name .stn-mes-meta { justify-content: center !important; }`,
+      `${M} > .mes_block > .ch_name .name_text { font-family: "Songti SC", "Noto Serif SC", Georgia, serif !important; font-size: 18px !important; font-weight: 600 !important; letter-spacing: 0.12em !important; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.2); }`,
+      `${M} > .mes_block > .ch_name .stn-mes-meta { letter-spacing: 0.1em !important; margin-top: 4px !important; }`,
+      `${M} > .mes_block > .ch_name::after { content: "▾  ·  ☾  ·  ▾" !important; display: block !important; width: 100% !important; text-align: center !important; font-size: 10px !important; letter-spacing: 0.22em !important; opacity: 0.42 !important; margin-top: 5px !important; pointer-events: none !important; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; right: 0 !important; bottom: 2px !important; display: flex !important; align-items: center !important; z-index: 3 !important; }`,
+      `@media (max-width: 700px) { ${M} { padding: 0 12px 10px 12px !important; } ${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { width: calc(100% + 24px) !important; margin: 0 -12px !important; } }`,
+    );
+  } else if (cfg.mode === 'side-portrait') {
+    /* 单栏贴边无框「侧边渐隐立绘」：
+       1. 采用 display: flow-root + float: left 单栏环绕（不再拆成左右两栏，长文过立绘后自动 100% 铺满本楼层宽度）；
+       2. 隐藏酒馆 .mes 首子元素 .for_checkbox 空占位块，立绘零缝隙严丝合缝贴紧本楼层左上边角并继承左上圆角；
+       3. 彻底抛弃额外嵌套卡片框与头像框，五官区高清通透，右沿与下沿多阶丝滑渐隐消失进本楼层底色。 */
+    const w = Math.max(88, Math.round(cfg.size * 1.24));
+    const h = Math.round(w * 1.5);
+    const maskRight = 'linear-gradient(to right, #000 0%, #000 54%, rgba(0, 0, 0, 0.82) 68%, rgba(0, 0, 0, 0.46) 81%, rgba(0, 0, 0, 0.16) 91%, transparent 100%)';
+    const maskDown = 'linear-gradient(to bottom, #000 0%, #000 48%, rgba(0, 0, 0, 0.82) 63%, rgba(0, 0, 0, 0.46) 77%, rgba(0, 0, 0, 0.16) 90%, transparent 100%)';
+    rules.push(
+      `${M} { display: flow-root !important; padding: 12px 14px 12px 14px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 28px !important; }`,
+      `${M} > .for_checkbox { display: none !important; }`,
+      `${M} > input.del_checkbox[style*="grid"], ${M} > input.del_checkbox[style*="block"] { float: left !important; margin: 2px 10px 4px 0 !important; position: relative !important; z-index: 5 !important; }`,
+      `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { float: left !important; position: relative !important; display: block !important; width: ${w}px !important; height: ${h}px !important; padding: 0 !important; margin: -12px 14px 4px -14px !important; border: none !important; box-shadow: none !important; background: transparent !important; border-radius: 0 !important; border-top-left-radius: inherit !important; overflow: hidden !important; z-index: 1 !important; }`,
+      `${M}:has(.stn-edit-bar) > .mesAvatarWrapper { float: none !important; margin: 0 0 8px 0 !important; }`,
+      `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; padding: 0 !important; border-radius: 0 !important; border-top-left-radius: inherit !important; border: none !important; box-shadow: none !important; background: transparent !important; overflow: hidden !important; -webkit-mask-image: ${maskRight}, ${maskDown} !important; -webkit-mask-composite: source-in !important; mask-image: ${maskRight}, ${maskDown} !important; mask-composite: intersect !important; }`,
+      `${M} .mesAvatarWrapper .avatar img { border-radius: 0 !important; border-top-left-radius: inherit !important; }`,
+      `${M} > .mes_block { display: block !important; width: auto !important; min-width: 0 !important; padding-left: 0 !important; overflow: visible !important; overflow-x: visible !important; overflow-y: visible !important; }`,
+      `${M} > .mes_block > .ch_name { margin-bottom: 6px !important; }`,
+      `${M} > .mes_block > .ch_name .name_text { font-size: 15.5px !important; font-weight: 700 !important; }`,
+      `${M} > .mes_block > .mes_text { display: block !important; overflow: visible !important; }`,
+      `${M} .stn-mes-actions { clear: both !important; padding-top: 4px; }`,
+      `@media (max-width: 640px) { ${M} { padding: 10px 12px 10px 12px !important; } ${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { width: min(${w}px, 34vw) !important; height: calc(min(${w}px, 34vw) * 1.48) !important; margin: -10px 12px 4px -12px !important; } }`,
+    );
+  }
+
   return rules.join('\n');
 }

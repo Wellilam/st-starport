@@ -57,6 +57,7 @@ import {
   reconcileMissingChatIllustrations,
 } from './tools/illust/engine';
 import { registerPrivateGalleryAddon } from './privateSlot';
+import { startPrivateEdition } from './privateEntry';
 import { installBundledCompanionsIdleBoot } from './tools/ecosystem';
 import { installChatPersonaMismatchGuard } from './st/personas';
 import { IllustLightbox, installIllustChatIntegration, lightboxIllust } from './tools/illust/inlineMount';
@@ -69,6 +70,9 @@ import { PersonaQuickPopover, closePersonaPopover, personaPopoverOpen } from './
 import { charFolderModalState, closeSheet, configureViews, detailStack, gachaOpen, goBack, openGlobal, openStarPaint, openView, resolveView, sheetOpen, sheetStandaloneIllust, shellActive } from './ui/views';
 import { installThemeScriptBindWatch } from './tools/studio/themeBind';
 import { installThemeStudioRuntime } from './tools/studio/themeStudio';
+import { installPerfEngine } from './tools/perfEngine';
+import { installChatVision } from './tools/chatVision';
+import { closeFloorCatalog, exitPureReading, floorCatalogOpen, installReadingExperience, openFloorCatalog, PureReadingHost, pureReadingActive } from './ui/FloorCatalogDialog';
 
 const loadImportDialog = () => import('./ui/ImportDialog');
 const loadNaiInspector = () => import('./ui/NaiInspectorDialog');
@@ -354,6 +358,8 @@ function installTauriTavernBackBridge(): void {
   const g = globalThis as unknown as { __TAURITAVERN_HANDLE_BACK__?: () => boolean };
   const prev = g.__TAURITAVERN_HANDLE_BACK__;
   g.__TAURITAVERN_HANDLE_BACK__ = (): boolean => {
+    if (pureReadingActive.value) { exitPureReading(); return true; }
+    if (floorCatalogOpen.value) { closeFloorCatalog(); return true; }
     if (lightboxIllust.value) { lightboxIllust.value = null; return true; }
     if (personaPopoverOpen()) { closePersonaPopover(); return true; }
     if (paraEditorOpen()) { closeParaEditor(); return true; }
@@ -373,6 +379,7 @@ function addSlashCommand(): void {
     if (arg === 'shell') { setShellEnabled(!shellOn.value); return ''; }
     if (arg === 'nai') { void openNaiInspector(); return ''; }
     if (arg === 'paint' || arg === 'draw' || arg === 'starpaint' || arg === 'xinghui') { openStarPaint(); return ''; }
+    if (arg === 'catalog' || arg === 'toc' || arg === '目录') { openFloorCatalog(); return ''; }
     const r = arg ? resolveView(arg) : null;
     if (r?.view === 'global') openGlobal(r.tab);
     else if (r) openView(r.view);
@@ -445,13 +452,13 @@ async function init(): Promise<void> {
   const shellRoot = document.createElement('div');
   shellRoot.id = 'stn-shell-root';
   document.body.appendChild(shellRoot);
-  render(<><Shell /><SheetHost /><PersonaQuickPopover /><LazyGachaHost /><LazyCharFolderHost /><LazyImportHost /><LazyNaiInspectorHost /><LazyParagraphEditorHost /><IllustLightbox /></>, shellRoot);
+  render(<><Shell /><SheetHost /><PersonaQuickPopover /><LazyGachaHost /><LazyCharFolderHost /><LazyImportHost /><LazyNaiInspectorHost /><LazyParagraphEditorHost /><IllustLightbox /><PureReadingHost /></>, shellRoot);
 
   // Debug handle & public gallery compatibility bridge (e.g. ST-Bai-Discord-Gallery & private edition slot)
-  const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, setShellEnabled, reloadChatSafe };
+  const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openFloorCatalog, setShellEnabled, reloadChatSafe };
   const starMapBridge = {
     get version() {
-      return installedVersion() || '3.0.0';
+      return installedVersion() || '3.0.2';
     },
     openStarPaint,
     readMessageIllustrations,
@@ -515,10 +522,15 @@ async function init(): Promise<void> {
   safeInstall('worldEntries', installWorldEntries);
   // 手机上每条消息的「‹ 2/5 › ✎ ⋯」挪到消息最下面一行
   safeInstall('mesActions', installMesActions);
+  // 百楼防卡防烫加速 + 首楼 <style> 驻留守护 + 楼层剧情目录与纯享全屏阅读
+  safeInstall('perfEngine', installPerfEngine);
+  safeInstall('readingExperience', installReadingExperience);
+  safeInstall('chatVision', installChatVision);
   // 回复开头的思考过程收进框里，也不再发给 AI（只改显示和发出去的那份）
   safeInstall('thinkFold', installThinkFold);
   safeInstall('paragraphQuickEdit', installParagraphQuickEdit);
   safeInstall('bundledCompanions', installBundledCompanionsIdleBoot);
+  safeInstall('privateEdition', startPrivateEdition);
   safeInstall('chatPersonaMismatchGuard', installChatPersonaMismatchGuard);
   safeInstall('baiBaiAutoTakeover', installBaiBaiAutoTakeover);
   safeInstall('illustChatIntegration', installIllustChatIntegration);

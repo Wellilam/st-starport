@@ -8,6 +8,7 @@ import { exportDiagnostics } from '../tools/diag';
 import { dismissBlockingHostOverlays } from './hostCompat';
 import { LazyErrorFallback, useLazyState, ViewErrorBoundary } from './LazyMount';
 import { TitleBar } from './TitleBar';
+import { openFloorCatalog } from './FloorCatalogDialog';
 import { openStarPaint, shellActive, VIEW_LABELS, type ViewId } from './views';
 
 export type TabId = ViewId;
@@ -92,7 +93,7 @@ export function Panel() {
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || (window.innerWidth || 1280) > 1000) return;
-      if (document.querySelector('dialog[open], .stn-imp, .stm-nai-sheet, .stm-lightbox, .stn-asheet')) return;
+      if (document.querySelector('dialog[open]:not(.ugd-main), .stn-imp, .stm-nai-sheet, .stm-lightbox, .stn-asheet')) return;
       panelOpen.value = false;
     };
     window.addEventListener('resize', onResize);
@@ -127,6 +128,7 @@ export function Panel() {
     <aside class="stn-panel stn-dock stn-scope" role="dialog" aria-label={APP_NAME}>
       <div class="stn-resize-handle" title="拖动调整宽度" onPointerDown={onResizeStart} />
       <TitleBar class="stn-dock-titlebar" icon={shellActive.value ? 'fa-toolbox' : 'fa-compass'} title={<ToolboxTitle sub={shellActive.value ? '当前对话' : undefined} />} onClose={() => { panelOpen.value = false; }}>
+        <button type="button" class="stn-titlebar-btn" title="打开当前聊天楼层剧情目录与书签" aria-label="打开楼层目录" onClick={openFloorCatalog}><i class="fa-solid fa-list-ul" /></button>
         <button type="button" class="stn-titlebar-btn" title={`独立打开${ILLUSTRATION_NAME}生图工坊`} aria-label={`打开${ILLUSTRATION_NAME}`} onClick={() => openStarPaint()}><i class="fa-solid fa-wand-magic-sparkles" /></button>
         <button type="button" class="stn-titlebar-btn" title="导出诊断文件，用来排查问题" aria-label="导出诊断文件" onClick={() => { void exportDiagnostics(); }}><i class="fa-solid fa-file-arrow-down" /></button>
       </TitleBar>

@@ -14,6 +14,7 @@ import { Chip, CheckMark, Toggle } from '../common';
 import { sourceFor } from '../../tools/sources';
 import { NotesSection, OK, Section, useOrganize } from './parts';
 import { checkPluginUpdates, deletePlugin, pluginStates, updatePlugins } from '../../tools/update';
+import { ensurePluginsProbed, getProbedPluginSummary, pluginProbeTick } from '../../tools/pluginProbe';
 import { Popup, type Opt } from './setupParts';
 import { MoreMenu } from '../Menu';
 import { openPromptStitcher, stitcherAvailable } from '../../tools/ecosystem';
@@ -359,14 +360,18 @@ function pluginSettings(name: string, id: string): (() => void) | null {
 }
 
 export function PluginList() {
+  void pluginProbeTick.value;
   const list = installedExtensions().sort((x, y) => Number(y.enabled) - Number(x.enabled) || x.name.localeCompare(y.name));
   const [want, setWant] = useState<Record<string, boolean>>({});
   const [notesFor, setNotesFor] = useState<string | null>(null);
   const [pluginQuery, setPluginQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const changed = list.filter((e) => e.id in want && want[e.id] !== e.enabled);
-  // 打开插件页时查一遍哪些插件有新版本
-  useEffect(() => { checkPluginUpdates(list.map((e) => e.id)); }, []);
+  // 打开插件页时查一遍哪些插件有新版本，并轻量提取每个插件的本地 README 一句话自述
+  useEffect(() => {
+    checkPluginUpdates(list.map((e) => e.id));
+    void ensurePluginsProbed(false);
+  }, []);
   const states = pluginStates.value;
   const fresh = list.filter((e) => states[e.id] === 'new');
   const updated = list.filter((e) => states[e.id] === 'updated');
@@ -382,7 +387,7 @@ export function PluginList() {
     location.reload();
   };
   const pq = pluginQuery.trim().toLowerCase();
-  const filteredList = pq ? list.filter((e) => `${e.name} ${e.id}`.toLowerCase().includes(pq)) : list;
+  const filteredList = pq ? list.filter((e) => `${e.name} ${e.id} ${getProbedPluginSummary(e.id)}`.toLowerCase().includes(pq)) : list;
   const activePlugins = filteredList.filter((e) => (e.id in want ? want[e.id] : e.enabled) || e.id in want);
   const inactivePlugins = filteredList.filter((e) => !(e.id in want ? want[e.id] : e.enabled) && !(e.id in want));
 
@@ -392,15 +397,17 @@ export function PluginList() {
     const openSettings = e.enabled ? pluginSettings(e.name, e.id) : null;
     const src = sourceFor('plugin', e.id);
     const note = [...src.links.map((l) => `${l.label} ${l.url}`), ...src.notes.trim().split(/\r?\n/)].find((x) => x.trim()) ?? '';
+    const autoIntro = !note ? getProbedPluginSummary(e.id) : '';
+    const subText = note || autoIntro;
     return (
       <div key={e.id} class="stn-plugin">
         <div class={`stn-env-item stn-plugin-row ${on ? '' : 'off'}`}>
           <span class="stn-env-toggle stn-plugin-toggle">
             <Toggle checked={on} onChange={(v) => setWant({ ...want, [e.id]: v })} title={`启用或停用「${e.name}」`} />
           </span>
-          <button type="button" class="stn-env-main stn-plugin-name" aria-expanded={notesFor === e.id} title="查看我的备注" onClick={() => setNotesFor(notesFor === e.id ? null : e.id)}>
+          <button type="button" class="stn-env-main stn-plugin-name" aria-expanded={notesFor === e.id} title="点击查看或填写我的备注" onClick={() => setNotesFor(notesFor === e.id ? null : e.id)}>
             <span class="stn-env-name">{e.name}{src.author && <small class="stn-plugin-by"> by {src.author}</small>}</span>
-            {note && <small class="stn-muted stn-plugin-note">{note}</small>}
+            {subText && <small class="stn-muted stn-plugin-note">{subText}</small>}
           </button>
           {((e.id in want && want[e.id] !== e.enabled) || st === 'updated') && <Chip color="#f0a43a">刷新后生效</Chip>}
           {(st === 'new' || st === 'updating') && (

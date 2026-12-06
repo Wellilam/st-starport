@@ -1379,8 +1379,8 @@ body.stn-shell #top-settings-holder .menu_button { white-space: nowrap; }
   .stn-hcard-acts { top: 6px; right: 6px; }
   .stn-hcard-act { width: 36px; height: 36px; font-size: 14px; }
 
-  /* ---- 聊天：头像小一点、消息左右留白少一点，宽度留给正文 ---- */
-  body.stn-shell #chat { --avatar-base-width: 32px; --avatar-base-height: 32px; }
+  /* ---- 聊天：仅在星港内置美化下缩小头像变量；第三方大头美化保留其原版大立绘尺寸 ---- */
+  html.stn-look body.stn-shell #chat { --avatar-base-width: 32px; --avatar-base-height: 32px; }
   html.stn-look body.stn-shell #chat .mes { padding: var(--stnd-s-3) var(--stnd-s-3) var(--stnd-s-2); }
 
   /* ---- 状态：手机上不显示状态栏 ---- */

@@ -9,7 +9,7 @@ const TMP = 'dist-new';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-const ver = String(pkg.version || '0.0.0').trim();
+const ver = String(process.env.STARMAP_PUBLIC_VERSION || pkg.version || '0.0.0').trim();
 const versionedJs = `entry-${ver}.js`;
 const versionedCss = `style-${ver}.css`;
 

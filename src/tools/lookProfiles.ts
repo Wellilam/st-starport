@@ -29,10 +29,13 @@ import {
   activeFontId,
   applyActiveThemeModsToDom,
   applyFontsAndTypoToDom,
+  applyMaterialLabToDom,
   compressCoversDefault,
   persistThemeStudioState,
   setCompressCoversDefault,
+  studioBigAvatar,
   studioFonts,
+  studioMaterialLab,
   studioTick,
   studioTypo,
   themeModsMap,
@@ -71,6 +74,8 @@ function profileSource(): LookProfileSource {
         }
       : {}),
     studioTypo: { ...studioTypo.value },
+    bigAvatar: { ...studioBigAvatar.value },
+    materialLab: { ...studioMaterialLab.value },
     themeMods: snapshotLookThemeMods(themeModsMap.value),
     compressCoversDefault: compressCoversDefault.value,
   };
@@ -144,10 +149,13 @@ export async function applyStoredLookProfile(profileId: string, quiet = false): 
 
   activeFontId.value = resolvedFontId;
   studioTypo.value = { ...applied.studioTypo };
+  studioBigAvatar.value = { ...applied.bigAvatar };
+  studioMaterialLab.value = { ...applied.materialLab };
   themeModsMap.value = mergeLookThemeMods(themeModsMap.value, applied.themeMods) as typeof themeModsMap.value;
   setCompressCoversDefault(applied.compressCoversDefault);
   mesLayoutOn.value = applied.settings.phoneMesLayout;
   applyFontsAndTypoToDom();
+  applyMaterialLabToDom();
   applyActiveThemeModsToDom();
   studioTick.value++;
   await persistThemeStudioState();

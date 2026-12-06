@@ -1,17 +1,39 @@
 import { signal } from '@preact/signals';
 import {
+  buildMaterialLabCss,
+  DEFAULT_MATERIAL_LAB,
+  normalizeMaterialLabConfig,
+  rewriteCssHardcodedColors,
+  type MaterialLabConfig,
+} from '../../core/materialLab';
+import { syncSoftBreakIndentsInRoot } from '../../core/readingTools';
+import {
+  buildBigAvatarCss,
+  buildExternalAvatarAssistCss,
   buildTypographyCss,
+  classifyAvatarFrameMismatch,
+  DEFAULT_BIG_AVATAR,
   DEFAULT_TYPOGRAPHY,
+  detectExternalBigAvatarHints,
   escapeCssString,
+  INSTANT_SLICED_FONTS,
+  normalizeBigAvatarConfig,
+  resolveHighResAvatarUrl,
+  type BigAvatarConfig,
+  type BigAvatarMode,
   type HarmonyPalette,
+  type SlicedCloudFontPreset,
   type TypographyConfig,
 } from '../../core/themeCssScan';
 import { currentStTheme, lookOn, stThemes, watchSurface } from '../../look/look';
-import { toast } from '../../st/st';
+import { bigAvatarLayoutMode } from '../../shell/mesActions';
+import { ctx, toast } from '../../st/st';
 import { idbGet, idbSet } from './idb';
 
 const FONTS_STORE_KEY = 'stm_studio_fonts_v1';
 const TYPO_STORE_KEY = 'stm_studio_typo_v1';
+const BIG_AVATAR_STORE_KEY = 'stm_studio_big_avatar_v1';
+const MATERIAL_LAB_STORE_KEY = 'stm_studio_material_lab_v1';
 const THEME_MODS_KEY = 'stm_studio_theme_mods_v1';
 
 export interface StoredFontRecord {
@@ -32,7 +54,11 @@ export interface ReplacedCoverSlot {
 }
 
 export interface ThemeModRecord {
-  palette?: Partial<HarmonyPalette> & { lockSidebarNeutral?: boolean };
+  palette?: Partial<HarmonyPalette> & {
+    lockSidebarNeutral?: boolean;
+    hueShift?: number;
+    colorMap?: Record<string, string>;
+  };
   covers?: Record<string, ReplacedCoverSlot>;
   /** 本地已上传插图缓存池（切到不含该插图的方案时不丢弃底层图片文件，切回时可原地恢复） */
   vaultCovers?: Record<string, ReplacedCoverSlot>;
@@ -42,6 +68,8 @@ export interface ThemeModRecord {
 export const studioFonts = signal<StoredFontRecord[]>([]);
 export const activeFontId = signal<string>('');
 export const studioTypo = signal<TypographyConfig>({ ...DEFAULT_TYPOGRAPHY });
+export const studioBigAvatar = signal<BigAvatarConfig>({ ...DEFAULT_BIG_AVATAR });
+export const studioMaterialLab = signal<MaterialLabConfig>({ ...DEFAULT_MATERIAL_LAB });
 export const themeModsMap = signal<Record<string, ThemeModRecord>>({});
 export const compressCoversDefault = signal<boolean>(localStorage.getItem('stm-cover-webp') !== '0');
 export const studioTick = signal(0);
@@ -128,6 +156,32 @@ export async function compressImageToWebp(file: File | Blob, maxDim = 2048, qual
   return { blob: file, compressed: false };
 }
 
+let brIndentMo: MutationObserver | null = null;
+let brIndentTimer: number | null = null;
+
+function syncChatSoftBreakIndents(enabled: boolean): void {
+  const chat = document.getElementById('chat');
+  if (!chat) return;
+  syncSoftBreakIndentsInRoot(chat, enabled, document);
+  if (enabled) {
+    if (!brIndentMo) {
+      brIndentMo = new MutationObserver(() => {
+        if (!studioTypo.value.firstLineIndent) return;
+        if (brIndentTimer) window.clearTimeout(brIndentTimer);
+        brIndentTimer = window.setTimeout(() => {
+          brIndentTimer = null;
+          const c = document.getElementById('chat');
+          if (c) syncSoftBreakIndentsInRoot(c, Boolean(studioTypo.value.firstLineIndent), document);
+        }, 120);
+      });
+      brIndentMo.observe(chat, { childList: true, subtree: true });
+    }
+  } else if (brIndentMo) {
+    brIndentMo.disconnect();
+    brIndentMo = null;
+  }
+}
+
 export function applyFontsAndTypoToDom(): void {
   const fontRec = studioFonts.value.find((f) => f.id === activeFontId.value) ?? null;
   const linkEl = document.getElementById('stm-studio-font-link') as HTMLLinkElement | null;
@@ -139,7 +193,15 @@ export function applyFontsAndTypoToDom(): void {
       const bUrl = getBlobUrl(`font:${fontRec.id}`, fontRec.blob);
       faceCss = `@font-face { font-family: "${fontRec.family}"; src: url("${bUrl}"); font-display: swap; }\n`;
     } else if (fontRec.kind === 'url' && fontRec.url) {
-      if (/\.css(?:[?#]|$)|fonts\.googleapis|chinese-fonts|jsdelivr.*css/i.test(fontRec.url)) {
+      if (fontRec.url.includes('zeoseven.com') && !document.getElementById('stm-zeoseven-preconnect')) {
+        const pre = document.createElement('link');
+        pre.id = 'stm-zeoseven-preconnect';
+        pre.rel = 'preconnect';
+        pre.href = 'https://fontsapi.zeoseven.com';
+        pre.crossOrigin = 'anonymous';
+        document.head.appendChild(pre);
+      }
+      if (/\.css(?:[?#]|$)|fonts\.googleapis|chinese-fonts|zeoseven|jsdelivr.*css/i.test(fontRec.url)) {
         ensureLinkTag('stm-studio-font-link').href = fontRec.url;
       } else {
         if (linkEl) linkEl.href = '';
@@ -155,6 +217,293 @@ export function applyFontsAndTypoToDom(): void {
     fontFamily: fontRec ? fontRec.family : '',
   });
   ensureStyleTag('stm-studio-font-style').textContent = `${faceCss}${typoCss}`;
+  syncChatSoftBreakIndents(Boolean(studioTypo.value.firstLineIndent));
+  applyBigAvatarToDom();
+}
+
+let avatarHiResMo: MutationObserver | null = null;
+
+function syncMesWatermarkVar(img: HTMLImageElement, url: string): void {
+  const mes = img.closest<HTMLElement>('#chat .mes');
+  if (!mes || !url) return;
+  const safe = url.replace(/"/g, '\\"');
+  mes.style.setProperty('--stm-mes-avatar', `url("${safe}")`);
+}
+
+function upgradeSingleAvatarImg(img: HTMLImageElement): void {
+  const rawSrc = img.getAttribute('src') ?? '';
+  if (img.dataset.stmHiFailed === '1') {
+    syncMesWatermarkVar(img, rawSrc);
+    return;
+  }
+  const hiUrl = resolveHighResAvatarUrl(rawSrc);
+  if (!hiUrl) {
+    syncMesWatermarkVar(img, rawSrc);
+    return;
+  }
+  img.dataset.stmThumbSrc = rawSrc;
+  if (!img.dataset.stmHiErrBound) {
+    img.dataset.stmHiErrBound = '1';
+    img.addEventListener('error', () => {
+      const thumb = img.dataset.stmThumbSrc;
+      if (thumb && img.getAttribute('src') !== thumb) {
+        img.dataset.stmHiFailed = '1';
+        img.src = thumb;
+        syncMesWatermarkVar(img, thumb);
+      }
+    });
+  }
+  img.src = hiUrl;
+  syncMesWatermarkVar(img, hiUrl);
+}
+
+let chatRetryTimer: number | null = null;
+
+function syncHighResChatAvatars(enabled: boolean): void {
+  const chat = document.getElementById('chat');
+  if (!chat) {
+    if (enabled && !chatRetryTimer) {
+      chatRetryTimer = window.setTimeout(() => {
+        chatRetryTimer = null;
+        syncHighResChatAvatars(shouldEnableHiResAvatars(studioBigAvatar.value));
+      }, 800);
+    }
+    return;
+  }
+  if (enabled) {
+    for (const img of chat.querySelectorAll<HTMLImageElement>('.mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper .avatar img')) {
+      upgradeSingleAvatarImg(img);
+    }
+    if (!avatarHiResMo) {
+      avatarHiResMo = new MutationObserver((records) => {
+        if (!shouldEnableHiResAvatars(studioBigAvatar.value)) return;
+        for (const r of records) {
+          if (r.type === 'attributes' && r.target instanceof HTMLImageElement) {
+            if (r.target.closest('#chat .mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper .avatar')) {
+              const curSrc = r.target.getAttribute('src') ?? '';
+              if (resolveHighResAvatarUrl(curSrc)) {
+                delete r.target.dataset.stmHiFailed;
+                upgradeSingleAvatarImg(r.target);
+              }
+            }
+            } else if (r.type === 'childList') {
+            let addedMes = false;
+            for (const n of r.addedNodes) {
+              if (!(n instanceof Element)) continue;
+              if (n.classList.contains('mes') || n.querySelector('.mesAvatarWrapper')) addedMes = true;
+              if (n instanceof HTMLImageElement && n.closest('#chat .mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper .avatar')) {
+                upgradeSingleAvatarImg(n);
+              } else {
+                for (const img of n.querySelectorAll<HTMLImageElement>('.mesAvatarWrapper .avatar img, .avatar img')) {
+                  if (img.closest('#chat .mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper')) {
+                    upgradeSingleAvatarImg(img);
+                  }
+                }
+              }
+            }
+            if (addedMes) scheduleExternalAvatarFit(false);
+          }
+        }
+      });
+      avatarHiResMo.observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    }
+  } else {
+    if (avatarHiResMo) {
+      avatarHiResMo.disconnect();
+      avatarHiResMo = null;
+    }
+    for (const img of chat.querySelectorAll<HTMLImageElement>('img[data-stm-thumb-src]')) {
+      const thumb = img.dataset.stmThumbSrc;
+      if (thumb) img.src = thumb;
+      delete img.dataset.stmThumbSrc;
+      delete img.dataset.stmHiFailed;
+    }
+    for (const mes of chat.querySelectorAll<HTMLElement>('.mes[style*="--stm-mes-avatar"]')) {
+      mes.style.removeProperty('--stm-mes-avatar');
+    }
+  }
+}
+
+function shouldEnableHiResAvatars(cfg: BigAvatarConfig): boolean {
+  if (cfg.mode !== 'off') return true;
+  if (!cfg.hiResExternal) return false;
+  // 使用第三方主题且开启了高清防糊（尤其是酒馆 big-avatars 大头美化）时，自动把压缩缩略图升级为无损原图
+  return !lookOn.value || document.body.classList.contains('big-avatars');
+}
+
+export function readNativeStAvatarStyle(): number {
+  const pu = ctx().powerUserSettings;
+  const v = Number(pu?.avatar_style);
+  if (Number.isFinite(v) && v >= 0 && v <= 3) return v;
+  const sel = document.getElementById('avatar_style') as HTMLSelectElement | null;
+  const sv = sel ? Number(sel.value) : 0;
+  return Number.isFinite(sv) ? sv : 0;
+}
+
+export function setNativeStAvatarStyle(styleCode: number): void {
+  const sel = document.getElementById('avatar_style') as HTMLSelectElement | null;
+  if (sel) {
+    sel.value = String(styleCode);
+    if (window.jQuery) {
+      window.jQuery(sel).trigger('change');
+    } else {
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  } else {
+    const pu = ctx().powerUserSettings;
+    if (pu) pu.avatar_style = styleCode;
+    document.body.classList.toggle('big-avatars', styleCode === 1);
+    document.body.classList.toggle('square-avatars', styleCode === 2);
+    document.body.classList.toggle('rounded-avatars', styleCode === 3);
+  }
+  studioTick.value++;
+  applyBigAvatarToDom();
+}
+
+export function applyMaterialLabToDom(): void {
+  const cfg = normalizeMaterialLabConfig(studioMaterialLab.value);
+  let isLightHost = false;
+  try {
+    const sample = document.getElementById('chat') || document.body;
+    const ink = window.getComputedStyle(sample).color || '';
+    const m = ink.match(/rgba?\(\s*(\d+)\D+(\d+)\D+(\d+)/i);
+    if (m) {
+      const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255;
+      isLightHost = lum < 0.44;
+    }
+  } catch { /* ignore */ }
+  ensureStyleTag('stm-studio-material-lab-style').textContent = buildMaterialLabCss(cfg, isLightHost);
+}
+
+let lastAutoBigTheme = '';
+let extFitTimer: number | null = null;
+
+function readActiveExternalCss(): string {
+  const puCss = String(ctx().powerUserSettings?.custom_css ?? '');
+  if (puCss.trim()) return puCss;
+  const cur = currentStTheme();
+  return stThemes.value.find((t) => t.name === cur)?.custom_css ?? '';
+}
+
+function clearExternalAvatarFitClasses(): void {
+  document.querySelectorAll('#chat .stm-ext-fill-wrapper').forEach((el) => {
+    el.classList.remove('stm-ext-fill-wrapper');
+    delete (el as HTMLElement).dataset.stmExtTheme;
+  });
+  document.querySelectorAll('#chat .stm-ext-fill-avatar').forEach((el) => {
+    el.classList.remove('stm-ext-fill-avatar');
+    delete (el as HTMLElement).dataset.stmExtTheme;
+  });
+}
+
+function hasVisualFrameStyle(el: HTMLElement, cssStylesContainer: boolean): boolean {
+  if (cssStylesContainer) return true;
+  try {
+    const cs = window.getComputedStyle(el);
+    if ((parseFloat(cs.borderTopWidth) || 0) >= 1 || (parseFloat(cs.borderLeftWidth) || 0) >= 1) return true;
+    if (cs.transform && cs.transform !== 'none') return true;
+    if (cs.boxShadow && cs.boxShadow !== 'none') return true;
+    if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+    if (cs.overflow === 'hidden' || (cs.clipPath && cs.clipPath !== 'none')) return true;
+    const bg = cs.backgroundColor || '';
+    if (bg && bg !== 'transparent' && !/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)$/i.test(bg)) {
+      return true;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+function runExternalAvatarFrameScan(resetFirst = false): void {
+  const cfg = normalizeBigAvatarConfig(studioBigAvatar.value);
+  const externalActive = !lookOn.value && cfg.mode === 'off' && cfg.autoFitExternal;
+  if (!externalActive) {
+    clearExternalAvatarFitClasses();
+    return;
+  }
+
+  const curTheme = currentStTheme() || '__custom__';
+  if (resetFirst) {
+    clearExternalAvatarFitClasses();
+  }
+
+  const hints = detectExternalBigAvatarHints(readActiveExternalCss());
+
+  // 1) 若外部主题 CSS 依赖 body.big-avatars 而当前酒馆未切到「长方形」，每次换上该主题时自动帮切一次
+  if (hints.needsBigAvatarsClass && lastAutoBigTheme !== curTheme) {
+    lastAutoBigTheme = curTheme;
+    if (readNativeStAvatarStyle() !== 1) {
+      setNativeStAvatarStyle(1);
+      toast('info', `检测到美化「${curTheme === '__custom__' ? '当前主题' : curTheme}」含大头样式，已自动开启「长方形」大头档位`);
+      return;
+    }
+  }
+
+  // 2) 实测聊天消息里的 .mesAvatarWrapper / .avatar / img 几何框，若出现大相框内缩成 50px 小方块则自动铺满
+  const chat = document.getElementById('chat');
+  if (!chat) return;
+
+  const wrappers = chat.querySelectorAll<HTMLElement>(
+    '.mes:not(.smallSysMes):not([is_system="true"]):not([hidden]) .mesAvatarWrapper',
+  );
+  for (const wrap of wrappers) {
+    if (wrap.dataset.stmExtTheme === curTheme && wrap.classList.contains('stm-ext-fill-wrapper')) continue;
+    const av = wrap.querySelector<HTMLElement>(':scope > .avatar') ?? wrap.querySelector<HTMLElement>('.avatar');
+    const img = av?.querySelector<HTMLImageElement>('img');
+    if (!av || !img) continue;
+    if (av.dataset.stmExtTheme === curTheme && av.classList.contains('stm-ext-fill-avatar')) continue;
+
+    // clientWidth/clientHeight 不受 rotate() 旋转外接矩形膨胀影响，精准等于相框内膛尺寸
+    const wrapW = wrap.clientWidth;
+    const wrapH = wrap.clientHeight;
+    const avW = av.clientWidth;
+    const avH = av.clientHeight;
+    const imgW = img.clientWidth;
+    const imgH = img.clientHeight;
+    if (!wrapW || !wrapH) continue;
+
+    const action = classifyAvatarFrameMismatch({
+      wrapW,
+      wrapH,
+      avW,
+      avH,
+      imgW,
+      imgH,
+      wrapHasFrameStyle: hasVisualFrameStyle(wrap, hints.stylesAvatarContainer),
+    });
+
+    if (action === 'fill-wrapper') {
+      wrap.classList.add('stm-ext-fill-wrapper');
+      wrap.dataset.stmExtTheme = curTheme;
+    } else if (action === 'fill-avatar') {
+      av.classList.add('stm-ext-fill-avatar');
+      av.dataset.stmExtTheme = curTheme;
+    }
+  }
+}
+
+export function scheduleExternalAvatarFit(resetFirst = false): void {
+  if (resetFirst) clearExternalAvatarFitClasses();
+  if (extFitTimer) window.clearTimeout(extFitTimer);
+  runExternalAvatarFrameScan(false);
+  extFitTimer = window.setTimeout(() => {
+    extFitTimer = null;
+    runExternalAvatarFrameScan(false);
+  }, 220);
+}
+
+export function recheckExternalAvatarFit(): void {
+  lastAutoBigTheme = '';
+  scheduleExternalAvatarFit(true);
+  toast('success', '已重新检测并适配当前主题的头像相框尺寸');
+}
+
+export function applyBigAvatarToDom(): void {
+  const cfg = normalizeBigAvatarConfig(studioBigAvatar.value);
+  bigAvatarLayoutMode.value = cfg.mode;
+  ensureStyleTag('stm-studio-big-avatar-style').textContent = buildBigAvatarCss(cfg);
+  ensureStyleTag('stm-studio-ext-avatar-style').textContent = buildExternalAvatarAssistCss(cfg, !lookOn.value);
+  syncHighResChatAvatars(shouldEnableHiResAvatars(cfg));
+  scheduleExternalAvatarFit(!cfg.autoFitExternal || cfg.mode !== 'off' || lookOn.value);
 }
 
 export function applyActiveThemeModsToDom(): void {
@@ -181,12 +530,18 @@ export function applyActiveThemeModsToDom(): void {
     ensureStyleTag('stm-studio-palette-style').textContent = '';
   }
 
-  // 2. 插图替换（按选择器精确覆盖 url）
+  // 2. 插图替换 + 第三方 CSS 写死色彩色相旋转与单色改写
   const covers = mod?.covers ?? {};
+  const hueShift = Number(pal?.hueShift || 0);
+  const colorMap = pal?.colorMap ?? {};
+  const hasHardcodedColorMod = hueShift !== 0 || Object.keys(colorMap).length > 0;
   const themeObj = stThemes.value.find((x) => x.name === tName);
   const rawCss = themeObj?.custom_css ?? '';
-  if (Object.keys(covers).length > 0 && rawCss) {
+  if ((Object.keys(covers).length > 0 || hasHardcodedColorMod) && rawCss) {
     let patched = rawCss;
+    if (hasHardcodedColorMod) {
+      patched = rewriteCssHardcodedColors(patched, { hueShift, colorMap });
+    }
     for (const [origUrl, slot] of Object.entries(covers)) {
       if (!slot?.blob) continue;
       const bUrl = getBlobUrl(`cover:${tName}:${origUrl}`, slot.blob);
@@ -217,15 +572,25 @@ async function persistTypoState(): Promise<void> {
   await idbSet(TYPO_STORE_KEY, studioTypo.value);
 }
 
+async function persistBigAvatarState(): Promise<void> {
+  await idbSet(BIG_AVATAR_STORE_KEY, studioBigAvatar.value);
+}
+
+async function persistMaterialLabState(): Promise<void> {
+  await idbSet(MATERIAL_LAB_STORE_KEY, studioMaterialLab.value);
+}
+
 async function persistThemeMods(): Promise<void> {
   await idbSet(THEME_MODS_KEY, themeModsMap.value);
 }
 
-/** 将方案应用后的字体、排版与主题改装快照写回浏览器本地库。 */
+/** 将方案应用后的字体、排版、大头模式、材质实验室与主题改装快照写回浏览器本地库。 */
 export async function persistThemeStudioState(): Promise<void> {
   await Promise.all([
     persistFontsState(),
     persistTypoState(),
+    persistBigAvatarState(),
+    persistMaterialLabState(),
     persistThemeMods(),
   ]);
 }
@@ -267,6 +632,28 @@ export async function addCloudFontUrl(name: string, url: string, familyHint?: st
   toast('success', `已添加网络字体「${rec.name}」`);
 }
 
+export async function useInstantSlicedFont(preset: SlicedCloudFontPreset): Promise<void> {
+  const existing = studioFonts.value.find((f) => f.id === preset.id || (f.kind === 'url' && f.url === preset.url));
+  const targetId = existing ? existing.id : preset.id;
+  if (!existing) {
+    const rec: StoredFontRecord = {
+      id: preset.id,
+      name: preset.name,
+      family: preset.family,
+      kind: 'url',
+      url: preset.url,
+      createdAt: Date.now(),
+    };
+    studioFonts.value = [rec, ...studioFonts.value];
+  }
+  activeFontId.value = targetId;
+  applyFontsAndTypoToDom();
+  await persistFontsState();
+  toast('success', `已启用按字分片云字体「${preset.name}」`);
+}
+
+export { INSTANT_SLICED_FONTS };
+
 export async function selectStudioFont(id: string): Promise<void> {
   activeFontId.value = id;
   applyFontsAndTypoToDom();
@@ -295,7 +682,65 @@ export function resetStudioTypo(): void {
   void persistTypoState();
 }
 
-export function updateThemePalette(themeName: string, patch: Partial<HarmonyPalette> & { lockSidebarNeutral?: boolean } | null): void {
+const MODE_DEFAULT_RADIUS: Partial<Record<BigAvatarMode, number>> = {
+  'top-center': 50,
+  'top-left': 22,
+  'side-portrait': 14,
+};
+const NATURAL_PRESET_RADII = new Set<number>([50, 22, 14]);
+
+let bigAvatarSaveTimer: number | null = null;
+export function updateStudioBigAvatar(patch: Partial<BigAvatarConfig>): void {
+  studioBigAvatar.value = normalizeBigAvatarConfig({ ...studioBigAvatar.value, ...patch });
+  applyBigAvatarToDom();
+  if (bigAvatarSaveTimer) window.clearTimeout(bigAvatarSaveTimer);
+  bigAvatarSaveTimer = window.setTimeout(() => { void persistBigAvatarState(); }, 240);
+}
+
+export function setStudioBigAvatarMode(nextMode: BigAvatarMode): void {
+  const cur = studioBigAvatar.value;
+  let nextRadius = cur.radius;
+  const presetR = MODE_DEFAULT_RADIUS[nextMode];
+  if (presetR !== undefined && (cur.mode === 'off' || cur.mode === 'banner' || NATURAL_PRESET_RADII.has(cur.radius))) {
+    nextRadius = presetR;
+  }
+  const nextCardFrame = nextMode === 'banner'
+    ? true
+    : (nextMode === 'side-portrait' || cur.mode === 'banner' ? false : cur.cardFrame);
+  updateStudioBigAvatar({ mode: nextMode, radius: nextRadius, cardFrame: nextCardFrame });
+}
+
+export function resetStudioBigAvatar(): void {
+  const curMode = studioBigAvatar.value.mode;
+  studioBigAvatar.value = normalizeBigAvatarConfig({
+    ...DEFAULT_BIG_AVATAR,
+    mode: curMode,
+    radius: MODE_DEFAULT_RADIUS[curMode] ?? DEFAULT_BIG_AVATAR.radius,
+    watermarkOpacity: curMode === 'side-portrait' ? 12 : 0,
+    cardFrame: curMode === 'side-portrait' || curMode === 'banner',
+  });
+  applyBigAvatarToDom();
+  void persistBigAvatarState();
+}
+
+let labSaveTimer: number | null = null;
+export function updateStudioMaterialLab(patch: Partial<MaterialLabConfig>): void {
+  studioMaterialLab.value = normalizeMaterialLabConfig({ ...studioMaterialLab.value, ...patch });
+  applyMaterialLabToDom();
+  if (labSaveTimer) window.clearTimeout(labSaveTimer);
+  labSaveTimer = window.setTimeout(() => { void persistMaterialLabState(); }, 240);
+}
+
+export function resetStudioMaterialLab(): void {
+  studioMaterialLab.value = { ...DEFAULT_MATERIAL_LAB };
+  applyMaterialLabToDom();
+  void persistMaterialLabState();
+}
+
+export function updateThemePalette(
+  themeName: string,
+  patch: (Partial<HarmonyPalette> & { lockSidebarNeutral?: boolean; hueShift?: number; colorMap?: Record<string, string> }) | null,
+): void {
   const map = { ...themeModsMap.value };
   const cur = { ...(map[themeName] ?? {}) };
   if (patch === null) {
@@ -399,6 +844,12 @@ export async function exportModifiedStTheme(themeName: string): Promise<void> {
   if (mod.palette?.quoteText) exported.quote_text_color = mod.palette.quoteText;
 
   let css = String(base.custom_css ?? '');
+  if ((mod.palette?.hueShift && mod.palette.hueShift !== 0) || (mod.palette?.colorMap && Object.keys(mod.palette.colorMap).length > 0)) {
+    css = rewriteCssHardcodedColors(css, {
+      hueShift: mod.palette.hueShift,
+      colorMap: mod.palette.colorMap,
+    });
+  }
   for (const [origUrl, slot] of Object.entries(mod.covers ?? {})) {
     if (!slot?.blob) continue;
     const dataUrl = await blobToDataUrl(slot.blob);
@@ -425,9 +876,11 @@ export async function installThemeStudioRuntime(): Promise<void> {
   if (bootInstalled) return;
   bootInstalled = true;
 
-  const [fontsData, typoData, modsData] = await Promise.all([
+  const [fontsData, typoData, bigAvatarData, labData, modsData] = await Promise.all([
     idbGet<{ fonts?: StoredFontRecord[]; activeFontId?: string }>(FONTS_STORE_KEY),
     idbGet<TypographyConfig>(TYPO_STORE_KEY),
+    idbGet<Partial<BigAvatarConfig>>(BIG_AVATAR_STORE_KEY),
+    idbGet<Partial<MaterialLabConfig>>(MATERIAL_LAB_STORE_KEY),
     idbGet<Record<string, ThemeModRecord>>(THEME_MODS_KEY),
   ]);
 
@@ -438,19 +891,39 @@ export async function installThemeStudioRuntime(): Promise<void> {
   if (typoData && typeof typoData === 'object') {
     studioTypo.value = { ...DEFAULT_TYPOGRAPHY, ...typoData };
   }
+  if (bigAvatarData && typeof bigAvatarData === 'object') {
+    studioBigAvatar.value = normalizeBigAvatarConfig(bigAvatarData);
+  }
+  if (labData && typeof labData === 'object') {
+    studioMaterialLab.value = normalizeMaterialLabConfig(labData);
+  }
   if (modsData && typeof modsData === 'object') {
     themeModsMap.value = modsData;
   }
 
-  applyFontsAndTypoToDom();
   applyActiveThemeModsToDom();
+  applyMaterialLabToDom();
+  applyFontsAndTypoToDom();
+
+  const es = ctx().eventSource;
+  const et = ctx().eventTypes;
+  if (es && et) {
+    for (const ev of ['CHAT_CHANGED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
+      if (et[ev]) es.on(et[ev], () => scheduleExternalAvatarFit(false));
+    }
+  }
 
   let prevTheme = '';
+  let prevLook = lookOn.value;
   setInterval(() => {
     const cur = !lookOn.value ? currentStTheme() : '';
-    if (cur !== prevTheme) {
+    if (cur !== prevTheme || lookOn.value !== prevLook) {
       prevTheme = cur;
+      prevLook = lookOn.value;
+      clearExternalAvatarFitClasses();
       applyActiveThemeModsToDom();
+      applyMaterialLabToDom();
+      applyBigAvatarToDom();
     }
   }, 1600);
 }

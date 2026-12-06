@@ -271,8 +271,11 @@ function describe(holder: HTMLElement, toggle: HTMLElement): { label: string; ic
   const iconEl = toggle.querySelector<HTMLElement>('[class*="fa-"]') ?? (toggle.className.includes('fa-') ? toggle : null);
   const icon = iconEl ? [...iconEl.classList].find((c) => c.startsWith('fa-') && !FA_SKIP.test(c)) ?? 'fa-puzzle-piece' : 'fa-puzzle-piece';
   const img = toggle.querySelector('img')?.getAttribute('src') ?? undefined;
-  const raw = iconEl?.getAttribute('title') || toggle.getAttribute('title') || iconEl?.getAttribute('aria-label') || toggle.textContent?.trim() || holder.id || '插件';
-  return { label: raw.trim().slice(0, 12), icon, img };
+  const raw = (iconEl?.getAttribute('title') || toggle.getAttribute('title') || iconEl?.getAttribute('aria-label') || toggle.textContent?.trim() || holder.id || '插件').trim();
+  // 若标题形如 "Novel Injector - 小说注入"，优先提取后面的中文简称，避免截成半截英文 "Novel Inject"
+  const zhTail = raw.match(/[-—·|]\s*([^\s-—·|]*[\u4e00-\u9fff][^\n]{0,9})$/);
+  const label = (zhTail ? zhTail[1].trim() : raw).slice(0, 12);
+  return { label, icon, img };
 }
 
 let extSeq = 0;
@@ -344,14 +347,23 @@ function installExtDrawers(): void {
   effect(() => { if (shellOn.value) scanExtDrawers(); });
   const host = document.getElementById('top-settings-holder');
   if (!host) return;
-  // 插件常常在酒馆启动后才把按钮加进来，有变动就再找一遍
+  // 插件常常在启动后才加按钮，或通过魔法棒菜单动态切换顶栏图标的 display:none（如 Novel Injector 的「顶栏图标：开/关」）
   let queued = false;
-  new MutationObserver(() => {
+  const scheduleScan = () => {
     if (queued) return;
     queued = true;
     // 用 setTimeout 不用 rAF：页面在后台时 rAF 不跑，插件可能正好在那时加按钮
     setTimeout(() => { queued = false; scanExtDrawers(); }, 50);
-  }).observe(host, { childList: true });
+  };
+  new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.type === 'childList') { scheduleScan(); return; }
+      if (m.type === 'attributes' && m.target instanceof HTMLElement && m.target.parentElement === host) {
+        scheduleScan();
+        return;
+      }
+    }
+  }).observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'class'] });
 }
 
 /**

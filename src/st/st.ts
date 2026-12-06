@@ -521,6 +521,18 @@ export interface StnSettings {
   lookProfiles: Record<string, LookProfile>;
   /** 当前选中的星航美化方案（仅用于方案栏高亮） */
   activeLookProfileId?: string;
+  /** 百楼防卡防烫与第 0 楼美化 <style> 驻留守护（默认开启） */
+  perfEngineEnabled?: boolean;
+  /** 动态楼层渲染窗口（默认开启：手机保留 28 楼 / 电脑保留 64 楼，上翻按需展开） */
+  perfFloorWindowEnabled?: boolean;
+  /** 轻触聊天正文空白处进入纯享全屏阅读（默认关闭，按需开启） */
+  tapPureReading?: boolean;
+  /** 粘贴/选图自动防 413 压缩、开启多模态识图与缩略图预览（默认开启） */
+  chatVisionEnabled?: boolean;
+  /** 在输入栏右侧显示快捷发图/表情包按钮（默认开启） */
+  chatVisionQuickBtn?: boolean;
+  /** 用户在「同类与重复插件体检」中选择保留不再提示的插件目录名 */
+  ignoredOverlapPlugins?: string[];
   /** NovelAI Vibe 氛围参考库（键：vibe id；编码正文存 `/user/files/` 或本地 IndexedDB） */
   vibes: Record<string, VibeItem>;
 }

@@ -50,7 +50,11 @@ import { getBoundScriptsForTheme, listGlobalScriptOptions, themeBindTick, toggle
 import { thInstalled, thTick } from '../../tools/scripts/th';
 import { ApiVaultSection } from './ApiVaultSection';
 import { RegexHubSection } from './RegexHubSection';
-import { CoversAndTextsPanel, FontsTypoPanel, PaletteRemapPanel } from './ThemeStudioView';
+import { BigAvatarStudioCard, CoversAndTextsPanel, FontsTypoPanel, MaterialLabPanel, PaletteRemapPanel } from './ThemeStudioView';
+import { perfEngineOn, perfFloorWindowOn, setPerfEngineEnabled, setPerfFloorWindowEnabled } from '../../tools/perfEngine';
+import { openFloorCatalog, tapPureReadingOn, setTapPureReadingEnabled } from '../FloorCatalogDialog';
+import { chatVisionOn, chatVisionQuickBtnOn, setChatVisionEnabled, setChatVisionQuickBtnEnabled } from '../../tools/chatVision';
+import { DuplicatePluginScanner } from '../DuplicatePluginScanner';
 import { installPlugin } from '../../tools/importer';
 import { askUpdate, checkForUpdate, checkingUpdate, installedVersion, newVersion } from '../../tools/update';
 import { DropHint, ImportButton, installWindowDrop, openImport, useDropImport, windowDrag } from '../quickImport';
@@ -1130,6 +1134,7 @@ function PluginsPage() {
       <Section title="安装插件" hint="粘贴插件仓库链接，由酒馆安装。">
         <InstallPlugin />
       </Section>
+      <DuplicatePluginScanner />
       <Section title="已安装">
         <PluginList />
       </Section>
@@ -1264,7 +1269,7 @@ function LooksPage() {
   void archiveVersion.value;
   void themeBindTick.value;
   void lookProfilesTick.value;
-  const [subMode, setSubMode] = useState<'lib' | 'fonts' | 'palette' | 'assets'>('lib');
+  const [subMode, setSubMode] = useState<'lib' | 'fonts' | 'lab' | 'palette' | 'assets'>('lib');
   const [rollingTheme, setRollingTheme] = useState(false);
   const profileFileRef = useRef<HTMLInputElement>(null);
   const ov = overview();
@@ -1332,7 +1337,7 @@ function LooksPage() {
         <span class="stm-profile-lead"><i class="fa-solid fa-palette" /> 美化方案：</span>
         <div class="stm-size-pills">
           {savedProfiles.length === 0 ? (
-            <small class="stn-muted">可将当前主题、字体排版、调色重映射与换图文案设置打包保存</small>
+            <small class="stn-muted">可将当前主题、大头模式、字体排版、调色重映射与换图文案设置打包保存</small>
           ) : savedProfiles.map((profile) => {
             const isActive = settings().activeLookProfileId === profile.id;
             return (
@@ -1373,6 +1378,9 @@ function LooksPage() {
           <button type="button" role="tab" aria-selected={subMode === 'fonts'} class={subMode === 'fonts' ? 'active' : ''} onClick={() => setSubMode('fonts')}>
             <i class="fa-solid fa-font" aria-hidden="true" /> 字体与排版
           </button>
+          <button type="button" role="tab" aria-selected={subMode === 'lab'} class={subMode === 'lab' ? 'active' : ''} onClick={() => setSubMode('lab')}>
+            <i class="fa-solid fa-gem" aria-hidden="true" /> 材质实验室
+          </button>
           <button type="button" role="tab" aria-selected={subMode === 'palette'} class={subMode === 'palette' ? 'active' : ''} onClick={() => setSubMode('palette')}>
             <i class="fa-solid fa-droplet" aria-hidden="true" /> 调色重映射
           </button>
@@ -1383,6 +1391,7 @@ function LooksPage() {
       )}
 
       {!org && subMode === 'fonts' && <FontsTypoPanel />}
+      {!org && subMode === 'lab' && <MaterialLabPanel />}
       {!org && subMode === 'palette' && <PaletteRemapPanel />}
       {!org && subMode === 'assets' && <CoversAndTextsPanel />}
 
@@ -1436,7 +1445,47 @@ function LooksPage() {
               )}
               {/* 手机沉浸阅读对所有美化都生效，算全局美化的一项 */}
               {shellOn.value && <CheckRow label={LOOK_COPY.mesLayoutLabel} detail={LOOK_COPY.mesLayoutDesc} checked={mesLayoutOn.value} onChange={setMesLayout} />}
+              <CheckRow
+                label="百楼防卡防烫与首楼美化守护"
+                detail="长对话自动启用离屏休眠、手机流式限帧防烫，并在折叠历史楼层时把第 0 楼美化样式稳稳留在页面里"
+                checked={perfEngineOn.value}
+                onChange={setPerfEngineEnabled}
+              />
+              {perfEngineOn.value && (
+                <CheckRow
+                  label="长对话自动折叠早期楼层"
+                  detail="手机保留最近 28 楼、电脑保留最近 64 楼；上滑点顶部横条或从「楼层剧情目录」跳楼时自动展开"
+                  checked={perfFloorWindowOn.value}
+                  onChange={setPerfFloorWindowEnabled}
+                />
+              )}
+              <CheckRow
+                label="轻触正文进入纯享全屏阅读"
+                detail="在聊天正文空白或普通段落处轻点一下即可平滑收起顶栏与输入栏，再点或按 Esc 恢复"
+                checked={tapPureReadingOn.value}
+                onChange={setTapPureReadingEnabled}
+              />
+              <CheckRow
+                label="发图与表情包自动压图防 413 及识图守护"
+                detail="粘贴截图或选图时自动瘦身防反代 413 报错、显示缩略图预览，并在多模态模型下自动帮开内联识图（纯文本模型自动防呆提示）"
+                checked={chatVisionOn.value}
+                onChange={setChatVisionEnabled}
+              />
+              {chatVisionOn.value && (
+                <CheckRow
+                  label="输入栏右侧显示快捷发图图标"
+                  detail="关掉后仅隐藏输入框旁的图片小图标，粘贴截图与原生附加图片自动压图依然生效"
+                  checked={chatVisionQuickBtnOn.value}
+                  onChange={setChatVisionQuickBtnEnabled}
+                />
+              )}
+              <div class="stn-btn-row" style={{ marginTop: '4px' }}>
+                <button type="button" class="stn-gbtn compact" onClick={openFloorCatalog}>
+                  <i class="fa-solid fa-list-ul" /> 打开当前对话楼层目录与书签
+                </button>
+              </div>
             </Section>
+            <BigAvatarStudioCard />
           </div>
         )}
         {/* 美化库：一张卡片。最上面星航适配美化（推荐，三张预览图），下面其他美化（文件夹、管理）。管理时只留其他美化 */}

@@ -1,7 +1,12 @@
-import type { HarmonyPalette, TypographyConfig } from './themeCssScan';
+import { normalizeMaterialLabConfig, type MaterialLabConfig } from './materialLab';
+import { normalizeBigAvatarConfig, type BigAvatarConfig, type HarmonyPalette, type TypographyConfig } from './themeCssScan';
 
 export interface LookProfileThemeMod {
-  palette?: Partial<HarmonyPalette> & { lockSidebarNeutral?: boolean };
+  palette?: Partial<HarmonyPalette> & {
+    lockSidebarNeutral?: boolean;
+    hueShift?: number;
+    colorMap?: Record<string, string>;
+  };
   texts?: Record<string, string>;
   /** 原图 URL 引用；替换图片内容仍由主题改装库保存在本机。 */
   coverRefs?: string[];
@@ -30,6 +35,8 @@ export interface LookProfile {
   activeFontName?: string;
   activeCloudFont?: LookProfileCloudFont;
   studioTypo: TypographyConfig;
+  bigAvatar?: BigAvatarConfig;
+  materialLab?: MaterialLabConfig;
   themeMods: Record<string, LookProfileThemeMod>;
   compressCoversDefault: boolean;
   chatBgFile?: string;
@@ -43,6 +50,8 @@ export interface LookProfileApply {
   activeFontName?: string;
   activeCloudFont?: LookProfileCloudFont;
   studioTypo: TypographyConfig;
+  bigAvatar: BigAvatarConfig;
+  materialLab: MaterialLabConfig;
   themeMods: Record<string, LookProfileThemeMod>;
   compressCoversDefault: boolean;
 }
@@ -109,6 +118,8 @@ export function packLookProfile(name: string, source: LookProfileSource, id: str
     ...(source.activeFontName ? { activeFontName: source.activeFontName } : {}),
     ...(source.activeCloudFont ? { activeCloudFont: { ...source.activeCloudFont } } : {}),
     studioTypo: { ...source.studioTypo },
+    ...(source.bigAvatar ? { bigAvatar: normalizeBigAvatarConfig(source.bigAvatar) } : {}),
+    ...(source.materialLab ? { materialLab: normalizeMaterialLabConfig(source.materialLab) } : {}),
     themeMods: Object.fromEntries(Object.entries(source.themeMods).map(([k, v]) => [k, {
       ...(v.palette ? { palette: { ...v.palette } } : {}),
       ...(v.texts ? { texts: { ...v.texts } } : {}),
@@ -136,6 +147,8 @@ export function applyLookProfile(profile: LookProfile): LookProfileApply {
     ...(profile.activeFontName ? { activeFontName: profile.activeFontName } : {}),
     ...(profile.activeCloudFont ? { activeCloudFont: { ...profile.activeCloudFont } } : {}),
     studioTypo: { ...profile.studioTypo },
+    bigAvatar: normalizeBigAvatarConfig(profile.bigAvatar),
+    materialLab: normalizeMaterialLabConfig(profile.materialLab),
     themeMods: Object.fromEntries(Object.entries(profile.themeMods).map(([k, v]) => [k, {
       ...(v.palette ? { palette: { ...v.palette } } : {}),
       ...(v.texts ? { texts: { ...v.texts } } : {}),

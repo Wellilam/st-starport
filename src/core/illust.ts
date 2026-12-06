@@ -1591,7 +1591,7 @@ export function normalizeLocalUserImageKey(rawUrl: string, sameOrigin?: string):
   return `user/images/${decodedParts.join('/')}`;
 }
 
-/** 解析本地 `/user/images/...` 引用并返回标准 `{ key, folder, fileName, src }`（兼容 ST-Bai-Discord-Gallery 图库投递读取格式） */
+/** 解析本地 `/user/images/...` 引用并返回标准 `{ key, folder, fileName, src }`（兼容画廊图片路径读取格式） */
 export function parseLocalUserImageRef(
   rawUrl: string,
   sameOrigin?: string,

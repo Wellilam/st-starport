@@ -16,7 +16,7 @@ const NOTIFIED_REF_KEY = 'stm-update-notified-ref';
 const SKIP_KEY = 'stm-update-skip';
 
 /** This extension's id as ST loaded it, e.g. 'third-party/st-starport' (folder names differ between installs). */
-function installedId(): string | null {
+export function installedId(): string | null {
   const names: string[] = loaded.extensions?.extensionNames ?? [];
   for (const n of names) {
     if (!n.startsWith('third-party/')) continue;

@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildBigAvatarCss,
+  buildExternalAvatarAssistCss,
   buildTypographyCss,
+  classifyAvatarFrameMismatch,
+  DEFAULT_BIG_AVATAR,
   DEFAULT_TYPOGRAPHY,
+  detectExternalBigAvatarHints,
   generateHarmonyPalette,
+  INSTANT_SLICED_FONTS,
+  normalizeBigAvatarConfig,
+  resolveHighResAvatarUrl,
   scanCssDecorTexts,
   scanCssImages,
+  TEXT_STYLE_RECIPES,
 } from './themeCssScan';
 
 describe('themeCssScan utilities', () => {
@@ -45,9 +54,135 @@ describe('themeCssScan utilities', () => {
       paraGap: 0.8,
       letterSpacing: 0.5,
       fontFamily: 'LXGW WenKai',
+      quoteDeco: 'marker',
+      emDeco: 'wavy',
+      firstLineIndent: true,
+      justifyText: true,
+      uprightItalics: true,
+      customQuoteColor: '#f0b86e',
+      customEmColor: '#a8b8d0',
     });
     expect(css).toContain('font-size: 16px !important;');
     expect(css).toContain('line-height: 1.85 !important;');
     expect(css).toContain('LXGW WenKai');
+    expect(css).toContain('.stm-br-indent');
+    expect(css).toContain('text-align: justify !important;');
+    expect(css).toContain('font-style: normal !important;');
+    expect(TEXT_STYLE_RECIPES.length).toBeGreaterThanOrEqual(8);
+    expect(INSTANT_SLICED_FONTS.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('upgrades SillyTavern compressed avatar and persona thumbnails to original high-res URLs', () => {
+    expect(resolveHighResAvatarUrl('/thumbnail?type=avatar&file=%E8%8B%8F%E6%99%9A.png')).toBe('/characters/%E8%8B%8F%E6%99%9A.png');
+    expect(resolveHighResAvatarUrl('/thumbnail?type=persona&file=user-1.png&t=12345')).toBe('/User Avatars/user-1.png?t=12345');
+    expect(resolveHighResAvatarUrl('/st/thumbnail?type=avatar&file=card%20a.webp')).toBe('/st/characters/card%20a.webp');
+    expect(resolveHighResAvatarUrl('/characters/already-original.png')).toBeNull();
+    expect(resolveHighResAvatarUrl('/thumbnail?type=bg&file=room.jpg')).toBeNull();
+  });
+
+  it('builds CSS for all 5 big-avatar modes including 3-strip magazine poster and clamps config bounds', () => {
+    expect(buildBigAvatarCss(DEFAULT_BIG_AVATAR)).toBe('');
+
+    const posterCss = buildBigAvatarCss({
+      ...DEFAULT_BIG_AVATAR,
+      mode: 'poster',
+      posterHeight: 400,
+      posterTitle: 'Tavern.',
+      posterTitleOpacity: 38,
+      focusY: 18,
+    });
+    expect(posterCss).toContain('object-position: 50% 18% !important;');
+    expect(posterCss).toContain('mask-size: 28.5% 62%, 37% 100%, 28.5% 58%');
+    expect(posterCss).toContain('content: "Tavern."');
+    expect(posterCss).toContain('top: 74% !important;');
+    expect(posterCss).toContain('rgba(255, 255, 255, 0.38)');
+
+    const sideCss = buildBigAvatarCss({
+      ...DEFAULT_BIG_AVATAR,
+      mode: 'side-portrait',
+      watermarkOpacity: 12,
+      cardFrame: true,
+    });
+    expect(sideCss).toContain('display: flow-root !important;');
+    expect(sideCss).toContain('float: left !important;');
+    expect(sideCss).toContain('.for_checkbox { display: none !important; }');
+    expect(sideCss).toContain('mask-composite: intersect !important;');
+    expect(sideCss).not.toContain('box-shadow: inset 0 1px 0');
+    expect(sideCss).toContain('background-image: var(--stm-mes-avatar)');
+    expect(sideCss).toContain('opacity: 0.120 !important;');
+
+    for (const mode of ['top-center', 'top-left', 'banner', 'side-portrait', 'polaroid'] as const) {
+      const css = buildBigAvatarCss({ ...DEFAULT_BIG_AVATAR, mode });
+      expect(css).toContain(':not(.smallSysMes):not([is_system="true"])');
+      expect(css).toContain('flex: 0 0 auto !important;');
+      expect(css.length).toBeGreaterThan(200);
+    }
+    const bannerCss = buildBigAvatarCss({ ...DEFAULT_BIG_AVATAR, mode: 'banner', bannerHeight: 520 });
+    expect(bannerCss).toContain('overflow: visible !important;');
+    expect(bannerCss).toContain('height: 520px !important;');
+    expect(bannerCss).toContain('▾  ·  ☾  ·  ▾');
+
+    const polaroidCss = buildBigAvatarCss({ ...DEFAULT_BIG_AVATAR, mode: 'polaroid' });
+    expect(polaroidCss).toContain('rotate(-3.4deg)');
+
+    const clamped = normalizeBigAvatarConfig({ mode: 'banner', size: 999, focusY: -20, bannerHeight: 700 });
+    expect(clamped.size).toBe(180);
+    expect(clamped.focusY).toBe(0);
+    expect(clamped.bannerHeight).toBe(620);
+  });
+
+  it('auto-detects external third-party big-avatar frames (e.g. Snow color Polaroid with 50px avatar inside) without breaking normal small avatars', () => {
+    const hints = detectExternalBigAvatarHints(`
+      body.big-avatars #chat .mesAvatarWrapper { width: 220px; height: 220px; transform: rotate(-6deg); }
+    `);
+    expect(hints.needsBigAvatarsClass).toBe(true);
+    expect(hints.stylesAvatarContainer).toBe(true);
+
+    // 第三方拍立得大相框 210×210，但内部头像仍被酒馆默认锁在 50×50 -> 触发 fill-wrapper 自动铺满
+    expect(
+      classifyAvatarFrameMismatch({
+        wrapW: 210,
+        wrapH: 210,
+        avW: 50,
+        avH: 50,
+        imgW: 50,
+        imgH: 50,
+        wrapHasFrameStyle: true,
+      }),
+    ).toBe('fill-wrapper');
+
+    // .avatar 已放大到 180×220，但内部 img 仍卡在 50×50 -> 触发 fill-avatar
+    expect(
+      classifyAvatarFrameMismatch({
+        wrapW: 180,
+        wrapH: 220,
+        avW: 180,
+        avH: 220,
+        imgW: 50,
+        imgH: 50,
+        wrapHasFrameStyle: false,
+      }),
+    ).toBe('fill-avatar');
+
+    // 普通酒馆 50px 小头像（长消息拉高了 wrapper 高度至 380px，但宽度只有 50px）-> 绝不误触
+    expect(
+      classifyAvatarFrameMismatch({
+        wrapW: 50,
+        wrapH: 380,
+        avW: 50,
+        avH: 50,
+        imgW: 50,
+        imgH: 50,
+        wrapHasFrameStyle: true,
+      }),
+    ).toBe('none');
+
+    const assistCss = buildExternalAvatarAssistCss(
+      { ...DEFAULT_BIG_AVATAR, mode: 'off', autoFitExternal: true, externalScale: 120, focusY: 18 },
+      true,
+    );
+    expect(assistCss).toContain('.stm-ext-fill-wrapper > .avatar > img');
+    expect(assistCss).toContain('object-position: 50% 18% !important;');
+    expect(assistCss).toContain('scale(1.2)');
   });
 });

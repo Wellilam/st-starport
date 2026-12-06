@@ -73,10 +73,14 @@ export const GLOBAL_TAB_ICONS: Record<GlobalTab, string> = {
   backup: 'fa-box-archive',
 };
 
+export type IllustStudioTab = 'conn' | 'styles' | 'director' | 'roster' | 'delivery';
+
 /** Whether the 全局工具箱 overlay is shown (shell mode, or standalone 星绘 on any screen). */
 export const sheetOpen = signal(false);
 /** 为 true 时以无侧栏独立大面板打开「星绘」，免绕道先进星航台再切页。 */
 export const sheetStandaloneIllust = signal(false);
+/** 「星绘」大面板当前激活的子分页（支持外部快捷按钮一键跳至指定分页）。 */
+export const illustStudioTab = signal<IllustStudioTab>('conn');
 export const globalTab = signal<GlobalTab>('cards');
 /** True when the three-column shell is active (desktop and switched on). Kept in sync by Shell. */
 export const shellActive = signal(false);
@@ -135,9 +139,10 @@ export function openGlobal(tab?: GlobalTab): void {
 }
 
 /** 一键直达独立「星绘」生图工坊大界面（电脑居中大窗、手机全屏页，不带星航台 11 栏侧边导航） */
-export function openStarPaint(): void {
+export function openStarPaint(subTab?: IllustStudioTab): void {
   beforeSheet();
   detailStack.value = [];
+  if (subTab) illustStudioTab.value = subTab;
   globalTab.value = 'illust';
   sheetStandaloneIllust.value = true;
   sheetOpen.value = true;

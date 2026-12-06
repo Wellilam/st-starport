@@ -27,7 +27,7 @@ export function SheetHost() {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('dialog[open]') || document.querySelector('.stn-imp')) return;
+      if (document.querySelector('dialog[open]:not(.ugd-main)') || document.querySelector('.stn-imp')) return;
       closeSheet();
     };
     document.addEventListener('keydown', onKey);

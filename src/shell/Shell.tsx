@@ -22,6 +22,7 @@ import { openPersonaPicker, personaStatus, StatusBar, worldStatus } from './Stat
 import { personaThumb } from '../st/personas';
 import { DropHint, installWindowDrop, openImport, windowDrag } from '../ui/quickImport';
 import { StarNavNeedle } from '../ui/TitleBar';
+import { openFloorCatalog } from '../ui/FloorCatalogDialog';
 import { useLazyComponent } from '../ui/LazyMount';
 
 const loadHomeGallery = () => import('./Home');
@@ -609,6 +610,9 @@ function NavBar() {
             </button>
           ) : (
             <>
+              <button type="button" class="stn-icon-btn" title="楼层剧情目录与书签" aria-label="楼层剧情目录" onClick={openFloorCatalog}>
+                <i class="fa-solid fa-list-ul" />
+              </button>
               <PersonaButton />
               <ToolboxButton />
             </>
@@ -650,7 +654,14 @@ function NavBar() {
       </div>
       {!home && <StatusBar />}
       <div class="stn-nav-actions">
-        {!home && <ToolboxButton />}
+        {!home && (
+          <>
+            <button type="button" class="stn-icon-btn" title="楼层剧情目录与书签" aria-label="楼层剧情目录" onClick={openFloorCatalog}>
+              <i class="fa-solid fa-list-ul" />
+            </button>
+            <ToolboxButton />
+          </>
+        )}
       </div>
       <SwitchProgress />
     </header>

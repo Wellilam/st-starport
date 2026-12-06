@@ -13,6 +13,7 @@
  * 点击是 document 上的委托事件，挪了照样能用。窗口变宽（不是手机布局）时原样放回去。
  */
 import { computed, signal } from '@preact/signals';
+import type { BigAvatarMode } from '../core/themeCssScan';
 import { ctx, saveSettings, settings, toast } from '../st/st';
 import { compact, shellOn } from './Shell';
 import { openDrawer } from './drawers';
@@ -34,6 +35,9 @@ export function setMesLayout(on: boolean): void {
 const mesLayoutActive = computed(() => mesLayoutOn.value && lookShown());
 /** 现在手机上的消息按工具箱排：三栏、手机布局、沉浸阅读生效 */
 const phoneOn = computed(() => shellOn.value && compact.value && mesLayoutActive.value);
+/** 大头美化模式：开启时统一把楼层/时间归拢到名字下方，并在顶置居左模式下将大头像并入标题行 */
+export const bigAvatarLayoutMode = signal<BigAvatarMode>('off');
+const needMesLayout = computed(() => phoneOn.value || bigAvatarLayoutMode.value !== 'off');
 
 const ROW = 'stn-mes-actions';
 
@@ -201,12 +205,14 @@ function syncSoon(): void {
 
 function layout(mes: Element): void {
   const phone = phoneOn.value;
+  const isSys = mes.classList.contains('smallSysMes') || mes.getAttribute('is_system') === 'true';
+  const bigMode = isSys ? 'off' : bigAvatarLayoutMode.value;
   const last = mes.classList.contains('last_mes');
   // 关的时候先放回按钮，再放回头像（头像原来在左箭头前面）
   editInMenu(mes, phone && !last);
   lastRow(mes, phone && last);
-  metaLine(mes, phone);
-  avatarToHeader(mes, phone);
+  metaLine(mes, phone || bigMode !== 'off');
+  avatarToHeader(mes, bigMode === 'off' ? phone : bigMode === 'top-left');
 }
 
 function layoutAll(): void {
@@ -260,13 +266,14 @@ export function installMesActions(): void {
   window.jQuery?.(document).on('change', '#themes', () => setTimeout(themeTip, 800));
   // CSS 只在打开时生效（body.stn-mes-layout）
   mesLayoutActive.subscribe((v) => document.body.classList.toggle('stn-mes-layout', v));
-  // 开、关（三栏、手机布局、沉浸阅读、换美化）：整段排一遍或放回去
+  // 开、关（三栏、手机布局、沉浸阅读、换美化、大头模式）：整段排一遍或放回去
   phoneOn.subscribe(layoutAll);
+  bigAvatarLayoutMode.subscribe(layoutAll);
   // 新消息、删消息、换聊天：酒馆会往 #chat 里加、删消息，「最后一条」也跟着变。
   // 只看消息本身的增删（星航状态栏那一行、别的插件放的东西不算），没在排的时候不看
   const isMes = (n: Node) => n instanceof Element && n.classList.contains('mes');
   new MutationObserver((list) => {
-    if (phoneOn.value && list.some((r) => [...r.addedNodes].some(isMes) || [...r.removedNodes].some(isMes))) layoutSoon();
+    if (needMesLayout.value && list.some((r) => [...r.addedNodes].some(isMes) || [...r.removedNodes].some(isMes))) layoutSoon();
   }).observe(chat, { childList: true });
   // 编辑框出现或消失时加 / 拿掉操作栏。酒馆有时要先存完上一条才打开下一条，也有快捷键和别的插件会开关编辑，
   // 所以看编辑框本身，不看点击。只看消息正文（.mes_text）下面直接的增删，聊天输出时的大量变化很快就跳过。
