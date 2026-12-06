@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { matchSearch } from '../../core/text';
 import { confirmText, currentCharacter, toast } from '../../st/st';
+import { archiveVersion } from '../../tools/cards/cards';
 import {
   loadAllScopedRegexes,
   regexHubTick,
@@ -28,6 +29,9 @@ export function RegexHubSection() {
   const [groupFilter, setGroupFilter] = useState('ALL');
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [pickedKeys, setPickedKeys] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const reload = async () => {
     setLoading(true);
@@ -40,7 +44,7 @@ export function RegexHubSection() {
 
   useEffect(() => {
     void reload();
-  }, [char?.avatar]);
+  }, [char?.avatar, archiveVersion.value]);
 
   const counts = useMemo(() => ({
     all: items.length,
@@ -62,8 +66,55 @@ export function RegexHubSection() {
   }), [items, scope, groupFilter, q]);
 
   const REGEX_CAP = 30;
-  const capped = !q.trim() && !showAll && shown.length > REGEX_CAP;
+  const capped = !batchMode && !q.trim() && !showAll && shown.length > REGEX_CAP;
   const visibleItems = capped ? shown.slice(0, REGEX_CAP) : shown;
+
+  const pickedSet = useMemo(() => new Set(pickedKeys), [pickedKeys]);
+  const allShownSelected = shown.length > 0 && shown.every((it) => pickedSet.has(`${it.scope}:${it.id}`));
+
+  const togglePick = (uKey: string) => {
+    setPickedKeys((cur) => (cur.includes(uKey) ? cur.filter((x) => x !== uKey) : [...cur, uKey]));
+  };
+
+  const batchSetEnabled = async (enabled: boolean) => {
+    const targets = items.filter((it) => pickedSet.has(`${it.scope}:${it.id}`));
+    if (!targets.length || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const next = items.map((it) => (pickedSet.has(`${it.scope}:${it.id}`) ? { ...it, enabled } : it));
+      setItems(next);
+      const scopes = [...new Set(targets.map((t) => t.scope))];
+      for (const sc of scopes) {
+        await saveScopedRegexes(sc, next);
+      }
+      toast('success', `已批量${enabled ? '启用' : '关闭'} ${targets.length} 条正则`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const batchRemove = async () => {
+    const targets = items.filter((it) => pickedSet.has(`${it.scope}:${it.id}`));
+    if (!targets.length || batchBusy) return;
+    const preview = targets.length <= 6
+      ? targets.map((t) => `「${t.name}」`).join('、')
+      : `${targets.slice(0, 6).map((t) => `「${t.name}」`).join('、')} 等 ${targets.length} 条`;
+    if (!(await confirmText(`批量删除 ${targets.length} 条正则？`, `将从各自所属范围移除：${preview}`, '确认删除'))) return;
+    setBatchBusy(true);
+    try {
+      const next = items.filter((it) => !pickedSet.has(`${it.scope}:${it.id}`));
+      setItems(next);
+      setEditingKey(null);
+      const scopes = [...new Set(targets.map((t) => t.scope))];
+      for (const sc of scopes) {
+        await saveScopedRegexes(sc, next);
+      }
+      setPickedKeys([]);
+      toast('success', `已批量删除 ${targets.length} 条正则规则`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const toggleItem = async (it: UnifiedRegexItem) => {
     const next = items.map((x) => (x.scope === it.scope && x.id === it.id ? { ...x, enabled: !x.enabled } : x));
@@ -136,6 +187,19 @@ export function RegexHubSection() {
           <span class="stm-count-pill">启用 {items.filter((x) => x.enabled).length} / {items.length}</span>
         </div>
         <div class="stm-detail-hero-acts">
+          {shown.length > 0 && (
+            <button
+              type="button"
+              class={`stm-ghost-pill ${batchMode ? 'primary' : ''}`}
+              onClick={() => {
+                setBatchMode(!batchMode);
+                setPickedKeys([]);
+                setEditingKey(null);
+              }}
+            >
+              <i class={`fa-solid ${batchMode ? 'fa-check' : 'fa-list-check'}`} aria-hidden="true" /> {batchMode ? '完成管理' : '批量管理'}
+            </button>
+          )}
           <button type="button" class="stm-ghost-pill" disabled={loading} onClick={() => void reload()}>
             <i class="fa-solid fa-rotate-right" aria-hidden="true" /> 刷新
           </button>
@@ -144,6 +208,31 @@ export function RegexHubSection() {
           </button>
         </div>
       </div>
+
+      {batchMode && (
+        <div class="stn-selbar" role="toolbar" aria-label="批量操作正则" style={{ marginBottom: '6px' }}>
+          <button
+            type="button"
+            class="stn-btn stn-btn-small"
+            disabled={!shown.length || batchBusy}
+            onClick={() => setPickedKeys(allShownSelected ? [] : shown.map((it) => `${it.scope}:${it.id}`))}
+          >
+            {allShownSelected ? '取消全选' : `全选当前 (${shown.length})`}
+          </button>
+          <span class="stn-org-count">已选 {pickedKeys.length} 条</span>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button type="button" class="stn-btn stn-btn-small" disabled={!pickedKeys.length || batchBusy} onClick={() => void batchSetEnabled(true)}>
+              批量启用
+            </button>
+            <button type="button" class="stn-btn stn-btn-small" disabled={!pickedKeys.length || batchBusy} onClick={() => void batchSetEnabled(false)}>
+              批量关闭
+            </button>
+            <button type="button" class="stn-btn stn-btn-small stn-btn-danger" disabled={!pickedKeys.length || batchBusy} onClick={() => void batchRemove()}>
+              {batchBusy ? '处理中…' : `删除${pickedKeys.length ? ` (${pickedKeys.length})` : ''}`}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div class="stm-folder-pills">
         {(['all', 'global', 'preset', 'character'] as const).map((sc) => (
@@ -189,11 +278,28 @@ export function RegexHubSection() {
         <div class="stm-regex-list">
           {visibleItems.map((it) => {
             const uKey = `${it.scope}:${it.id}`;
-            const open = editingKey === uKey;
+            const open = !batchMode && editingKey === uKey;
+            const picked = pickedSet.has(uKey);
             return (
               <div key={uKey} class={`stm-regex-card ${it.enabled ? 'is-on' : 'is-off'}`}>
-                <div class="stm-regex-row" onClick={() => setEditingKey(open ? null : uKey)}>
+                <div
+                  class="stm-regex-row"
+                  onClick={() => {
+                    if (batchMode) togglePick(uKey);
+                    else setEditingKey(open ? null : uKey);
+                  }}
+                >
                   <div class="stm-regex-main">
+                    {batchMode && (
+                      <input
+                        type="checkbox"
+                        class="stn-cb"
+                        checked={picked}
+                        aria-label={`勾选 ${it.name}`}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => togglePick(uKey)}
+                      />
+                    )}
                     <span class={`stm-scope-tag ${it.scope}`}>{SCOPE_LABELS[it.scope]}</span>
                     <b class="stm-regex-name">{it.name}</b>
                     {it.group && <span class="stm-greet-grp">{it.group}</span>}

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.1.0.js",
-  "css": "dist/style-3.1.0.css",
+  "js": "dist/entry-3.1.1.js",
+  "css": "dist/style-3.1.1.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增大头美化与外部相框自适应、液态玻璃材质与深度换色、百楼防卡与剧情目录、发图防 413 压缩及同类插件体检。"
+  "stn_whats_new": "修复楼层书签目录点击无响应、正则批量管理闪退顶部、手机端预设分组名挤压、收起锁死与浅色按钮显示。"
 }

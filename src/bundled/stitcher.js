@@ -987,6 +987,9 @@ async function saveHostOpenAiPreset(
         if (payload.extensions?.baibaiToolkit !== undefined) {
           nextExt.baibaiToolkit = deepClone(payload.extensions.baibaiToolkit);
         }
+        if (payload.extensions?.luker !== undefined) {
+          nextExt.luker = deepClone(payload.extensions.luker);
+        }
         ctx.chatCompletionSettings.extensions = nextExt;
         if (ctx.promptManager?.serviceSettings && typeof ctx.promptManager.serviceSettings === 'object') {
           ctx.promptManager.serviceSettings.extensions = deepClone(nextExt);
@@ -2192,58 +2195,317 @@ function isZeroLengthVisualDividerItem(item) {
   return /^(?:——|──|━━|══|--|<==|【|〖|◈|❖|✦|▼|▲)/.test(s);
 }
 
-function extractCompatEntryGroupingState(presetData, list) {
-  const raw = presetData?.extensions?.entryGrouping;
-  if (!raw || !Array.isArray(list) || !list.length) return null;
-  const entries = Array.isArray(raw)
-    ? raw
-    : Array.isArray(raw.groups)
-      ? raw.groups
-      : Array.isArray(raw.entries)
-        ? raw.entries
-        : Array.isArray(raw.entryGroups)
-          ? raw.entryGroups
-          : Array.isArray(raw.items)
-            ? raw.items
-            : [];
-  if (!entries.length) return null;
+const GENERIC_UNNAMED_GROUP_RE = /^(?:未命名分组|新建分组|默认分组|分组|柏宝组|unnamed|group)$/iu;
 
+function normalizeExplicitGroupName(raw) {
+  const s = String(raw ?? '').trim();
+  return s;
+}
+
+function extractExplicitPresetGroupingState(presetData, list) {
+  if (!presetData || typeof presetData !== 'object' || !Array.isArray(list) || !list.length) {
+    return null;
+  }
   const promptIds = list.map((x) => x.identifier);
   const validSet = new Set(promptIds);
-  const assigned = new Set();
-  const groups = [];
-  const prompts = {};
 
-  entries.forEach((entry, idx) => {
-    if (!entry || typeof entry !== 'object') return;
-    const gid = String(entry.id || `compat_grp_${idx}`);
-    const gname = String(entry.name || '未命名分组').trim() || '未命名分组';
-    let memberIds = [];
-    if (Array.isArray(entry.memberIdentifiers)) {
-      memberIds = entry.memberIdentifiers
-        .map((id) => String(id || ''))
-        .filter((id) => validSet.has(id) && !assigned.has(id));
-    } else if (entry.startIdentifier && entry.endIdentifier) {
-      const sIdx = promptIds.indexOf(String(entry.startIdentifier));
-      const eIdx = promptIds.indexOf(String(entry.endIdentifier));
-      if (sIdx >= 0 && eIdx >= 0) {
-        const exclusive = String(entry.mode || 'inclusive').toLowerCase() === 'exclusive';
-        const from = Math.min(sIdx, eIdx) + (exclusive ? 1 : 0);
-        const to = Math.max(sIdx, eIdx) - (exclusive ? 1 : 0);
-        if (from <= to) {
-          memberIds = promptIds.slice(from, to + 1).filter((id) => !assigned.has(id));
+  // 1) 柏宝箱系列结构：extensions.baibaiToolkit / baibai_toolkit / baibai / 顶层 presetPromptGroups
+  const bbtCandidates = [
+    { raw: presetData?.extensions?.baibaiToolkit?.presetPromptGroups, native: true },
+    { raw: presetData?.extensions?.baibai_toolkit?.presetPromptGroups, native: false },
+    { raw: presetData?.extensions?.baibai?.presetPromptGroups, native: false },
+    { raw: presetData?.baibaiToolkit?.presetPromptGroups, native: false },
+    { raw: presetData?.presetPromptGroups, native: false },
+  ];
+
+  for (const cand of bbtCandidates) {
+    const ppg = cand.raw;
+    if (!ppg || typeof ppg !== 'object') continue;
+    const rawGroups = Array.isArray(ppg.groups)
+      ? ppg.groups
+      : ppg.groups && typeof ppg.groups === 'object'
+        ? Object.entries(ppg.groups).map(([k, v]) =>
+            v && typeof v === 'object' ? { id: k, ...v } : null
+          )
+        : [];
+    if (!rawGroups.length) continue;
+
+    const groupById = new Map();
+    const orderedGroups = [];
+    rawGroups.forEach((g, idx) => {
+      if (!g || typeof g !== 'object') return;
+      const gid = String(g.id ?? g.groupId ?? g.key ?? `bbt_grp_${idx}`).trim();
+      if (!gid || groupById.has(gid)) return;
+      const rawTitle = normalizeExplicitGroupName(
+        g.name ?? g.title ?? g.label ?? g.groupName ?? g.folderName ?? ''
+      );
+      const grpObj = {
+        id: gid,
+        name: rawTitle || '未命名分组',
+        hasCustomName: Boolean(rawTitle && !GENERIC_UNNAMED_GROUP_RE.test(rawTitle)),
+        order: orderedGroups.length,
+        collapsed: g.collapsed !== false,
+        enabled: g.enabled !== false && g.disabled !== true,
+        isNativeBaibai: cand.native,
+        rawGroup: g,
+      };
+      groupById.set(gid, grpObj);
+      orderedGroups.push(grpObj);
+    });
+    if (!orderedGroups.length) continue;
+
+    const promptsMap = {};
+    const rawPrompts = ppg.prompts && typeof ppg.prompts === 'object' ? ppg.prompts : null;
+    if (rawPrompts) {
+      for (const [pid, meta] of Object.entries(rawPrompts)) {
+        if (!validSet.has(pid)) continue;
+        const gid =
+          typeof meta === 'string'
+            ? meta.trim()
+            : String(meta?.groupId ?? meta?.group_id ?? meta?.id ?? '').trim();
+        if (gid && groupById.has(gid)) {
+          promptsMap[pid] = { groupId: gid };
         }
       }
     }
-    if (!memberIds.length) return;
-    groups.push({ id: gid, name: gname, order: groups.length, collapsed: true, enabled: entry.enabled !== false });
-    for (const pid of memberIds) {
-      assigned.add(pid);
-      prompts[pid] = { groupId: gid };
-    }
-  });
 
-  return groups.length > 0 ? { groups, prompts, fromCompat: true } : null;
+    // 兼容部分预设直接把条目 ID 列表或起止锚点写在 group 对象内
+    for (const grpObj of orderedGroups) {
+      const g = grpObj.rawGroup;
+      const directList =
+        g.promptIds ?? g.identifiers ?? g.memberIdentifiers ?? g.items ?? g.prompts;
+      if (Array.isArray(directList)) {
+        for (const rawPid of directList) {
+          const pid =
+            typeof rawPid === 'string'
+              ? rawPid.trim()
+              : String(rawPid?.identifier ?? rawPid?.id ?? '').trim();
+          if (pid && validSet.has(pid) && !promptsMap[pid]) {
+            promptsMap[pid] = { groupId: grpObj.id };
+          }
+        }
+      } else if (g.startIdentifier && g.endIdentifier) {
+        const sIdx = promptIds.indexOf(String(g.startIdentifier));
+        const eIdx = promptIds.indexOf(String(g.endIdentifier));
+        if (sIdx >= 0 && eIdx >= 0) {
+          const exclusive = String(g.mode || 'inclusive').toLowerCase() === 'exclusive';
+          const from = Math.min(sIdx, eIdx) + (exclusive ? 1 : 0);
+          const to = Math.max(sIdx, eIdx) - (exclusive ? 1 : 0);
+          for (let k = from; k <= to; k += 1) {
+            const pid = promptIds[k];
+            if (pid && !promptsMap[pid]) promptsMap[pid] = { groupId: grpObj.id };
+          }
+        }
+      }
+    }
+
+    if (Object.keys(promptsMap).length > 0) {
+      return {
+        groups: orderedGroups,
+        prompts: promptsMap,
+        isNativeBaibai: cand.native,
+      };
+    }
+  }
+
+  // 2) Luker / 酒馆原生提示词分组：extensions.luker.prompt_groups / extensions.prompt_groups / prompt_groups
+  const lukerGroupsRaw = Array.isArray(presetData?.extensions?.luker?.prompt_groups)
+    ? presetData.extensions.luker.prompt_groups
+    : Array.isArray(presetData?.extensions?.prompt_groups)
+      ? presetData.extensions.prompt_groups
+      : Array.isArray(presetData?.prompt_groups)
+        ? presetData.prompt_groups
+        : [];
+  if (lukerGroupsRaw.length > 0) {
+    const rawMap = new Map();
+    lukerGroupsRaw.forEach((g, idx) => {
+      if (!g || typeof g !== 'object') return;
+      const gid = String(g.id ?? `luker_grp_${idx}`).trim();
+      if (gid) rawMap.set(gid, { ...g, id: gid });
+    });
+
+    const resolveHierarchicalName = (g) => {
+      const chain = [];
+      let cur = g;
+      let guard = 0;
+      while (cur && guard < 16) {
+        const nm = normalizeExplicitGroupName(cur.name ?? cur.title ?? cur.label ?? '');
+        if (nm) chain.unshift(nm);
+        cur = cur.parentId ? rawMap.get(String(cur.parentId)) : null;
+        guard += 1;
+      }
+      return chain.join(' / ');
+    };
+
+    const groups = [];
+    const prompts = {};
+    // 先遍历子组再遍历父组，确保嵌套分组优先归入最具体的子分组
+    const sortedByDepthDesc = [...rawMap.values()].sort((a, b) => {
+      const depthOf = (node) => {
+        let d = 0;
+        let c = node;
+        while (c?.parentId && rawMap.has(String(c.parentId)) && d < 16) {
+          d += 1;
+          c = rawMap.get(String(c.parentId));
+        }
+        return d;
+      };
+      return depthOf(b) - depthOf(a);
+    });
+
+    const usedGroupIds = new Set();
+    for (const g of sortedByDepthDesc) {
+      const ids = Array.isArray(g.identifiers)
+        ? g.identifiers
+        : Array.isArray(g.promptIds)
+          ? g.promptIds
+          : Array.isArray(g.memberIdentifiers)
+            ? g.memberIdentifiers
+            : [];
+      const claimed = [];
+      for (const rawPid of ids) {
+        const pid = String(rawPid || '').trim();
+        if (pid && validSet.has(pid) && !prompts[pid]) {
+          prompts[pid] = { groupId: g.id };
+          claimed.push(pid);
+        }
+      }
+      if (claimed.length > 0) usedGroupIds.add(g.id);
+    }
+
+    if (usedGroupIds.size > 0) {
+      for (const g of rawMap.values()) {
+        if (!usedGroupIds.has(g.id)) continue;
+        const fullTitle = resolveHierarchicalName(g);
+        groups.push({
+          id: g.id,
+          name: fullTitle || '未命名分组',
+          hasCustomName: Boolean(fullTitle && !GENERIC_UNNAMED_GROUP_RE.test(fullTitle)),
+          order: groups.length,
+          collapsed: g.collapsed !== false,
+          enabled: g.enabled !== false && g.disabled !== true,
+          isNativeBaibai: false,
+        });
+      }
+      if (groups.length > 0) {
+        return { groups, prompts, fromLuker: true };
+      }
+    }
+  }
+
+  // 3) 兼容 entryGrouping 结构
+  const rawCompat = presetData?.extensions?.entryGrouping;
+  if (rawCompat) {
+    const entries = Array.isArray(rawCompat)
+      ? rawCompat
+      : Array.isArray(rawCompat.groups)
+        ? rawCompat.groups
+        : Array.isArray(rawCompat.entries)
+          ? rawCompat.entries
+          : Array.isArray(rawCompat.entryGroups)
+            ? rawCompat.entryGroups
+            : Array.isArray(rawCompat.items)
+              ? rawCompat.items
+              : [];
+    if (entries.length > 0) {
+      const assigned = new Set();
+      const groups = [];
+      const prompts = {};
+
+      entries.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const gid = String(entry.id || `compat_grp_${idx}`);
+        const rawTitle = normalizeExplicitGroupName(
+          entry.name ?? entry.title ?? entry.label ?? entry.groupName ?? ''
+        );
+        let memberIds = [];
+        if (Array.isArray(entry.memberIdentifiers || entry.identifiers || entry.promptIds)) {
+          const srcArr = entry.memberIdentifiers || entry.identifiers || entry.promptIds;
+          memberIds = srcArr
+            .map((id) => String(id || ''))
+            .filter((id) => validSet.has(id) && !assigned.has(id));
+        } else if (entry.startIdentifier && entry.endIdentifier) {
+          const sIdx = promptIds.indexOf(String(entry.startIdentifier));
+          const eIdx = promptIds.indexOf(String(entry.endIdentifier));
+          if (sIdx >= 0 && eIdx >= 0) {
+            const exclusive = String(entry.mode || 'inclusive').toLowerCase() === 'exclusive';
+            const from = Math.min(sIdx, eIdx) + (exclusive ? 1 : 0);
+            const to = Math.max(sIdx, eIdx) - (exclusive ? 1 : 0);
+            if (from <= to) {
+              memberIds = promptIds.slice(from, to + 1).filter((id) => !assigned.has(id));
+            }
+          }
+        }
+        if (!memberIds.length) return;
+        groups.push({
+          id: gid,
+          name: rawTitle || '未命名分组',
+          hasCustomName: Boolean(rawTitle && !GENERIC_UNNAMED_GROUP_RE.test(rawTitle)),
+          order: groups.length,
+          collapsed: true,
+          enabled: entry.enabled !== false,
+          isNativeBaibai: false,
+        });
+        for (const pid of memberIds) {
+          assigned.add(pid);
+          prompts[pid] = { groupId: gid };
+        }
+      });
+
+      if (groups.length > 0) {
+        return { groups, prompts, fromCompat: true };
+      }
+    }
+  }
+
+  // 4) 兼容直接写在单条 prompt 上的 group / groupName / folder 字段
+  const inlineGroupsByName = new Map();
+  const inlineGroups = [];
+  const inlinePrompts = {};
+  for (const item of list) {
+    const rawP = item?.raw;
+    if (!rawP || typeof rawP !== 'object') continue;
+    const rawInline =
+      rawP.groupName ??
+      rawP.group_name ??
+      rawP.folder ??
+      rawP.extensions?.groupName ??
+      rawP.extensions?.baibaiGroup ??
+      (typeof rawP.group === 'string' ? rawP.group : rawP.group?.name);
+    const cleanInline = normalizeExplicitGroupName(rawInline);
+    if (!cleanInline) continue;
+    let grp = inlineGroupsByName.get(cleanInline);
+    if (!grp) {
+      grp = {
+        id: `inline_grp_${inlineGroups.length}_${cleanInline}`,
+        name: cleanInline,
+        hasCustomName: !GENERIC_UNNAMED_GROUP_RE.test(cleanInline),
+        order: inlineGroups.length,
+        collapsed: true,
+        enabled: true,
+        isNativeBaibai: false,
+      };
+      inlineGroupsByName.set(cleanInline, grp);
+      inlineGroups.push(grp);
+    }
+    inlinePrompts[item.identifier] = { groupId: grp.id };
+  }
+  if (inlineGroups.length > 0) {
+    return { groups: inlineGroups, prompts: inlinePrompts, fromInline: true };
+  }
+
+  return null;
+}
+
+function inferFallbackTitleFromGroupItems(groupItems) {
+  if (!Array.isArray(groupItems) || groupItems.length === 0) return '';
+  const first = groupItems[0];
+  if (!first) return '';
+  if (isVisualOpenBracketTitle(first.name) || isZeroLengthVisualDividerItem(first)) {
+    const cleaned = extractCleanVisualGroupTitle(first.name);
+    if (cleaned && !GENERIC_UNNAMED_GROUP_RE.test(cleaned)) return cleaned;
+  }
+  return '';
 }
 
 function buildPresetGroupingModel(items, presetData) {
@@ -2252,24 +2514,22 @@ function buildPresetGroupingModel(items, presetData) {
     return { hasGroups: false, hasExplicitGroup: false, groupCount: 0, entries: [] };
   }
 
-  const rawBbt = presetData?.extensions?.baibaiToolkit?.presetPromptGroups;
-  const hasNativeBbt =
-    Array.isArray(rawBbt?.groups) &&
-    rawBbt.groups.length > 0 &&
-    rawBbt?.prompts &&
-    typeof rawBbt.prompts === 'object' &&
-    Object.keys(rawBbt.prompts).length > 0;
-  const bbt = hasNativeBbt ? rawBbt : extractCompatEntryGroupingState(presetData, list);
+  const bbt = extractExplicitPresetGroupingState(presetData, list);
 
   const bbtGroupById = new Map();
   if (Array.isArray(bbt?.groups)) {
     for (const g of bbt.groups) {
       if (g && g.id) {
+        const cleanName = normalizeExplicitGroupName(g.name) || '未命名分组';
         bbtGroupById.set(String(g.id), {
           id: String(g.id),
-          name: String(g.name || '未命名分组').trim() || '未命名分组',
+          name: cleanName,
+          hasCustomName:
+            g.hasCustomName !== undefined
+              ? Boolean(g.hasCustomName)
+              : !GENERIC_UNNAMED_GROUP_RE.test(cleanName),
           enabled: g.enabled !== false,
-          isNativeBaibai: Boolean(hasNativeBbt),
+          isNativeBaibai: Boolean(g.isNativeBaibai),
         });
       }
     }
@@ -2279,14 +2539,19 @@ function buildPresetGroupingModel(items, presetData) {
 
   const assigned = new Array(list.length).fill(null);
 
-  // 1) 优先映射 baibaiToolkit / entryGrouping 显式分组
+  // 1) 优先映射 baibaiToolkit / luker.prompt_groups / entryGrouping / 行内显式分组
   list.forEach((item, idx) => {
-    const mappedGid = String(bbtPrompts?.[item.identifier]?.groupId || '').trim();
+    const rawMapVal = bbtPrompts?.[item.identifier];
+    const mappedGid =
+      typeof rawMapVal === 'string'
+        ? rawMapVal.trim()
+        : String(rawMapVal?.groupId || '').trim();
     if (mappedGid && bbtGroupById.has(mappedGid)) {
       const grp = bbtGroupById.get(mappedGid);
       assigned[idx] = {
         baseKey: `bbt:${grp.id}`,
         groupName: grp.name,
+        hasCustomName: grp.hasCustomName,
         sourceGroupId: grp.id,
         groupEnabled: grp.enabled,
         isBaibaiGroup: true,
@@ -2389,10 +2654,14 @@ function buildPresetGroupingModel(items, presetData) {
     const occ = (seenRunCounts.get(meta.baseKey) || 0) + 1;
     seenRunCounts.set(meta.baseKey, occ);
     const groupKey = occ === 1 ? meta.baseKey : `${meta.baseKey}#${occ}`;
+    const resolvedGroupName =
+      meta.isBaibaiGroup && meta.hasCustomName === false
+        ? inferFallbackTitleFromGroupItems(groupItems) || meta.groupName
+        : meta.groupName;
     entries.push({
       kind: 'group',
       groupKey,
-      groupName: meta.groupName,
+      groupName: resolvedGroupName,
       sourceGroupId: meta.sourceGroupId,
       groupEnabled: meta.groupEnabled !== false,
       isBaibaiGroup: meta.isBaibaiGroup,
@@ -2471,6 +2740,23 @@ function attachPromptIdsToTargetBaibaiGroup(draftData, promptIds, groupName) {
   }
 }
 
+function ensureTargetGroupsExpandedForIds(targetIds) {
+  if (!state.presetDraft?.data) return;
+  const idSet = new Set(
+    (Array.isArray(targetIds) ? targetIds : [targetIds])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+  );
+  if (idSet.size === 0) return;
+  const ordered = extractPresetInspectItems(state.presetDraft.data).filter((x) => x.inOrder);
+  const model = buildPresetGroupingModel(ordered, state.presetDraft.data);
+  for (const entry of model.entries) {
+    if (entry.kind === 'group' && entry.items.some((it) => idSet.has(it.identifier))) {
+      state.expandedPresetTargetGroupKeys.add(entry.groupKey);
+    }
+  }
+}
+
 function ensureWritableBaibaiGroupContainer(draftData) {
   if (!draftData.extensions || typeof draftData.extensions !== 'object') {
     draftData.extensions = {};
@@ -2480,11 +2766,21 @@ function ensureWritableBaibaiGroupContainer(draftData) {
   }
   const bbt = draftData.extensions.baibaiToolkit;
   if (!bbt.presetPromptGroups || typeof bbt.presetPromptGroups !== 'object') {
-    // 若原先只有旧版 entryGrouping，首次编辑时自动无损升格为柏宝箱标准结构
+    // 若原先使用 luker.prompt_groups / baibai_toolkit / entryGrouping，首次编辑时无损升格为标准可写分组结构
     const ordered = extractPresetInspectItems(draftData).filter((x) => x.inOrder);
-    const compat = extractCompatEntryGroupingState(draftData, ordered);
-    bbt.presetPromptGroups = compat
-      ? { version: 1, groups: deepClone(compat.groups), prompts: deepClone(compat.prompts) }
+    const explicit = extractExplicitPresetGroupingState(draftData, ordered);
+    bbt.presetPromptGroups = explicit
+      ? {
+          version: 1,
+          groups: explicit.groups.map((g, idx) => ({
+            id: g.id,
+            name: g.name,
+            order: idx,
+            collapsed: g.collapsed !== false,
+            enabled: g.enabled !== false,
+          })),
+          prompts: deepClone(explicit.prompts),
+        }
       : { version: 1, groups: [], prompts: {} };
   }
   const ppg = bbt.presetPromptGroups;
@@ -2510,9 +2806,18 @@ function toggleBaibaiGroupEnabledOnDraft(draftData, groupId) {
   g.enabled = next;
   const memberIds = new Set(
     Object.entries(ppg.prompts)
-      .filter(([, meta]) => String(meta?.groupId || '') === String(groupId))
+      .filter(([, meta]) => {
+        const gid = typeof meta === 'string' ? meta : String(meta?.groupId || '');
+        return gid === String(groupId);
+      })
       .map(([pid]) => String(pid))
   );
+  if (Array.isArray(draftData?.extensions?.luker?.prompt_groups)) {
+    const lg = draftData.extensions.luker.prompt_groups.find(
+      (x) => String(x?.id || '') === String(groupId)
+    );
+    if (lg) lg.enabled = next;
+  }
   if (memberIds.size > 0) {
     const pureMarkerIds = new Set(
       (draftData.prompts || [])
@@ -2537,9 +2842,21 @@ function renameBaibaiGroupOnDraft(draftData, groupId, nextName) {
   if (!clean) return false;
   const ppg = ensureWritableBaibaiGroupContainer(draftData);
   const g = ppg.groups.find((x) => String(x?.id || '') === String(groupId));
-  if (!g) return false;
-  g.name = clean;
-  return true;
+  let updated = false;
+  if (g) {
+    g.name = clean;
+    updated = true;
+  }
+  if (Array.isArray(draftData?.extensions?.luker?.prompt_groups)) {
+    const lg = draftData.extensions.luker.prompt_groups.find(
+      (x) => String(x?.id || '') === String(groupId)
+    );
+    if (lg) {
+      lg.name = clean;
+      updated = true;
+    }
+  }
+  return updated;
 }
 
 function dissolveBaibaiGroupOnDraft(draftData, groupId) {
@@ -2547,7 +2864,13 @@ function dissolveBaibaiGroupOnDraft(draftData, groupId) {
   const target = String(groupId || '');
   ppg.groups = ppg.groups.filter((x) => String(x?.id || '') !== target).map((g, idx) => ({ ...g, order: idx }));
   for (const [pid, meta] of Object.entries(ppg.prompts)) {
-    if (String(meta?.groupId || '') === target) delete ppg.prompts[pid];
+    const gid = typeof meta === 'string' ? meta : String(meta?.groupId || '');
+    if (gid === target) delete ppg.prompts[pid];
+  }
+  if (Array.isArray(draftData?.extensions?.luker?.prompt_groups)) {
+    draftData.extensions.luker.prompt_groups = draftData.extensions.luker.prompt_groups.filter(
+      (x) => String(x?.id || '') !== target
+    );
   }
 }
 
@@ -3174,6 +3497,7 @@ function stepMovePresetDraftEntry(itemId, direction) {
     bucket.order[swapIdx] = tmp;
   }
   state.presetDraft.dirty = true;
+  ensureTargetGroupsExpandedForIds([itemId]);
 }
 
 function togglePresetDraftEntryEnabled(itemId) {
@@ -6363,19 +6687,26 @@ function renderPresetSourcePaneHtml() {
                        data-group-key="${escapeAttr(entry.groupKey)}"
                        title="整组全选 / 取消全选" />
                 <i class="fa-solid ${isOpen ? 'fa-chevron-down' : 'fa-chevron-right'} st-ps-group-caret"></i>
-                <span class="st-ps-group-title" title="${escapeAttr(entry.groupName)}">${escapeHtml(entry.groupName)}</span>
-                ${entry.isBaibaiGroup ? '<span class="st-ps-meta-tag" title="柏宝箱预设分组">柏宝组</span>' : ''}
-                <span class="st-ps-meta-tag">${selectableItems.length}条·开${enabledInGroup}</span>
-                ${checkedInGroup > 0 ? `<span class="st-ps-staged-tag">已选${checkedInGroup}</span>` : ''}
+                <div class="st-ps-group-main">
+                  <div class="st-ps-group-title-row">
+                    <span class="st-ps-group-title" title="${escapeAttr(entry.groupName)}">${escapeHtml(entry.groupName)}</span>
+                  </div>
+                  <div class="st-ps-group-meta-row">
+                    <span class="st-ps-meta-tag">${selectableItems.length}条·开${enabledInGroup}</span>
+                    ${checkedInGroup > 0 ? `<span class="st-ps-staged-tag">已选${checkedInGroup}</span>` : ''}
+                  </div>
+                </div>
                 ${
                   selectableItems.length > 0
-                    ? `<button type="button"
-                              class="st-ps-icon-act is-insert"
-                              data-action="quick-insert-source-group"
-                              data-group-key="${escapeAttr(entry.groupKey)}"
-                              title="整组放进 B（共 ${selectableItems.length} 条）">
-                        <i class="fa-solid fa-plus"></i>
-                      </button>`
+                    ? `<div class="st-ps-group-acts">
+                        <button type="button"
+                                class="st-ps-icon-act is-insert"
+                                data-action="quick-insert-source-group"
+                                data-group-key="${escapeAttr(entry.groupKey)}"
+                                title="整组放进 B（共 ${selectableItems.length} 条）">
+                          <i class="fa-solid fa-plus"></i>
+                        </button>
+                      </div>`
                     : ''
                 }
               </div>
@@ -7001,36 +7332,34 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
           if (entry.kind === 'item') {
             return renderSingleTargetPromptRow(entry.item);
           }
-          const containsAnchor = entry.items.some(
-            (x) => x.identifier === state.presetAnchorTargetId
-          );
-          const containsJustInserted = entry.items.some((x) =>
-            state.justInsertedPresetIds.has(x.identifier)
-          );
           const stagedInGroup = entry.items.filter((x) =>
             draft.stagedMeta.has(x.identifier)
           ).length;
           const enabledInGroup = entry.items.filter(
             (x) => !x.isPureMarker && x.enabled
           ).length;
-          const isOpen =
-            containsAnchor ||
-            containsJustInserted ||
-            state.expandedPresetTargetGroupKeys.has(entry.groupKey);
+          const isOpen = state.expandedPresetTargetGroupKeys.has(entry.groupKey);
 
           return `
             <div class="st-ps-group-card ${isOpen ? 'is-open' : ''} ${stagedInGroup > 0 ? 'has-checked' : ''}" data-target-group-key="${escapeAttr(entry.groupKey)}">
               <div class="st-ps-group-head" data-action="toggle-target-preset-group" data-group-key="${escapeAttr(entry.groupKey)}">
                 <i class="fa-solid ${isOpen ? 'fa-chevron-down' : 'fa-chevron-right'} st-ps-group-caret"></i>
+                <div class="st-ps-group-main">
+                  <div class="st-ps-group-title-row">
+                    <span class="st-ps-group-title" title="${escapeAttr(entry.groupName)}">${escapeHtml(entry.groupName)}</span>
+                  </div>
+                  <div class="st-ps-group-meta-row">
+                    <span class="st-ps-meta-tag">${entry.items.length}条·开${enabledInGroup}</span>
+                    ${stagedInGroup > 0 ? `<span class="st-ps-staged-tag">新插入${stagedInGroup}</span>` : ''}
+                  </div>
+                </div>
                 ${
                   entry.isBaibaiGroup && entry.sourceGroupId
-                    ? `<button type="button" class="st-ps-enable-pill ${entry.groupEnabled !== false ? 'is-on' : 'is-off'}" data-action="toggle-baibai-group-enable" data-group-id="${escapeAttr(entry.sourceGroupId)}" title="整组启用 / 停用（与柏宝箱双向同步）">${entry.groupEnabled !== false ? '组已开' : '整组关'}</button>`
+                    ? `<div class="st-ps-group-acts">
+                        <button type="button" class="st-ps-enable-pill ${entry.groupEnabled !== false ? 'is-on' : 'is-off'}" data-action="toggle-baibai-group-enable" data-group-id="${escapeAttr(entry.sourceGroupId)}" title="整组启用 / 停用（与分组同步）">${entry.groupEnabled !== false ? '组已开' : '整组关'}</button>
+                      </div>`
                     : ''
                 }
-                <span class="st-ps-group-title" title="${escapeAttr(entry.groupName)}">${escapeHtml(entry.groupName)}</span>
-                ${entry.isBaibaiGroup ? '<span class="st-ps-meta-tag" title="柏宝箱预设分组">柏宝组</span>' : ''}
-                <span class="st-ps-meta-tag">${entry.items.length}条·开${enabledInGroup}</span>
-                ${stagedInGroup > 0 ? `<span class="st-ps-staged-tag">新插入${stagedInGroup}</span>` : ''}
               </div>
               ${
                 isOpen
@@ -7903,12 +8232,7 @@ function renderStandaloneManagePaneHtml() {
           const enabledInGrp = entry.items.filter(
             (x) => !x.isPureMarker && x.enabled
           ).length;
-          const containsJustMoved = entry.items.some((x) =>
-            state.justInsertedPresetIds.has(x.identifier)
-          );
-          const isOpen =
-            containsJustMoved ||
-            state.expandedPresetTargetGroupKeys.has(entry.groupKey);
+          const isOpen = state.expandedPresetTargetGroupKeys.has(entry.groupKey);
           const firstRowNum =
             (itemOrderIndexMap.get(entry.items[0]?.identifier) ?? 0) + 1;
           const lastRowNum =
@@ -7926,20 +8250,23 @@ function renderStandaloneManagePaneHtml() {
                        data-group-key="${escapeAttr(entry.groupKey)}"
                        title="整组全选（勾选后可整组一起拖动或跳行）" />
                 <i class="fa-solid ${isOpen ? 'fa-chevron-down' : 'fa-chevron-right'} st-ps-group-caret"></i>
+                <div class="st-ps-group-main">
+                  <div class="st-ps-group-title-row">
+                    <span class="st-ps-group-title" title="${escapeAttr(entry.groupName)}">${escapeHtml(entry.groupName)}</span>
+                  </div>
+                  <div class="st-ps-group-meta-row">
+                    <span class="st-ps-meta-tag">#${firstRowNum}~${lastRowNum}</span>
+                    <span class="st-ps-meta-tag">${entry.items.length}条·开${enabledInGrp}</span>
+                    ${selInGrp > 0 ? `<span class="st-ps-staged-tag">已选${selInGrp}</span>` : ''}
+                  </div>
+                </div>
                 ${
                   entry.isBaibaiGroup && entry.sourceGroupId
-                    ? `<button type="button" class="st-ps-enable-pill ${entry.groupEnabled !== false ? 'is-on' : 'is-off'}" data-action="toggle-baibai-group-enable" data-group-id="${escapeAttr(entry.sourceGroupId)}" title="整组启用 / 停用（与柏宝箱同步）">${entry.groupEnabled !== false ? '组已开' : '整组关'}</button>`
-                    : ''
-                }
-                <span class="st-ps-group-title">${escapeHtml(entry.groupName)}</span>
-                ${entry.isBaibaiGroup ? '<span class="st-ps-meta-tag" title="柏宝箱预设分组">柏宝组</span>' : ''}
-                <span class="st-ps-meta-tag">#${firstRowNum}~${lastRowNum}</span>
-                <span class="st-ps-meta-tag">${entry.items.length}条·开${enabledInGrp}</span>
-                ${selInGrp > 0 ? `<span class="st-ps-staged-tag">已选${selInGrp}</span>` : ''}
-                ${
-                  entry.isBaibaiGroup && entry.sourceGroupId
-                    ? `<button type="button" class="st-ps-icon-act" data-action="rename-baibai-group" data-group-id="${escapeAttr(entry.sourceGroupId)}" data-group-name="${escapeAttr(entry.groupName)}" title="重命名此分组"><i class="fa-solid fa-pen"></i></button>
-                       <button type="button" class="st-ps-icon-act is-del" data-action="ungroup-baibai-group" data-group-id="${escapeAttr(entry.sourceGroupId)}" data-group-name="${escapeAttr(entry.groupName)}" title="解散分组（保留全部条目）"><i class="fa-solid fa-link-slash"></i></button>`
+                    ? `<div class="st-ps-group-acts">
+                        <button type="button" class="st-ps-enable-pill ${entry.groupEnabled !== false ? 'is-on' : 'is-off'}" data-action="toggle-baibai-group-enable" data-group-id="${escapeAttr(entry.sourceGroupId)}" title="整组启用 / 停用（与分组同步）">${entry.groupEnabled !== false ? '组已开' : '整组关'}</button>
+                        <button type="button" class="st-ps-group-btn" data-action="rename-baibai-group" data-group-id="${escapeAttr(entry.sourceGroupId)}" data-group-name="${escapeAttr(entry.groupName)}" title="重命名此分组"><i class="fa-solid fa-pen"></i><span>改名</span></button>
+                        <button type="button" class="st-ps-group-btn is-del" data-action="ungroup-baibai-group" data-group-id="${escapeAttr(entry.sourceGroupId)}" data-group-name="${escapeAttr(entry.groupName)}" title="解散分组（保留全部条目）"><i class="fa-solid fa-link-slash"></i><span>解组</span></button>
+                      </div>`
                     : ''
                 }
               </div>
@@ -8044,28 +8371,30 @@ function renderStandaloneManagePaneHtml() {
     return `
       <div class="st-ps-pane st-ps-manage-pane">
         <div class="st-ps-pane-top">
-          <div class="st-ps-bar-row st-ps-nowrap-row">
+          <div class="st-ps-bar-row st-ps-manage-top-row">
             <div class="st-ps-domain-seg">
               <button type="button" class="st-ps-domain-btn is-active" data-action="set-manage-domain" data-domain="preset">管理预设</button>
               <button type="button" class="st-ps-domain-btn" data-action="set-manage-domain" data-domain="worldbook">管理世界书</button>
             </div>
-            <div style="flex:1;min-width:0;display:flex;">
+            <div class="st-ps-manage-picker-slot">
               ${renderPickerTriggerHtml('target')}
             </div>
-            ${
-              totalUnsewBadgeCount > 0
-                ? `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer">
-                    <i class="fa-solid fa-clock-rotate-left"></i>
-                    <span>拆回(${totalUnsewBadgeCount})</span>
-                  </button>`
-                : ''
-            }
-            ${
-              draft?.dirty
-                ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-preset-draft">重置</button>`
-                : ''
-            }
-            <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-preset">备份</button>
+            <div class="st-ps-manage-top-acts">
+              ${
+                totalUnsewBadgeCount > 0
+                  ? `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer">
+                      <i class="fa-solid fa-clock-rotate-left"></i>
+                      <span>拆回(${totalUnsewBadgeCount})</span>
+                    </button>`
+                  : ''
+              }
+              ${
+                draft?.dirty
+                  ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-preset-draft">重置</button>`
+                  : ''
+              }
+              <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-preset">备份</button>
+            </div>
           </div>
 
           ${historyDrawerHtml}
@@ -8301,32 +8630,34 @@ function renderStandaloneManagePaneHtml() {
   return `
     <div class="st-ps-pane st-ps-manage-pane">
       <div class="st-ps-pane-top">
-        <div class="st-ps-bar-row st-ps-nowrap-row">
+        <div class="st-ps-bar-row st-ps-manage-top-row">
           <div class="st-ps-domain-seg">
             <button type="button" class="st-ps-domain-btn" data-action="set-manage-domain" data-domain="preset">管理预设</button>
             <button type="button" class="st-ps-domain-btn is-active" data-action="set-manage-domain" data-domain="worldbook">管理世界书</button>
           </div>
-          <div style="flex:1;min-width:0;display:flex;">
+          <div class="st-ps-manage-picker-slot">
             ${renderPickerTriggerHtml('target')}
           </div>
-          ${
-            totalUnsewBadgeCount > 0
-              ? `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer">
-                  <i class="fa-solid fa-clock-rotate-left"></i>
-                  <span>拆回(${totalUnsewBadgeCount})</span>
-                </button>`
-              : ''
-          }
-          ${
-            draft?.dirty
-              ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-wb-draft">重置</button>`
-              : ''
-          }
-          ${
-            isBlankBase
-              ? ''
-              : `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-wb">备份</button>`
-          }
+          <div class="st-ps-manage-top-acts">
+            ${
+              totalUnsewBadgeCount > 0
+                ? `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer">
+                    <i class="fa-solid fa-clock-rotate-left"></i>
+                    <span>拆回(${totalUnsewBadgeCount})</span>
+                  </button>`
+                : ''
+            }
+            ${
+              draft?.dirty
+                ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-wb-draft">重置</button>`
+                : ''
+            }
+            ${
+              isBlankBase
+                ? ''
+                : `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-wb">备份</button>`
+            }
+          </div>
         </div>
 
         ${historyDrawerHtml}
@@ -8784,6 +9115,7 @@ function stageCheckedItemsIntoTargetPreset({ fromWorldbook = false } = {}) {
       : [];
 
   state.justInsertedPresetIds = new Set(created);
+  ensureTargetGroupsExpandedForIds(created);
   state.justInsertedRegexIds = new Set(createdRx);
   state.justInsertedScriptIds = new Set(createdSc);
   state.pendingScrollToInserted =
@@ -8986,6 +9318,7 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
     });
     insertedCount = createdIds.length;
     state.justInsertedPresetIds = new Set(createdIds);
+    ensureTargetGroupsExpandedForIds(createdIds);
 
     // 按用户在弹窗中具体勾选的预设正则列表逐条缝入目标预设 B
     const allSourceRegexes = usingPresetSrc
@@ -9290,6 +9623,9 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
     }
   } else if (draft.data?.extensions?.baibaiToolkit !== undefined) {
     nextExtensions.baibaiToolkit = deepClone(draft.data.extensions.baibaiToolkit);
+  }
+  if (draft.data?.extensions?.luker !== undefined) {
+    nextExtensions.luker = deepClone(draft.data.extensions.luker);
   }
 
   merged.extensions = nextExtensions;
@@ -9620,6 +9956,7 @@ function commitRowJumpFromInput(inputEl) {
     }
     movePresetDraftItemsToRow([id], clampedTarget);
     state.justInsertedPresetIds = new Set([id]);
+    ensureTargetGroupsExpandedForIds([id]);
     state.pendingScrollToInserted = true;
     renderWorkbenchModal();
     notifyToast('success', `已移至第 ${clampedTarget} 行`);
@@ -9681,6 +10018,7 @@ function executeManageBatchMoveToRow(targetRowNum) {
     if (selectedInOrder.length === 0) return;
     const moved = movePresetDraftItemsToRow(selectedInOrder, targetRowNum);
     state.justInsertedPresetIds = new Set(moved);
+    ensureTargetGroupsExpandedForIds(moved);
     state.pendingScrollToInserted = moved.length > 0;
     renderWorkbenchModal();
     const afterList = extractPresetInspectItems(state.presetDraft.data).filter(
@@ -9875,6 +10213,7 @@ function bindUniversalPointerDragEvents(modal) {
         const moved = reorderPresetDraftItemsRelative(movingIds, dropTargetId, dropPos);
         if (moved.length > 0) {
           state.justInsertedPresetIds = new Set(moved);
+          ensureTargetGroupsExpandedForIds(moved);
           renderWorkbenchModal();
         }
       } else {
@@ -9999,6 +10338,7 @@ function bindModalDelegatedEvents(modal) {
     }
     if (action === 'collapse-all-target-groups') {
       state.expandedPresetTargetGroupKeys.clear();
+      state.justInsertedPresetIds.clear();
       renderWorkbenchModal();
       return;
     }
@@ -10162,6 +10502,7 @@ function bindModalDelegatedEvents(modal) {
       if (id) {
         movePresetDraftItemsToRow([id], edge === 'top' ? 1 : 999999);
         state.justInsertedPresetIds = new Set([id]);
+        ensureTargetGroupsExpandedForIds([id]);
         state.pendingScrollToInserted = true;
         renderWorkbenchModal();
       }
@@ -10573,13 +10914,31 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'toggle-target-preset-group') {
-      if (ev.target.closest('.st-ps-cb, .st-ps-icon-act, .st-ps-enable-pill')) {
+      if (
+        ev.target.closest(
+          '.st-ps-cb, .st-ps-icon-act, .st-ps-enable-pill, .st-ps-group-btn, .st-ps-group-acts'
+        )
+      ) {
         return;
       }
       const gKey = actionEl.getAttribute('data-group-key');
       if (!gKey) return;
       if (state.expandedPresetTargetGroupKeys.has(gKey)) {
         state.expandedPresetTargetGroupKeys.delete(gKey);
+        if (state.presetDraft?.data && state.justInsertedPresetIds.size > 0) {
+          const ordered = extractPresetInspectItems(state.presetDraft.data).filter(
+            (x) => x.inOrder
+          );
+          const model = buildPresetGroupingModel(ordered, state.presetDraft.data);
+          const hitGroup = model.entries.find(
+            (e) => e.kind === 'group' && e.groupKey === gKey
+          );
+          if (hitGroup) {
+            for (const it of hitGroup.items) {
+              state.justInsertedPresetIds.delete(it.identifier);
+            }
+          }
+        }
       } else {
         state.expandedPresetTargetGroupKeys.add(gKey);
       }
@@ -10912,6 +11271,7 @@ function bindModalDelegatedEvents(modal) {
         } else {
           state.presetAnchorTargetId = id;
         }
+        ensureTargetGroupsExpandedForIds([id]);
         renderWorkbenchModal();
       }
       return;
@@ -10923,6 +11283,7 @@ function bindModalDelegatedEvents(modal) {
       if (id) {
         state.presetAnchorTargetId = id;
         state.presetAnchorPos = pos;
+        ensureTargetGroupsExpandedForIds([id]);
         renderWorkbenchModal();
       }
       return;
@@ -12070,3 +12431,5 @@ export async function openStandaloneStitcherModal(initialMode = 'preset') {
   }
   await openWorkbenchModal(initialMode);
 }
+
+export { buildPresetGroupingModel, extractPresetInspectItems };

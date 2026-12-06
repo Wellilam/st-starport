@@ -1056,28 +1056,32 @@ function RegexPage() {
     [ver, cur],
   );
   const back = GLOBAL_TAB_LABELS.regex;
-  // 「管理」时只留全局正则的列表（useOrganize）
+  // 「管理」时只留全局正则的列表（useOrganize）；必须保持同一个 GlobalRegexList 实例挂载不卸载，否则卸载副作用会立刻把 organizing 重置回 null 导致闪回顶部
   const org = organizing.value === 'regex';
+  const [foldOpen, setFoldOpen] = useState(false);
   return (
     <ScopePage id="regex" nowCount={regex.length} presetCount={presetRx.length} cardCount={cardRx.length} focus={org}
       now={
         <>
           {!org && <RegexHubSection />}
-          {org ? (
-            <GlobalRegexList items={regex} footer={<div class="stn-row"><button type="button" class="stn-btn" onClick={() => openRegexManager()}>打开酒馆原生正则面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button></div>} />
-          ) : (
-            <details class="stm-fold">
-              <summary>
-                <span class="stm-fold-lead">
-                  <i class="fa-solid fa-chevron-right stm-fold-chev" /> 批量迁移与删除全局正则 ({regex.length})
-                </span>
-                <span class="stm-fold-meta">点击展开批量管理或打开原生面板</span>
-              </summary>
-              <div class="stm-fold-body">
-                <GlobalRegexList items={regex} footer={<div class="stn-row"><button type="button" class="stn-btn" onClick={() => openRegexManager()}>打开酒馆原生正则面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button></div>} />
-              </div>
-            </details>
-          )}
+          <details
+            class="stm-fold"
+            open={org || foldOpen}
+            style={org ? { border: 'none', background: 'transparent', padding: 0 } : undefined}
+            onToggle={(e) => {
+              if (!org) setFoldOpen((e.currentTarget as HTMLDetailsElement).open);
+            }}
+          >
+            <summary style={org ? { display: 'none' } : undefined}>
+              <span class="stm-fold-lead">
+                <i class="fa-solid fa-chevron-right stm-fold-chev" /> 批量迁移与删除全局正则 ({regex.length})
+              </span>
+              <span class="stm-fold-meta">点击展开批量管理或打开原生面板</span>
+            </summary>
+            <div class="stm-fold-body" style={org ? { padding: 0, borderTop: 'none' } : undefined}>
+              <GlobalRegexList items={regex} footer={<div class="stn-row"><button type="button" class="stn-btn" onClick={() => openRegexManager()}>打开酒馆原生正则面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button></div>} />
+            </div>
+          </details>
         </>
       }
       presets={
@@ -1481,7 +1485,7 @@ function LooksPage() {
               )}
               <div class="stn-btn-row" style={{ marginTop: '4px' }}>
                 <button type="button" class="stn-gbtn compact" onClick={openFloorCatalog}>
-                  <i class="fa-solid fa-list-ul" /> 打开当前对话楼层目录与书签
+                  <i class="fa-solid fa-book-bookmark" /> 打开当前对话楼层目录与书签
                 </button>
               </div>
             </Section>

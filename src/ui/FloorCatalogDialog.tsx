@@ -2,7 +2,7 @@
  * 星港 · 零 Token 楼层剧情目录、书签与轻触纯享全屏阅读控制器
  */
 import { signal } from '@preact/signals';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   buildFloorCatalogEntries,
   isSafePureReadingTapTarget,
@@ -20,6 +20,7 @@ export const pureReadingActive = signal<boolean>(false);
 export const bookmarksTick = signal<number>(0);
 
 export function openFloorCatalog(): void {
+  ensurePureReadingCss();
   floorCatalogOpen.value = true;
 }
 
@@ -77,46 +78,53 @@ body.stn-pure-reading:not(.stn-compact) .stn-left {
   position: fixed;
   top: max(10px, env(safe-area-inset-top, 10px));
   right: 12px;
-  z-index: 9990;
+  z-index: 2147483634;
   height: 28px;
   padding: 0 11px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(14, 18, 28, 0.36);
+  background: rgba(14, 18, 28, 0.42);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   color: #f2f4f8;
   font-size: 12px;
   cursor: pointer;
-  opacity: 0.34;
+  opacity: 0.42;
   transition: opacity 0.18s ease, background 0.18s ease;
 }
 .stm-pure-exit-pill:hover {
-  opacity: 0.92;
-  background: rgba(14, 18, 28, 0.68);
+  opacity: 0.95;
+  background: rgba(14, 18, 28, 0.72);
 }
 
-/* 楼层剧情目录侧抽屉 / 居中浮窗 */
+/* 楼层剧情目录侧抽屉：必须用 dvw/dvh 独立定位与 2147483635+ 层级，严禁用 inset:0 + height:100%（酒馆或第三方美化把 html/body 变成 0×0 框或加高维遮罩时会整窗隐身） */
 .stm-catalog-backdrop {
   position: fixed;
-  inset: 0;
-  z-index: 9980;
-  background: rgba(8, 10, 16, 0.46);
+  top: 0;
+  left: 0;
+  width: 100dvw;
+  height: 100dvh;
+  z-index: 2147483635;
+  background: rgba(8, 10, 16, 0.5);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  display: flex;
-  justify-content: flex-end;
 }
 .stm-catalog-sheet {
-  width: min(420px, 94vw);
-  height: 100%;
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: min(420px, 94dvw);
+  height: 100dvh;
+  max-height: 100dvh;
+  z-index: 2147483636;
   background: var(--stnd-bg1, var(--SmartThemeBlurTintColor, #1a1d26));
   color: var(--stnd-text1, var(--SmartThemeBodyColor, #eceef4));
-  border-left: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.12));
-  box-shadow: -12px 0 38px rgba(0, 0, 0, 0.38);
+  border-left: 1px solid var(--stnd-hairline, rgba(160, 175, 200, 0.18));
+  box-shadow: -12px 0 38px rgba(0, 0, 0, 0.42);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  font-family: var(--stnd-font, inherit);
 }
 .stm-catalog-head {
   padding: 14px 16px 10px;
@@ -208,55 +216,120 @@ body.stn-pure-reading:not(.stn-compact) .stn-left {
   flex: none;
 }
 .stm-catalog-star {
-  border: 0;
-  background: transparent;
+  border: 1px solid var(--stnd-hairline, rgba(150, 165, 190, 0.22));
+  background: rgba(128, 140, 170, 0.08);
   color: inherit;
-  width: 28px;
   height: 28px;
-  border-radius: 8px;
+  padding: 0 9px;
+  gap: 4px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  opacity: 0.55;
+  opacity: 0.86;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.stm-catalog-star:hover,
+.stm-catalog-star i {
+  font-size: 11.5px !important;
+  color: currentColor !important;
+}
+.stm-catalog-star:hover {
+  opacity: 1;
+  background: rgba(245, 185, 66, 0.14);
+}
 .stm-catalog-star.on {
   opacity: 1;
-  color: #f5b942;
+  color: #e09f1f !important;
+  border-color: rgba(245, 185, 66, 0.48) !important;
+  background: rgba(245, 185, 66, 0.16) !important;
+  font-weight: 600;
+}
+.stm-catalog-star.on i {
+  color: #f5b942 !important;
 }
 `;
 }
 
-function readBookmarks(): Record<string, string> {
+const memoryBookmarksByChat = new Map<string, Record<string, string>>();
+
+function currentChatStorageKey(): string {
   try {
-    const raw = ctx()?.chatMetadata?.[BOOKMARK_META_KEY];
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (Number.isInteger(Number(k)) && Number(k) >= 0) {
-        out[k] = typeof v === 'string' ? v.trim().slice(0, 40) : '';
-      }
-    }
-    return out;
+    const c = ctx() as { chatId?: string; getCurrentChatId?: () => string };
+    const id = String(c?.chatId ?? c?.getCurrentChatId?.() ?? '').trim();
+    return id || '__active__';
   } catch {
-    return {};
+    return '__active__';
   }
 }
 
-function writeBookmarks(next: Record<string, string>): void {
-  try {
-    const c = ctx();
-    if (!c.chatMetadata || typeof c.chatMetadata !== 'object') c.chatMetadata = {};
-    if (Object.keys(next).length === 0) {
-      delete c.chatMetadata[BOOKMARK_META_KEY];
-    } else {
-      c.chatMetadata[BOOKMARK_META_KEY] = { ...next };
+function sanitizeBookmarkMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Number.isInteger(Number(k)) && Number(k) >= 0) {
+      out[k] = typeof v === 'string' ? v.trim().slice(0, 40) : '';
     }
-    if (typeof c.saveMetadataDebounced === 'function') c.saveMetadataDebounced();
-    else void c.saveMetadata?.();
-    bookmarksTick.value++;
+  }
+  return out;
+}
+
+function readBookmarks(): Record<string, string> {
+  const chatKey = currentChatStorageKey();
+  try {
+    const metaRaw = ctx()?.chatMetadata?.[BOOKMARK_META_KEY];
+    if (metaRaw && typeof metaRaw === 'object' && !Array.isArray(metaRaw)) {
+      const parsed = sanitizeBookmarkMap(metaRaw);
+      memoryBookmarksByChat.set(chatKey, parsed);
+      return parsed;
+    }
   } catch { /* ignore */ }
+
+  const mem = memoryBookmarksByChat.get(chatKey);
+  if (mem) return { ...mem };
+
+  try {
+    const lsRaw = localStorage.getItem(`stm_bm_v1:${chatKey}`);
+    if (lsRaw) {
+      const parsed = sanitizeBookmarkMap(JSON.parse(lsRaw));
+      memoryBookmarksByChat.set(chatKey, parsed);
+      return parsed;
+    }
+  } catch { /* ignore */ }
+  return {};
+}
+
+function writeBookmarks(next: Record<string, string>): void {
+  const clean = sanitizeBookmarkMap(next);
+  const chatKey = currentChatStorageKey();
+  memoryBookmarksByChat.set(chatKey, clean);
+
+  try {
+    if (Object.keys(clean).length === 0) localStorage.removeItem(`stm_bm_v1:${chatKey}`);
+    else localStorage.setItem(`stm_bm_v1:${chatKey}`, JSON.stringify(clean));
+  } catch { /* ignore */ }
+
+  try {
+    const c = ctx() as Record<string, unknown> & {
+      chatMetadata?: Record<string, unknown>;
+      updateChatMetadata?: (patch: Record<string, unknown>, reset?: boolean) => void;
+      saveMetadataDebounced?: () => void;
+      saveMetadata?: () => Promise<void>;
+    };
+    const meta = c?.chatMetadata;
+    if (meta && typeof meta === 'object') {
+      if (Object.keys(clean).length === 0) delete meta[BOOKMARK_META_KEY];
+      else meta[BOOKMARK_META_KEY] = { ...clean };
+    } else if (typeof c?.updateChatMetadata === 'function') {
+      c.updateChatMetadata({ [BOOKMARK_META_KEY]: { ...clean } }, false);
+    }
+    if (typeof c?.saveMetadataDebounced === 'function') c.saveMetadataDebounced();
+    else void c?.saveMetadata?.();
+  } catch { /* 标准版酒馆只读 chatMetadata 时由本地存储兜底，绝不吞掉点击响应 */ }
+
+  bookmarksTick.value++;
 }
 
 let tapInstalled = false;
@@ -324,6 +397,7 @@ function FloorCatalogModal() {
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const listRef = useRef<HTMLDivElement>(null);
 
   const bookmarks = readBookmarks();
   const chatArr: RawChatFloorLike[] = (() => {
@@ -335,10 +409,32 @@ function FloorCatalogModal() {
     [chatArr.length, bookmarksTick.value, filter, query],
   );
 
+  // 打开目录时自动定位到最新楼层，免得上百楼长对话每次还要从第 0 楼往下翻
   useEffect(() => {
-    const firstVisible = document.querySelector<HTMLElement>('#chat > .mes:last-of-type');
-    void firstVisible;
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, []);
+
+  const latestAiFloor = useMemo(() => {
+    for (let i = chatArr.length - 1; i >= 0; i--) {
+      if (!chatArr[i]?.is_system && !chatArr[i]?.is_user) return i;
+    }
+    return chatArr.length > 0 ? chatArr.length - 1 : -1;
+  }, [chatArr.length]);
+
+  const bookmarkLatestFloor = () => {
+    if (latestAiFloor < 0) return;
+    const cur = readBookmarks();
+    const k = String(latestAiFloor);
+    if (!(k in cur)) {
+      writeBookmarks({ ...cur, [k]: '' });
+      toast('success', `已将最新第 #${latestAiFloor} 楼加入剧情书签`);
+    }
+    setEditingId(latestAiFloor);
+    setNoteDraft(cur[k] || '');
+    const el = listRef.current;
+    if (el) setTimeout(() => { el.scrollTop = el.scrollHeight; }, 30);
+  };
 
   const toggleStar = (mesId: number) => {
     const next = { ...readBookmarks() };
@@ -346,10 +442,15 @@ function FloorCatalogModal() {
     if (k in next) {
       delete next[k];
       if (editingId === mesId) setEditingId(null);
+      writeBookmarks(next);
+      toast('info', `已取消 #${mesId} 楼书签`);
     } else {
       next[k] = '';
+      writeBookmarks(next);
+      setEditingId(mesId);
+      setNoteDraft('');
+      toast('success', `已收藏 #${mesId} 楼，可顺手写一句备注`);
     }
-    writeBookmarks(next);
   };
 
   const saveNote = (mesId: number) => {
@@ -365,12 +466,15 @@ function FloorCatalogModal() {
     if (!ok) toast('warning', `未能定位到第 #${mesId} 楼`);
   };
 
+  const latestBookmarked = latestAiFloor >= 0 && String(latestAiFloor) in bookmarks;
+
   return (
-    <div class="stm-catalog-backdrop stn-scope" onClick={closeFloorCatalog}>
-      <aside class="stm-catalog-sheet" role="dialog" aria-label="楼层剧情目录与书签" onClick={(e) => e.stopPropagation()}>
+    <>
+      <div class="stm-catalog-backdrop" onClick={closeFloorCatalog} />
+      <aside class="stm-catalog-sheet stn-scope" role="dialog" aria-label="楼层剧情目录与书签" onClick={(e) => e.stopPropagation()}>
         <div class="stm-catalog-head">
           <div class="stm-catalog-title-row">
-            <b><i class="fa-solid fa-list-ul" aria-hidden="true" /> 楼层剧情目录与书签</b>
+            <b><i class="fa-solid fa-book-bookmark" aria-hidden="true" /> 剧情目录与书签</b>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <button
                 type="button"
@@ -385,6 +489,10 @@ function FloorCatalogModal() {
               </button>
             </div>
           </div>
+
+          <small class="stn-muted" style={{ lineHeight: 1.4 }}>
+            点任意一行直接跳回该楼；点右侧 ☆ 收藏关键剧情并可写备注（不耗 Token）。
+          </small>
 
           <input
             type="search"
@@ -404,10 +512,20 @@ function FloorCatalogModal() {
             <button type="button" class={`stm-pill ${filter === 'bookmarked' ? 'active' : ''}`} onClick={() => setFilter('bookmarked')}>
               ★ 书签 ({data.bookmarkCount})
             </button>
+            {latestAiFloor >= 0 && (
+              <button
+                type="button"
+                class={`stm-pill ${latestBookmarked ? 'active' : ''}`}
+                title="一键把当前最新一楼加入书签并填写备注"
+                onClick={bookmarkLatestFloor}
+              >
+                <i class={latestBookmarked ? 'fa-solid fa-star' : 'fa-regular fa-star'} aria-hidden="true" /> {latestBookmarked ? `最新 #${latestAiFloor} 已藏` : `收藏最新 #${latestAiFloor} 楼`}
+              </button>
+            )}
           </div>
         </div>
 
-        <div class="stm-catalog-list">
+        <div ref={listRef} class="stm-catalog-list">
           {data.items.length === 0 ? (
             <small class="stn-muted" style={{ padding: '18px 8px', textAlign: 'center' }}>
               {filter === 'bookmarked' ? '还没有收藏书签，点右侧星标即可标记关键剧情楼层。' : '没有匹配的楼层记录。'}
@@ -429,21 +547,24 @@ function FloorCatalogModal() {
                     type="button"
                     class="stm-catalog-star"
                     title="编辑书签备注"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setEditingId(editingId === it.mesId ? null : it.mesId);
-                      setNoteDraft(it.bookmarkNote || it.autoTitle);
+                      setNoteDraft(it.bookmarkNote || '');
                     }}
                   >
-                    <i class="fa-solid fa-pen" style={{ fontSize: '11px' }} />
+                    <i class="fa-solid fa-pen" />
+                    <span>备注</span>
                   </button>
                 )}
                 <button
                   type="button"
                   class={`stm-catalog-star ${it.bookmarked ? 'on' : ''}`}
                   title={it.bookmarked ? '取消书签' : '加入书签'}
-                  onClick={() => toggleStar(it.mesId)}
+                  onClick={(e) => { e.stopPropagation(); toggleStar(it.mesId); }}
                 >
                   <i class={it.bookmarked ? 'fa-solid fa-star' : 'fa-regular fa-star'} />
+                  <span>{it.bookmarked ? '已藏' : '书签'}</span>
                 </button>
               </div>
 
@@ -464,6 +585,6 @@ function FloorCatalogModal() {
           ))}
         </div>
       </aside>
-    </div>
+    </>
   );
 }

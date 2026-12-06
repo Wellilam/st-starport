@@ -7,3 +7,37 @@ export function unmountInlineStitcher(): void;
 export function openStandaloneStitcherModal(
   initialMode?: 'manage' | 'manage_preset' | 'manage_wb' | 'preset' | 'worldbook' | 'convert',
 ): Promise<void>;
+export function extractPresetInspectItems(presetData: unknown): Array<{
+  identifier: string;
+  name: string;
+  slotLabel: string;
+  role: string;
+  content: string;
+  charCount: number;
+  enabled: boolean;
+  inOrder: boolean;
+  isPureMarker: boolean;
+  isBuiltin: boolean;
+  raw: Record<string, unknown>;
+}>;
+export function buildPresetGroupingModel(
+  items: unknown[],
+  presetData: unknown,
+): {
+  hasGroups: boolean;
+  hasExplicitGroup: boolean;
+  groupCount: number;
+  entries: Array<
+    | { kind: 'item'; item: Record<string, unknown> }
+    | {
+        kind: 'group';
+        groupKey: string;
+        groupName: string;
+        sourceGroupId: string;
+        groupEnabled: boolean;
+        isBaibaiGroup: boolean;
+        isNativeBaibai: boolean;
+        items: Array<Record<string, unknown>>;
+      }
+  >;
+};

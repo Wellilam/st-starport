@@ -611,7 +611,7 @@ function NavBar() {
           ) : (
             <>
               <button type="button" class="stn-icon-btn" title="楼层剧情目录与书签" aria-label="楼层剧情目录" onClick={openFloorCatalog}>
-                <i class="fa-solid fa-list-ul" />
+                <i class="fa-solid fa-book-bookmark" />
               </button>
               <PersonaButton />
               <ToolboxButton />
@@ -657,7 +657,7 @@ function NavBar() {
         {!home && (
           <>
             <button type="button" class="stn-icon-btn" title="楼层剧情目录与书签" aria-label="楼层剧情目录" onClick={openFloorCatalog}>
-              <i class="fa-solid fa-list-ul" />
+              <i class="fa-solid fa-book-bookmark" />
             </button>
             <ToolboxButton />
           </>
