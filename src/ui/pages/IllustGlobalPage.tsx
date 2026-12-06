@@ -306,8 +306,8 @@ export function IllustGlobalPage() {
       id,
       name,
       descZh: isGptNatural ? '自定义自然语言画风描述' : undefined,
-      prefixTags: isGptNatural ? '' : curStyle.prefixTags,
-      suffixTags: isGptNatural ? 'no text or speech bubbles' : (curStyle.suffixTags ?? ''),
+      prefixTags: '',
+      suffixTags: isGptNatural ? 'no text or speech bubbles' : (curStyle.suffixTags || 'masterpiece, best quality, very aesthetic'),
       negativeTags: isGptNatural ? 'text, speech bubbles, watermark' : curStyle.negativeTags,
       source: isGptNatural ? 'gpt' : 'custom',
       updatedAt: new Date().toISOString(),
@@ -2131,7 +2131,7 @@ export function IllustGlobalPage() {
                   <input
                     type="search"
                     class="text_pole stn-input stm-style-search"
-                    placeholder={`搜索 ${presets.length} 条画师串或名称…`}
+                    placeholder={`搜索 ${presets.length} 条画师串、正面词或名称…`}
                     value={styleQuery}
                     onInput={(e) => setStyleQuery((e.currentTarget as HTMLInputElement).value)}
                   />
@@ -2182,7 +2182,7 @@ export function IllustGlobalPage() {
                                 <img src={previewSrc} alt={p.name} loading="lazy" />
                               ) : (
                                 <div class="stm-style-card-monogram">
-                                  <span class="stm-style-card-tags">{p.descZh || p.prefixTags || '点击启用此画风'}</span>
+                                  <span class="stm-style-card-tags">{p.descZh || p.prefixTags || p.suffixTags || '点击启用此画风'}</span>
                                 </div>
                               )}
                               <button
@@ -2212,7 +2212,7 @@ export function IllustGlobalPage() {
                               <button
                                 type="button"
                                 class="stm-gpt-edit-btn"
-                                title="展开编辑正负面画师串"
+                                title="展开编辑画师串与正负面词"
                                 onClick={() => setEditingStyleId(isSel ? null : p.id)}
                               >
                                 <i class={`fa-solid ${isSel ? 'fa-chevron-up' : 'fa-pen'}`} />
@@ -2274,7 +2274,7 @@ export function IllustGlobalPage() {
                                 })()}
                                 {isCur && <Tag tone="accent">正在用</Tag>}
                               </div>
-                              <span class="stm-style-row-snippet">{p.descZh || p.prefixTags || '无前置词'}</span>
+                              <span class="stm-style-row-snippet">{p.descZh || p.prefixTags || p.suffixTags || '暂无固定词'}</span>
                             </div>
                           </div>
                           <div class="stm-style-row-btns" onClick={(e) => e.stopPropagation()}>
@@ -2325,30 +2325,71 @@ export function IllustGlobalPage() {
                       onInput={(e) => saveStylePreset({ ...selectedStyle, descZh: (e.currentTarget as HTMLInputElement).value })} />
                   </label>
                 )}
-                <label class="stn-field">
-                  <span class="stn-field-head"><span class="stn-field-label">{isGptNatural ? '核心画风与质感描述词' : '前置画师串 / 质量词 (Prefix)'}</span></span>
-                  <textarea
-                    class="text_pole"
-                    rows={3}
-                    value={selectedStyle.prefixTags}
-                    placeholder={isGptNatural ? '例如：semi-realistic Korean webtoon illustration, delicate brushwork, cinematic lighting' : '例如 artist:..., masterpiece, best quality, very aesthetic'}
-                    onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
-                  />
-                </label>
-                <label class="stn-field">
-                  <span class="stn-field-head"><span class="stn-field-label">{isGptNatural ? '镜头光影与画面补充' : '后置氛围增强词 (Suffix)'}</span></span>
-                  <input
-                    class="text_pole"
-                    value={selectedStyle.suffixTags ?? ''}
-                    placeholder={isGptNatural ? '例如：natural depth of field, no text or speech bubbles' : '例如 cinematic lighting, depth of field'}
-                    onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLInputElement).value })}
-                  />
-                </label>
+                {isGptNatural ? (
+                  <>
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">核心画风与质感描述词</span></span>
+                      <textarea
+                        class="text_pole"
+                        rows={3}
+                        value={selectedStyle.prefixTags}
+                        placeholder="例如：semi-realistic Korean webtoon illustration, delicate brushwork, cinematic lighting"
+                        onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                      />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">镜头光影与画面补充</span></span>
+                      <input
+                        class="text_pole"
+                        value={selectedStyle.suffixTags ?? ''}
+                        placeholder="例如：natural depth of field, no text or speech bubbles"
+                        onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLInputElement).value })}
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label class="stn-field">
+                      <span class="stn-field-head">
+                        <span class="stn-field-label">画师串</span>
+                        <small class="stn-muted">置于最前 · 无特定画师可留空</small>
+                      </span>
+                      <textarea
+                        class="text_pole"
+                        rows={3}
+                        value={selectedStyle.prefixTags}
+                        placeholder="例如 0.8::nnmbpx::, artist:ask_(askzy), {artist:rella}（纯放画师名或权重串）"
+                        onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                      />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head">
+                        <span class="stn-field-label">正面提示词 / 质量词</span>
+                        <small class="stn-muted">通用画质、画风与光影增强词</small>
+                      </span>
+                      <textarea
+                        class="text_pole"
+                        rows={3}
+                        value={selectedStyle.suffixTags ?? ''}
+                        placeholder="例如 masterpiece, best quality, very aesthetic, delicate lineart, cinematic lighting, soft depth of field"
+                        onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                      />
+                    </label>
+                  </>
+                )}
                 {!isGptMode && (
                   <label class="stn-field">
-                    <span class="stn-field-head"><span class="stn-field-label">负面提示词模板 (Negative / UC)</span></span>
-                    <textarea class="text_pole" rows={3} value={selectedStyle.negativeTags}
-                      onInput={(e) => saveStylePreset({ ...selectedStyle, negativeTags: (e.currentTarget as HTMLTextAreaElement).value })} />
+                    <span class="stn-field-head">
+                      <span class="stn-field-label">负面提示词 (Negative / UC)</span>
+                      <small class="stn-muted">全局屏蔽的低质或违禁词</small>
+                    </span>
+                    <textarea
+                      class="text_pole"
+                      rows={3}
+                      value={selectedStyle.negativeTags}
+                      placeholder="例如 lowres, worst quality, bad anatomy, bad hands, extra digits, text, watermark"
+                      onInput={(e) => saveStylePreset({ ...selectedStyle, negativeTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                    />
                   </label>
                 )}
                 {!isBuiltin && (

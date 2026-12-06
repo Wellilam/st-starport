@@ -118,8 +118,8 @@ export const BUILTIN_STYLE_PRESETS: StylePreset[] = [
     id: 'nai-v4-lightnovel',
     name: 'NAI 清透轻小说插画',
     descZh: '精致线稿 · 柔和景深与通透眼神光（NAI 默认推荐）',
-    prefixTags: 'masterpiece, best quality, very aesthetic, absurdres, anime illustration, delicate lineart',
-    suffixTags: 'cinematic lighting, soft depth of field, expressive eyes',
+    prefixTags: '',
+    suffixTags: 'masterpiece, best quality, very aesthetic, absurdres, anime illustration, delicate lineart, cinematic lighting, soft depth of field, expressive eyes',
     negativeTags: 'nsfw, lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, extra digits, fewer digits, signature, watermark, username, blurry, bad anatomy, bad hands',
     source: 'builtin',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -128,8 +128,8 @@ export const BUILTIN_STYLE_PRESETS: StylePreset[] = [
     id: 'nai-atmospheric-painterly',
     name: '氛围厚涂 · 电影光影',
     descZh: '厚涂笔触 · 戏剧性体积光与轮廓光',
-    prefixTags: 'masterpiece, best quality, very aesthetic, painterly, rich dramatic lighting, atmospheric',
-    suffixTags: 'volumetric light, subtle rim light, detailed background',
+    prefixTags: '',
+    suffixTags: 'masterpiece, best quality, very aesthetic, painterly, rich dramatic lighting, atmospheric, volumetric light, subtle rim light, detailed background',
     negativeTags: 'lowres, worst quality, bad quality, bad anatomy, bad hands, extra fingers, text, watermark, signature, blurry, deformed',
     source: 'builtin',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -138,8 +138,8 @@ export const BUILTIN_STYLE_PRESETS: StylePreset[] = [
     id: 'flux-modern-anime',
     name: '通用高清赛璐璐 CG',
     descZh: '干净赛璐璐色块 · 现代二次元 CG 光感',
-    prefixTags: 'high quality anime CG illustration, crisp cel shading, refined details',
-    suffixTags: 'natural composition, clean background, vivid lighting',
+    prefixTags: '',
+    suffixTags: 'high quality anime CG illustration, crisp cel shading, refined details, natural composition, clean background, vivid lighting',
     negativeTags: 'low quality, worst quality, deformed hands, extra limbs, watermark, text, logo, blurry',
     source: 'builtin',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -490,11 +490,18 @@ export function resolveGenerationSize(
     : { width: pw, height: ph, orientation: 'portrait' };
 }
 
-/** 画师串预设搜索过滤（匹配名称与前置画师串，大小写不敏感） */
-export function matchStylePreset(preset: Pick<StylePreset, 'name' | 'prefixTags'>, query: string): boolean {
+/** 画师串/画风预设搜索过滤（匹配名称、画师串与正面提示词，大小写不敏感） */
+export function matchStylePreset(
+  preset: Pick<StylePreset, 'name' | 'prefixTags'> & { suffixTags?: string },
+  query: string,
+): boolean {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q) return true;
-  return preset.name.toLowerCase().includes(q) || preset.prefixTags.toLowerCase().includes(q);
+  return (
+    preset.name.toLowerCase().includes(q) ||
+    preset.prefixTags.toLowerCase().includes(q) ||
+    String(preset.suffixTags ?? '').toLowerCase().includes(q)
+  );
 }
 
 /**
@@ -2594,10 +2601,12 @@ export function isNaiArtistOnlyStyle(preset: StylePreset | null | undefined): bo
   if (preset.source === 'gpt' || preset.id.startsWith('gpt-')) return false;
   if (
     preset.source === 'baibai' ||
+    preset.source === 'chatu8' ||
     preset.source === 'builtin' ||
     preset.id.startsWith('nai-') ||
     preset.id.startsWith('flux-') ||
-    preset.id.startsWith('bb_art_')
+    preset.id.startsWith('bb_art_') ||
+    preset.id.startsWith('chatu8_')
   ) {
     return true;
   }

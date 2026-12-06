@@ -137,7 +137,8 @@ export function NaiInspectorDialog() {
     const m = st.meta;
     if (!m) return;
     setStyleName(suggestPresetName(m.styleSuggestion.prefixTags, st.fileName));
-    setPrefixTags(m.styleSuggestion.prefixTags || m.basePrompt);
+    const hasSplit = Boolean(m.styleSuggestion.prefixTags || m.styleSuggestion.suffixTags);
+    setPrefixTags(hasSplit ? m.styleSuggestion.prefixTags : m.basePrompt);
     setSuffixTags(m.styleSuggestion.suffixTags);
     setNegTags(m.styleSuggestion.negativeTags);
     setPartIdx(0);
@@ -507,7 +508,7 @@ export function NaiInspectorDialog() {
               {tab === 'style' && (
                 <div class="stm-nai-pane">
                   <div class="stm-nai-pane-bar">
-                    <small class="stn-muted">已自动从原串挑出画师权重串与质量光影词；保存前可自由增删。</small>
+                    <small class="stn-muted">已自动从原串拆出「画师串」与「正面提示词 / 质量词」；保存前可自由增删。</small>
                     <button type="button" class="stn-btn stn-btn-small" disabled={refiningStyle} onClick={() => { void onAiRefineStyle(); }}>
                       <i class={`fa-solid ${refiningStyle ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}`} /> {refiningStyle ? 'AI 精筛中…' : 'AI 精筛纯画风'}
                     </button>
@@ -520,26 +521,44 @@ export function NaiInspectorDialog() {
 
                   <label class="stn-field">
                     <span class="stn-field-head">
-                      <span class="stn-field-label">前置画师串与核心画风词 (Prefix)</span>
-                      <button type="button" class="stn-linkbtn" onClick={() => { void copyText(prefixTags, '前置画师串'); }}>复制</button>
+                      <span class="stn-field-label">画师串</span>
+                      <button type="button" class="stn-linkbtn" onClick={() => { void copyText(prefixTags, '画师串'); }}>复制</button>
                     </span>
-                    <textarea class="text_pole" rows={3} value={prefixTags} onInput={(e) => setPrefixTags((e.currentTarget as HTMLTextAreaElement).value)} />
+                    <textarea
+                      class="text_pole"
+                      rows={3}
+                      value={prefixTags}
+                      placeholder="纯画师名或权重串（如 0.8::nnmbpx::, artist:ask_(askzy)），无特定画师可留空"
+                      onInput={(e) => setPrefixTags((e.currentTarget as HTMLTextAreaElement).value)}
+                    />
                   </label>
 
                   <label class="stn-field">
                     <span class="stn-field-head">
-                      <span class="stn-field-label">后置光影与氛围词 (Suffix)</span>
-                      <button type="button" class="stn-linkbtn" onClick={() => { void copyText(suffixTags, '后置氛围词'); }}>复制</button>
+                      <span class="stn-field-label">正面提示词 / 质量词</span>
+                      <button type="button" class="stn-linkbtn" onClick={() => { void copyText(suffixTags, '正面提示词'); }}>复制</button>
                     </span>
-                    <input class="text_pole" value={suffixTags} onInput={(e) => setSuffixTags((e.currentTarget as HTMLInputElement).value)} placeholder="选填，如 cinematic lighting, depth of field" />
+                    <textarea
+                      class="text_pole"
+                      rows={3}
+                      value={suffixTags}
+                      placeholder="通用画质、画风与光影词（如 masterpiece, best quality, very aesthetic, cinematic lighting）"
+                      onInput={(e) => setSuffixTags((e.currentTarget as HTMLTextAreaElement).value)}
+                    />
                   </label>
 
                   <label class="stn-field">
                     <span class="stn-field-head">
-                      <span class="stn-field-label">负面提示词模板 (Negative / UC)</span>
+                      <span class="stn-field-label">负面提示词 (Negative / UC)</span>
                       <button type="button" class="stn-linkbtn" onClick={() => { void copyText(negTags, '负面提示词'); }}>复制</button>
                     </span>
-                    <textarea class="text_pole" rows={3} value={negTags} onInput={(e) => setNegTags((e.currentTarget as HTMLTextAreaElement).value)} />
+                    <textarea
+                      class="text_pole"
+                      rows={3}
+                      value={negTags}
+                      placeholder="全局屏蔽词（如 lowres, worst quality, bad anatomy, bad hands）"
+                      onInput={(e) => setNegTags((e.currentTarget as HTMLTextAreaElement).value)}
+                    />
                   </label>
 
                   <div class="stn-switch-row">

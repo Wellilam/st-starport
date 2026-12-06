@@ -381,6 +381,7 @@ describe('BaiBai Image (柏宝绘) automatic migration & NAI v5 compatibility', 
     expect(resolveGenerationSize(sizeCfg, { cast: 'both' })).toEqual({ width: 1216, height: 832, orientation: 'landscape' });
 
     expect(matchStylePreset({ name: '琉璃水彩', prefixTags: 'artist:ask_(askzy)' }, 'ASK')).toBe(true);
+    expect(matchStylePreset({ name: '琉璃水彩', prefixTags: '', suffixTags: 'painterly, volumetric light' }, 'painterly')).toBe(true);
     expect(matchStylePreset({ name: '琉璃水彩', prefixTags: 'artist:ask_(askzy)' }, '厚涂')).toBe(false);
 
     const dirPrompt = buildDirectorPrompt({

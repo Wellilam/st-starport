@@ -184,9 +184,10 @@ describe('naiMeta 核心解析与拆分', () => {
     expect(parsed!.charPartitions[1].appearanceTags).toContain('purple eyes');
     expect(parsed!.charPartitions[1].outfitTags).toContain('two-tone hoodie');
 
-    // 画风拆分：画师串进入 prefix，阳光进入 suffix，车内进入 content
-    expect(parsed!.styleSuggestion.prefixTags).toContain('0.8::nnmbpx::');
-    expect(parsed!.styleSuggestion.prefixTags).toContain('artist:yalmyu');
+    // 画风拆分：画师串进入第 1 格 prefixTags，质量词与阳光进入第 2 格 suffixTags，车内进入 contentTags
+    expect(parsed!.styleSuggestion.prefixTags).toBe('0.8::nnmbpx::, artist:yalmyu');
+    expect(parsed!.styleSuggestion.suffixTags).toContain('very aesthetic');
+    expect(parsed!.styleSuggestion.suffixTags).toContain('masterpiece');
     expect(parsed!.styleSuggestion.suffixTags).toContain('sunlight');
     expect(parsed!.styleSuggestion.contentTags).toContain('car interior');
   });
@@ -250,7 +251,9 @@ describe('naiMeta 核心解析与拆分', () => {
     expect(parsed!.cfgScale).toBe(6.5);
     expect(parsed!.width).toBe(832);
     expect(parsed!.height).toBe(1216);
-    expect(parsed!.styleSuggestion.prefixTags).toContain('artist:ask_(askzy)');
+    expect(parsed!.styleSuggestion.prefixTags).toBe('artist:ask_(askzy)');
+    expect(parsed!.styleSuggestion.suffixTags).toContain('masterpiece');
+    expect(parsed!.styleSuggestion.suffixTags).toContain('cinematic lighting');
     expect(parsed!.primaryAppearance.tags).toContain('silver hair');
     expect(parsed!.primaryAppearance.outfitTags).toContain('black blazer');
   });
@@ -276,8 +279,9 @@ describe('naiMeta 核心解析与拆分', () => {
       negativePrompt: 'lowres',
       hasCharPartitions: false,
     });
-    expect(s.prefixTags).toContain('0.7::dayama::');
-    expect(s.prefixTags).toContain('artist:sh_(shinh)');
+    expect(s.prefixTags).toBe('0.7::dayama::, artist:sh_(shinh)');
+    expect(s.suffixTags).toContain('best quality');
+    expect(s.suffixTags).toContain('very aesthetic');
     expect(s.suffixTags).toContain('volumetric lighting');
     const c = splitCharacterAppearanceTags(s.contentTags);
     expect(c.tags).toContain('pink hair');

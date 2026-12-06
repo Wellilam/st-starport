@@ -635,9 +635,8 @@ export function splitNaiPromptRoles(opts: {
     }
 
     if (isQualityToken(core)) {
-      // 位置靠前（前 40%）的质量词放 prefix，靠后的放 suffix，贴合 NAI 官方习惯
-      if (i <= Math.max(3, Math.floor(tokens.length * 0.45))) prefix.push(raw);
-      else suffix.push(raw);
+      // 正面质量与画风词统一归入第 2 格「正面提示词 / 质量词」(suffixTags)，让第 1 格保持纯净画师串
+      suffix.push(raw);
       continue;
     }
 
@@ -998,13 +997,13 @@ export function buildAiPromptRefineRequest(rawTags: string, mode: 'style' | 'app
   if (mode === 'style') {
     return {
       system: [
-        '你是 NovelAI 画师串与画风拆解专家。请从给定的一整段绘画 Tag 中，只挑出「画师名/画师权重串」和「通用画风/上色质感/光影氛围质量词」，彻底剔除具体人物特征（1girl/1boy、发色、瞳色、发型、衣服、表情、具体动作、场景地点物体），输出严格 JSON：',
+        '你是 NovelAI 画师串与画风拆解专家。请从给定的一整段绘画 Tag 中，分别挑出「纯画师名/画师权重串」和「通用正向画风/上色质感/光影质量词」，彻底剔除具体人物特征（1girl/1boy、发色、瞳色、发型、衣服、表情、具体动作、场景地点物体），输出严格 JSON：',
         '{',
         '  "suggestedName": "8字以内的中文画风简短命名（如 清透日系厚涂 / 冷调电影感）",',
-        '  "prefixTags": "保留原权重的画师串与核心画风词（如 0.8::artist:xxx::, masterpiece, painterly...）",',
-        '  "suffixTags": "后置光影与画面质感增强词（如 cinematic lighting, depth of field...）"',
+        '  "prefixTags": "仅保留原权重的纯画师串（如 0.8::artist:xxx::, 0.5::nnmbpx::；若原串无画师词则填 \\"\\")",',
+        '  "suffixTags": "通用正向画风、上色质感、画质与光影增强词（如 masterpiece, best quality, painterly, cinematic lighting, depth of field...）"',
         '}',
-        '硬性要求：原封不动保留画师词原本的 `数字::...::`、`{}`、`[]` 权重写法，不要凭空编造原串里没有的画师名。只输出 JSON。',
+        '硬性要求：原封不动保留画师词原本的 `数字::...::`、`{}`、`[]` 权重写法，不要凭空编造原串里没有的画师名，也不要把 masterpiece / best quality 等质量词混进 prefixTags。只输出 JSON。',
       ].join('\n'),
       user: `原图正向 Tag：\n${rawTags.slice(0, 3500)}`,
     };
