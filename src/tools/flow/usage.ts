@@ -430,7 +430,7 @@ function doneText(m: Any): string {
     u.stopped ? T.liveStopped : T.liveDone,
     t?.ok ? fmtDuration(t.total) : '',
     chars ? T.liveChars(chars) : '',
-    u.stopped ? (outTokens ? T.liveTokens(outTokens) : '') : completedTokens(m, u),
+    completedTokens(m, u),
     money,
   ].filter(Boolean).join(' · ');
 }

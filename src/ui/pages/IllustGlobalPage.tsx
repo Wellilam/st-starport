@@ -4,6 +4,7 @@
  * 2. 左栏专注当前通道的连接与核心出图参数（GPT 模式下彻底隐藏 NAI 步数/CFG/采样器/832×1216/柏宝绘方案）；
  * 3. 右栏按通道自适应画风选择器：GPT 模式下展示清爽点选式中文风格卡（告别空洞大色块海报与英文 Tag 堆砌），NAI 模式下支持紧凑卡片与样图画廊切换。
  */
+import { createPortal } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   applyCheckpointToComfyWorkflow,
@@ -134,6 +135,7 @@ import { CharacterRosterSection } from '../CharacterRosterSection';
 import { IllustGalleryPanel } from '../IllustGalleryPanel';
 import { NaiQuotaBar } from '../NaiQuotaBar';
 import { Tag, Toggle } from '../common';
+import { TitleBar } from '../TitleBar';
 import { Section } from './parts';
 import { VibeSection } from './VibeSection';
 
@@ -416,6 +418,17 @@ export function IllustGlobalPage() {
   useEffect(() => {
     setStyleTagDraft(selectedStyle?.tags?.join(', ') ?? '');
   }, [selectedStyle?.id]);
+  useEffect(() => {
+    if (!editingStyleId) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        setEditingStyleId(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [editingStyleId]);
   const availableVibeGroups = [...new Set(allVibeItems().map((v) => (v.group || '').trim()).filter(Boolean))];
 
   const triggerPickCover = (presetId: string, e?: Event) => {
@@ -3796,13 +3809,13 @@ export function IllustGlobalPage() {
                       <button
                         type="button"
                         class="stm-gpt-edit-btn"
-                        title={isSel ? '收起微调' : '微调该画风描述词'}
+                        title="编辑微调该画风描述词"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEditingStyleId(isSel ? null : p.id);
+                          setEditingStyleId(p.id);
                         }}
                       >
-                        <i class={`fa-solid ${isSel ? 'fa-chevron-up' : 'fa-sliders'}`} />
+                        <i class="fa-solid fa-sliders" />
                       </button>
                     </div>
                   );
@@ -3951,12 +3964,8 @@ export function IllustGlobalPage() {
                                 ) : null;
                               })()}
                             </div>
-                            <div class="stm-style-card-foot" onClick={(e) => e.stopPropagation()}>
-                              <b class="stm-style-card-title" title={p.name} onClick={() => {
-                                if (!isCur) {
-                                  activateStylePreset(p.id);
-                                }
-                              }}>
+                            <div class="stm-style-card-foot">
+                              <b class="stm-style-card-title" title={p.name}>
                                 {p.name}
                                 {hasStyleBoundRecipe(p.boundRecipe) && (
                                   <i class="fa-solid fa-bolt" style={{ marginLeft: '4px', fontSize: '11px', opacity: 0.8 }} title={`已绑定专属配方：${formatStyleBoundRecipeSummary(p.boundRecipe)}`} />
@@ -3964,11 +3973,15 @@ export function IllustGlobalPage() {
                               </b>
                               <button
                                 type="button"
-                                class="stm-gpt-edit-btn"
-                                title="展开编辑画师串与正负面词"
-                                onClick={() => setEditingStyleId(isSel ? null : p.id)}
+                                class="stm-style-card-edit-btn"
+                                title="弹窗编辑画师串与正负面词"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingStyleId(p.id);
+                                }}
                               >
-                                <i class={`fa-solid ${isSel ? 'fa-chevron-up' : 'fa-pen'}`} />
+                                <i class="fa-solid fa-pen" />
+                                <span>编辑</span>
                               </button>
                             </div>
                           </div>
@@ -4037,10 +4050,13 @@ export function IllustGlobalPage() {
                           <div class="stm-style-row-btns" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
-                              class="stn-btn stn-btn-small stn-btn-quiet"
-                              onClick={() => setEditingStyleId(isSel ? null : p.id)}
+                              class="stn-btn stn-btn-small"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingStyleId(p.id);
+                              }}
                             >
-                              {isSel ? '收起' : '编辑'}
+                              <i class="fa-solid fa-pen" /> 编辑
                             </button>
                           </div>
                         </div>
@@ -4051,308 +4067,396 @@ export function IllustGlobalPage() {
               </>
             )}
 
-            {selectedStyle && (
-              <div class="stm-style-editor">
-                <div class="stm-style-editor-head">
-                  <b>微调画风 · {selectedStyle.name}</b>
-                  <span class="stm-sec-act-group">
-                    {!isGptNatural && (
-                      <>
-                        <button type="button" class="stn-btn stn-btn-small" onClick={(e) => triggerPickCover(selectedStyle.id, e)}>
-                          <i class="fa-solid fa-image" /> {selectedStyle.previewPath ? '换封面' : '设封面'}
-                        </button>
-                        {selectedStyle.previewPath && (
-                          <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" onClick={() => saveStylePreset({ ...selectedStyle, previewPath: undefined })}>
-                            清除封面
-                          </button>
-                        )}
-                      </>
-                    )}
-                    <button type="button" class="stn-linkbtn" onClick={() => setEditingStyleId(null)}>收起</button>
-                  </span>
-                </div>
-                <div class="stm-illust-editor-grid">
-                  <label class="stn-field">
-                    <span class="stn-field-head"><span class="stn-field-label">预设名称</span></span>
-                    <input class="text_pole" value={selectedStyle.name} onInput={(e) => saveStylePreset({ ...selectedStyle, name: (e.currentTarget as HTMLInputElement).value })} />
-                  </label>
-                  <label class="stn-field">
-                    <span class="stn-field-head">
-                      <span class="stn-field-label">分类标签（选填）</span>
-                      <small class="stn-muted">逗号分隔，如：厚涂, 光影, 漫画</small>
-                    </span>
-                    <input
-                      class="text_pole"
-                      value={styleTagDraft}
-                      placeholder="例如：厚涂, 复古, 水彩, 韩漫"
-                      onInput={(e) => {
-                        const raw = (e.currentTarget as HTMLInputElement).value;
-                        setStyleTagDraft(raw);
-                        saveStylePreset({ ...selectedStyle, tags: parseStyleTagsInput(raw) });
-                      }}
+            {selectedStyle && (() => {
+              const closeStyleModal = () => {
+                void saveIllustSettingsNow();
+                setEditingStyleId(null);
+              };
+              const isCurEditing = selectedStyle.id === curStyle.id;
+              const coverSrc = resolveStyleCoverSrc(selectedStyle.previewPath);
+              const styleModalNode = (
+                <div
+                  class="stm-nai-backdrop stm-roster-modal-backdrop"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) closeStyleModal();
+                  }}
+                >
+                  <div
+                    class="stn-sheet stm-nai-sheet stm-roster-modal-sheet stn-scope"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={`编辑画风 · ${selectedStyle.name}`}
+                  >
+                    <TitleBar
+                      icon="fa-palette"
+                      title={`编辑画风 · ${selectedStyle.name || '未命名画风'}`}
+                      onClose={closeStyleModal}
                     />
-                  </label>
-                </div>
-                {isGptNatural && (
-                  <label class="stn-field">
-                    <span class="stn-field-head"><span class="stn-field-label">中文风格简介（选填）</span></span>
-                    <input class="text_pole" value={selectedStyle.descZh ?? ''} placeholder="一句简短中文说明，显示在卡片副标题"
-                      onInput={(e) => saveStylePreset({ ...selectedStyle, descZh: (e.currentTarget as HTMLInputElement).value })} />
-                  </label>
-                )}
-                {isGptNatural ? (
-                  <>
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">核心画风与质感描述词</span></span>
-                      <textarea
-                        class="text_pole"
-                        rows={3}
-                        value={selectedStyle.prefixTags}
-                        placeholder="例如：semi-realistic Korean webtoon illustration, delicate brushwork, cinematic lighting"
-                        onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
-                      />
-                    </label>
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">镜头光影与画面补充</span></span>
-                      <input
-                        class="text_pole"
-                        value={selectedStyle.suffixTags ?? ''}
-                        placeholder="例如：natural depth of field, no text or speech bubbles"
-                        onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLInputElement).value })}
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <label class="stn-field">
-                      <span class="stn-field-head">
-                        <span class="stn-field-label">画师串</span>
-                        <small class="stn-muted">置于最前 · 无特定画师可留空</small>
-                      </span>
-                      <textarea
-                        class="text_pole"
-                        rows={3}
-                        value={selectedStyle.prefixTags}
-                        placeholder="例如 0.8::nnmbpx::, artist:ask_(askzy), {artist:rella}（纯放画师名或权重串）"
-                        onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
-                      />
-                    </label>
-                    <label class="stn-field">
-                      <span class="stn-field-head">
-                        <span class="stn-field-label">正面提示词 / 质量词</span>
-                        <small class="stn-muted">通用画质、画风与光影增强词</small>
-                      </span>
-                      <textarea
-                        class="text_pole"
-                        rows={3}
-                        value={selectedStyle.suffixTags ?? ''}
-                        placeholder="例如 masterpiece, best quality, very aesthetic, delicate lineart, cinematic lighting, soft depth of field"
-                        onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLTextAreaElement).value })}
-                      />
-                    </label>
-                  </>
-                )}
-                {!isGptMode && (
-                  <>
-                    <label class="stn-field">
-                      <span class="stn-field-head">
-                        <span class="stn-field-label">负面提示词 (Negative / UC)</span>
-                        <small class="stn-muted">全局屏蔽的低质或违禁词</small>
-                      </span>
-                      <textarea
-                        class="text_pole"
-                        rows={3}
-                        value={selectedStyle.negativeTags}
-                        placeholder="例如 lowres, worst quality, bad anatomy, bad hands, extra digits, text, watermark"
-                        onInput={(e) => saveStylePreset({ ...selectedStyle, negativeTags: (e.currentTarget as HTMLTextAreaElement).value })}
-                      />
-                    </label>
-
-                    <details class="stm-fold" open={hasStyleBoundRecipe(selectedStyle.boundRecipe)}>
-                      <summary>
-                        <span class="stm-fold-lead">
-                          <i class="fa-solid fa-chevron-right stm-fold-chev" /> 绑定专属配方（切到此画风时自动套用参数 / 分镜 / Vibe）
-                        </span>
-                        <span class="stm-fold-meta">
-                          {formatStyleBoundRecipeSummary(selectedStyle.boundRecipe) || '未绑定'}
-                        </span>
-                      </summary>
-                      <div class="stm-fold-body">
-                        <div class="stn-field-head">
-                          <small class="stn-muted">留空的项在切换画风时保持原样不改动。</small>
-                          <span class="stm-sec-act-group">
-                            <button
-                              type="button"
-                              class="stn-linkbtn"
-                              onClick={() => {
-                                saveStylePreset({
-                                  ...selectedStyle,
-                                  boundRecipe: {
-                                    ...selectedStyle.boundRecipe,
-                                    sampler: cfg.sampler,
-                                    steps: cfg.steps,
-                                    cfgScale: cfg.cfgScale,
-                                    directorModeId: dp.activeModeId,
-                                  },
-                                });
-                                toast('success', `已将当前采样参数与导演模式绑定至「${selectedStyle.name}」`);
-                              }}
-                            >
-                              一键记录当前参数与分镜
-                            </button>
-                            {hasStyleBoundRecipe(selectedStyle.boundRecipe) && (
+                    <div class="stm-nai-body stm-roster-modal-body">
+                      <div class="stm-style-modal-top">
+                        {!isGptNatural && (
+                          <div class="stm-style-modal-cover">
+                            {coverSrc ? (
+                              <img src={coverSrc} alt={selectedStyle.name} onClick={(e) => triggerPickCover(selectedStyle.id, e)} title="点击更换封面图" />
+                            ) : (
                               <button
                                 type="button"
-                                class="stn-linkbtn danger"
-                                onClick={() => {
-                                  saveStylePreset({ ...selectedStyle, boundRecipe: undefined });
-                                  toast('info', '已解除该画风的专属配方绑定');
-                                }}
+                                class="stm-style-thumb stm-style-thumb-empty"
+                                style={{ '--stm-card-hue': String(styleCardHue(selectedStyle.id + selectedStyle.name)) } as Record<string, string>}
+                                onClick={(e) => triggerPickCover(selectedStyle.id, e)}
+                                title="点击上传样图封面"
                               >
-                                解除绑定
+                                <i class="fa-solid fa-image" />
                               </button>
                             )}
-                          </span>
+                          </div>
+                        )}
+                        <div class="stm-style-modal-top-acts">
+                          {isCurEditing ? (
+                            <Tag tone="accent">✓ 当前正在使用</Tag>
+                          ) : (
+                            <button
+                              type="button"
+                              class="stn-btn stn-btn-small stn-btn-primary"
+                              onClick={() => activateStylePreset(selectedStyle.id)}
+                            >
+                              <i class="fa-solid fa-check" /> 设为当前启用画风
+                            </button>
+                          )}
+                          {!isGptNatural && (
+                            <>
+                              <button type="button" class="stn-btn stn-btn-small" onClick={(e) => triggerPickCover(selectedStyle.id, e)}>
+                                <i class="fa-solid fa-camera" /> {selectedStyle.previewPath ? '更换封面' : '上传封面'}
+                              </button>
+                              {selectedStyle.previewPath && (
+                                <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" onClick={() => saveStylePreset({ ...selectedStyle, previewPath: undefined })}>
+                                  清除封面
+                                </button>
+                              )}
+                            </>
+                          )}
                         </div>
-                        <div class="stm-illust-editor-grid">
+                      </div>
+
+                      <div class="stm-illust-editor-grid">
+                        <label class="stn-field">
+                          <span class="stn-field-head"><span class="stn-field-label">预设名称</span></span>
+                          <input class="text_pole" value={selectedStyle.name} onInput={(e) => saveStylePreset({ ...selectedStyle, name: (e.currentTarget as HTMLInputElement).value })} />
+                        </label>
+                        <label class="stn-field">
+                          <span class="stn-field-head">
+                            <span class="stn-field-label">分类标签（选填）</span>
+                            <small class="stn-muted">逗号分隔，如：厚涂, 光影, 漫画</small>
+                          </span>
+                          <input
+                            class="text_pole"
+                            value={styleTagDraft}
+                            placeholder="例如：厚涂, 复古, 水彩, 韩漫"
+                            onInput={(e) => {
+                              const raw = (e.currentTarget as HTMLInputElement).value;
+                              setStyleTagDraft(raw);
+                              saveStylePreset({ ...selectedStyle, tags: parseStyleTagsInput(raw) });
+                            }}
+                          />
+                        </label>
+                      </div>
+                      {isGptNatural && (
+                        <label class="stn-field">
+                          <span class="stn-field-head"><span class="stn-field-label">中文风格简介（选填）</span></span>
+                          <input class="text_pole" value={selectedStyle.descZh ?? ''} placeholder="一句简短中文说明，显示在卡片副标题"
+                            onInput={(e) => saveStylePreset({ ...selectedStyle, descZh: (e.currentTarget as HTMLInputElement).value })} />
+                        </label>
+                      )}
+                      {isGptNatural ? (
+                        <>
                           <label class="stn-field">
-                            <span class="stn-field-head"><span class="stn-field-label">绑定采样器</span></span>
-                            <input
+                            <span class="stn-field-head"><span class="stn-field-label">核心画风与质感描述词</span></span>
+                            <textarea
                               class="text_pole"
-                              placeholder="不绑定（如 k_euler_ancestral）"
-                              value={selectedStyle.boundRecipe?.sampler ?? ''}
-                              onInput={(e) =>
-                                saveStylePreset({
-                                  ...selectedStyle,
-                                  boundRecipe: { ...selectedStyle.boundRecipe, sampler: (e.currentTarget as HTMLInputElement).value },
-                                })
-                              }
+                              rows={4}
+                              value={selectedStyle.prefixTags}
+                              placeholder="例如：semi-realistic Korean webtoon illustration, delicate brushwork, cinematic lighting"
+                              onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
                             />
                           </label>
                           <label class="stn-field">
-                            <span class="stn-field-head"><span class="stn-field-label">绑定步数 / CFG</span></span>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                              <input
-                                type="number"
-                                min={1}
-                                max={60}
-                                class="text_pole"
-                                placeholder="步数（不绑定）"
-                                value={selectedStyle.boundRecipe?.steps ?? ''}
-                                onInput={(e) => {
-                                  const v = (e.currentTarget as HTMLInputElement).value.trim();
-                                  saveStylePreset({
-                                    ...selectedStyle,
-                                    boundRecipe: {
-                                      ...selectedStyle.boundRecipe,
-                                      steps: v ? Number(v) : undefined,
-                                    },
-                                  });
-                                }}
-                              />
-                              <input
-                                type="number"
-                                step={0.5}
-                                min={1}
-                                max={20}
-                                class="text_pole"
-                                placeholder="CFG（不绑定）"
-                                value={selectedStyle.boundRecipe?.cfgScale ?? ''}
-                                onInput={(e) => {
-                                  const v = (e.currentTarget as HTMLInputElement).value.trim();
-                                  saveStylePreset({
-                                    ...selectedStyle,
-                                    boundRecipe: {
-                                      ...selectedStyle.boundRecipe,
-                                      cfgScale: v ? Number(v) : undefined,
-                                    },
-                                  });
-                                }}
-                              />
-                            </div>
+                            <span class="stn-field-head"><span class="stn-field-label">镜头光影与画面补充</span></span>
+                            <input
+                              class="text_pole"
+                              value={selectedStyle.suffixTags ?? ''}
+                              placeholder="例如：natural depth of field, no text or speech bubbles"
+                              onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLInputElement).value })}
+                            />
                           </label>
+                        </>
+                      ) : (
+                        <>
                           <label class="stn-field">
-                            <span class="stn-field-head"><span class="stn-field-label">联动导演分镜模式</span></span>
-                            <select
-                              class="text_pole stn-select"
-                              value={selectedStyle.boundRecipe?.directorModeId ?? ''}
-                              onChange={(e) =>
-                                saveStylePreset({
-                                  ...selectedStyle,
-                                  boundRecipe: {
-                                    ...selectedStyle.boundRecipe,
-                                    directorModeId: (e.currentTarget as HTMLSelectElement).value || undefined,
-                                  },
-                                })
-                              }
-                            >
-                              <option value="">— 不联动切换分镜模式 —</option>
-                              {directorModes.map((m) => (
-                                <option key={m.id} value={m.id}>{m.label}</option>
-                              ))}
-                            </select>
+                            <span class="stn-field-head">
+                              <span class="stn-field-label">画师串</span>
+                              <small class="stn-muted">置于最前 · 无特定画师可留空</small>
+                            </span>
+                            <textarea
+                              class="text_pole stm-mono-area"
+                              rows={4}
+                              value={selectedStyle.prefixTags}
+                              placeholder="例如 0.8::nnmbpx::, artist:ask_(askzy), {artist:rella}（纯放画师名或权重串）"
+                              onInput={(e) => saveStylePreset({ ...selectedStyle, prefixTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                            />
                           </label>
                           <label class="stn-field">
                             <span class="stn-field-head">
-                              <span class="stn-field-label">联动 Vibe 分组</span>
-                              {availableVibeGroups.length > 0 && <small class="stn-muted">现有 {availableVibeGroups.length} 组</small>}
+                              <span class="stn-field-label">正面提示词 / 质量词</span>
+                              <small class="stn-muted">通用画质、画风与光影增强词</small>
                             </span>
-                            {availableVibeGroups.length > 0 ? (
-                              <select
-                                class="text_pole stn-select"
-                                value={selectedStyle.boundRecipe?.vibeGroup ?? ''}
-                                onChange={(e) =>
-                                  saveStylePreset({
-                                    ...selectedStyle,
-                                    boundRecipe: {
-                                      ...selectedStyle.boundRecipe,
-                                      vibeGroup: (e.currentTarget as HTMLSelectElement).value || undefined,
-                                    },
-                                  })
-                                }
-                              >
-                                <option value="">— 不联动切换 Vibe 分组 —</option>
-                                {availableVibeGroups.map((g) => (
-                                  <option key={g} value={g}>{g}</option>
-                                ))}
-                                {selectedStyle.boundRecipe?.vibeGroup && !availableVibeGroups.includes(selectedStyle.boundRecipe.vibeGroup) && (
-                                  <option value={selectedStyle.boundRecipe.vibeGroup}>{selectedStyle.boundRecipe.vibeGroup}</option>
-                                )}
-                              </select>
-                            ) : (
-                              <input
-                                class="text_pole"
-                                placeholder="填入 Vibe 分组名（切画风时自动启用该组）"
-                                value={selectedStyle.boundRecipe?.vibeGroup ?? ''}
-                                onInput={(e) =>
-                                  saveStylePreset({
-                                    ...selectedStyle,
-                                    boundRecipe: {
-                                      ...selectedStyle.boundRecipe,
-                                      vibeGroup: (e.currentTarget as HTMLInputElement).value,
-                                    },
-                                  })
-                                }
-                              />
-                            )}
+                            <textarea
+                              class="text_pole stm-mono-area"
+                              rows={3}
+                              value={selectedStyle.suffixTags ?? ''}
+                              placeholder="例如 masterpiece, best quality, very aesthetic, delicate lineart, cinematic lighting, soft depth of field"
+                              onInput={(e) => saveStylePreset({ ...selectedStyle, suffixTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                            />
                           </label>
+                        </>
+                      )}
+                      {!isGptMode && (
+                        <>
+                          <label class="stn-field">
+                            <span class="stn-field-head">
+                              <span class="stn-field-label">负面提示词 (Negative / UC)</span>
+                              <small class="stn-muted">全局屏蔽的低质或违禁词</small>
+                            </span>
+                            <textarea
+                              class="text_pole stm-mono-area"
+                              rows={3}
+                              value={selectedStyle.negativeTags}
+                              placeholder="例如 lowres, worst quality, bad anatomy, bad hands, extra digits, text, watermark"
+                              onInput={(e) => saveStylePreset({ ...selectedStyle, negativeTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                            />
+                          </label>
+
+                          <details class="stm-fold" open={hasStyleBoundRecipe(selectedStyle.boundRecipe)}>
+                            <summary>
+                              <span class="stm-fold-lead">
+                                <i class="fa-solid fa-chevron-right stm-fold-chev" /> 绑定专属配方（切到此画风时自动套用参数 / 分镜 / Vibe）
+                              </span>
+                              <span class="stm-fold-meta">
+                                {formatStyleBoundRecipeSummary(selectedStyle.boundRecipe) || '未绑定'}
+                              </span>
+                            </summary>
+                            <div class="stm-fold-body">
+                              <div class="stn-field-head">
+                                <small class="stn-muted">留空的项在切换画风时保持原样不改动。</small>
+                                <span class="stm-sec-act-group">
+                                  <button
+                                    type="button"
+                                    class="stn-linkbtn"
+                                    onClick={() => {
+                                      saveStylePreset({
+                                        ...selectedStyle,
+                                        boundRecipe: {
+                                          ...selectedStyle.boundRecipe,
+                                          sampler: cfg.sampler,
+                                          steps: cfg.steps,
+                                          cfgScale: cfg.cfgScale,
+                                          directorModeId: dp.activeModeId,
+                                        },
+                                      });
+                                      toast('success', `已将当前采样参数与导演模式绑定至「${selectedStyle.name}」`);
+                                    }}
+                                  >
+                                    一键记录当前参数与分镜
+                                  </button>
+                                  {hasStyleBoundRecipe(selectedStyle.boundRecipe) && (
+                                    <button
+                                      type="button"
+                                      class="stn-linkbtn danger"
+                                      onClick={() => {
+                                        saveStylePreset({ ...selectedStyle, boundRecipe: undefined });
+                                        toast('info', '已解除该画风的专属配方绑定');
+                                      }}
+                                    >
+                                      解除绑定
+                                    </button>
+                                  )}
+                                </span>
+                              </div>
+                              <div class="stm-illust-editor-grid">
+                                <label class="stn-field">
+                                  <span class="stn-field-head"><span class="stn-field-label">绑定采样器</span></span>
+                                  <input
+                                    class="text_pole"
+                                    placeholder="不绑定（如 k_euler_ancestral）"
+                                    value={selectedStyle.boundRecipe?.sampler ?? ''}
+                                    onInput={(e) =>
+                                      saveStylePreset({
+                                        ...selectedStyle,
+                                        boundRecipe: { ...selectedStyle.boundRecipe, sampler: (e.currentTarget as HTMLInputElement).value },
+                                      })
+                                    }
+                                  />
+                                </label>
+                                <label class="stn-field">
+                                  <span class="stn-field-head"><span class="stn-field-label">绑定步数 / CFG</span></span>
+                                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={60}
+                                      class="text_pole"
+                                      placeholder="步数（不绑定）"
+                                      value={selectedStyle.boundRecipe?.steps ?? ''}
+                                      onInput={(e) => {
+                                        const v = (e.currentTarget as HTMLInputElement).value.trim();
+                                        saveStylePreset({
+                                          ...selectedStyle,
+                                          boundRecipe: {
+                                            ...selectedStyle.boundRecipe,
+                                            steps: v ? Number(v) : undefined,
+                                          },
+                                        });
+                                      }}
+                                    />
+                                    <input
+                                      type="number"
+                                      step={0.5}
+                                      min={1}
+                                      max={20}
+                                      class="text_pole"
+                                      placeholder="CFG（不绑定）"
+                                      value={selectedStyle.boundRecipe?.cfgScale ?? ''}
+                                      onInput={(e) => {
+                                        const v = (e.currentTarget as HTMLInputElement).value.trim();
+                                        saveStylePreset({
+                                          ...selectedStyle,
+                                          boundRecipe: {
+                                            ...selectedStyle.boundRecipe,
+                                            cfgScale: v ? Number(v) : undefined,
+                                          },
+                                        });
+                                      }}
+                                    />
+                                  </div>
+                                </label>
+                                <label class="stn-field">
+                                  <span class="stn-field-head"><span class="stn-field-label">联动导演分镜模式</span></span>
+                                  <select
+                                    class="text_pole stn-select"
+                                    value={selectedStyle.boundRecipe?.directorModeId ?? ''}
+                                    onChange={(e) =>
+                                      saveStylePreset({
+                                        ...selectedStyle,
+                                        boundRecipe: {
+                                          ...selectedStyle.boundRecipe,
+                                          directorModeId: (e.currentTarget as HTMLSelectElement).value || undefined,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    <option value="">— 不联动切换分镜模式 —</option>
+                                    {directorModes.map((m) => (
+                                      <option key={m.id} value={m.id}>{m.label}</option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label class="stn-field">
+                                  <span class="stn-field-head">
+                                    <span class="stn-field-label">联动 Vibe 分组</span>
+                                    {availableVibeGroups.length > 0 && <small class="stn-muted">现有 {availableVibeGroups.length} 组</small>}
+                                  </span>
+                                  {availableVibeGroups.length > 0 ? (
+                                    <select
+                                      class="text_pole stn-select"
+                                      value={selectedStyle.boundRecipe?.vibeGroup ?? ''}
+                                      onChange={(e) =>
+                                        saveStylePreset({
+                                          ...selectedStyle,
+                                          boundRecipe: {
+                                            ...selectedStyle.boundRecipe,
+                                            vibeGroup: (e.currentTarget as HTMLSelectElement).value || undefined,
+                                          },
+                                        })
+                                      }
+                                    >
+                                      <option value="">— 不联动切换 Vibe 分组 —</option>
+                                      {availableVibeGroups.map((g) => (
+                                        <option key={g} value={g}>{g}</option>
+                                      ))}
+                                      {selectedStyle.boundRecipe?.vibeGroup && !availableVibeGroups.includes(selectedStyle.boundRecipe.vibeGroup) && (
+                                        <option value={selectedStyle.boundRecipe.vibeGroup}>{selectedStyle.boundRecipe.vibeGroup}</option>
+                                      )}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      class="text_pole"
+                                      placeholder="填入 Vibe 分组名（切画风时自动启用该组）"
+                                      value={selectedStyle.boundRecipe?.vibeGroup ?? ''}
+                                      onInput={(e) =>
+                                        saveStylePreset({
+                                          ...selectedStyle,
+                                          boundRecipe: {
+                                            ...selectedStyle.boundRecipe,
+                                            vibeGroup: (e.currentTarget as HTMLInputElement).value,
+                                          },
+                                        })
+                                      }
+                                    />
+                                  )}
+                                </label>
+                              </div>
+                            </div>
+                          </details>
+                        </>
+                      )}
+
+                      <div class="stm-roster-foot stm-roster-modal-foot">
+                        <div class="stm-sec-act-group">
+                          {!isBuiltin && (
+                            <button
+                              type="button"
+                              class="stn-btn stn-btn-small stn-btn-danger"
+                              onClick={async () => {
+                                if (await confirmText(`删除画风「${selectedStyle.name}」？`, '删除后不可恢复。', '删除')) {
+                                  deleteStylePreset(selectedStyle.id);
+                                  setEditingStyleId(null);
+                                }
+                              }}
+                            >
+                              <i class="fa-solid fa-trash-can" /> 删除此画风
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="stn-btn stn-btn-small stn-btn-quiet"
+                            onClick={() => {
+                              const copyId = isGptNatural ? `gpt_custom_${Date.now()}` : `style_${Date.now()}`;
+                              const copyName = `${selectedStyle.name} (副本)`;
+                              saveStylePreset({
+                                ...selectedStyle,
+                                id: copyId,
+                                name: copyName,
+                                source: isGptNatural ? 'gpt' : 'custom',
+                                updatedAt: new Date().toISOString(),
+                              });
+                              setEditingStyleId(copyId);
+                              toast('success', `已复制副本「${copyName}」`);
+                            }}
+                          >
+                            <i class="fa-regular fa-copy" /> 复制副本
+                          </button>
+                        </div>
+                        <div class="stm-sec-act-group">
+                          <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={closeStyleModal}>
+                            <i class="fa-solid fa-check" /> 完成
+                          </button>
                         </div>
                       </div>
-                    </details>
-                  </>
-                )}
-                {!isBuiltin && (
-                  <div>
-                    <button type="button" class="stn-btn stn-btn-small stn-btn-danger" onClick={async () => {
-                      if (await confirmText(`删除画风「${selectedStyle.name}」？`, '删除后不可恢复。', '删除')) {
-                        deleteStylePreset(selectedStyle.id);
-                        setEditingStyleId(null);
-                      }
-                    }}>删除此画风预设</button>
+                    </div>
                   </div>
-                )}
-              </div>
-            )}
+                </div>
+              );
+              return typeof document !== 'undefined' ? createPortal(styleModalNode, document.body) : styleModalNode;
+            })()}
           </Section>
         )}
 

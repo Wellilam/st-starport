@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.2.js",
-  "css": "dist/style-3.2.2.css",
+  "js": "dist/entry-3.2.3.js",
+  "css": "dist/style-3.2.3.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.2",
+  "version": "3.2.3",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "生成进度状态条补充本次 Token 数；新增 NovelAI 剩余点数/V5 电量查询与图卡紧凑花费胶囊；导演独立副 API 新增 ToolCall 函数包裹破限（内置重度强破档/轻量省流档，兼容智绘姬与 tool/tail JSON）。"
+  "stn_whats_new": "新增 USER / CHAR 独立头像轮换（按楼层持久化）；魔棒菜单新增星航台入口；画师串编辑改为居中弹窗修复长列表像点不动的问题；优化移动端 Vibe 滑杆与分支安装更新识别。"
 }

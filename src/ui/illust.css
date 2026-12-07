@@ -2618,6 +2618,66 @@
   color: var(--t1);
 }
 
+.stm-style-card-edit-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hair, rgba(255, 255, 255, 0.12));
+  background: rgba(128, 138, 160, 0.12);
+  color: var(--t2);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.stm-style-card-edit-btn > i {
+  font-size: 10px;
+}
+
+.stm-style-card-edit-btn:hover {
+  background: rgba(128, 138, 160, 0.24);
+  border-color: var(--stnd-accent, #4578f6);
+  color: var(--t1);
+}
+
+.stm-style-modal-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--g3, rgba(128, 138, 160, 0.07));
+  border: 1px solid var(--hair, rgba(255, 255, 255, 0.08));
+}
+
+.stm-style-modal-cover > img {
+  width: 52px;
+  height: 66px;
+  border-radius: 7px;
+  object-fit: cover;
+  object-position: center 20%;
+  border: 1px solid var(--hair);
+  cursor: pointer;
+  display: block;
+}
+
+.stm-style-modal-top-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
 .stm-anchor-overview {
   display: flex;
   flex-direction: column;
