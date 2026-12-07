@@ -9,7 +9,7 @@ import { signal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 
 export type ViewId = 'flow' | 'vars' | 'card' | 'greetings' | 'illust' | 'global';
-export type GlobalTab = 'cards' | 'presets' | 'models' | 'personas' | 'illust' | 'worlds' | 'regex' | 'scripts' | 'plugins' | 'looks' | 'backup';
+export type GlobalTab = 'cards' | 'presets' | 'models' | 'personas' | 'illust' | 'worlds' | 'regex' | 'scripts' | 'plugins' | 'looks' | 'backup' | 'wishes';
 
 export const VIEW_LABELS: Record<ViewId, string> = {
   card: '本卡配套',
@@ -41,10 +41,10 @@ export const GLOBAL_TAB_GROUPS: GlobalTabGroup[] = [
   { id: 'create', label: '角色与生图', shortLabel: '角色与生图', icon: 'fa-wand-magic-sparkles', tabs: ['cards', 'personas', 'illust'] },
   { id: 'prompt', label: '预设与世界', shortLabel: '预设与世界', icon: 'fa-book-atlas', tabs: ['presets', 'worlds', 'models', 'regex'] },
   { id: 'ext', label: '美化与插件', shortLabel: '美化与插件', icon: 'fa-compass', tabs: ['looks', 'plugins', 'scripts'] },
-  { id: 'data', label: '存档与备份', shortLabel: '备份', icon: 'fa-box-archive', tabs: ['backup'] },
+  { id: 'data', label: '存档与反馈', shortLabel: '备份', icon: 'fa-box-archive', tabs: ['backup', 'wishes'] },
 ];
 
-export const GLOBAL_TABS: GlobalTab[] = ['cards', 'presets', 'models', 'personas', 'illust', 'worlds', 'regex', 'looks', 'plugins', 'scripts', 'backup'];
+export const GLOBAL_TABS: GlobalTab[] = ['cards', 'presets', 'models', 'personas', 'illust', 'worlds', 'regex', 'looks', 'plugins', 'scripts', 'backup', 'wishes'];
 export const GLOBAL_TAB_LABELS: Record<GlobalTab, string> = {
   cards: '角色总表',
   presets: '预设',
@@ -57,6 +57,7 @@ export const GLOBAL_TAB_LABELS: Record<GlobalTab, string> = {
   plugins: '扩展',
   looks: '主题美化',
   backup: '备份',
+  wishes: '许愿池',
 };
 /** 电脑上全局工具箱左边竖排标签的图标（和导入窗口、左栏用的同一套）。 */
 export const GLOBAL_TAB_ICONS: Record<GlobalTab, string> = {
@@ -71,6 +72,7 @@ export const GLOBAL_TAB_ICONS: Record<GlobalTab, string> = {
   plugins: 'fa-puzzle-piece',
   looks: 'fa-palette',
   backup: 'fa-box-archive',
+  wishes: 'fa-paper-plane',
 };
 
 export type IllustStudioTab = 'conn' | 'styles' | 'director' | 'roster' | 'delivery';
@@ -119,6 +121,7 @@ const LEGACY: Record<string, { view: ViewId; tab?: GlobalTab }> = {
   presets: { view: 'global', tab: 'presets' }, models: { view: 'global', tab: 'models' }, worlds: { view: 'global', tab: 'worlds' },
   regex: { view: 'global', tab: 'regex' }, scripts: { view: 'global', tab: 'scripts' }, plugins: { view: 'global', tab: 'plugins' }, backup: { view: 'global', tab: 'backup' },
   looks: { view: 'global', tab: 'looks' }, themes: { view: 'global', tab: 'looks' },
+  wish: { view: 'global', tab: 'wishes' }, wishes: { view: 'global', tab: 'wishes' }, feedback: { view: 'global', tab: 'wishes' },
 };
 
 export function resolveView(name: string): { view: ViewId; tab?: GlobalTab } | null {

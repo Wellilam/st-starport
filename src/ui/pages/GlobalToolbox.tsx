@@ -84,6 +84,7 @@ import { mesLayoutOn, setMesLayout } from '../../shell/mesActions';
 import { compact, shellOn } from '../../shell/Shell';
 import { PresetScriptsSection, ScriptsPage } from './ScriptsPage';
 import { IllustGlobalPage } from './IllustGlobalPage';
+import { WishPoolPage } from './WishPoolPage';
 import { MenuHead, MenuOpt, ModelForm, PickRow, Popup, type Opt } from './setupParts';
 import { MoreMenu } from '../Menu';
 import { applyStoredLookProfile, allLookProfiles, deleteLookProfile, importLookProfileJson, lookProfilesTick, saveCurrentAsLookProfile } from '../../tools/lookProfiles';
@@ -1767,6 +1768,7 @@ const HORIZONTAL_GLOBAL_TABS: GlobalTab[] = [
   'plugins',
   'scripts',
   'backup',
+  'wishes',
 ];
 
 export function GlobalTabs({ vertical, trailing }: { vertical?: boolean; trailing?: ComponentChildren } = {}) {
@@ -1843,6 +1845,7 @@ export function GlobalToolbox() {
   if (t === 'plugins') return <PluginsPage />;
   if (t === 'looks') return <LooksPage />;
   if (t === 'backup') return <BackupPage />;
+  if (t === 'wishes') return <WishPoolPage />;
   return <Empty>没有这个标签。</Empty>;
 }
 

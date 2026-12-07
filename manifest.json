@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.1.7.js",
-  "css": "dist/style-3.1.7.css",
+  "js": "dist/entry-3.1.8.js",
+  "css": "dist/style-3.1.8.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.1.7",
+  "version": "3.1.8",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增自动生图手动暂停/恢复与实时停止按钮（楼层生成条、消息右上角、聊天侧栏与全局星绘顶栏均可一键暂停或中止）；主楼触发 HTTP 429 限流、反代报错或断流时自动跳过生图。"
+  "stn_whats_new": "在「星航台 › 备份」后新增「许愿池」图文反馈页签，支持功能许愿、界面建议与报错截图一键粘贴压缩投递。"
 }

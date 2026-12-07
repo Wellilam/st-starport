@@ -579,6 +579,8 @@ export interface StnSettings {
   chatVisionQuickBtn?: boolean;
   /** 用户在「同类与重复插件体检」中选择保留不再提示的插件目录名 */
   ignoredOverlapPlugins?: string[];
+  /** 许愿池收信中转接口地址（留空时使用内置默认 Cloudflare Worker 地址） */
+  wishEndpointUrl?: string;
   /** NovelAI Vibe 氛围参考库（键：vibe id；编码正文存 `/user/files/` 或本地 IndexedDB） */
   vibes: Record<string, VibeItem>;
 }
