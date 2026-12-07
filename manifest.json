@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.1.js",
-  "css": "dist/style-3.2.1.css",
+  "js": "dist/entry-3.2.2.js",
+  "css": "dist/style-3.2.2.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复切入星绘画廊瞬间滚动条消失导致顶部页签栏宽度重排跳动，以及画廊卡片底部标题被按钮挤压吞字的问题。"
+  "stn_whats_new": "生成进度状态条补充本次 Token 数；新增 NovelAI 剩余点数/V5 电量查询与图卡紧凑花费胶囊；导演独立副 API 新增 ToolCall 函数包裹破限（内置重度强破档/轻量省流档，兼容智绘姬与 tool/tail JSON）。"
 }

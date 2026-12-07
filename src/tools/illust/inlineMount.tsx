@@ -12,6 +12,11 @@ import { signal } from '@preact/signals';
 import {
   DISPLAY_SIZE_HEIGHTS,
   findBestParagraphIndex,
+  fmtPct1,
+  formatNaiSpendCompact,
+  formatNaiSpendShort,
+  formatNaiSpendTooltip,
+  formatNaiTierLabel,
   isAiStoryChatMessage,
   isErroredOrRateLimitedFloorMessage,
   isStoryChatMessage,
@@ -27,6 +32,7 @@ import {
   cancelFloorGeneration,
   cancelIllustCardGeneration,
   createNewUserPersonaFromIllustration,
+  fetchNaiSubscriptionQuota,
   floorErrors,
   generateIllustrationForMessage,
   generatingFloorAnchors,
@@ -36,10 +42,13 @@ import {
   handleMessageSwipedOrRegenerated,
   illustErrors,
   illustTick,
+  naiQuotaLoading,
+  naiQuotaSnap,
   pruneChatIllustrationsByImagePaths,
   pruneChatTimelineForCurrentFloors,
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
+  refreshNaiSubscriptionQuota,
   removeIllustrationAndFile,
   setAutoGeneratePaused,
   setIllustrationAsCurrentUserAvatar,
@@ -52,6 +61,7 @@ import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, STATUS_MOUNT_
 import { openNaiInspector } from './naiInspect';
 import { Tag } from '../../ui/common';
 import { MoreMenu, type MoreItem } from '../../ui/Menu';
+import { NaiQuotaBar } from '../../ui/NaiQuotaBar';
 
 const BTN_CLS = 'stm-mes-illust-btn';
 
@@ -84,11 +94,16 @@ const CAST_LABELS: Record<CastKind, string> = {
 
 /** 会话内手动展开/折叠状态记忆（避免楼层重绘冲掉手动开关） */
 const manualCollapseMap = new Map<string, boolean>();
+/** 会话内单张插图卡展开的 NovelAI 剩余点数抽屉记忆 */
+const manualQuotaOpenSet = new Set<string>();
 
 function IllustCard({ messageId, item }: { messageId: number; item: MessageIllustration }) {
   void illustTick.value;
+  const liveQuotaSnap = naiQuotaSnap.value;
+  const quotaLoading = naiQuotaLoading.value;
   const cfg = getIllustConfig();
   const [editing, setEditing] = useState(false);
+  const [quotaOpen, setQuotaOpen] = useState<boolean>(() => manualQuotaOpenSet.has(item.id));
   const [quickRailOpen, setQuickRailOpen] = useState(false);
   const railRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<boolean>(
@@ -144,6 +159,23 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     manualCollapseMap.set(item.id, next);
     setCollapsed(next);
     setMessageIllustrationCollapsed(messageId, item.id, next);
+  };
+
+  const setQuotaOpenState = (next: boolean) => {
+    if (next) manualQuotaOpenSet.add(item.id);
+    else manualQuotaOpenSet.delete(item.id);
+    setQuotaOpen(next);
+  };
+
+  const toggleQuotaDrawer = (forceOpen?: boolean) => {
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !quotaOpen;
+    setQuotaOpenState(next);
+    if (next && cfg.backend === 'novelai') {
+      const cur = naiQuotaSnap.value;
+      if (!cur || Date.now() - cur.fetchedAt > 20_000) {
+        void fetchNaiSubscriptionQuota(cfg, { force: true });
+      }
+    }
   };
 
   const clearCardErr = () => {
@@ -222,7 +254,17 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     );
   }
 
+  const isNaiContext = cfg.backend === 'novelai' || item.backend === 'novelai' || Boolean(item.naiSpend);
   const moreItems: MoreItem[] = [
+    ...(isNaiContext
+      ? [
+          {
+            icon: 'fa-coins',
+            text: quotaOpen ? '收起 Key 剩余点数' : '查看当前 Key 剩余点数',
+            onClick: () => toggleQuotaDrawer(),
+          },
+        ]
+      : []),
     {
       icon: 'fa-id-card-clip',
       text: '将此图设为角色参考图',
@@ -337,6 +379,24 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
         <div class="stm-illust-meta">
           <span class="stm-illust-caption" title={item.plan.captionZh || '剧情插图'}>{item.plan.captionZh || '剧情插图'}</span>
           <Tag>{CAST_LABELS[item.plan.cast] ?? '插图'}</Tag>
+          {item.naiSpend && (() => {
+            const compactSpend = formatNaiSpendCompact(item.naiSpend);
+            return (
+              <button
+                type="button"
+                class={`stm-nai-card-spend ${quotaOpen ? 'is-open' : ''} ${compactSpend.isBatteryOnly ? 'is-battery' : ''}`}
+                title={`${formatNaiSpendTooltip(item.naiSpend)}（点击展开当前 Key 实时剩余点数）`}
+                aria-expanded={quotaOpen}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleQuotaDrawer();
+                }}
+              >
+                <i class={`fa-solid ${compactSpend.isBatteryOnly ? 'fa-battery-three-quarters' : 'fa-bolt'}`} aria-hidden="true" />
+                <span>{compactSpend.text}</span>
+              </button>
+            );
+          })()}
         </div>
         <div class="stm-illust-actions">
           <button
@@ -346,11 +406,92 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
             onClick={() => setEditing(!editing)}
             title="查看分槽提示词、切换模型并微调重绘（自动保留旧图版本）"
           >
-            <i class="fa-solid fa-sliders" /> {editing ? '收起' : '微调重绘'}
+            <i class="fa-solid fa-sliders" /> {editing ? '收起' : <>微调<span class="stm-illust-edit-tail">重绘</span></>}
           </button>
           <MoreMenu title={item.plan.captionZh || '剧情插图'} img={item.imageUrl} items={moreItems} />
         </div>
       </figcaption>
+
+      {quotaOpen && (
+        <div class="stm-card-quota-pop" onClick={(e) => e.stopPropagation()}>
+          <div class="stm-nai-quota-items">
+            {liveQuotaSnap ? (
+              <>
+                <span class="stm-nai-q-pill">
+                  <i class="fa-solid fa-coins" aria-hidden="true" />
+                  <span>当前 Key 剩余</span>
+                  <b>{liveQuotaSnap.totalAnlas.toLocaleString('zh-CN')}</b>
+                  <small>Anlas（赠 {liveQuotaSnap.fixedAnlas.toLocaleString('zh-CN')} + 永 {liveQuotaSnap.purchasedAnlas.toLocaleString('zh-CN')}）</small>
+                  {formatNaiTierLabel(liveQuotaSnap.tier) && (
+                    <span class="stm-nai-tier-badge">{formatNaiTierLabel(liveQuotaSnap.tier)}</span>
+                  )}
+                </span>
+                {liveQuotaSnap.batteryPercent !== null && (
+                  <span class="stm-nai-q-pill is-battery">
+                    <i class="fa-solid fa-battery-three-quarters" aria-hidden="true" />
+                    <span>V5 电量</span>
+                    <b>{fmtPct1(liveQuotaSnap.batteryPercent)}%</b>
+                  </span>
+                )}
+              </>
+            ) : quotaLoading ? (
+              <span class="stm-nai-q-muted">
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true" /> 正在查询当前 Key 剩余 Anlas 与 V5 电量…
+              </span>
+            ) : item.naiSpend ? (
+              <>
+                <span class="stm-nai-q-pill">
+                  <i class="fa-solid fa-coins" aria-hidden="true" />
+                  <span>生图后剩余</span>
+                  <b>{item.naiSpend.remainingAnlas.toLocaleString('zh-CN')}</b>
+                  <small>Anlas（赠 {item.naiSpend.remainingFixedAnlas.toLocaleString('zh-CN')} + 永 {item.naiSpend.remainingPurchasedAnlas.toLocaleString('zh-CN')}）</small>
+                </span>
+                {item.naiSpend.remainingBatteryPercent !== null && (
+                  <span class="stm-nai-q-pill is-battery">
+                    <i class="fa-solid fa-battery-three-quarters" aria-hidden="true" />
+                    <span>V5 电量</span>
+                    <b>{fmtPct1(item.naiSpend.remainingBatteryPercent)}%</b>
+                  </span>
+                )}
+              </>
+            ) : (
+              <span class="stm-nai-q-muted">点击右侧刷新读取当前 NovelAI Key 的剩余 Anlas 与 V5 电量</span>
+            )}
+
+            {item.naiSpend && (
+              <span class="stm-nai-q-pill is-spend">
+                <i class="fa-solid fa-bolt" aria-hidden="true" />
+                <span>
+                  本张：{formatNaiSpendShort(item.naiSpend)}
+                  {item.naiSpend.anlasSpent > 0 ? `（赠 ${item.naiSpend.fixedSpent} / 永 ${item.naiSpend.purchasedSpent}）` : ''}
+                </span>
+              </span>
+            )}
+          </div>
+
+          <div class="stm-card-quota-acts">
+            <button
+              type="button"
+              class="stn-iconbtn stm-nai-q-refresh"
+              disabled={quotaLoading}
+              title="实时刷新当前 Key 剩余 Anlas 与 V5 电池额度"
+              aria-label="刷新当前 Key 额度"
+              onClick={() => { void refreshNaiSubscriptionQuota({ quiet: false }); }}
+            >
+              <i class={`fa-solid fa-rotate ${quotaLoading ? 'fa-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              class="stn-iconbtn stm-nai-q-refresh"
+              title="收起额度详情"
+              aria-label="收起额度详情"
+              onClick={() => setQuotaOpenState(false)}
+            >
+              <i class="fa-solid fa-xmark" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {(cardBusy || cardErr) && (
         <div class={`stm-card-regen-status ${cardErr && !cardBusy ? 'is-error' : 'is-busy'}`} onClick={(e) => e.stopPropagation()}>
@@ -390,6 +531,7 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
 
       {editing && (
         <div class="stm-illust-editor" onClick={(e) => e.stopPropagation()}>
+          <NaiQuotaBar compact />
           <div class="stm-illust-editor-grid">
             <label class="stn-field">
               <span class="stn-field-head"><span class="stn-field-label">生图通道</span></span>
@@ -660,7 +802,10 @@ export function IllustLightbox() {
         <div class="stm-lightbox-foot">
           <div class="stm-lightbox-meta">
             <b>{liveItem.plan.captionZh}</b>
-            <small>{liveItem.backend} · {liveItem.model} · {liveItem.width}×{liveItem.height} · Seed {liveItem.seed}</small>
+            <small>
+              {liveItem.backend} · {liveItem.model} · {liveItem.width}×{liveItem.height} · Seed {liveItem.seed}
+              {liveItem.naiSpend && ` · ⚡ ${formatNaiSpendShort(liveItem.naiSpend)}（剩 ${liveItem.naiSpend.remainingAnlas.toLocaleString('zh-CN')} Anlas${liveItem.naiSpend.remainingBatteryPercent !== null ? ` / 电量 ${liveItem.naiSpend.remainingBatteryPercent}%` : ''}）`}
+            </small>
           </div>
           <div class="stm-lightbox-btns">
             <button

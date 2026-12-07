@@ -26,7 +26,11 @@ import {
   type DirectorPresetsConfig,
 } from './directorModes';
 export * from './directorModes';
+export * from './directorTransport';
 export * from './comfyWorkflow';
+export * from './naiQuota';
+import { createDefaultDirectorTransport, normalizeDirectorTransport } from './directorTransport';
+import type { NaiGenerationSpend } from './naiQuota';
 import {
   composeRosterStaticTags,
   composeRosterSubjectTag,
@@ -86,6 +90,8 @@ export interface IllustrationVersion {
   height: number;
   plan: DirectorScenePlan;
   assembled: AssembledPrompt;
+  /** NovelAI 生图本次实际消耗的 Anlas 与 V5 电量快照 */
+  naiSpend?: NaiGenerationSpend;
 }
 
 export interface MessageIllustration {
@@ -99,6 +105,8 @@ export interface MessageIllustration {
   height: number;
   plan: DirectorScenePlan;
   assembled: AssembledPrompt;
+  /** NovelAI 生图本次实际消耗的 Anlas 与 V5 电量快照 */
+  naiSpend?: NaiGenerationSpend;
   /** 生成该插图时绑定的消息 Swipe 序号（防止向右滑 Roll 新回复时旧图串到新 Swipe） */
   swipeId?: number;
   /** 生成该插图时所在楼层正文的轻量指纹（防止原地重新生成整楼正文后残留旧图） */
@@ -448,6 +456,10 @@ export function defaultIllustConfig(): IllustConfig {
     enableNaiThinking: true,
     naiThinkingPrompt: '',
     directorPresets: directorPresetsDefaults(),
+    directorCustomHeaders: '',
+    directorCustomBody: '',
+    directorMergeSystemUser: false,
+    directorTransport: createDefaultDirectorTransport(),
     sdMode: 'st-proxy',
     sdApiUrl: 'http://127.0.0.1:7860',
     sdAuth: '',
@@ -494,6 +506,7 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
   const directorPresetMode =
     rawMode === 'current-preset' || rawMode === 'named-preset' ? rawMode : 'independent';
   const directorPresets = normalizeDirectorPresets(merged.directorPresets);
+  const directorTransport = normalizeDirectorTransport(merged.directorTransport);
   if (!raw?.directorPresets) {
     if (typeof merged.naiSpecPrompt === 'string' && merged.naiSpecPrompt.trim() && !directorPresets.builtinOverrides.default) {
       directorPresets.builtinOverrides.default = merged.naiSpecPrompt.trim();
@@ -513,6 +526,7 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
     concurrency,
     directorPresetMode,
     directorPresets,
+    directorTransport,
   };
 }
 

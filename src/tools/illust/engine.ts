@@ -12,14 +12,22 @@ import {
   buildComfyAiLocatorPrompt,
   BUILTIN_STYLE_PRESETS,
   type ComfyAutoLocateResult,
+  computeNaiGenerationSpend,
+  parseNaiSubscriptionResponse,
+  type NaiGenerationSpend,
+  type NaiQuotaSnapshot,
   buildAppearanceExtractPrompt,
   buildDirectorPrompt,
   buildFallbackMinimalImagesBody,
   buildNaiEndpointUrl,
+  buildNaiRootUrl,
   buildOpenAiImageEndpointUrl,
   buildOpenAiImagesRequestBody,
+  buildOpenAiToolDefinition,
   buildStylePresetsJsonExport,
   buildZipArchive,
+  createDefaultDirectorTransport,
+  createDirectorTransportPreset,
   directorModeLabel,
   extractAllEntriesFromZip,
   extractBaiBaiMigrationData,
@@ -27,6 +35,7 @@ import {
   extractGeneratedImageFromApiPayload,
   extractStoryBodyForDirector,
   findDuplicatePersonaAnchorKeys,
+  generateRuntimeToolName,
   hasStyleBoundRecipe,
   injectComfyWorkflowPlaceholders,
   isErroredOrRateLimitedFloorMessage,
@@ -40,19 +49,26 @@ import {
   mergeDirectorPresetsImport,
   naiSkipCfgAboveSigma,
   normalizeDirectorPresets,
+  normalizeDirectorTransport,
   normalizeImageCountRange,
   normalizeLegacyBuiltinModeId,
   normalizeLocalUserImageKey,
   normalizeOpenAiBaseUrl,
   normalizeStyleBoundRecipe,
   parseAppearanceExtractResponse,
+  parseCustomBodyInput,
+  parseCustomHeadersInput,
   parseDirectorPlans,
   parseDirectorPresetsBackup,
   parseDirectorResponse,
+  parseImportedDirectorTransportJson,
   parseLocalUserImageRef,
   parseStylePresetsJsonImport,
   parseStylePresetsZipEntries,
+  prepareDirectorTransportMessages,
   pruneDeletedImageKeysFromMessage,
+  type DirectorTransportConfig,
+  type DirectorTransportPresetTier,
   resolveGenerationSize,
   resolveIllustConfig,
   resolveOpenAiImageSize,
@@ -186,6 +202,7 @@ const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'enabled', 'autoGenerate', 'autoGeneratePaused', 'placement', 'backend', 'activeStyleId',
   'directorSource', 'directorPresetMode', 'directorPresetName',
   'directorApiUrl', 'directorModel', 'directorReasoningEffort', 'directorStream', 'directorTemperature',
+  'directorCustomHeaders', 'directorCustomBody', 'directorMergeSystemUser', 'directorTransport',
   'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
   'displaySize', 'styleViewMode', 'autoCollapse', 'useBaiBaiBook',
   'minImages', 'maxImages', 'concurrency',
@@ -2795,6 +2812,9 @@ export interface ResolvedSubApiEndpoint {
   temperature: number;
   reasoningEffort?: string;
   stream?: boolean;
+  customHeaders?: string;
+  customBody?: string;
+  mergeSystemUser?: boolean;
   label: string;
 }
 
@@ -2894,6 +2914,9 @@ export function resolveSubApiEndpoint(choiceId?: string): ResolvedSubApiEndpoint
       temperature: typeof ch.temperature === 'number' && Number.isFinite(ch.temperature) ? ch.temperature : defaultTemp,
       reasoningEffort: ch.reasoningEffort,
       stream: ch.stream,
+      customHeaders: ch.customHeaders,
+      customBody: ch.customBody,
+      mergeSystemUser: ch.mergeSystemUser,
       label: `${ch.name}${ch.model ? ` · ${ch.model}` : ''}`,
     };
   };
@@ -2909,6 +2932,9 @@ export function resolveSubApiEndpoint(choiceId?: string): ResolvedSubApiEndpoint
       temperature: defaultTemp,
       reasoningEffort: cfg.directorReasoningEffort,
       stream: cfg.directorStream,
+      customHeaders: cfg.directorCustomHeaders,
+      customBody: cfg.directorCustomBody,
+      mergeSystemUser: cfg.directorMergeSystemUser,
       label: m,
     };
   };
@@ -2973,6 +2999,8 @@ export async function callDirectorModel(
     bypassPreset?: boolean;
     /** 显式指定渠道（如 'auto-sub' / 某条副 API 渠道 ID / 'vault:xxx' / 'st-main'）；未传时按星绘全局 directorSource 走 */
     channelChoiceId?: string;
+    /** 连通性快检等无需包裹 ToolCall 的场景置 true */
+    disableToolTransport?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<string> {
@@ -3004,6 +3032,9 @@ export async function callDirectorModel(
             temperature: typeof cfg.directorTemperature === 'number' && Number.isFinite(cfg.directorTemperature) ? cfg.directorTemperature : 1.0,
             reasoningEffort: cfg.directorReasoningEffort,
             stream: cfg.directorStream,
+            customHeaders: cfg.directorCustomHeaders,
+            customBody: cfg.directorCustomBody,
+            mergeSystemUser: cfg.directorMergeSystemUser,
             label: cfg.directorModel.trim() || 'gpt-4o-mini',
           };
         })()
@@ -3024,6 +3055,22 @@ export async function callDirectorModel(
 
   if (subEndpoint) {
     try {
+      const transport = normalizeDirectorTransport(cfg.directorTransport);
+      const applyTransport = !opts?.disableToolTransport;
+      const useToolCall = applyTransport && transport.toolCall.enabled;
+      const resolvedToolName = useToolCall ? generateRuntimeToolName(transport.toolCall) : '';
+      const preparedMessages = applyTransport
+        ? prepareDirectorTransportMessages(msgList, {
+            tailMessages: transport.tailMessages,
+            toolCallEnabled: useToolCall,
+            resolvedToolName,
+            mergeSystemUser: Boolean(subEndpoint.mergeSystemUser ?? transport.mergeSystemUser),
+          })
+        : msgList;
+      const toolSpec = useToolCall ? buildOpenAiToolDefinition(transport.toolCall, resolvedToolName) : null;
+      const customHeaders = parseCustomHeadersInput(subEndpoint.customHeaders);
+      const customBody = parseCustomBodyInput(subEndpoint.customBody);
+
       return await requestChatViaStProxy({
         rawUrl: subEndpoint.rawUrl,
         apiKey: subEndpoint.apiKey,
@@ -3031,7 +3078,16 @@ export async function callDirectorModel(
         temperature: subEndpoint.temperature,
         reasoningEffort: subEndpoint.reasoningEffort,
         stream: subEndpoint.stream,
-        messages: msgList,
+        messages: preparedMessages,
+        ...(toolSpec
+          ? {
+              tools: toolSpec.tools,
+              toolChoice: toolSpec.toolChoice,
+              toolCallConfig: transport.toolCall,
+            }
+          : {}),
+        ...(Object.keys(customHeaders).length > 0 ? { customHeaders } : {}),
+        ...(Object.keys(customBody).length > 0 ? { customBody } : {}),
         signal: opts?.signal,
       });
     } catch (err) {
@@ -3082,6 +3138,106 @@ async function syncNaiSecretIfProvided(apiKey: string): Promise<void> {
       body: JSON.stringify({ key: 'api_key_novel', value: key }),
     });
   } catch { /* ignore if unavailable */ }
+}
+
+export const naiQuotaSnap = signal<NaiQuotaSnapshot | null>(null);
+export const naiQuotaLoading = signal(false);
+export const naiLastSpend = signal<NaiGenerationSpend | null>(null);
+
+export async function fetchNaiSubscriptionQuota(
+  cfg: IllustConfig = getIllustConfig(),
+  opts?: { force?: boolean; timeoutMs?: number },
+): Promise<NaiQuotaSnapshot | null> {
+  if (cfg.backend !== 'novelai') return null;
+  const cached = naiQuotaSnap.value;
+  if (!opts?.force && cached && Date.now() - cached.fetchedAt < 10_000) {
+    return cached;
+  }
+  const token = cfg.naiApiKey.trim();
+  if (cfg.naiMode === 'direct' && !token) return null;
+
+  const baseHost = buildNaiRootUrl(cfg.naiApiUrl);
+  const timeoutMs = opts?.timeoutMs ?? 4500;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+
+  const tryDirect = async (host = baseHost): Promise<NaiQuotaSnapshot | null> => {
+    if (!token) return null;
+    const res = await fetch(`${host}/user/subscription`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return parseNaiSubscriptionResponse(data);
+  };
+
+  const tryStProxy = async (host = baseHost): Promise<NaiQuotaSnapshot | null> => {
+    await syncNaiSecretIfProvided(token);
+    const res = await fetch('/api/novelai/status', {
+      method: 'POST',
+      headers: ctx().getRequestHeaders(),
+      body: JSON.stringify({ novel_url: host }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return parseNaiSubscriptionResponse(data);
+  };
+
+  naiQuotaLoading.value = true;
+  try {
+    let snap: NaiQuotaSnapshot | null = null;
+    if (cfg.naiMode === 'direct' && token) {
+      try {
+        snap = await tryDirect();
+      } catch {
+        snap = null;
+      }
+      if (!snap) {
+        try { snap = await tryStProxy(); } catch { /* ignore */ }
+      }
+      if (!snap && token.startsWith('pst-') && baseHost !== 'https://image.novelai.net') {
+        try { snap = await tryStProxy('https://image.novelai.net'); } catch { /* ignore */ }
+      }
+    } else {
+      try {
+        snap = await tryStProxy();
+      } catch {
+        snap = null;
+      }
+      if (!snap && token) {
+        try { snap = await tryDirect(); } catch { /* ignore */ }
+      }
+      if (!snap && token.startsWith('pst-') && baseHost !== 'https://image.novelai.net') {
+        try { snap = await tryStProxy('https://image.novelai.net'); } catch { /* ignore */ }
+      }
+    }
+    if (snap) {
+      naiQuotaSnap.value = snap;
+    }
+    return snap;
+  } finally {
+    clearTimeout(timer);
+    naiQuotaLoading.value = false;
+  }
+}
+
+export async function refreshNaiSubscriptionQuota(opts?: { quiet?: boolean }): Promise<NaiQuotaSnapshot | null> {
+  const snap = await fetchNaiSubscriptionQuota(getIllustConfig(), { force: true, timeoutMs: 6000 });
+  if (!opts?.quiet) {
+    if (snap) {
+      const bat = snap.batteryPercent !== null ? ` · V5 电量 ${snap.batteryPercent}%` : '';
+      toast('success', `可用 ${snap.totalAnlas.toLocaleString('zh-CN')} Anlas（赠 ${snap.fixedAnlas.toLocaleString('zh-CN')} + 永 ${snap.purchasedAnlas.toLocaleString('zh-CN')}）${bat}`);
+    } else {
+      toast('warning', '未能获取 NovelAI 订阅额度（请确认已填写有效 pst- 密钥，或当前反代支持 /user/subscription）');
+    }
+  }
+  return snap;
 }
 
 async function generateViaNovelAIStProxy(
@@ -3250,35 +3406,50 @@ async function generateViaNovelAI(
   seed: number,
   vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
   signal?: AbortSignal,
-): Promise<{ base64: string; mime: string; model: string }> {
+): Promise<{ base64: string; mime: string; model: string; naiSpend?: NaiGenerationSpend }> {
   const model = cfg.naiModel || 'nai-diffusion-4-5-full';
   const hasKey = Boolean(cfg.naiApiKey.trim());
   const hasActiveVibes = Boolean(vibeBundle && vibeBundle.vibes.length > 0);
   const isOfficial = (trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net') === 'https://image.novelai.net';
 
-  // 启用了 Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送 Vibe / V5 参数
-  if (((isNaiV5(model) || hasActiveVibes) && hasKey) || cfg.naiMode === 'direct') {
+  const quotaBefore = await fetchNaiSubscriptionQuota(cfg, { timeoutMs: 2500 });
+
+  const runCore = async (): Promise<{ base64: string; mime: string; model: string }> => {
+    // 启用了 Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送 Vibe / V5 参数
+    if (((isNaiV5(model) || hasActiveVibes) && hasKey) || cfg.naiMode === 'direct') {
+      try {
+        return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
+      } catch (e) {
+        if (signal?.aborted || isAbortError(e)) throw e;
+        // 若官方站直连遇到浏览器网络/跨域拦截且非 V5、也未启用 Vibe，自动回退酒馆后端代理兜底
+        if (isOfficial && !isNaiV5(model) && !hasActiveVibes && e instanceof TypeError) {
+          return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
+        }
+        throw e;
+      }
+    }
+
     try {
-      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
+      return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
     } catch (e) {
       if (signal?.aborted || isAbortError(e)) throw e;
-      // 若官方站直连遇到浏览器网络/跨域拦截且非 V5、也未启用 Vibe，自动回退酒馆后端代理兜底
-      if (isOfficial && !isNaiV5(model) && !hasActiveVibes && e instanceof TypeError) {
-        return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
+      if (hasKey && !(e instanceof IllustHttpError && e.status === 429)) {
+        return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
       }
       throw e;
     }
-  }
+  };
 
-  try {
-    return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
-  } catch (e) {
-    if (signal?.aborted || isAbortError(e)) throw e;
-    if (hasKey && !(e instanceof IllustHttpError && e.status === 429)) {
-      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
-    }
-    throw e;
+  const imgRes = await runCore();
+  const quotaAfter = await fetchNaiSubscriptionQuota(cfg, { force: true, timeoutMs: 3000 });
+  const naiSpend = computeNaiGenerationSpend(quotaBefore, quotaAfter);
+  if (naiSpend) {
+    naiLastSpend.value = naiSpend;
   }
+  return {
+    ...imgRes,
+    ...(naiSpend ? { naiSpend } : {}),
+  };
 }
 
 async function generateViaSdWebui(
@@ -3472,9 +3643,18 @@ export function upsertDirectorChannel(draft: {
   reasoningEffort?: string;
   stream?: boolean;
   temperature?: number;
+  customHeaders?: string;
+  customBody?: string;
+  mergeSystemUser?: boolean;
 }): DirectorChannel {
   const url = draft.url.trim();
   if (!url) throw new Error('请先填写独立导演 Base URL');
+  if (draft.customHeaders?.trim()) {
+    parseCustomHeadersInput(draft.customHeaders, { strict: true });
+  }
+  if (draft.customBody?.trim()) {
+    parseCustomBodyInput(draft.customBody, { strict: true });
+  }
   const cleanName = draft.name.trim() || draft.model.trim() || '导演渠道';
   const list = allDirectorChannels();
   const byId = draft.id ? list.find((c) => c.id === draft.id) : undefined;
@@ -3485,6 +3665,10 @@ export function upsertDirectorChannel(draft: {
   const temp = typeof draft.temperature === 'number' && Number.isFinite(draft.temperature)
     ? draft.temperature
     : existing?.temperature ?? 1.0;
+  const customHeaders = draft.customHeaders !== undefined ? draft.customHeaders.trim() : (existing?.customHeaders ?? '');
+  const customBody = draft.customBody !== undefined ? draft.customBody.trim() : (existing?.customBody ?? '');
+  const mergeSystemUser =
+    typeof draft.mergeSystemUser === 'boolean' ? draft.mergeSystemUser : Boolean(existing?.mergeSystemUser);
   const channel: DirectorChannel = {
     id: existing?.id ?? `dch_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
@@ -3494,6 +3678,9 @@ export function upsertDirectorChannel(draft: {
     reasoningEffort: effort,
     stream,
     temperature: temp,
+    ...(customHeaders ? { customHeaders } : {}),
+    ...(customBody ? { customBody } : {}),
+    ...(mergeSystemUser ? { mergeSystemUser: true } : {}),
   };
   const next = existing ? list.map((c) => (c.id === existing.id ? channel : c)) : [...list, channel];
   updateIllustConfig({
@@ -3506,6 +3693,9 @@ export function upsertDirectorChannel(draft: {
     directorReasoningEffort: effort,
     directorStream: stream,
     directorTemperature: temp,
+    directorCustomHeaders: customHeaders,
+    directorCustomBody: customBody,
+    directorMergeSystemUser: mergeSystemUser,
   });
   return channel;
 }
@@ -3563,6 +3753,9 @@ export function saveDirectorChannel(name: string): DirectorChannel | null {
     reasoningEffort: cfg.directorReasoningEffort,
     stream: cfg.directorStream,
     temperature: cfg.directorTemperature,
+    customHeaders: cfg.directorCustomHeaders,
+    customBody: cfg.directorCustomBody,
+    mergeSystemUser: cfg.directorMergeSystemUser,
   });
 }
 
@@ -3578,6 +3771,9 @@ export function applyDirectorChannel(id: string): DirectorChannel | null {
     directorReasoningEffort: ch.reasoningEffort ?? '',
     directorStream: Boolean(ch.stream),
     directorTemperature: ch.temperature ?? 1.0,
+    directorCustomHeaders: ch.customHeaders ?? '',
+    directorCustomBody: ch.customBody ?? '',
+    directorMergeSystemUser: Boolean(ch.mergeSystemUser),
   });
   return ch;
 }
@@ -3601,19 +3797,29 @@ export async function fetchDirectorModels(override?: { url?: string; key?: strin
 }
 
 /** 用当前导演渠道（或正在编辑的表单草稿）发一句极短请求，确认地址、Key、模型都能用，并返回上游详细报错 */
-export async function testDirectorConnection(override?: { url?: string; key?: string; model?: string }): Promise<string> {
+export async function testDirectorConnection(override?: {
+  url?: string;
+  key?: string;
+  model?: string;
+  customHeaders?: string;
+  customBody?: string;
+}): Promise<string> {
   const started = Date.now();
   const cfg = getIllustConfig();
   const url = (override?.url ?? cfg.directorApiUrl).trim();
   const key = override?.key ?? cfg.directorApiKey;
   const model = (override?.model ?? cfg.directorModel).trim() || 'gpt-4o-mini';
   if (override && url) {
+    const customHeaders = parseCustomHeadersInput(override.customHeaders ?? cfg.directorCustomHeaders, { strict: true });
+    const customBody = parseCustomBodyInput(override.customBody ?? cfg.directorCustomBody, { strict: true });
     const reply = await requestChatViaStProxy({
       rawUrl: url,
       apiKey: key,
       model,
       temperature: 0.2,
       maxTokens: 32,
+      ...(Object.keys(customHeaders).length > 0 ? { customHeaders } : {}),
+      ...(Object.keys(customBody).length > 0 ? { customBody } : {}),
       messages: [
         { role: 'system', content: 'You are a connectivity check. Reply with exactly: OK' },
         { role: 'user', content: 'ping' },
@@ -3622,9 +3828,193 @@ export async function testDirectorConnection(override?: { url?: string; key?: st
     const ms = Date.now() - started;
     return `${reply.trim().slice(0, 40) || '(空回复)'} · ${ms}ms`;
   }
-  const reply = await callDirectorModel('You are a connectivity check. Reply with exactly: OK', 'ping', undefined, { bypassPreset: true });
+  const reply = await callDirectorModel('You are a connectivity check. Reply with exactly: OK', 'ping', undefined, {
+    bypassPreset: true,
+    disableToolTransport: true,
+  });
   const ms = Date.now() - started;
   return `${reply.trim().slice(0, 40) || '(空回复)'} · ${ms}ms`;
+}
+
+export function getDirectorTransport(): DirectorTransportConfig {
+  return normalizeDirectorTransport(getIllustConfig().directorTransport);
+}
+
+export function updateDirectorTransport(
+  updater: (prev: DirectorTransportConfig) => DirectorTransportConfig,
+): DirectorTransportConfig {
+  const prev = getDirectorTransport();
+  const next = normalizeDirectorTransport(updater(prev));
+  updateIllustConfig({ directorTransport: next });
+  return next;
+}
+
+export function applyDirectorTransportPreset(
+  tier: DirectorTransportPresetTier,
+  enableNow = true,
+): DirectorTransportConfig {
+  const prev = getDirectorTransport();
+  const next = createDirectorTransportPreset(tier, enableNow);
+  next.mergeSystemUser = prev.mergeSystemUser;
+  updateIllustConfig({ directorTransport: next });
+  return next;
+}
+
+export function resetDirectorTransportToDefault(enableNow = false): DirectorTransportConfig {
+  return applyDirectorTransportPreset('heavy', enableNow);
+}
+
+export function exportDirectorTransportToJsonFile(): void {
+  const transport = getDirectorTransport();
+  const blob = new Blob([JSON.stringify(transport, null, 2)], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `starport-director-tool-tail-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function importDirectorTransportFromJsonText(rawText: string): { kind: 'both' | 'tool' | 'tail' } {
+  const parsed = parseImportedDirectorTransportJson(rawText);
+  updateDirectorTransport((prev) => ({
+    toolCall: parsed.toolCall ?? prev.toolCall,
+    tailMessages: parsed.tailMessages ?? prev.tailMessages,
+    mergeSystemUser:
+      typeof parsed.mergeSystemUser === 'boolean' ? parsed.mergeSystemUser : prev.mergeSystemUser,
+  }));
+  return { kind: parsed.kind };
+}
+
+/** 一键只读同步智绘姬 (`st-chatu8`) 中已配置的 ToolCall、Tail 末尾消息及当前匹配渠道的附加头/附加体 */
+export function syncDirectorTransportFromChatu8(): {
+  syncedTool: boolean;
+  syncedTail: boolean;
+  syncedChannelExtras: boolean;
+} {
+  const c8 = inspectChatu8Snapshot();
+  if (!c8.found) {
+    throw new Error('未在当前酒馆设置中检测到智绘姬 (st-chatu8) 配置');
+  }
+  const cur = getDirectorTransport();
+  const nextTool = c8.toolCallConfig ? { ...c8.toolCallConfig } : cur.toolCall;
+  const nextTail = c8.tailMessagesConfig ? { ...c8.tailMessagesConfig } : cur.tailMessages;
+
+  // 若用户在智绘姬中存有 Tool/Tail 结构但当时开关关着，点击主动同步时默认帮其点亮，省去再找开关
+  if (c8.toolCallConfig && c8.toolCallConfig.fields.length > 0) {
+    nextTool.enabled = true;
+  }
+  if (c8.tailMessagesConfig && c8.tailMessagesConfig.messages.length > 0) {
+    nextTail.enabled = true;
+  }
+
+  const cfg = getIllustConfig();
+  const matchedCh =
+    c8.llmChannels.find(
+      (ch) =>
+        normalizeOpenAiBaseUrl(ch.url) === normalizeOpenAiBaseUrl(cfg.directorApiUrl) &&
+        (!ch.model || !cfg.directorModel || ch.model === cfg.directorModel),
+    ) ?? c8.llmChannels[0];
+
+  const hasExtras = Boolean(
+    matchedCh && (matchedCh.customHeaders || matchedCh.customBody || matchedCh.mergeSystemUser),
+  );
+
+  updateIllustConfig({
+    directorTransport: {
+      toolCall: nextTool,
+      tailMessages: nextTail,
+      mergeSystemUser: matchedCh?.mergeSystemUser ? true : cur.mergeSystemUser,
+    },
+    ...(matchedCh?.customHeaders && !cfg.directorCustomHeaders?.trim()
+      ? { directorCustomHeaders: matchedCh.customHeaders }
+      : {}),
+    ...(matchedCh?.customBody && !cfg.directorCustomBody?.trim()
+      ? { directorCustomBody: matchedCh.customBody }
+      : {}),
+    ...(matchedCh?.mergeSystemUser ? { directorMergeSystemUser: true } : {}),
+  });
+
+  return {
+    syncedTool: Boolean(c8.toolCallConfig),
+    syncedTail: Boolean(c8.tailMessagesConfig),
+    syncedChannelExtras: hasExtras,
+  };
+}
+
+/** 用一段极简虚构样句完整跑通当前副 API 的「ToolCall 函数包裹 + Tail 末尾消息 + JSON 解包」实测 */
+export async function testDirectorToolTransport(override?: {
+  url?: string;
+  key?: string;
+  model?: string;
+  stream?: boolean;
+  reasoningEffort?: string;
+  customHeaders?: string;
+  customBody?: string;
+  mergeSystemUser?: boolean;
+}): Promise<string> {
+  const started = Date.now();
+  const cfg = getIllustConfig();
+  const transport = getDirectorTransport();
+  const url = normalizeOpenAiBaseUrl(override?.url ?? cfg.directorApiUrl);
+  if (!url) {
+    throw new Error('请先切换到「独立导演 API」并填写有效的 Base URL 与模型名');
+  }
+  const key = override?.key ?? cfg.directorApiKey;
+  const model = (override?.model ?? cfg.directorModel).trim() || 'gpt-4o-mini';
+  const useStream = typeof override?.stream === 'boolean' ? override.stream : Boolean(cfg.directorStream);
+  const effort = override?.reasoningEffort ?? cfg.directorReasoningEffort;
+  const customHeaders = parseCustomHeadersInput(override?.customHeaders ?? cfg.directorCustomHeaders, { strict: true });
+  const customBody = parseCustomBodyInput(override?.customBody ?? cfg.directorCustomBody, { strict: true });
+  const mergeSystemUser = Boolean(
+    override?.mergeSystemUser ?? cfg.directorMergeSystemUser ?? transport.mergeSystemUser,
+  );
+
+  const effectiveTool = { ...transport.toolCall, enabled: true };
+  const resolvedToolName = generateRuntimeToolName(effectiveTool);
+  const toolSpec = buildOpenAiToolDefinition(effectiveTool, resolvedToolName);
+  const baseMsgs = [
+    {
+      role: 'system',
+      content:
+        '你是文学分镜 JSON 提取器。请先在 <thinking>...</thinking> 内做一句核对，再输出纯 JSON：{"scenes":[{"cast":"scenery","orientation":"landscape","anchorText":"窗外雨夜街灯","captionZh":"雨夜街灯","interactionTags":"wide shot","sceneTags":"rain, streetlamp, night"}]}',
+    },
+    {
+      role: 'user',
+      content: '待归档段落：窗外雨夜街灯在湿漉漉的石板路上映出暖黄光晕。',
+    },
+  ];
+  const preparedMessages = prepareDirectorTransportMessages(baseMsgs, {
+    tailMessages: transport.tailMessages,
+    toolCallEnabled: true,
+    resolvedToolName,
+    mergeSystemUser,
+  });
+
+  const reply = await requestChatViaStProxy({
+    rawUrl: url,
+    apiKey: key,
+    model,
+    temperature: 0.4,
+    maxTokens: 2048,
+    reasoningEffort: effort,
+    stream: useStream,
+    messages: preparedMessages,
+    tools: toolSpec.tools,
+    toolChoice: toolSpec.toolChoice,
+    toolCallConfig: effectiveTool,
+    ...(Object.keys(customHeaders).length > 0 ? { customHeaders } : {}),
+    ...(Object.keys(customBody).length > 0 ? { customBody } : {}),
+  });
+
+  const plans = parseDirectorPlans(reply, '窗外雨夜街灯在湿漉漉的石板路上映出暖黄光晕。', {
+    minImages: 1,
+    maxImages: 1,
+  });
+  const ms = Date.now() - started;
+  return `工具 ${resolvedToolName} 解包成功（生成「${plans[0]?.captionZh || '分镜'}」）· ${ms}ms`;
 }
 
 export async function fetchOpenAiImageModels(rawUrl: string, apiKey: string): Promise<string[]> {
@@ -3836,6 +4226,7 @@ export function switchIllustrationVersion(messageId: number, illustId: string, s
       height: v.height,
       plan: v.plan,
       assembled: v.assembled,
+      naiSpend: v.naiSpend,
       activeVersionIndex: nextIdx,
     };
   });
@@ -4428,7 +4819,7 @@ export async function generateIllustrationForMessage(
         actualSeed = Math.floor(Math.random() * 2147483647);
       }
 
-      const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string }>(
+      const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string; naiSpend?: NaiGenerationSpend }>(
         gateKey,
         async () => {
           if (signal.aborted) throw makeUserAbortError();
@@ -4464,6 +4855,7 @@ export async function generateIllustrationForMessage(
         height: genSize.height,
         plan,
         assembled,
+        ...(result.naiSpend ? { naiSpend: result.naiSpend } : {}),
       };
 
       const curMsg = c.chat?.[messageId] ?? message;
@@ -4484,11 +4876,13 @@ export async function generateIllustrationForMessage(
                 height: it.height,
                 plan: it.plan,
                 assembled: it.assembled,
+                ...(it.naiSpend ? { naiSpend: it.naiSpend } : {}),
               }];
           const versions = [...priorVersions, versionSnap];
           const updated: MessageIllustration = {
             ...it,
             ...versionSnap,
+            naiSpend: versionSnap.naiSpend,
             versions,
             activeVersionIndex: versions.length - 1,
             collapsed: false,
@@ -4669,7 +5063,7 @@ export async function generateSampleTestImage(customTags?: string): Promise<Mess
     }
   }
 
-  const res: { base64?: string; remoteUrl?: string; mime: string; model: string } = cfg.backend === 'novelai'
+  const res: { base64?: string; remoteUrl?: string; mime: string; model: string; naiSpend?: NaiGenerationSpend } = cfg.backend === 'novelai'
     ? await generateViaNovelAI(runCfg, assembled, seed, naiVibeBundle)
     : cfg.backend === 'sdwebui'
       ? await generateViaSdWebui(runCfg, assembled, seed)
@@ -4689,6 +5083,7 @@ export async function generateSampleTestImage(customTags?: string): Promise<Mess
     height: genSize.height,
     plan,
     assembled,
+    ...(res.naiSpend ? { naiSpend: res.naiSpend } : {}),
   };
 }
 
@@ -5435,6 +5830,11 @@ export function applyChatu8LlmChannel(ch: Chatu8LlmChannelOption): void {
     directorApiUrl: ch.url,
     directorApiKey: ch.key,
     directorModel: ch.model,
+    ...(typeof ch.stream === 'boolean' ? { directorStream: ch.stream } : {}),
+    ...(typeof ch.temperature === 'number' ? { directorTemperature: ch.temperature } : {}),
+    directorCustomHeaders: ch.customHeaders ?? '',
+    directorCustomBody: ch.customBody ?? '',
+    directorMergeSystemUser: Boolean(ch.mergeSystemUser),
   });
   toast('success', `已切换导演副 API 为智绘姬渠道「${ch.name}」（${ch.model}）`);
 }

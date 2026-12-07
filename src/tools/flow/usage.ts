@@ -281,13 +281,52 @@ async function onReceived(id: unknown, type: unknown): Promise<void> {
   const write = (u: ReplyUsage | null, side?: ReplyUsage['side']) => {
     // 重新生成时酒馆会把上一版的附加信息带过来：插件在后台花的从零记（用量晚到时留着这期间记下的）
     const rec: ReplyUsage = { ...(u ?? blankUsage()), ...split, ...(g.stopped ? { stopped: true } : {}), ...(side ? { side } : {}) };
+    if (!rec.output) {
+      const syncTok = Number(m.extra?.token_count) || 0;
+      if (syncTok > 0) rec.output = syncTok;
+    }
     setExtra(m, 'stn_usage', rec);
     if (cap) { cap.usage = rec; captures.value = [...captures.value]; }
+    return rec;
+  };
+  const backfillTokenCountIfMissing = () => {
+    const curRec = readCompatUsage<ReplyUsage>(m.extra);
+    if (curRec?.output) return;
+    const fullGenerated = [String(m.extra?.reasoning ?? '').trim(), String(m.mes ?? '').trim()]
+      .filter(Boolean)
+      .join('\n');
+    if (!fullGenerated) return;
+    const countFn = ctx().getTokenCountAsync;
+    if (typeof countFn !== 'function') return;
+    void Promise.resolve(countFn.call(ctx(), fullGenerated))
+      .then((counted: unknown) => {
+        const n = Number(counted);
+        if (!Number.isFinite(n) || n <= 0) return;
+        const latest = readCompatUsage<ReplyUsage>(m.extra);
+        if (!latest || latest.output > 0) return;
+        latest.output = Math.round(n);
+        setExtra(m, 'stn_usage', latest);
+        if (cap) { cap.usage = latest; captures.value = [...captures.value]; }
+        renderOne(i);
+        saveSoon();
+      })
+      .catch(() => { /* ignore */ });
   };
   if (got === 'late') {
     write(null);
-    void g.usage!.then((u) => { if (u) { write(u, readCompatUsage<ReplyUsage>(m.extra)?.side); renderOne(i); saveSoon(); } });
-  } else write(got);
+    void g.usage!.then((u) => {
+      if (u) {
+        write(u, readCompatUsage<ReplyUsage>(m.extra)?.side);
+        renderOne(i);
+        saveSoon();
+      } else {
+        backfillTokenCountIfMissing();
+      }
+    });
+  } else {
+    const written = write(got);
+    if (!written.output) backfillTokenCountIfMissing();
+  }
   renderOne(i);
 }
 
@@ -302,7 +341,7 @@ function lastReply(): { model: string; ratio: number } {
     const chars = String(m.mes ?? '').length + String(m.extra?.reasoning ?? '').length;
     if (u?.output && chars) return { model: u.model, ratio: Math.min(3, Math.max(0.2, u.output / chars)) };
   }
-  return { model: '', ratio: 1 };
+  return { model: '', ratio: 0.75 };
 }
 
 /**
@@ -346,17 +385,21 @@ function moneyOf(u: ReplyUsage): { full: string; short: string } | null {
   return { full: sc ? `${total}${T.sideCost(fmtMoney(sc))}` : total, short: total };
 }
 
-/** 写完以后，最新一楼底下那一行：写完了 / 已停止 · 用时 · tokens（或字数）· 花费。没有记录 = ''。 */
+/** 写完以后，最新一楼底下那一行：写完了 / 已停止 · 用时 · 字数 · tokens · 花费。没有记录 = ''。 */
 function doneText(m: Any): string {
   const u = readUsage(m.extra);
   if (!u) return '';
-  const t = readTiming(m, u.output || null);
-  if (u.stopped) {
-    const chars = String(m.mes ?? '').length;
-    return [T.liveStopped, t?.ok ? fmtDuration(t.total) : '', chars ? T.liveChars(chars) : ''].filter(Boolean).join(' · ');
-  }
+  const outTokens = u.output || Number(m.extra?.token_count) || 0;
+  const t = readTiming(m, outTokens || null);
+  const chars = String(m.mes ?? '').length || String(m.extra?.reasoning ?? '').length;
   const money = costOn() ? moneyOf(u)?.full ?? '' : '';
-  return [T.liveDone, t?.ok ? fmtDuration(t.total) : '', u.output ? T.liveTokens(u.output) : '', money].filter(Boolean).join(' · ');
+  return [
+    u.stopped ? T.liveStopped : T.liveDone,
+    t?.ok ? fmtDuration(t.total) : '',
+    chars ? T.liveChars(chars) : '',
+    outTokens ? T.liveTokens(outTokens) : '',
+    money,
+  ].filter(Boolean).join(' · ');
 }
 
 /**
@@ -386,8 +429,16 @@ function paintRow(): void {
     const stalled = phase !== 'wait' && now - g.clock.lastAt >= STALL_MS;
     const label = phase === 'wait' ? T.liveWait : phase === 'think' ? T.liveThink : T.liveWrite;
     const chars = phase === 'think' ? g.thinkLen : phase === 'write' ? g.textLen : 0;
+    const totalStreamChars = g.thinkLen + g.textLen;
+    const estTokens = !stalled && chars > 0 ? Math.max(1, Math.round(totalStreamChars * g.ratio)) : 0;
     const cost = stalled ? null : liveCost(g);
-    text = [label, fmtDuration(now - g.clock.start), stalled ? T.liveStalled(fmtDuration(now - g.clock.lastAt)) : chars ? T.liveChars(chars) : '', cost != null ? T.liveAbout(fmtMoney(cost)) : ''].filter(Boolean).join(' · ');
+    text = [
+      label,
+      fmtDuration(now - g.clock.start),
+      stalled ? T.liveStalled(fmtDuration(now - g.clock.lastAt)) : chars ? T.liveChars(chars) : '',
+      estTokens ? T.liveEstTokens(estTokens) : '',
+      cost != null ? T.liveAbout(fmtMoney(cost)) : '',
+    ].filter(Boolean).join(' · ');
     state = stalled ? 'stall' : phase;
   } else {
     // 刚写完，等酒馆把这一楼存好（MESSAGE_RECEIVED，一般一秒内）：先不动

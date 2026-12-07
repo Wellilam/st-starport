@@ -48,6 +48,7 @@ import {
 } from '../tools/illust/engine';
 import { CharacterRosterSection } from './CharacterRosterSection';
 import { IllustGalleryPanel } from './IllustGalleryPanel';
+import { NaiQuotaBar } from './NaiQuotaBar';
 import { Empty, Tag, Toggle } from './common';
 import { personaTick, Section, watchPersonas } from './pages/parts';
 import { ILLUSTRATION_NAME } from '../core/name';
@@ -226,6 +227,7 @@ export function IllustChatView() {
 
         {/* 首屏主操作区：目标楼层选择与一键生成 */}
         <div class="stm-chat-hero-box">
+          <NaiQuotaBar compact />
           <div class="stm-quick-gen-row">
             {storyFloors.length > 0 && (
               <select

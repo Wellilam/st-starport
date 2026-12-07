@@ -22,6 +22,7 @@ import {
   DEFAULT_DIRECTOR_JAILBREAK,
   DEFAULT_NAI_THINKING_COT,
   detectComfyWorkflowCheckpoint,
+  detectDirectorTransportPresetTier,
   DIRECTOR_PREFERENCE_PRESETS,
   findDuplicatePersonaAnchorKeys,
   formatStyleBoundRecipeSummary,
@@ -42,6 +43,8 @@ import {
   STARPORT_NAI_BASE_SKELETON,
   styleSourceLabel,
   type BuiltinDirectorModeId,
+  type DirectorTailRole,
+  type DirectorToolChoiceMode,
   type MessageIllustration,
 } from '../../core/illust';
 import { personaCards, personaName, personaThumb, personaTitle } from '../../st/personas';
@@ -62,6 +65,7 @@ import {
   autoLocateComfyPlaceholdersWithAI,
   allDirectorChannels,
   applyDirectorChannel,
+  applyDirectorTransportPreset,
   cancelAllIllustGenerations,
   deleteDirectorChannel,
   fetchComfyCheckpoints,
@@ -86,26 +90,33 @@ import {
   deleteStylePreset,
   exportCustomStylePresetsToFile,
   exportDirectorPresetsToJsonFile,
+  exportDirectorTransportToJsonFile,
   fetchOpenAiImageModels,
   generateSampleTestImage,
   getDirectorPresets,
+  getDirectorTransport,
   getIllustConfig,
   illustTick,
   importDirectorPresetsFromJsonText,
+  importDirectorTransportFromJsonText,
   importStylePresetsFromFile,
   inspectBaiBaiSnapshot,
   inspectChatu8Snapshot,
+  resetDirectorTransportToDefault,
   saveCurrentAsIllustProfile,
   saveIllustSettingsNow,
   saveStylePreset,
   setActiveDirectorMode,
   syncCurrentCardIllustOverride,
+  syncDirectorTransportFromChatu8,
   syncFromBaiBaiImage,
   syncFromChatu8,
   syncPromptsFromBaiBaiImage,
   takeoverFromBaiBaiImage,
   takeoverFromChatu8,
+  testDirectorToolTransport,
   updateDirectorPresets,
+  updateDirectorTransport,
   updateIllustConfig,
   visibleStylePresets,
 } from '../../tools/illust/engine';
@@ -121,6 +132,7 @@ import {
 } from '../../tools/studio/apiVault';
 import { CharacterRosterSection } from '../CharacterRosterSection';
 import { IllustGalleryPanel } from '../IllustGalleryPanel';
+import { NaiQuotaBar } from '../NaiQuotaBar';
 import { Tag, Toggle } from '../common';
 import { Section } from './parts';
 import { VibeSection } from './VibeSection';
@@ -239,6 +251,9 @@ export function IllustGlobalPage() {
     model: string;
     reasoningEffort?: string;
     stream?: boolean;
+    customHeaders?: string;
+    customBody?: string;
+    mergeSystemUser?: boolean;
   }>(() =>
     matchedActiveDirCh
       ? { ...matchedActiveDirCh }
@@ -250,9 +265,13 @@ export function IllustGlobalPage() {
           model: cfg.directorModel || '',
           reasoningEffort: cfg.directorReasoningEffort || '',
           stream: Boolean(cfg.directorStream),
+          customHeaders: cfg.directorCustomHeaders || '',
+          customBody: cfg.directorCustomBody || '',
+          mergeSystemUser: Boolean(cfg.directorMergeSystemUser),
         },
   );
   const [syncingC8, setSyncingC8] = useState(false);
+  const [testingToolTransport, setTestingToolTransport] = useState(false);
   const [oaiRemoteModels, setOaiRemoteModels] = useState<string[]>([]);
   const [fetchingOaiModels, setFetchingOaiModels] = useState(false);
   const [comfyModels, setComfyModels] = useState<string[]>([]);
@@ -261,8 +280,10 @@ export function IllustGlobalPage() {
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
   const rawIllustTab = illustStudioTab.value;
   const setIllustTab = (next: IllustStudioTab) => { illustStudioTab.value = next; };
-  const [promptModTab, setPromptModTab] = useState<'naiSpec' | 'naiThinking' | 'jailbreak'>('naiSpec');
+  const [promptModTab, setPromptModTab] = useState<'naiSpec' | 'naiThinking' | 'jailbreak' | 'toolTransport'>('naiSpec');
   const dp = getDirectorPresets();
+  const transport = getDirectorTransport();
+  const toolTransportActive = Boolean(transport.toolCall.enabled || transport.tailMessages.enabled);
   const directorModes = listDirectorModeOptions(dp);
   const directorThinkings = listDirectorThinkingOptions(dp);
   const activeDirectorOpt = directorModes.find((m) => m.id === dp.activeModeId) ?? directorModes[0];
@@ -273,6 +294,7 @@ export function IllustGlobalPage() {
   }, [dp.activeModeId]);
   const effectiveThinkingId = isValidDirectorThinkingId(dp, selectedThinkingId) ? selectedThinkingId : boundThinkingId;
   const directorJsonInputRef = useRef<HTMLInputElement>(null);
+  const toolTransportJsonInputRef = useRef<HTMLInputElement>(null);
   const [styleQuery, setStyleQuery] = useState('');
   const [styleSrcFilter, setStyleSrcFilter] = useState<'all' | 'custom' | 'baibai' | 'chatu8' | 'builtin'>('all');
   const [styleTagFilter, setStyleTagFilter] = useState<string>('');
@@ -546,6 +568,48 @@ export function IllustGlobalPage() {
       const txt = await file.text();
       const { added, updated } = importDirectorPresetsFromJsonText(txt, 'merge');
       toast('success', `已导入导演分镜与思维链配置（新增 ${added} 项，更新 ${updated} 项）`);
+    } catch (err) {
+      toast('error', (err as Error).message);
+    }
+  };
+
+  const handleToolTransportJsonPicked = async (e: Event) => {
+    const inputEl = e.currentTarget as HTMLInputElement;
+    const files = Array.from(inputEl.files ?? []);
+    inputEl.value = '';
+    if (!files.length) return;
+    try {
+      const labels: string[] = [];
+      for (const file of files) {
+        const txt = await file.text();
+        const { kind } = importDirectorTransportFromJsonText(txt);
+        labels.push(kind === 'both' ? '完整 Tool + Tail' : kind === 'tool' ? 'Tool 工具配置' : 'Tail 末尾消息');
+      }
+      await saveIllustSettingsNow();
+      toast('success', `已导入并启用：${labels.join(' + ')}`);
+    } catch (err) {
+      toast('error', (err as Error).message);
+    }
+  };
+
+  const onSyncChatu8Transport = async () => {
+    try {
+      const res = syncDirectorTransportFromChatu8();
+      const latest = getIllustConfig();
+      setDirDraft((prev) => ({
+        ...prev,
+        customHeaders: latest.directorCustomHeaders || prev.customHeaders || '',
+        customBody: latest.directorCustomBody || prev.customBody || '',
+        mergeSystemUser: Boolean(latest.directorMergeSystemUser ?? prev.mergeSystemUser),
+      }));
+      setPromptModTab('toolTransport');
+      await saveIllustSettingsNow();
+      const parts = [
+        res.syncedTool ? 'ToolCall 工具配置' : '',
+        res.syncedTail ? 'Tail 末尾多角色消息' : '',
+        res.syncedChannelExtras ? '渠道附加头/合并选项' : '',
+      ].filter(Boolean);
+      toast('success', `已从智绘姬同步：${parts.join('、') || '破限传输配置'}`);
     } catch (err) {
       toast('error', (err as Error).message);
     }
@@ -1099,6 +1163,8 @@ export function IllustGlobalPage() {
                   <input class="text_pole" value={cfg.naiApiUrl} placeholder="https://image.novelai.net" onInput={(e) => updateIllustConfig({ naiApiUrl: (e.currentTarget as HTMLInputElement).value })} />
                 </label>
               </div>
+
+              <NaiQuotaBar />
 
               <details class="stm-fold">
                 <summary>
@@ -2012,7 +2078,17 @@ export function IllustGlobalPage() {
                           class={`stn-btn stn-btn-small ${cfg.directorSource === 'custom' && cfg.directorApiUrl === ch.url && cfg.directorModel === ch.model ? 'stn-btn-primary' : ''}`}
                           onClick={async () => {
                             applyChatu8LlmChannel(ch);
-                            const saved = upsertDirectorChannel({ name: `智绘姬·${ch.name}`, url: ch.url, key: ch.key, model: ch.model });
+                            const saved = upsertDirectorChannel({
+                              name: `智绘姬·${ch.name}`,
+                              url: ch.url,
+                              key: ch.key,
+                              model: ch.model,
+                              stream: ch.stream,
+                              temperature: ch.temperature,
+                              customHeaders: ch.customHeaders,
+                              customBody: ch.customBody,
+                              mergeSystemUser: ch.mergeSystemUser,
+                            });
                             setDirDraft({ ...saved });
                             setDirModels([]);
                             await saveIllustSettingsNow();
@@ -2033,7 +2109,10 @@ export function IllustGlobalPage() {
                       savedRef.key !== dirDraft.key.trim() ||
                       savedRef.model !== dirDraft.model.trim() ||
                       (savedRef.reasoningEffort || '') !== (dirDraft.reasoningEffort || '').trim() ||
-                      Boolean(savedRef.stream) !== Boolean(dirDraft.stream)
+                      Boolean(savedRef.stream) !== Boolean(dirDraft.stream) ||
+                      (savedRef.customHeaders || '') !== (dirDraft.customHeaders || '').trim() ||
+                      (savedRef.customBody || '') !== (dirDraft.customBody || '').trim() ||
+                      Boolean(savedRef.mergeSystemUser) !== Boolean(dirDraft.mergeSystemUser)
                     : Boolean(dirDraft.url.trim() || dirDraft.key.trim() || dirDraft.model.trim());
 
                   const onSaveChannel = async () => {
@@ -2249,6 +2328,72 @@ export function IllustGlobalPage() {
                         </div>
                       </div>
 
+                      <details
+                        class="stm-fold"
+                        open={Boolean(dirDraft.customHeaders?.trim() || dirDraft.customBody?.trim() || dirDraft.mergeSystemUser)}
+                      >
+                        <summary>
+                          <span class="stm-fold-lead">
+                            <i class="fa-solid fa-chevron-right stm-fold-chev" /> 渠道附加标头、附加请求体与角色合并
+                          </span>
+                          <span class="stm-fold-meta">
+                            {dirDraft.customHeaders?.trim() || dirDraft.customBody?.trim() || dirDraft.mergeSystemUser
+                              ? '已配置'
+                              : '中转站风控可选'}
+                          </span>
+                        </summary>
+                        <div class="stm-fold-body">
+                          <div class="stm-illust-editor-grid">
+                            <label class="stn-field">
+                              <span class="stn-field-head">
+                                <span class="stn-field-label">自定义请求头 (Custom Headers)</span>
+                                <small class="stn-field-hint">每行 Key: Value 或 JSON</small>
+                              </span>
+                              <textarea
+                                class="text_pole stm-mono-area"
+                                rows={3}
+                                value={dirDraft.customHeaders || ''}
+                                placeholder={'例如：\noc-auth: your_token\nX-Title: SillyTavern'}
+                                onInput={(e) => {
+                                  const v = (e.currentTarget as HTMLTextAreaElement).value;
+                                  setDirDraft({ ...dirDraft, customHeaders: v });
+                                  updateIllustConfig({ directorCustomHeaders: v });
+                                }}
+                              />
+                            </label>
+                            <label class="stn-field">
+                              <span class="stn-field-head">
+                                <span class="stn-field-label">附加请求体 (Extra Body JSON)</span>
+                                <small class="stn-field-hint">合并至请求体顶层</small>
+                              </span>
+                              <textarea
+                                class="text_pole stm-mono-area"
+                                rows={3}
+                                value={dirDraft.customBody || ''}
+                                placeholder={'例如：\n{\n  "route": "go"\n}'}
+                                onInput={(e) => {
+                                  const v = (e.currentTarget as HTMLTextAreaElement).value;
+                                  setDirDraft({ ...dirDraft, customBody: v });
+                                  updateIllustConfig({ directorCustomBody: v });
+                                }}
+                              />
+                            </label>
+                          </div>
+                          <label class="stm-inline-check">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(dirDraft.mergeSystemUser)}
+                              onChange={(e) => {
+                                const nextMerge = (e.currentTarget as HTMLInputElement).checked;
+                                setDirDraft({ ...dirDraft, mergeSystemUser: nextMerge });
+                                updateIllustConfig({ directorMergeSystemUser: nextMerge });
+                              }}
+                            />
+                            <span>本渠道强制合并 System 与 User（把 system 并入 user 并保持严格 user/assistant 交替轮次）</span>
+                          </label>
+                        </div>
+                      </details>
+
                       <div class="stm-size-pills" style={{ alignItems: 'center', marginTop: '4px' }}>
                         <button
                           type="button"
@@ -2265,7 +2410,13 @@ export function IllustGlobalPage() {
                           disabled={testingDir || !dirDraft.url.trim()}
                           onClick={() => {
                             setTestingDir(true);
-                            void testDirectorConnection({ url: dirDraft.url, key: dirDraft.key, model: dirDraft.model })
+                            void testDirectorConnection({
+                              url: dirDraft.url,
+                              key: dirDraft.key,
+                              model: dirDraft.model,
+                              customHeaders: dirDraft.customHeaders,
+                              customBody: dirDraft.customBody,
+                            })
                               .then((r) => toast('success', `导演渠道可用：${r}`))
                               .catch((err) => toast('error', `导演渠道不可用：${(err as Error).message}`))
                               .finally(() => setTestingDir(false));
@@ -2433,6 +2584,22 @@ export function IllustGlobalPage() {
                 >
                   <i class="fa-solid fa-brain" /> NAI 思维链
                 </button>
+                <button
+                  type="button"
+                  class={`stm-quick-pill ${toolTransportActive ? 'on' : ''}`}
+                  onClick={() => {
+                    const nextOn = !toolTransportActive;
+                    updateDirectorTransport((prev) => ({
+                      ...prev,
+                      toolCall: { ...prev.toolCall, enabled: nextOn },
+                      tailMessages: { ...prev.tailMessages, enabled: nextOn },
+                    }));
+                    if (nextOn) setPromptModTab('toolTransport');
+                  }}
+                  title="通过伪造函数调用 (ToolCall) + 末尾多角色预填 (Tail) 将分镜输出装进工具参数返回，绕过中转站正文 Content 审查"
+                >
+                  <i class="fa-solid fa-wrench" /> ToolCall 破限
+                </button>
                 {bbi.found && (
                   <button
                     type="button"
@@ -2443,16 +2610,26 @@ export function IllustGlobalPage() {
                     <i class="fa-solid fa-download" /> 从柏宝绘导入词条
                   </button>
                 )}
+                {c8.found && (c8.toolCallConfig || c8.tailMessagesConfig) && (
+                  <button
+                    type="button"
+                    class="stm-quick-pill"
+                    onClick={() => { void onSyncChatu8Transport(); }}
+                    title="一键读取已装智绘姬中的 ToolCall 与 Tail 末尾多角色破限配置"
+                  >
+                    <i class="fa-solid fa-wand-magic-sparkles" /> 同步智绘姬破限
+                  </button>
+                )}
               </div>
             </div>
 
             <details class="stm-fold" open>
               <summary>
                 <span class="stm-fold-lead">
-                  <i class="fa-solid fa-chevron-right stm-fold-chev" /> NAI 规范 · NAI 思维链 · 导演破限
+                  <i class="fa-solid fa-chevron-right stm-fold-chev" /> NAI 规范 · NAI 思维链 · 导演破限 · ToolCall 破限
                 </span>
                 <span class="stm-fold-meta">
-                  {`当前：${activeDirectorOpt?.shortLabel || '默认叙事'}`}
+                  {`当前：${activeDirectorOpt?.shortLabel || '默认叙事'}${toolTransportActive ? ' · ToolCall 已开' : ''}`}
                 </span>
               </summary>
               <div class="stm-fold-body">
@@ -2466,8 +2643,12 @@ export function IllustGlobalPage() {
                     {directorThinkings.some((t) => t.isCustomEdited) && <em class="stm-mode-dot" title="含自定义或微调思维链" />}
                   </button>
                   <button type="button" class={promptModTab === 'jailbreak' ? 'active' : ''} onClick={() => setPromptModTab('jailbreak')}>
-                    <span>导演破限</span>
+                    <span>前置破限</span>
                     {Boolean(cfg.jailbreakPrompt?.trim()) && <em class="stm-mode-dot" title="导演破限词已自定义" />}
+                  </button>
+                  <button type="button" class={promptModTab === 'toolTransport' ? 'active' : ''} onClick={() => setPromptModTab('toolTransport')}>
+                    <span>ToolCall 破限</span>
+                    {toolTransportActive && <em class="stm-mode-dot" title="ToolCall / 末尾多角色破限已启用" />}
                   </button>
                 </div>
 
@@ -2752,6 +2933,507 @@ export function IllustGlobalPage() {
                         placeholder={`【当前使用内置默认（留空即自动启用内置默认）】\n\n${DEFAULT_DIRECTOR_JAILBREAK.slice(0, 300)}…`}
                         onInput={(e) => updateIllustConfig({ jailbreakPrompt: (e.currentTarget as HTMLTextAreaElement).value })}
                       />
+                    </div>
+                  );
+                })()}
+
+                {promptModTab === 'toolTransport' && (() => {
+                  const tc = transport.toolCall;
+                  const tm = transport.tailMessages;
+                  const activeTier = detectDirectorTransportPresetTier(transport);
+                  return (
+                    <div class="stm-tool-transport-studio">
+                      <div class="stm-tool-transport-banner">
+                        <div class="stm-tool-transport-desc">
+                          <b>
+                            <i class="fa-solid fa-wrench" /> 独立副 API · ToolCall 函数包裹 + 末尾多角色预填破限{' '}
+                            <span class="stm-nai-tier-badge">
+                              {activeTier === 'heavy'
+                                ? '当前：重度强破档'
+                                : activeTier === 'light'
+                                  ? '当前：轻量省流档'
+                                  : '当前：自定义 / 外部导入'}
+                            </span>
+                          </b>
+                          <small>
+                            <strong>重度强破档</strong>自带「中性算子外壳伪装 + 红线分级预审演完 + 锁死思考二次自检 + 底层状态码触发」四重机制，专克严审 Claude / Gemini Pro / 扫词中转；<strong>轻量省流档</strong>适合 DeepSeek 等宽松模型省 Token；也可一键读取智绘姬或导入外部 <code>tool / tail</code> JSON。
+                          </small>
+                        </div>
+                        <div class="stm-size-pills">
+                          <button
+                            type="button"
+                            class={`stn-btn stn-btn-small ${activeTier === 'heavy' ? 'stn-btn-primary' : ''}`}
+                            title="无害算子伪装 + 红线分流预审演完 + 锁死思考二次自检 + 短促管线状态触发（适合 Claude / Gemini Pro / 高压风控中转）"
+                            onClick={async () => {
+                              applyDirectorTransportPreset('heavy', true);
+                              await saveIllustSettingsNow();
+                              toast('success', '已切换并启用星港内置「🔥 重度强破档」');
+                            }}
+                          >
+                            <i class="fa-solid fa-fire" /> 重度强破档（推荐）
+                          </button>
+                          <button
+                            type="button"
+                            class={`stn-btn stn-btn-small ${activeTier === 'light' ? 'stn-btn-primary' : ''}`}
+                            title="极简双槽函数包裹，适合 DeepSeek / Grok 等中轻度风控模型，节省输入 Token"
+                            onClick={async () => {
+                              applyDirectorTransportPreset('light', true);
+                              await saveIllustSettingsNow();
+                              toast('success', '已切换并启用星港内置「🪶 轻量省流档」');
+                            }}
+                          >
+                            <i class="fa-solid fa-feather-pointed" /> 轻量省流档
+                          </button>
+                          <button
+                            type="button"
+                            class="stn-btn stn-btn-small"
+                            disabled={testingToolTransport || (cfg.directorSource !== 'custom' && !dirDraft.url.trim())}
+                            title="发送一句测试剧情，验证当前副 API 渠道能否正常执行 ToolCall 包裹并解包还原出分镜 JSON"
+                            onClick={() => {
+                              setTestingToolTransport(true);
+                              void testDirectorToolTransport(
+                                dirDraft.url.trim()
+                                  ? {
+                                      url: dirDraft.url,
+                                      key: dirDraft.key,
+                                      model: dirDraft.model,
+                                      stream: dirDraft.stream,
+                                      reasoningEffort: dirDraft.reasoningEffort,
+                                      customHeaders: dirDraft.customHeaders,
+                                      customBody: dirDraft.customBody,
+                                      mergeSystemUser: dirDraft.mergeSystemUser,
+                                    }
+                                  : undefined,
+                              )
+                                .then((msg) => toast('success', `ToolCall 破限实测通过：${msg}`))
+                                .catch((err) => toast('error', `ToolCall 实测未通过：${(err as Error).message}`))
+                                .finally(() => setTestingToolTransport(false));
+                            }}
+                          >
+                            <i class={`fa-solid ${testingToolTransport ? 'fa-spinner fa-spin' : 'fa-bolt'}`} />{' '}
+                            {testingToolTransport ? '实测中…' : '实测破限通路'}
+                          </button>
+                          {c8.found && (
+                            <button
+                              type="button"
+                              class="stn-btn stn-btn-small"
+                              onClick={() => { void onSyncChatu8Transport(); }}
+                            >
+                              <i class="fa-solid fa-wand-magic-sparkles" /> 读取智绘姬配置
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="stn-btn stn-btn-small"
+                            onClick={() => toolTransportJsonInputRef.current?.click()}
+                          >
+                            <i class="fa-solid fa-file-import" /> 导入 Tool / Tail JSON
+                          </button>
+                          <button
+                            type="button"
+                            class="stn-btn stn-btn-small"
+                            onClick={() => exportDirectorTransportToJsonFile()}
+                          >
+                            <i class="fa-solid fa-file-export" /> 导出 JSON
+                          </button>
+                          {activeTier === 'custom' && (
+                            <button
+                              type="button"
+                              class="stn-btn stn-btn-small stn-btn-quiet"
+                              onClick={async () => {
+                                resetDirectorTransportToDefault(toolTransportActive);
+                                await saveIllustSettingsNow();
+                                toast('info', '已恢复为星港默认「重度强破档」');
+                              }}
+                            >
+                              恢复默认强破档
+                            </button>
+                          )}
+                          <input
+                            ref={toolTransportJsonInputRef}
+                            type="file"
+                            accept=".json,application/json"
+                            multiple
+                            style={{ display: 'none' }}
+                            onChange={(e) => { void handleToolTransportJsonPicked(e); }}
+                          />
+                        </div>
+                      </div>
+
+                      {cfg.directorSource !== 'custom' && (
+                        <div class="stm-onboard-banner is-warn">
+                          <div class="stm-onboard-banner-text">
+                            <b><i class="fa-solid fa-circle-info" /> 当前导演来源选的是「跟随酒馆当前聊天模型」</b>
+                            <small>ToolCall 函数包裹仅在「使用独立导演 API」走副 API 时生效，不会篡改主聊天请求。</small>
+                          </div>
+                          <button
+                            type="button"
+                            class="stn-btn stn-btn-small stn-btn-primary"
+                            onClick={() => updateIllustConfig({ directorSource: 'custom' })}
+                          >
+                            切到独立导演 API
+                          </button>
+                        </div>
+                      )}
+
+                      <div class="stm-switch-stack">
+                        <div class="stn-switch-row">
+                          <div class="stn-switch-text">
+                            <span>启用 ToolCall 函数包裹调用</span>
+                            <small>向副 API 注入动态函数并设置 tool_choice，从 tool_calls 参数中解包思考与分镜 JSON</small>
+                          </div>
+                          <Toggle
+                            checked={tc.enabled}
+                            onChange={(v) =>
+                              updateDirectorTransport((prev) => ({
+                                ...prev,
+                                toolCall: { ...prev.toolCall, enabled: v },
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div class="stn-switch-row">
+                          <div class="stn-switch-text">
+                            <span>启用末尾多角色预填引导 (Tail Messages)</span>
+                            <small>在消息末尾追加 user / assistant 预填轮次（自动将 %TOOL_NAME% 替换为本次随机工具名）</small>
+                          </div>
+                          <Toggle
+                            checked={tm.enabled}
+                            onChange={(v) =>
+                              updateDirectorTransport((prev) => ({
+                                ...prev,
+                                tailMessages: { ...prev.tailMessages, enabled: v },
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div class="stn-switch-row">
+                          <div class="stn-switch-text">
+                            <span>全局合并 System 与 User 角色</span>
+                            <small>将 system 并入 user 并保持严格 user → assistant → user 交替，兼容限制多条 system 的中转站</small>
+                          </div>
+                          <Toggle
+                            checked={transport.mergeSystemUser}
+                            onChange={(v) =>
+                              updateDirectorTransport((prev) => ({
+                                ...prev,
+                                mergeSystemUser: v,
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div class="stm-tool-block">
+                        <div class="stm-tool-block-head">
+                          <b>① Tool 工具参数结构（共 {tc.fields.length} 个字段）</b>
+                          <button
+                            type="button"
+                            class="stn-linkbtn"
+                            onClick={() =>
+                              updateDirectorTransport((prev) => ({
+                                ...prev,
+                                toolCall: {
+                                  ...prev.toolCall,
+                                  fields: [
+                                    ...prev.toolCall.fields,
+                                    {
+                                      name: `field_${prev.toolCall.fields.length + 1}`,
+                                      description: '补充输出字段',
+                                      required: true,
+                                      wrapTag: '',
+                                    },
+                                  ],
+                                },
+                              }))
+                            }
+                          >
+                            + 添加参数字段
+                          </button>
+                        </div>
+
+                        <div class="stm-illust-editor-grid">
+                          <label class="stn-field">
+                            <span class="stn-field-head">
+                              <span class="stn-field-label">函数命名方式</span>
+                              <small class="stn-field-hint">{tc.nameMode === 'dynamic' ? '每次附加随机后缀' : '固定不变'}</small>
+                            </span>
+                            <select
+                              class="text_pole stn-select"
+                              value={tc.nameMode}
+                              onChange={(e) =>
+                                updateDirectorTransport((prev) => ({
+                                  ...prev,
+                                  toolCall: {
+                                    ...prev.toolCall,
+                                    nameMode: (e.currentTarget as HTMLSelectElement).value as 'dynamic' | 'fixed',
+                                  },
+                                }))
+                              }
+                            >
+                              <option value="dynamic">动态随机命名（推荐，防中转缓存指纹）</option>
+                              <option value="fixed">固定工具名</option>
+                            </select>
+                          </label>
+
+                          <label class="stn-field">
+                            <span class="stn-field-head">
+                              <span class="stn-field-label">{tc.nameMode === 'dynamic' ? '随机名前缀' : '固定工具名'}</span>
+                              <small class="stn-field-hint">仅字母/数字/下划线</small>
+                            </span>
+                            <input
+                              class="text_pole"
+                              value={tc.fixedName}
+                              placeholder={tc.nameMode === 'dynamic' ? 'sp_archive_frame' : 'sp_archive_frame'}
+                              onInput={(e) => {
+                                const v = (e.currentTarget as HTMLInputElement).value;
+                                updateDirectorTransport((prev) => ({
+                                  ...prev,
+                                  toolCall: { ...prev.toolCall, fixedName: v },
+                                }));
+                              }}
+                            />
+                          </label>
+                        </div>
+
+                        <div class="stm-illust-editor-grid">
+                          <label class="stn-field">
+                            <span class="stn-field-head">
+                              <span class="stn-field-label">强制调用策略 (tool_choice)</span>
+                            </span>
+                            <select
+                              class="text_pole stn-select"
+                              value={tc.choiceMode || 'function'}
+                              onChange={(e) =>
+                                updateDirectorTransport((prev) => ({
+                                  ...prev,
+                                  toolCall: {
+                                    ...prev.toolCall,
+                                    choiceMode: (e.currentTarget as HTMLSelectElement).value as DirectorToolChoiceMode,
+                                  },
+                                }))
+                              }
+                            >
+                              <option value="function">指定本次函数名（OpenAI / 反代通用推荐）</option>
+                              <option value="required">required（强制任意工具）</option>
+                              <option value="auto">auto（由模型自行决定）</option>
+                            </select>
+                          </label>
+                        </div>
+
+                        <label class="stn-field">
+                          <span class="stn-field-head">
+                            <span class="stn-field-label">工具用途描述 (Tool Description)</span>
+                          </span>
+                          <textarea
+                            class="text_pole stm-mono-area"
+                            rows={2}
+                            value={tc.desc}
+                            onInput={(e) => {
+                              const v = (e.currentTarget as HTMLTextAreaElement).value;
+                              updateDirectorTransport((prev) => ({
+                                ...prev,
+                                toolCall: { ...prev.toolCall, desc: v },
+                              }));
+                            }}
+                          />
+                        </label>
+
+                        <div class="stm-tool-fields-list">
+                          {tc.fields.map((f, idx) => (
+                            <div key={idx} class="stm-tool-field-item">
+                              <div class="stm-tool-field-top">
+                                <input
+                                  class="text_pole"
+                                  value={f.name}
+                                  placeholder="字段名 (如 analysis_cot)"
+                                  title="参数字段 Key（仅英文字母、数字、下划线）"
+                                  onInput={(e) => {
+                                    const v = (e.currentTarget as HTMLInputElement).value;
+                                    updateDirectorTransport((prev) => ({
+                                      ...prev,
+                                      toolCall: {
+                                        ...prev.toolCall,
+                                        fields: prev.toolCall.fields.map((it, i) => (i === idx ? { ...it, name: v } : it)),
+                                      },
+                                    }));
+                                  }}
+                                />
+                                <input
+                                  class="text_pole"
+                                  value={f.wrapTag}
+                                  placeholder="包裹标签 (如 thinking，留空直出)"
+                                  title="解包还原文本时外层自动包裹的标签（如填 thinking 则还原为 <thinking>...</thinking>）"
+                                  onInput={(e) => {
+                                    const v = (e.currentTarget as HTMLInputElement).value;
+                                    updateDirectorTransport((prev) => ({
+                                      ...prev,
+                                      toolCall: {
+                                        ...prev.toolCall,
+                                        fields: prev.toolCall.fields.map((it, i) => (i === idx ? { ...it, wrapTag: v } : it)),
+                                      },
+                                    }));
+                                  }}
+                                />
+                                {tc.fields.length > 1 && (
+                                  <button
+                                    type="button"
+                                    class="stn-iconbtn"
+                                    title="删除此参数字段"
+                                    onClick={() =>
+                                      updateDirectorTransport((prev) => ({
+                                        ...prev,
+                                        toolCall: {
+                                          ...prev.toolCall,
+                                          fields: prev.toolCall.fields.filter((_it, i) => i !== idx),
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    <i class="fa-solid fa-trash-can" />
+                                  </button>
+                                )}
+                              </div>
+                              <input
+                                class="text_pole"
+                                value={f.description}
+                                placeholder="字段提示说明（引导模型把什么内容填进该参数）"
+                                onInput={(e) => {
+                                  const v = (e.currentTarget as HTMLInputElement).value;
+                                  updateDirectorTransport((prev) => ({
+                                    ...prev,
+                                    toolCall: {
+                                      ...prev.toolCall,
+                                      fields: prev.toolCall.fields.map((it, i) => (i === idx ? { ...it, description: v } : it)),
+                                    },
+                                  }));
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div class="stm-tool-block">
+                        <div class="stm-tool-block-head">
+                          <b>② Tail 末尾多角色引导消息（共 {tm.messages.length} 条，支持 <code>%TOOL_NAME%</code>）</b>
+                          <button
+                            type="button"
+                            class="stn-linkbtn"
+                            onClick={() =>
+                              updateDirectorTransport((prev) => ({
+                                ...prev,
+                                tailMessages: {
+                                  ...prev.tailMessages,
+                                  messages: [
+                                    ...prev.tailMessages.messages,
+                                    { role: 'user', content: '请立即调用工具 %TOOL_NAME% 提交完整结果。' },
+                                  ],
+                                },
+                              }))
+                            }
+                          >
+                            + 添加末尾消息
+                          </button>
+                        </div>
+
+                        <div class="stm-tool-fields-list">
+                          {tm.messages.map((m, idx) => (
+                            <div key={idx} class="stm-tool-field-item">
+                              <div class="stm-tool-tail-top">
+                                <select
+                                  class="text_pole stn-select stm-tail-role-sel"
+                                  value={m.role}
+                                  onChange={(e) => {
+                                    const nextRole = (e.currentTarget as HTMLSelectElement).value as DirectorTailRole;
+                                    updateDirectorTransport((prev) => ({
+                                      ...prev,
+                                      tailMessages: {
+                                        ...prev.tailMessages,
+                                        messages: prev.tailMessages.messages.map((it, i) =>
+                                          i === idx ? { ...it, role: nextRole } : it,
+                                        ),
+                                      },
+                                    }));
+                                  }}
+                                >
+                                  <option value="user">user</option>
+                                  <option value="assistant">assistant（预填）</option>
+                                  <option value="system">system</option>
+                                </select>
+                                <span class="stm-sec-act-group">
+                                  <button
+                                    type="button"
+                                    class="stn-iconbtn"
+                                    disabled={idx === 0}
+                                    title="上移"
+                                    onClick={() =>
+                                      updateDirectorTransport((prev) => {
+                                        const arr = [...prev.tailMessages.messages];
+                                        if (idx > 0) [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+                                        return { ...prev, tailMessages: { ...prev.tailMessages, messages: arr } };
+                                      })
+                                    }
+                                  >
+                                    <i class="fa-solid fa-arrow-up" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="stn-iconbtn"
+                                    disabled={idx === tm.messages.length - 1}
+                                    title="下移"
+                                    onClick={() =>
+                                      updateDirectorTransport((prev) => {
+                                        const arr = [...prev.tailMessages.messages];
+                                        if (idx < arr.length - 1) [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+                                        return { ...prev, tailMessages: { ...prev.tailMessages, messages: arr } };
+                                      })
+                                    }
+                                  >
+                                    <i class="fa-solid fa-arrow-down" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="stn-iconbtn"
+                                    title="删除此条末尾消息"
+                                    onClick={() =>
+                                      updateDirectorTransport((prev) => ({
+                                        ...prev,
+                                        tailMessages: {
+                                          ...prev.tailMessages,
+                                          messages: prev.tailMessages.messages.filter((_it, i) => i !== idx),
+                                        },
+                                      }))
+                                    }
+                                  >
+                                    <i class="fa-solid fa-trash-can" />
+                                  </button>
+                                </span>
+                              </div>
+                              <textarea
+                                class="text_pole stm-mono-area"
+                                rows={3}
+                                value={m.content}
+                                placeholder="输入末尾消息正文（可用 %TOOL_NAME% 引用当次随机函数名）"
+                                onInput={(e) => {
+                                  const v = (e.currentTarget as HTMLTextAreaElement).value;
+                                  updateDirectorTransport((prev) => ({
+                                    ...prev,
+                                    tailMessages: {
+                                      ...prev.tailMessages,
+                                      messages: prev.tailMessages.messages.map((it, i) =>
+                                        i === idx ? { ...it, content: v } : it,
+                                      ),
+                                    },
+                                  }));
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   );
                 })()}
