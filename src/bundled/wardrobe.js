@@ -5393,15 +5393,26 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
     });
 
     const searchInput = modal.querySelector('.st-pw-wb-search-input');
-    searchInput?.addEventListener('input', (e) => {
-      searchFilter = e.target.value;
-      const pos = e.target.selectionStart;
+    let wbSearchComposing = false;
+    const applyWbSearchRedraw = (el) => {
+      const pos = el.selectionStart;
       redraw();
       const nextInput = modal.querySelector('.st-pw-wb-search-input');
       if (nextInput) {
-        nextInput.focus();
-        nextInput.setSelectionRange(pos, pos);
+        nextInput.focus({ preventScroll: true });
+        if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
       }
+    };
+    searchInput?.addEventListener('compositionstart', () => { wbSearchComposing = true; });
+    searchInput?.addEventListener('compositionend', (e) => {
+      wbSearchComposing = false;
+      searchFilter = e.target.value;
+      applyWbSearchRedraw(e.target);
+    });
+    searchInput?.addEventListener('input', (e) => {
+      searchFilter = e.target.value;
+      if (wbSearchComposing || e.isComposing) return;
+      applyWbSearchRedraw(e.target);
     });
 
     modal.querySelectorAll('.st-pw-filter-pill').forEach((btn) => {
@@ -8131,15 +8142,26 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   const searchInput = modal.querySelector('#st_pw_search_input');
-  searchInput?.addEventListener('input', (e) => {
-    state.searchQuery = e.target.value;
-    const pos = e.target.selectionStart;
+  let mainSearchComposing = false;
+  const applyMainSearchRedraw = (el) => {
+    const pos = el.selectionStart;
     renderWardrobeModalContent({ force: true });
     const nextInput = modal.querySelector('#st_pw_search_input');
     if (nextInput) {
-      nextInput.focus();
-      nextInput.setSelectionRange(pos, pos);
+      nextInput.focus({ preventScroll: true });
+      if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
     }
+  };
+  searchInput?.addEventListener('compositionstart', () => { mainSearchComposing = true; });
+  searchInput?.addEventListener('compositionend', (e) => {
+    mainSearchComposing = false;
+    state.searchQuery = e.target.value;
+    applyMainSearchRedraw(e.target);
+  });
+  searchInput?.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    if (mainSearchComposing || e.isComposing) return;
+    applyMainSearchRedraw(e.target);
   });
 
   // 顶部筛选胶囊与角色筛选下拉框
@@ -9648,8 +9670,18 @@ function syncNativePersonaPanelEnhancement({ forceRight = false } = {}) {
             }
           }
 
-          leftPanel.querySelector('#st_pw_inline_search_input')?.addEventListener('input', (e) => {
+          const inlineSearchEl = leftPanel.querySelector('#st_pw_inline_search_input');
+          let inlineComposing = false;
+          inlineSearchEl?.addEventListener('compositionstart', () => { inlineComposing = true; });
+          inlineSearchEl?.addEventListener('compositionend', (e) => {
+            inlineComposing = false;
             state.searchQuery = e.target.value;
+            state.savedInlineListScrollTop = 0;
+            syncNativePersonaPanelEnhancement();
+          });
+          inlineSearchEl?.addEventListener('input', (e) => {
+            state.searchQuery = e.target.value;
+            if (inlineComposing || e.isComposing) return;
             state.savedInlineListScrollTop = 0;
             syncNativePersonaPanelEnhancement();
           });
@@ -10634,8 +10666,16 @@ function mountWardrobePickerWidget(
         e.stopPropagation();
       }
     });
+    let pickerComposing = false;
+    searchEl?.addEventListener('compositionstart', () => { pickerComposing = true; });
+    searchEl?.addEventListener('compositionend', (e) => {
+      pickerComposing = false;
+      searchQuery = e.target.value;
+      renderWidget();
+    });
     searchEl?.addEventListener('input', (e) => {
       searchQuery = e.target.value;
+      if (pickerComposing || e.isComposing) return;
       renderWidget();
     });
 

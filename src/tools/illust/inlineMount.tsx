@@ -12,6 +12,8 @@ import { signal } from '@preact/signals';
 import {
   DISPLAY_SIZE_HEIGHTS,
   findBestParagraphIndex,
+  isAiStoryChatMessage,
+  isStoryChatMessage,
   NAI_MODELS,
   OAI_IMAGE_MODELS,
   type CastKind,
@@ -497,7 +499,27 @@ function FloorStatusBox({ messageId }: { messageId: number }) {
           </div>
           <div class="stm-floor-err-btns">
             <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => { void generateIllustrationForMessage(messageId); }}>重试生图</button>
-            <button type="button" class="stn-btn stn-btn-small" onClick={() => setManualOpen(!manualOpen)}>{manualOpen ? '收起手写框' : '跳过导演手写 Tag 出图'}</button>
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              title="跳过导演模型，直接按本卡角色锁脸与通用构图调用生图接口"
+              onClick={() => {
+                void generateIllustrationForMessage(messageId, {
+                  overridePlan: {
+                    cast: 'char',
+                    anchorText: '',
+                    captionZh: '角色插图',
+                    charDynamicTags: '',
+                    userDynamicTags: '',
+                    interactionTags: 'upper body, looking at viewer',
+                    sceneTags: 'detailed background, atmospheric lighting',
+                  },
+                });
+              }}
+            >
+              免导演直接出图
+            </button>
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => setManualOpen(!manualOpen)}>{manualOpen ? '收起手写框' : '手写 Tag 出图'}</button>
             <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" onClick={() => {
               const next = { ...floorErrors.value };
               delete next[messageId];
@@ -623,27 +645,47 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
   }
   const buttons = mesEl.querySelector('.mes_buttons');
   if (!buttons) return;
-  if (existing) {
-    existing.dataset.mesid = String(mesId);
+
+  const syncBtnState = (el: HTMLElement) => {
+    el.dataset.mesid = String(mesId);
     const busy = Boolean(generatingFloors.value[mesId]);
-    existing.classList.toggle('is-busy', busy);
-    existing.title = busy ? generatingFloors.value[mesId] : '为本层剧情生成插图';
+    el.classList.toggle('is-busy', busy);
+    el.classList.toggle('fa-palette', !busy);
+    el.classList.toggle('fa-spinner', busy);
+    el.classList.toggle('fa-spin', busy);
+    el.title = busy ? `第 #${mesId} 楼：${generatingFloors.value[mesId]}` : `为第 #${mesId} 楼手动生成插图`;
+    el.setAttribute('aria-label', el.title);
+  };
+
+  if (existing) {
+    // 始终挂在每层楼的 .mes_buttons 外层可见位（不塞进折叠的 .extraMesButtons ⋯ 菜单），任何历史楼层都能一键单独生图
+    if (existing.parentElement !== buttons) {
+      buttons.insertBefore(existing, buttons.firstChild);
+    }
+    syncBtnState(existing);
     return;
   }
+
   const btn = document.createElement('div');
   btn.className = `mes_button ${BTN_CLS} fa-solid fa-palette interactable`;
   btn.tabIndex = 0;
-  btn.dataset.mesid = String(mesId);
-  btn.title = '为本层剧情生成插图';
   btn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const id = Number(btn.dataset.mesid);
-    if (Number.isFinite(id) && id >= 0) void generateIllustrationForMessage(id);
+    if (!Number.isFinite(id) || id < 0) return;
+    if (generatingFloors.value[id]) return;
+    void generateIllustrationForMessage(id);
   });
-  const extra = buttons.querySelector(':scope > .extraMesButtons');
-  if (extra) extra.prepend(btn);
-  else buttons.prepend(btn);
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      btn.click();
+    }
+  });
+  syncBtnState(btn);
+  buttons.insertBefore(btn, buttons.firstChild);
 }
 
 function clearMounts(mesText: Element): void {
@@ -661,12 +703,10 @@ function syncSingleMessageDom(mesEl: Element): void {
 
   const c = ctx();
   const message = c.chat?.[mesId];
-  if (!message || message.is_system) return;
+  if (!isStoryChatMessage(message)) return;
 
   const cfg = getIllustConfig();
-  if (!message.is_user) {
-    ensureMesButton(mesEl, mesId, cfg.enabled);
-  }
+  ensureMesButton(mesEl, mesId, cfg.enabled);
 
   const mesText = mesEl.querySelector(':scope > .mes_block .mes_text') ?? mesEl.querySelector('.mes_text');
   if (!mesText) return;
@@ -834,7 +874,7 @@ export function installIllustChatIntegration(): void {
       if (!cfg.enabled || !cfg.autoGenerate) return;
       const id = Number(mesId);
       const m: Any = c.chat?.[id];
-      if (!Number.isFinite(id) || id < 0 || !m || m.is_user || m.is_system) return;
+      if (!Number.isFinite(id) || id < 0 || !isAiStoryChatMessage(m)) return;
       setTimeout(() => {
         void generateIllustrationForMessage(id, { isAutoTrigger: true });
       }, 220);

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.1.3.js",
-  "css": "dist/style-3.1.3.css",
+  "js": "dist/entry-3.1.4.js",
+  "css": "dist/style-3.1.4.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.1.3",
+  "version": "3.1.4",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复设置页说明链接、清理调试映射尾巴并精简仓库自述。"
+  "stn_whats_new": "优化星绘界面对齐与引导动线，支持全楼选图、酒馆预设模式及流式导演请求，并修复大头模式菜单与段落精修栏布局。"
 }

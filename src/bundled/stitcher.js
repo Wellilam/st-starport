@@ -11949,22 +11949,48 @@ function bindModalDelegatedEvents(modal) {
     }
   });
 
+  const applySearchInputRender = (target, inputKey) => {
+    const cursor = target.selectionStart;
+    renderWorkbenchModal();
+    const nextInput = modal.querySelector(`[data-input="${inputKey}"]`);
+    if (nextInput) {
+      nextInput.focus({ preventScroll: true });
+      try {
+        nextInput.setSelectionRange(cursor, cursor);
+      } catch (_e) {}
+    }
+  };
+
+  modal.addEventListener('compositionend', (ev) => {
+    const target = ev.target;
+    const inputKey = target?.getAttribute?.('data-input');
+    if (!inputKey) return;
+    if (inputKey === 'manage-search') {
+      state.manageSearch = target.value;
+      applySearchInputRender(target, inputKey);
+    } else if (inputKey === 'resource-picker-search') {
+      state.pickerSearch = target.value;
+      applySearchInputRender(target, inputKey);
+    } else if (inputKey === 'insert-pos-picker-search') {
+      state.insertPickerSearch = target.value;
+      applySearchInputRender(target, inputKey);
+    } else if (inputKey === 'preset-source-search') {
+      state.presetSourceSearch = target.value;
+      applySearchInputRender(target, inputKey);
+    } else if (inputKey === 'wb-source-search') {
+      state.wbSourceSearch = target.value;
+      applySearchInputRender(target, inputKey);
+    }
+  });
+
   modal.addEventListener('input', (ev) => {
     const target = ev.target;
     const inputKey = target.getAttribute('data-input');
     if (!inputKey) return;
 
     if (inputKey === 'manage-search') {
-      const cursor = target.selectionStart;
       state.manageSearch = target.value;
-      renderWorkbenchModal();
-      const nextInput = modal.querySelector('[data-input="manage-search"]');
-      if (nextInput) {
-        nextInput.focus();
-        try {
-          nextInput.setSelectionRange(cursor, cursor);
-        } catch (_e) {}
-      }
+      if (!ev.isComposing) applySearchInputRender(target, inputKey);
       return;
     }
     if (inputKey === 'manage-batch-target-row') {
@@ -11983,53 +12009,21 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (inputKey === 'resource-picker-search') {
-      const cursor = target.selectionStart;
       state.pickerSearch = target.value;
-      renderWorkbenchModal();
-      const nextInput = modal.querySelector('[data-input="resource-picker-search"]');
-      if (nextInput) {
-        nextInput.focus();
-        try {
-          nextInput.setSelectionRange(cursor, cursor);
-        } catch (_e) {}
-      }
+      if (!ev.isComposing) applySearchInputRender(target, inputKey);
       return;
     }
     if (inputKey === 'insert-pos-picker-search') {
-      const cursor = target.selectionStart;
       state.insertPickerSearch = target.value;
-      renderWorkbenchModal();
-      const nextInput = modal.querySelector('[data-input="insert-pos-picker-search"]');
-      if (nextInput) {
-        nextInput.focus();
-        try {
-          nextInput.setSelectionRange(cursor, cursor);
-        } catch (_e) {}
-      }
+      if (!ev.isComposing) applySearchInputRender(target, inputKey);
       return;
     }
     if (inputKey === 'preset-source-search') {
-      const cursor = target.selectionStart;
       state.presetSourceSearch = target.value;
-      renderWorkbenchModal();
-      const nextInput = modal.querySelector('[data-input="preset-source-search"]');
-      if (nextInput) {
-        nextInput.focus();
-        try {
-          nextInput.setSelectionRange(cursor, cursor);
-        } catch (_e) {}
-      }
+      if (!ev.isComposing) applySearchInputRender(target, inputKey);
     } else if (inputKey === 'wb-source-search') {
-      const cursor = target.selectionStart;
       state.wbSourceSearch = target.value;
-      renderWorkbenchModal();
-      const nextInput = modal.querySelector('[data-input="wb-source-search"]');
-      if (nextInput) {
-        nextInput.focus();
-        try {
-          nextInput.setSelectionRange(cursor, cursor);
-        } catch (_e) {}
-      }
+      if (!ev.isComposing) applySearchInputRender(target, inputKey);
     } else if (inputKey === 'preset-new-name') {
       state.presetNewName = target.value;
       state.presetNewNameDirty = true;

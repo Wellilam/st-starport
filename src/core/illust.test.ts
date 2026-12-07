@@ -18,6 +18,8 @@ import {
   findBestParagraphIndex,
   findDuplicatePersonaAnchorKeys,
   injectComfyWorkflowPlaceholders,
+  isAiStoryChatMessage,
+  isStoryChatMessage,
   matchStylePreset,
   normalizeImageCountRange,
   normalizeLocalUserImageKey,
@@ -36,6 +38,7 @@ import {
   resolveSwipeIllustrations,
   splitCleanTags,
   stylePresetsForBackend,
+  summarizeFloorPreviewText,
   validateAndAssemblePrompts,
   type DirectorScenePlan,
   type MessageIllustration,
@@ -1137,5 +1140,48 @@ describe('GPT / Image-2 image generation protocol & prompt assembly', () => {
     expect(parsedPlans[0].anchorText).toContain('天台夕阳下');
     expect(parsedPlans[0].presentCharacters).toHaveLength(2);
     expect(parsedPlans[0].presentCharacters?.[0].dynamicTags).toContain('source#stepping on');
+
+    // 导演模型触发内容安全拒答时，明确提示审查拒答并透出模型原话
+    expect(() => parseDirectorPlans('抱歉，我无法回答这个问题。', story)).toThrow(/审查拒答.*抱歉，我无法回答这个问题/);
+    expect(() => parseDirectorPlans('这里是一段普通闲聊，没有大括号。', story)).toThrow(/模型回复：「这里是一段普通闲聊，没有大括号。」/);
+
+    // 对齐柏宝绘多段独立 system 分层：第 0 条独立破限，角色卡/人设/世界书移出 user 层，末尾不再堵死 <thinking>
+    const layered = buildDirectorPrompt({
+      messageText: '她在窗前低头整理衣领。',
+      charName: '艾琳',
+      userName: '栗',
+      cardDesc: '艾琳：银色长发，红瞳。',
+      userPersonaDesc: '栗：黑色短发，金瞳。',
+      worldInfoContext: '圣塞西尔学院：哥特式石砌建筑。',
+    });
+    expect(layered.messages[0]).toEqual({
+      role: 'system',
+      content: expect.stringContaining('<creative_sandbox_protocol>'),
+    });
+    expect(layered.messages.at(-1)?.role).toBe('user');
+    expect(layered.user).not.toContain('银色长发');
+    expect(layered.user).not.toContain('黑色短发');
+    expect(layered.user).not.toContain('哥特式石砌建筑');
+    expect(layered.user).toContain('请先以 <thinking> 开头');
+
+    // 酒馆 /hide 隐藏的历史剧情楼层（is_system=true 但无 extra.type / isSmallSys）仍识别为可选剧情楼层，并彻底剥离预设数学水印
+    expect(isStoryChatMessage({ mes: '隐藏的旧楼层剧情', is_user: false, is_system: true })).toBe(true);
+    expect(isAiStoryChatMessage({ mes: '隐藏的旧楼层剧情', is_user: false, is_system: true })).toBe(true);
+    expect(isStoryChatMessage({ mes: '玩家的隐藏楼层', is_user: true, is_system: true })).toBe(true);
+    expect(isAiStoryChatMessage({ mes: '玩家的隐藏楼层', is_user: true, is_system: true })).toBe(false);
+    expect(isStoryChatMessage({ mes: '系统通知', is_system: true, extra: { type: 'system' } })).toBe(false);
+    expect(isStoryChatMessage({ mes: '小字系统提示', is_system: true, extra: { isSmallSys: true } })).toBe(false);
+
+    const preview = summarizeFloorPreviewText(
+      '[_4a_82a183]: # (c9)\n<水印>\n> ∂u/∂t = α∂²u/∂x²\n</水印>\n<thinking>推理中</thinking>\n风雪拍打着藏式木窗，炉火微明。',
+      [],
+      16,
+    );
+    expect(preview).toBe('风雪拍打着藏式木窗，炉火微明。');
+    expect(preview).not.toContain('∂u/∂t');
+
+    expect(resolveIllustConfig({ directorPresetMode: 'current-preset' }).directorPresetMode).toBe('current-preset');
+    expect(resolveIllustConfig({ directorPresetMode: 'named-preset', directorPresetName: '破限预设A' }).directorPresetMode).toBe('named-preset');
+    expect(resolveIllustConfig({}).directorPresetMode).toBe('independent');
   });
 });

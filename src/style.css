@@ -45,6 +45,16 @@
 body.stn-resizing { cursor: col-resize; user-select: none; }
 body.stn-resizing #sheld { transition: none !important; }
 
+/* 柏宝阁（Android WebView）与移动端 iOS WebKit 输入兼容护栏：
+   防止第三方主题或父层容器写入 -webkit-user-select: none 继承进输入框导致「键盘弹得出但打不了字」 */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"]),
+textarea,
+[contenteditable="true"],
+[contenteditable=""] {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
 @media (min-width: 1001px) {
   /* StarMap Dark style themes: they centre #sheld between --stnd-left and --stnd-right. */
   body.stn-docked.stn-theme-layout:not(.stn-shell) { --stnd-right: var(--stn-dock-w, 440px); }
@@ -2650,20 +2660,45 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
   border-bottom: 1px solid var(--hair);
 }
 
-.stm-para-trig {
+.stm-para-toolbar {
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--hair);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+
+.stm-para-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.stm-para-toolbar > * {
+  flex: 0 0 auto;
+}
+
+.stm-para-trig {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
+  gap: 5px;
+  font-size: 12px;
   color: var(--t2);
+  white-space: nowrap;
 }
 
 .stm-para-trig select {
-  min-height: 26px !important;
-  height: 26px !important;
+  min-height: 28px !important;
+  height: 28px !important;
+  max-width: 156px;
   padding: 0 24px 0 8px !important;
-  font-size: 11.5px !important;
+  font-size: 12px !important;
 }
 
 .stm-para-body {

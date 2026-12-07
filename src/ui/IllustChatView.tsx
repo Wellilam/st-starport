@@ -5,9 +5,16 @@
  * 3. 本存档插图画廊：时间轴缩略图网格，支持放大预览、定位楼层、一键钉为角色锁脸参考图或设为 User 头像。
  */
 import { useEffect, useState } from 'preact/hooks';
-import { NAI_MODELS, OAI_IMAGE_MODELS, resolveStylePresetSource, type CastKind } from '../core/illust';
+import {
+  isStoryChatMessage,
+  NAI_MODELS,
+  OAI_IMAGE_MODELS,
+  resolveStylePresetSource,
+  summarizeFloorPreviewText,
+  type CastKind,
+} from '../core/illust';
 import { charsTick } from '../shell/characters';
-import { askText, ctx, currentCharacter, toast, type Any, type IllustBackendId } from '../st/st';
+import { askText, ctx, currentCharacter, settings, toast, type Any, type IllustBackendId } from '../st/st';
 import {
   activeStylePreset,
   activeUserInfo,
@@ -80,15 +87,24 @@ export function IllustChatView() {
   const [manualMode, setManualMode] = useState<'zh-director' | 'en-tags'>('zh-director');
   const [manualCast, setManualCast] = useState<CastKind>('char');
   const [manualInput, setManualInput] = useState('');
+  const [pickedFloor, setPickedFloor] = useState<number>(-1);
 
-  // 找到最新一条非系统 AI 回复楼层
-  let lastAiFloor = -1;
+  // 收集全部剧情楼层（包含被酒馆 /hide 或总结插件自动隐藏的历史楼层 #0..#N 以及玩家楼层，剔除真系统通知并剥离预设水印）
+  const extraThinkTags = settings().thinkTags;
+  const storyFloors: { id: number; isUser: boolean; snippet: string }[] = [];
   for (let i = chat.length - 1; i >= 0; i--) {
-    if (chat[i] && !chat[i].is_user && !chat[i].is_system) {
-      lastAiFloor = i;
-      break;
+    const m = chat[i];
+    if (isStoryChatMessage(m)) {
+      const clean = summarizeFloorPreviewText(String(m.mes ?? ''), extraThinkTags, 20);
+      storyFloors.push({
+        id: i,
+        isUser: Boolean(m.is_user),
+        snippet: clean || (m.name ? String(m.name) : '剧情楼层'),
+      });
     }
   }
+  const lastAiFloor = storyFloors.find((f) => !f.isUser)?.id ?? (storyFloors[0]?.id ?? -1);
+  const activeTargetFloor = pickedFloor >= 0 && storyFloors.some((f) => f.id === pickedFloor) ? pickedFloor : lastAiFloor;
 
   // 收集本存档在当前生效 Swipe 下的所有插图
   const gallery: { floor: number; item: ReturnType<typeof readMessageIllustrations>[number] }[] = [];
@@ -171,15 +187,77 @@ export function IllustChatView() {
         </button>
       </div>
 
-      {chatSubTab === 'draw' && (
+      {chatSubTab === 'draw' && (() => {
+        const missingBackendKey =
+          (isGptMode && !cfg.oaiApiKey.trim()) ||
+          (cfg.backend === 'novelai' && cfg.naiMode === 'direct' && !cfg.naiApiKey.trim());
+        return (
       <Section
         title="当前聊天配图"
         actions={
           <button type="button" class="stn-btn stn-btn-small" onClick={() => openStarPaint()}>
-            打开{ILLUSTRATION_NAME} <i class="fa-solid fa-chevron-right" />
+            全局{ILLUSTRATION_NAME}设置 <i class="fa-solid fa-chevron-right" />
           </button>
         }
       >
+        {missingBackendKey && (
+          <div class="stm-onboard-banner is-warn">
+            <div class="stm-onboard-banner-text">
+              <b><i class="fa-solid fa-key" /> 还没填{isGptMode ? ' GPT 生图密钥' : ' NovelAI 密钥'}</b>
+              <small>填好密钥，或从外部插件导入现有配置后就能开始生图</small>
+            </div>
+            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => openStarPaint('conn')}>
+              去填写 ›
+            </button>
+          </div>
+        )}
+
+        {/* 首屏主操作区：目标楼层选择与一键生成 */}
+        <div class="stm-chat-hero-box">
+          <div class="stm-quick-gen-row">
+            {storyFloors.length > 0 && (
+              <select
+                class="text_pole stn-select stm-floor-pick"
+                aria-label="选择目标生图楼层"
+                value={pickedFloor >= 0 && storyFloors.some((f) => f.id === pickedFloor) ? String(pickedFloor) : 'latest'}
+                onChange={(e) => {
+                  const v = (e.currentTarget as HTMLSelectElement).value;
+                  setPickedFloor(v === 'latest' ? -1 : Number(v));
+                }}
+              >
+                <option value="latest">最新楼 (#{lastAiFloor})</option>
+                {storyFloors.map((f) => (
+                  <option key={f.id} value={String(f.id)}>
+                    #{f.id}{f.id === lastAiFloor ? ' (最新)' : ''}{f.isUser ? ' [玩家]' : ''} · {f.snippet}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              class="stn-btn stn-btn-primary stm-main-gen-btn"
+              disabled={activeTargetFloor < 0 || Boolean(generatingFloors.value[activeTargetFloor])}
+              onClick={() => { if (activeTargetFloor >= 0) void generateIllustrationForMessage(activeTargetFloor); }}
+            >
+              <i class={`fa-solid ${activeTargetFloor >= 0 && generatingFloors.value[activeTargetFloor] ? 'fa-spinner fa-spin' : 'fa-palette'}`} />
+              {activeTargetFloor < 0
+                ? '还没有可生图的楼层'
+                : generatingFloors.value[activeTargetFloor]
+                  ? `第 #${activeTargetFloor} 楼：${generatingFloors.value[activeTargetFloor]}`
+                  : activeTargetFloor === lastAiFloor
+                    ? `生成最新楼插图 (#${activeTargetFloor})`
+                    : `生成第 #${activeTargetFloor} 楼插图`}
+            </button>
+          </div>
+          {busyFloorList.length > 0 ? (
+            <small class="stn-muted">正在生成：{busyFloorList.map(([f, st]) => `#${f} ${st}`).join('；')}</small>
+          ) : (
+            <small class="stm-chat-hero-tip">
+              也可以点消息右上角的「🎨」整楼生图，或双击正文某一段单独为那一段生图。
+            </small>
+          )}
+        </div>
+
         <div class="stm-chat-backend-bar" role="tablist" aria-label="切换生图通道">
           {CHAT_BACKENDS.map((b) => (
             <button
@@ -199,6 +277,13 @@ export function IllustChatView() {
         <div class="stm-status-strip">
           <Tag>{orientLabel}</Tag>
           {cfg.backend === 'novelai' && activeVibes.length > 0 && <Tag tone="accent">Vibe ×{activeVibes.length}</Tag>}
+          {(cfg.directorPresetMode === 'current-preset' || cfg.directorPresetMode === 'named-preset') && (
+            <Tag tone="accent">
+              {cfg.directorPresetMode === 'named-preset' && cfg.directorPresetName
+                ? `预设: ${cfg.directorPresetName.slice(0, 12)}`
+                : '酒馆当前预设'}
+            </Tag>
+          )}
           {bookOnline && cfg.useBaiBaiBook !== false && <Tag tone="ok">柏宝书穿搭已联动</Tag>}
           {cfg.backend === 'novelai' && (
             <>
@@ -293,7 +378,7 @@ export function IllustChatView() {
             <label class="stn-field">
               <span class="stn-field-head">
                 <span class="stn-field-label">生图模型</span>
-                <button type="button" class="stn-linkbtn" onClick={() => { void promptCustomOaiModel(); }}>手输模型名</button>
+                <button type="button" class="stn-linkbtn" onClick={() => { void promptCustomOaiModel(); }}>自定义模型</button>
               </span>
               <select
                 class="text_pole stn-select"
@@ -320,36 +405,10 @@ export function IllustChatView() {
           </div>
         )}
 
-        {isGptMode && !cfg.oaiApiKey.trim() && (
-          <small class="stn-muted">提示：尚未填写 GPT 生图 API Key，点右上角「全局生图设置」填入后即可出图。</small>
-        )}
-        {cfg.backend === 'novelai' && cfg.naiMode === 'direct' && !cfg.naiApiKey.trim() && (
-          <small class="stn-muted">提示：当前 NAI 直连模式尚未填 Token，点右上角「全局生图设置」填写或切为酒馆代理。</small>
-        )}
         {(cfg.backend === 'sdwebui' || cfg.backend === 'comfyui') && (
           <small class="stn-muted">
             当前接口：{cfg.backend === 'sdwebui' ? (cfg.sdApiUrl || 'http://127.0.0.1:7860') : (cfg.comfyApiUrl || 'http://127.0.0.1:8188')}
           </small>
-        )}
-
-        <div class="stm-quick-gen-row">
-          <button
-            type="button"
-            class="stn-btn stn-btn-primary stm-main-gen-btn"
-            disabled={lastAiFloor < 0 || Boolean(generatingFloors.value[lastAiFloor])}
-            onClick={() => { if (lastAiFloor >= 0) void generateIllustrationForMessage(lastAiFloor); }}
-          >
-            <i class={`fa-solid ${lastAiFloor >= 0 && generatingFloors.value[lastAiFloor] ? 'fa-spinner fa-spin' : 'fa-palette'}`} />
-            {lastAiFloor < 0
-              ? '暂无 AI 回复楼层'
-              : generatingFloors.value[lastAiFloor]
-                ? `第 #${lastAiFloor} 楼：${generatingFloors.value[lastAiFloor]}`
-                : `为最新一楼 (#${lastAiFloor}) 生成插图`}
-          </button>
-        </div>
-
-        {busyFloorList.length > 0 && (
-          <small class="stn-muted">后台进行中：{busyFloorList.map(([f, st]) => `#${f} ${st}`).join('；')}</small>
         )}
 
         <details class="stm-fold">
@@ -392,14 +451,14 @@ export function IllustChatView() {
             <button
               type="button"
               class="stn-btn stn-btn-small stn-btn-primary"
-              disabled={lastAiFloor < 0 || !manualInput.trim() || Boolean(generatingFloors.value[lastAiFloor])}
+              disabled={activeTargetFloor < 0 || !manualInput.trim() || Boolean(generatingFloors.value[activeTargetFloor])}
               onClick={() => {
-                if (lastAiFloor >= 0) {
-                  void generateManualFloorIllustration(lastAiFloor, manualInput, { mode: manualMode, cast: manualCast });
+                if (activeTargetFloor >= 0) {
+                  void generateManualFloorIllustration(activeTargetFloor, manualInput, { mode: manualMode, cast: manualCast });
                 }
               }}
             >
-              <i class="fa-solid fa-wand-magic-sparkles" /> 生成此画面并挂入第 #{lastAiFloor >= 0 ? lastAiFloor : '?'} 楼
+              <i class="fa-solid fa-wand-magic-sparkles" /> 生成此画面并挂入第 #{activeTargetFloor >= 0 ? activeTargetFloor : '?'} 楼
             </button>
           </div>
         </details>
@@ -583,7 +642,8 @@ export function IllustChatView() {
         </div>
         <small class="stn-muted">提示：在聊天正文里框选任意一句或一段话，可直接点击悬浮「🎨 划线生图」为该处单独配图。</small>
       </Section>
-      )}
+        );
+      })()}
 
       {chatSubTab === 'roster' && <CharacterRosterSection scope="card" />}
 

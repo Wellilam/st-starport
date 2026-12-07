@@ -49,6 +49,7 @@ import { currentDetail, detailStack, GLOBAL_TAB_GROUPS, GLOBAL_TAB_ICONS, GLOBAL
 import { getBoundScriptsForTheme, listGlobalScriptOptions, themeBindTick, toggleThemeScriptBinding } from '../../tools/studio/themeBind';
 import { thInstalled, thTick } from '../../tools/scripts/th';
 import { ApiVaultSection } from './ApiVaultSection';
+import { apiLiveTick } from '../../tools/studio/apiVault';
 import { RegexHubSection } from './RegexHubSection';
 import { BigAvatarStudioCard, CoversAndTextsPanel, FontsTypoPanel, MaterialLabPanel, PaletteRemapPanel } from './ThemeStudioView';
 import { perfEngineOn, perfFloorWindowOn, setPerfEngineEnabled, setPerfFloorWindowEnabled } from '../../tools/perfEngine';
@@ -1830,6 +1831,7 @@ function GlobalModelSection() {
   void archiveVersion.value;
   void sourcesTick.value;
   void envReport.value; // 在酒馆里换了模型时重画
+  void apiLiveTick.value;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!modelsApply()) return null;

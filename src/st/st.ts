@@ -322,6 +322,8 @@ export interface IllustPresetProfile {
   updatedAt: string;
 }
 
+export type DirectorPresetMode = 'independent' | 'current-preset' | 'named-preset';
+
 export interface IllustConfig {
   enabled: boolean;
   autoGenerate: boolean;
@@ -329,9 +331,19 @@ export interface IllustConfig {
   backend: IllustBackendId;
   activeStyleId: string;
   directorSource: 'st' | 'custom';
+  /** 导演提示词组装方式：independent = 星绘独立分层组装（省 Token 且命中前缀缓存）；current-preset = 使用酒馆当前对话预设；named-preset = 使用指定酒馆对话预设 */
+  directorPresetMode?: DirectorPresetMode;
+  /** 当 directorPresetMode === 'named-preset' 时选用的酒馆对话预设名称 */
+  directorPresetName?: string;
   directorApiUrl: string;
   directorApiKey: string;
   directorModel: string;
+  /** 导演推理模型思考强度（reasoning_effort，如 '' 自动不传 / 'low' / 'medium' / 'high'；非空时走 custom_include_body 绕过酒馆白名单透传） */
+  directorReasoningEffort?: string;
+  /** 导演请求是否启用 SSE 流式接收（默认 false；部分中转站长思考请求需开启流式防网关超时） */
+  directorStream?: boolean;
+  /** 导演请求采样温度（默认 1.0，对齐柏宝绘与 DeepSeek 思考模型推荐值） */
+  directorTemperature?: number;
   orientationMode: IllustOrientationMode;
   portraitWidth: number;
   portraitHeight: number;
@@ -374,7 +386,18 @@ export interface IllustConfig {
   /** 是否在启动与切换聊天时自动跟随读取柏宝绘（画师串 / 角色库 / 本聊天角色）；false 时只在手动点同步时读取 */
   baibaiAutoSync?: boolean;
   /** 生图导演用的已保存 LLM 渠道（OpenAI 兼容），可一键切换 */
-  directorChannels?: Array<{ id: string; name: string; url: string; key: string; model: string }>;
+  directorChannels?: Array<{
+    id: string;
+    name: string;
+    url: string;
+    key: string;
+    model: string;
+    reasoningEffort?: string;
+    stream?: boolean;
+    temperature?: number;
+    presetMode?: DirectorPresetMode;
+    presetName?: string;
+  }>;
   /** 当前选中的生图导演渠道 ID */
   activeDirectorChannelId?: string;
   sdMode: 'st-proxy' | 'direct';

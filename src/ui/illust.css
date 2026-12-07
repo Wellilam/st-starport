@@ -3,9 +3,77 @@
    从 style.css 独立抽离，统一走星图主视觉设计令牌 (--stnd-accent / --stm-gold / --t1..3 / --hair)
    ========================================================================== */
 
+.stm-mes-illust-btn {
+  cursor: pointer;
+}
+
 .stm-mes-illust-btn.is-busy {
-  opacity: 0.65;
-  animation: stm-pulse 1.2s ease-in-out infinite;
+  opacity: 0.85 !important;
+  color: var(--stnd-accent, #4578f6) !important;
+}
+
+.stm-ext-sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hair, rgba(160, 176, 210, 0.14));
+  background: var(--stn-soft, rgba(128, 138, 160, 0.05));
+}
+
+.stm-ext-sync-card + .stm-ext-sync-card {
+  margin-top: 8px;
+}
+
+.stm-ext-sync-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stm-ext-sync-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--t1);
+  white-space: nowrap;
+}
+
+.stm-ext-sync-meta {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--t2);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.stm-ext-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.stm-quick-gen-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.stm-quick-gen-row .stm-floor-pick {
+  flex: 0 1 170px;
+  min-width: 120px;
+  height: 36px;
+  margin: 0;
+}
+
+.stm-quick-gen-row .stm-main-gen-btn {
+  flex: 1 1 180px;
 }
 
 @keyframes stm-pulse {
@@ -344,13 +412,93 @@
 .stm-illust-editor-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  align-items: start;
+  gap: 10px 12px;
 }
 
 @media (max-width: 560px) {
   .stm-illust-editor-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 星绘全工作台统一字段头与控件高度基线（杜绝左右双列因副标题换行或链接按钮 min-height 导致输入框错位） */
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) .stn-field {
+  min-width: 0;
+  gap: 6px;
+}
+
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) .stn-field-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 20px;
+  height: 20px;
+  line-height: 20px;
+}
+
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) .stn-field-label {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) .stn-field-hint {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 20px;
+  color: var(--t3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) .stn-field-head .stn-linkbtn {
+  flex: 0 0 auto;
+  min-height: 20px !important;
+  height: 20px !important;
+  padding: 0 2px !important;
+  margin: 0 !important;
+  font-size: 12px !important;
+  line-height: 20px !important;
+  white-space: nowrap;
+}
+
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) :is(input.text_pole:not(.stm-count-num), select.text_pole, .stn-select, .stm-modal-enable-box) {
+  height: 36px !important;
+  min-height: 36px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+}
+
+:is(.stm-illust-studio, .stm-illust-editor-grid, .stm-nai-sheet, .stm-roster-wrap, .stm-modal-card, .stn-card-page) :is(select.text_pole, .stn-select) {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.stm-field-box {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border-radius: var(--stnd-r-s, 8px);
+  border: 1px solid var(--hair, rgba(160, 176, 210, 0.18));
+  background: var(--g3, rgba(128, 138, 160, 0.06));
+}
+
+.stm-field-box .stm-count-num {
+  height: 26px !important;
+  min-height: 26px !important;
 }
 
 .stm-illust-field {
@@ -571,13 +719,32 @@
   align-items: center;
 }
 
+.stm-floor-pick {
+  flex: 0 1 178px;
+  max-width: 48%;
+  min-width: 118px;
+}
+
 .stm-main-gen-btn {
-  flex: 1;
+  flex: 1 1 156px;
+  height: 36px !important;
   min-height: 36px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
   justify-content: center;
-  padding: 8px 14px;
+  padding: 0 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
+}
+
+@media (max-width: 390px) {
+  .stm-quick-gen-row {
+    flex-wrap: wrap;
+  }
+  .stm-floor-pick {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
 }
 
 /* 紧凑开关组：相邻开关之间用细线分隔，不铺大段说明 */
@@ -824,10 +991,274 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 11px 13px;
   border-radius: 12px;
   border: 1px solid var(--hair);
   background: var(--g2, rgba(18, 25, 42, 0.72));
+}
+
+/* 三步就绪体检引导条：清晰展示 ① 谁来画图 -> ② 谁写画词 -> ③ 画风风格，点击直达对应页签 */
+.stm-guide-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 620px) {
+  .stm-guide-stepper {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+
+.stm-guide-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hair, rgba(160, 176, 210, 0.16));
+  background: var(--g3, rgba(128, 138, 160, 0.06));
+  color: var(--t1);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.stm-guide-step:hover {
+  background: var(--g2h, rgba(128, 138, 160, 0.12));
+  border-color: color-mix(in srgb, var(--stnd-accent, #4578f6) 38%, transparent);
+}
+
+.stm-guide-step.is-current {
+  border-color: color-mix(in srgb, var(--stnd-accent, #4578f6) 62%, transparent);
+  background: color-mix(in srgb, var(--stnd-accent, #4578f6) 12%, transparent);
+  box-shadow: inset 3px 0 0 var(--stnd-accent, #4578f6);
+}
+
+.stm-guide-step.is-warn:not(.is-current) {
+  border-color: rgba(235, 168, 58, 0.42);
+  background: rgba(235, 168, 58, 0.08);
+  box-shadow: inset 3px 0 0 rgba(235, 168, 58, 0.85);
+}
+
+.stm-guide-step-badge {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(128, 138, 160, 0.2);
+  color: var(--t1);
+}
+
+.stm-guide-step.is-ok .stm-guide-step-badge {
+  background: rgba(45, 175, 108, 0.18);
+  color: #38c97e;
+}
+
+.stm-guide-step.is-warn .stm-guide-step-badge {
+  background: rgba(235, 168, 58, 0.22);
+  color: #f0b24a;
+}
+
+.stm-guide-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.stm-guide-step-text > b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t1);
+  line-height: 1.25;
+}
+
+.stm-guide-step-text > small {
+  font-size: 11.5px;
+  color: var(--t2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.stm-guide-step.is-warn .stm-guide-step-text > small {
+  color: #e6a940;
+  font-weight: 500;
+}
+
+/* 新手迁移与缺省密钥引导横幅 */
+.stm-onboard-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--stnd-accent, #4578f6) 36%, transparent);
+  background: color-mix(in srgb, var(--stnd-accent, #4578f6) 9%, transparent);
+}
+
+.stm-onboard-banner.is-warn {
+  border-color: rgba(235, 168, 58, 0.42);
+  background: rgba(235, 168, 58, 0.09);
+}
+
+.stm-onboard-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.stm-onboard-banner-text > b {
+  font-size: 12.5px;
+  color: var(--t1);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stm-onboard-banner-text > small {
+  font-size: 11.5px;
+  color: var(--t2);
+  line-height: 1.45;
+}
+
+/* 聊天中 3 种出图方式图解卡片 */
+.stm-howto-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hair);
+  background: var(--g3, rgba(128, 138, 160, 0.05));
+}
+
+.stm-howto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--t1);
+}
+
+.stm-howto-head > b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stm-howto-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .stm-howto-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.stm-howto-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--g2, rgba(18, 25, 42, 0.45));
+  border: 1px solid var(--hair);
+}
+
+.stm-howto-ico {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--stnd-accent, #5b8def);
+  background: color-mix(in srgb, var(--stnd-accent, #5b8def) 14%, transparent);
+}
+
+.stm-howto-item b {
+  display: block;
+  font-size: 12px;
+  color: var(--t1);
+  margin-bottom: 2px;
+}
+
+.stm-howto-item small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--t2);
+  line-height: 1.42;
+}
+
+.stm-role-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--hair);
+  background: var(--g3, rgba(128, 138, 160, 0.06));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--t2);
+}
+
+.stm-role-intro > i {
+  margin-top: 3px;
+  color: var(--stnd-accent, #5b8def);
+  flex: none;
+}
+
+.stm-role-intro b {
+  color: var(--t1);
+}
+
+.stm-next-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px dashed var(--hair);
+}
+
+.stm-chat-hero-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--stnd-accent, #4578f6) 28%, var(--hair));
+  background: color-mix(in srgb, var(--stnd-accent, #4578f6) 6%, var(--g3, rgba(128, 138, 160, 0.05)));
+}
+
+.stm-chat-hero-tip {
+  font-size: 11.5px;
+  color: var(--t2);
+  line-height: 1.4;
 }
 
 .stm-illust-top-row {
@@ -945,12 +1376,13 @@
   color: var(--t3);
 }
 
+.stn-card-page .stm-chat-count-range select.stn-select,
 .stm-chat-count-range .stn-select {
   width: auto !important;
   min-width: 68px;
   height: 28px !important;
   min-height: 28px !important;
-  padding: 0 20px 0 8px !important;
+  padding: 0 22px 0 8px !important;
   font-size: 12px !important;
 }
 
@@ -1443,7 +1875,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 28px;
+  height: 30px;
+  min-height: 30px;
   padding: 0 9px;
   border: 0;
   border-radius: 5px;

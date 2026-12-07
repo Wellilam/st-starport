@@ -1766,6 +1766,7 @@ body.stn-shell.stn-compact.stn-mes-layout #chat .mes .stn-mes-swipes :is(.swipe_
 }
 /* 最后一条：正文下面一行 */
 body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0 2px; margin: 2px 0 0; }
+body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .stm-mes-illust-btn { order: 0; }
 body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .mes_edit { order: 1; }
 body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .extraMesButtonsHint { order: 2; }
 body.stn-shell.stn-compact.stn-mes-layout .stn-mes-actions .mes_bookmark { order: 3; }

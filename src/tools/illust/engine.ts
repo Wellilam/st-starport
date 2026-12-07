@@ -27,6 +27,7 @@ import {
   isNaiV4Family,
   isNaiV5,
   isNaiV5Medium,
+  isStoryChatMessage,
   naiSkipCfgAboveSigma,
   normalizeImageCountRange,
   normalizeLocalUserImageKey,
@@ -81,7 +82,11 @@ import {
   type RosterCharacterEntry,
 } from '../../core/charRoster';
 import { readBaiBaiBookFullLedger } from '../ecosystem';
-import { fetchModelsFromEndpoint, requestChatViaStProxy } from '../studio/apiVault';
+import {
+  fetchModelsFromEndpoint,
+  requestChatViaStPreset,
+  requestChatViaStProxy,
+} from '../studio/apiVault';
 import {
   IllustHttpError,
   normalizeConcurrency,
@@ -151,7 +156,8 @@ export function bumpIllust(): void {
 const LOCAL_ILLUST_PREFS_KEY = 'stn-illust-prefs-v1';
 const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'enabled', 'autoGenerate', 'placement', 'backend', 'activeStyleId',
-  'directorSource', 'directorApiUrl', 'directorModel',
+  'directorSource', 'directorPresetMode', 'directorPresetName',
+  'directorApiUrl', 'directorModel', 'directorReasoningEffort', 'directorStream', 'directorTemperature',
   'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
   'displaySize', 'styleViewMode', 'autoCollapse', 'useBaiBaiBook',
   'minImages', 'maxImages', 'concurrency',
@@ -1186,7 +1192,7 @@ export async function extractCurrentUserToRosterWithAI(
   return saved;
 }
 
-/** 读取本楼在酒馆中实际激活的世界书人物/场景词条摘要（对齐柏宝绘 context.ts，让导演始终掌握世界书人物性别与发长） */
+/** 读取本楼在酒馆中实际激活的世界书人物/场景词条摘要（剥离 MVU 变量表、状态栏 HTML/CSS/脚本与文风字数规则，减少无效 Token 消耗） */
 async function readFloorActivatedWorldInfo(messageId: number): Promise<string> {
   const c = ctx();
   if (typeof c.getWorldInfoPrompt !== 'function' || !Array.isArray(c.chat)) return '';
@@ -1198,32 +1204,52 @@ async function readFloorActivatedWorldInfo(messageId: number): Promise<string> {
       .filter(Boolean);
     if (!scanMsgs.length) return '';
     const res = await c.getWorldInfoPrompt(scanMsgs, 160_000, true);
-    const parts: string[] = [];
-    if (typeof res?.worldInfoBefore === 'string' && res.worldInfoBefore.trim()) parts.push(res.worldInfoBefore.trim());
-    if (typeof res?.worldInfoAfter === 'string' && res.worldInfoAfter.trim()) parts.push(res.worldInfoAfter.trim());
+    const rawParts: string[] = [];
+    if (typeof res?.worldInfoBefore === 'string' && res.worldInfoBefore.trim()) rawParts.push(res.worldInfoBefore.trim());
+    if (typeof res?.worldInfoAfter === 'string' && res.worldInfoAfter.trim()) rawParts.push(res.worldInfoAfter.trim());
     for (const d of Array.isArray(res?.worldInfoDepth) ? res.worldInfoDepth : []) {
       for (const e of Array.isArray(d?.entries) ? d.entries : []) {
-        if (typeof e === 'string' && e.trim()) parts.push(e.trim());
+        if (typeof e === 'string' && e.trim()) rawParts.push(e.trim());
       }
     }
-    return parts.join('\n\n').slice(0, 3600);
+    const cleaned = rawParts
+      .map((chunk) =>
+        chunk
+          .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+          .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+          .replace(/<!--[\s\S]*?-->/g, '')
+          .replace(/<(?:updatevariable|statusplaceholderimpl|mvu|status_bar|状态栏)\b[^>]*>[\s\S]*?<\/(?:updatevariable|statusplaceholderimpl|mvu|status_bar|状态栏)>/gi, '')
+          .trim(),
+      )
+      .filter((chunk) => {
+        if (!chunk) return false;
+        // 跳过纯 MVU 变量操作脚本或纯文风字数防截断系统指令块
+        if (/_\.(?:set|assign|insert|remove)\s*\(/.test(chunk) && chunk.length < 2400) return false;
+        return true;
+      });
+    return cleaned.join('\n\n').slice(0, 2000);
   } catch {
     return '';
   }
 }
 
-/** 读取当前角色卡原始描述文本（展开 {{char}}/{{user}} 宏，对齐柏宝绘 fetchCharCard） */
+/** 读取当前角色卡原始描述文本（展开 {{char}}/{{user}} 宏，去重 ch.description 与 ch.data.description，避免双倍消耗 Token） */
 function readCurrentCardDescForDirector(): string {
   const c = ctx();
   if (c.groupId) return '';
   const ch = currentCharacter();
   if (!ch) return '';
   const sub = typeof c.substituteParams === 'function' ? (s: string) => String(c.substituteParams(s) ?? s) : (s: string) => s;
-  return [ch.description, ch.personality, ch.data?.description]
-    .map((raw) => (typeof raw === 'string' && raw.trim() ? sub(raw).trim() : ''))
-    .filter(Boolean)
-    .join('\n\n')
-    .slice(0, 2200);
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const raw of [ch.description, ch.personality, ch.data?.description]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const expanded = sub(raw).trim();
+    if (!expanded || seen.has(expanded)) continue;
+    seen.add(expanded);
+    parts.push(expanded);
+  }
+  return parts.join('\n\n').slice(0, 1600);
 }
 
 /**
@@ -1578,7 +1604,7 @@ export async function autoBuildChatRosterWithAI(): Promise<RosterCharacterEntry[
   const recentChatText = Array.isArray(c.chat)
     ? (c.chat as Any[])
         .slice(-5)
-        .filter((m) => m && !m.is_system && typeof m.mes === 'string')
+        .filter((m) => isStoryChatMessage(m))
         .map((m) => {
           const body = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
           return body ? `${m.name || (m.is_user ? user.name : cardName)}：${body.slice(-600)}` : '';
@@ -2028,8 +2054,46 @@ function trimSlash(url: string): string {
   return String(url || '').trim().replace(/\/+$/, '');
 }
 
-export async function callDirectorModel(system: string, user: string): Promise<string> {
+export async function callDirectorModel(
+  system: string,
+  user: string,
+  messagesOverride?: Array<{ role: 'system' | 'user'; content: string }>,
+  opts?: { worldInfoScanText?: string; bypassPreset?: boolean },
+): Promise<string> {
   const cfg = getIllustConfig();
+  const msgList = messagesOverride && messagesOverride.length > 0
+    ? messagesOverride
+    : [
+        { role: 'system' as const, content: system },
+        { role: 'user' as const, content: user },
+      ];
+  const presetMode = cfg.directorPresetMode;
+  const usePreset = !opts?.bypassPreset && (presetMode === 'current-preset' || presetMode === 'named-preset');
+
+  if (usePreset) {
+    const customChannel = cfg.directorSource === 'custom'
+      ? (() => {
+          const base = normalizeOpenAiBaseUrl(cfg.directorApiUrl);
+          if (!base) throw new Error('尚未填写独立导演 API 地址（可在「星绘 › 独立导演 API」填写，或把来源切回跟随酒馆当前聊天模型）');
+          return {
+            rawUrl: base,
+            apiKey: cfg.directorApiKey,
+            model: cfg.directorModel.trim() || 'gpt-4o-mini',
+            temperature: typeof cfg.directorTemperature === 'number' && Number.isFinite(cfg.directorTemperature) ? cfg.directorTemperature : 1.0,
+            reasoningEffort: cfg.directorReasoningEffort,
+            stream: cfg.directorStream,
+          };
+        })()
+      : undefined;
+    return requestChatViaStPreset({
+      presetMode,
+      presetName: cfg.directorPresetName,
+      messages: msgList,
+      worldInfoScanText: opts?.worldInfoScanText,
+      customChannel,
+    });
+  }
+
   if (cfg.directorSource === 'custom') {
     const base = normalizeOpenAiBaseUrl(cfg.directorApiUrl);
     if (!base) throw new Error('尚未填写独立导演 API 地址（可在「全局 › 生图」中填写或切回跟随酒馆聊天模型）');
@@ -2038,11 +2102,10 @@ export async function callDirectorModel(system: string, user: string): Promise<s
         rawUrl: base,
         apiKey: cfg.directorApiKey,
         model: cfg.directorModel.trim() || 'gpt-4o-mini',
-        temperature: 0.4,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
+        temperature: typeof cfg.directorTemperature === 'number' && Number.isFinite(cfg.directorTemperature) ? cfg.directorTemperature : 1.0,
+        reasoningEffort: cfg.directorReasoningEffort,
+        stream: cfg.directorStream,
+        messages: msgList,
       });
     } catch (err) {
       throw new Error(`独立导演模型返回错误：${(err as Error)?.message || String(err)}`);
@@ -2051,7 +2114,9 @@ export async function callDirectorModel(system: string, user: string): Promise<s
 
   const c = ctx();
   if (typeof c.generateRaw === 'function') {
-    const out = await c.generateRaw({ systemPrompt: system, prompt: user });
+    const out = messagesOverride && messagesOverride.length > 0
+      ? await c.generateRaw({ prompt: msgList, responseLength: 32768 })
+      : await c.generateRaw({ systemPrompt: system, prompt: user });
     if (typeof out === 'string' && out.trim()) return out;
   }
   if (typeof c.generateQuietPrompt === 'function') {
@@ -2394,6 +2459,9 @@ export function upsertDirectorChannel(draft: {
   url: string;
   key: string;
   model: string;
+  reasoningEffort?: string;
+  stream?: boolean;
+  temperature?: number;
 }): DirectorChannel {
   const url = draft.url.trim();
   if (!url) throw new Error('请先填写独立导演 Base URL');
@@ -2402,12 +2470,20 @@ export function upsertDirectorChannel(draft: {
   const byId = draft.id ? list.find((c) => c.id === draft.id) : undefined;
   const byName = !byId ? list.find((c) => c.name === cleanName) : undefined;
   const existing = byId ?? byName;
+  const effort = String(draft.reasoningEffort ?? existing?.reasoningEffort ?? '').trim();
+  const stream = typeof draft.stream === 'boolean' ? draft.stream : Boolean(existing?.stream);
+  const temp = typeof draft.temperature === 'number' && Number.isFinite(draft.temperature)
+    ? draft.temperature
+    : existing?.temperature ?? 1.0;
   const channel: DirectorChannel = {
     id: existing?.id ?? `dch_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
     url,
     key: draft.key.trim(),
     model: draft.model.trim(),
+    reasoningEffort: effort,
+    stream,
+    temperature: temp,
   };
   const next = existing ? list.map((c) => (c.id === existing.id ? channel : c)) : [...list, channel];
   updateIllustConfig({
@@ -2417,6 +2493,9 @@ export function upsertDirectorChannel(draft: {
     directorApiUrl: channel.url,
     directorApiKey: channel.key,
     directorModel: channel.model,
+    directorReasoningEffort: effort,
+    directorStream: stream,
+    directorTemperature: temp,
   });
   return channel;
 }
@@ -2435,6 +2514,9 @@ export function importBaiBaiChannelsToDirector(): { count: number; first?: Direc
       url: src.url.trim(),
       key: src.key.trim(),
       model: src.model.trim(),
+      reasoningEffort: src.reasoningEffort ?? '',
+      stream: Boolean(src.stream),
+      temperature: typeof src.temperature === 'number' ? src.temperature : 1.0,
     };
     if (existingIdx >= 0) list[existingIdx] = rec;
     else list.push(rec);
@@ -2450,6 +2532,9 @@ export function importBaiBaiChannelsToDirector(): { count: number; first?: Direc
           directorApiUrl: active.url,
           directorApiKey: active.key,
           directorModel: active.model,
+          directorReasoningEffort: active.reasoningEffort ?? '',
+          directorStream: Boolean(active.stream),
+          directorTemperature: active.temperature ?? 1.0,
         }
       : {}),
   });
@@ -2465,6 +2550,9 @@ export function saveDirectorChannel(name: string): DirectorChannel | null {
     url: cfg.directorApiUrl,
     key: cfg.directorApiKey,
     model: cfg.directorModel,
+    reasoningEffort: cfg.directorReasoningEffort,
+    stream: cfg.directorStream,
+    temperature: cfg.directorTemperature,
   });
 }
 
@@ -2477,6 +2565,9 @@ export function applyDirectorChannel(id: string): DirectorChannel | null {
     directorApiUrl: ch.url,
     directorApiKey: ch.key,
     directorModel: ch.model,
+    directorReasoningEffort: ch.reasoningEffort ?? '',
+    directorStream: Boolean(ch.stream),
+    directorTemperature: ch.temperature ?? 1.0,
   });
   return ch;
 }
@@ -2521,7 +2612,7 @@ export async function testDirectorConnection(override?: { url?: string; key?: st
     const ms = Date.now() - started;
     return `${reply.trim().slice(0, 40) || '(空回复)'} · ${ms}ms`;
   }
-  const reply = await callDirectorModel('You are a connectivity check. Reply with exactly: OK', 'ping');
+  const reply = await callDirectorModel('You are a connectivity check. Reply with exactly: OK', 'ping', undefined, { bypassPreset: true });
   const ms = Date.now() - started;
   return `${reply.trim().slice(0, 40) || '(空回复)'} · ${ms}ms`;
 }
@@ -2882,7 +2973,7 @@ export async function generateIllustrationForMessage(
       const extraThinkTags = settings().thinkTags;
       const prevMsgs = (c.chat as Any[])
         .slice(Math.max(0, messageId - 2), messageId)
-        .filter((m) => m && !m.is_system && typeof m.mes === 'string')
+        .filter((m) => isStoryChatMessage(m))
         .map((m) => {
           const cleaned = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
           return cleaned ? `${m.name || (m.is_user ? user.name : charName)}：${cleaned.slice(-320)}` : '';
@@ -2890,22 +2981,28 @@ export async function generateIllustrationForMessage(
         .filter(Boolean)
         .join('\n');
 
+      const usingStPreset =
+        cfg.directorPresetMode === 'current-preset' || cfg.directorPresetMode === 'named-preset';
+      const hasThPresetEngine = typeof (globalThis as { TavernHelper?: { generate?: unknown } }).TavernHelper?.generate === 'function';
+      // 使用酒馆对话预设（且由 TavernHelper 原生挂载预设）时，预设自身已注入破限、角色卡、人设与世界书，不再重复拼接双份设定
+      const skipRedundantPresetContext = usingStPreset && hasThPresetEngine;
+
       const liveMemoryContext = cfg.useBaiBaiBook !== false
         ? readBaiBaiBookLiveContext(messageId, charName, user.name)
         : '';
-      const cardDesc = readCurrentCardDescForDirector();
-      const worldInfoContext = await readFloorActivatedWorldInfo(messageId);
+      const cardDesc = skipRedundantPresetContext ? '' : readCurrentCardDescForDirector();
+      const worldInfoContext = skipRedundantPresetContext ? '' : await readFloorActivatedWorldInfo(messageId);
 
       // 优先使用页面已渲染后的可见正文段落（已由酒馆和预设正则去掉了思考块、水印、状态栏与选项），与 DOM 挂载段落 100% 对齐
       const renderedStory = readRenderedStoryTextForFloor(messageId);
       const effectiveStoryText = renderedStory || message.mes;
 
-      const { system, user: userPrompt } = buildDirectorPrompt({
+      const { system, user: userPrompt, messages: directorMessages } = buildDirectorPrompt({
         messageText: effectiveStoryText,
         recentContext: prevMsgs,
         liveMemoryContext,
         cardDesc: cardDesc || undefined,
-        userPersonaDesc: user.description || undefined,
+        userPersonaDesc: skipRedundantPresetContext ? undefined : (user.description || undefined),
         worldInfoContext: worldInfoContext || undefined,
         wantNaturalLanguage: cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
         wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
@@ -2923,14 +3020,16 @@ export async function generateIllustrationForMessage(
         focusPassage: focusPassage || undefined,
         directorCustomPrompt: cfg.directorCustomPrompt || undefined,
         backend: cfg.backend,
-        enableJailbreak: cfg.enableJailbreak !== false,
+        enableJailbreak: usingStPreset ? false : cfg.enableJailbreak !== false,
         jailbreakPrompt: cfg.jailbreakPrompt || undefined,
         enableNaiSpec: cfg.enableNaiSpec !== false,
         naiSpecPrompt: cfg.naiSpecPrompt || undefined,
         enableNaiThinking: cfg.enableNaiThinking !== false,
         naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
       });
-      const rawDirector = await callDirectorModel(system, userPrompt);
+      const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
+        worldInfoScanText: effectiveStoryText,
+      });
 
       // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」，同卡所有聊天存档共享且当楼即刻生效！
       if (cfg.autoLockCharacters !== false) {

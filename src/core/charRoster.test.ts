@@ -638,7 +638,7 @@ describe('charRoster — card-shared face-lock library, cover direct lock, on-de
     expect(assembledGpt.fullPrompt).toContain('long black hair');
     expect(assembledGpt.fullPrompt).not.toContain('配角大师兄');
 
-    // 4. 导演提示词完整携带 User 人设描述、角色卡描述与激活世界书上下文
+    // 4. 导演提示词完整携带 User 人设描述、角色卡描述与激活世界书上下文（柏宝绘对齐：分层移入 system 避免触发中转 user 审核）
     const dir = buildDirectorPrompt({
       messageText: '他低头看向怀里的你。',
       charName: '角色甲',
@@ -647,9 +647,12 @@ describe('charRoster — card-shared face-lock library, cover direct lock, on-de
       userPersonaDesc: '测试玩家：女性，及腰乌黑长卷发。',
       worldInfoContext: '【人物设定】角色甲常穿深色风衣。',
     });
-    expect(dir.user).toContain('及腰乌黑长卷发');
-    expect(dir.user).toContain('黑短发高大青年');
-    expect(dir.user).toContain('常穿深色风衣');
+    expect(dir.system).toContain('及腰乌黑长卷发');
+    expect(dir.system).toContain('黑短发高大青年');
+    expect(dir.system).toContain('常穿深色风衣');
+    expect(dir.user).not.toContain('及腰乌黑长卷发');
+    expect(dir.messages[0]?.role).toBe('system');
+    expect(dir.messages[dir.messages.length - 1]?.role).toBe('user');
 
     // 5. 画师串来源精准区分（即使早期导入写成 custom 的 chatu8_* 也自动归回 chatu8）
     expect(resolveStylePresetSource({ id: 'chatu8_1oqaybu', source: 'custom' })).toBe('chatu8');

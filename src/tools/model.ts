@@ -207,13 +207,21 @@ export function installModelGuard(): void {
   const et = c.eventTypes;
   if (!et?.OAI_PRESET_CHANGED_BEFORE || !et?.OAI_PRESET_CHANGED_AFTER) return;
   let before: ModelChoice | null = null;
+  let profileBusyUntil = 0;
+  const markProfileBusy = () => { profileBusyUntil = Date.now() + 4500; };
+  document.addEventListener('change', (e) => {
+    if ((e.target as Element | null)?.id === 'connection_profiles') markProfileBusy();
+  }, true);
+  if (et.CONNECTION_PROFILE_LOADED) {
+    c.eventSource.on(et.CONNECTION_PROFILE_LOADED, () => { profileBusyUntil = Date.now() + 1200; });
+  }
   c.eventSource.on(et.OAI_PRESET_CHANGED_BEFORE, () => { before = currentModel(); });
   c.eventSource.on(et.OAI_PRESET_CHANGED_AFTER, () => {
     const prev = before;
     before = null;
-    if (!prev?.model || quiet > 0) return;
+    if (!prev?.model || quiet > 0 || Date.now() < profileBusyUntil) return;
     setTimeout(() => {
-      if (quiet > 0) return;
+      if (quiet > 0 || Date.now() < profileBusyUntil) return;
       const now = currentModel();
       if (sameModel(prev, now)) return;
       // 预设里没存模型 → 模型被清空，没法聊天，没人想要这个结果：直接换回原来的，说一声

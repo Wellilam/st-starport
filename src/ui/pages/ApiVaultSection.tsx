@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
+import { normalizeOpenAiBaseUrl } from '../../core/illust';
 import { confirmText, toast } from '../../st/st';
 import {
   API_SOURCES,
   activeVaultId,
+  apiLiveTick,
   apiVaultEntries,
   applyApiVaultEntry,
   deleteApiVaultEntry,
+  ensureApiLiveEventsBound,
   ensureApiVaultLoaded,
   fetchModelsFromEndpoint,
   getApiSourceMeta,
@@ -19,9 +22,11 @@ import {
 import { Section } from './parts';
 
 export function ApiVaultSection() {
+  void apiLiveTick.value;
   const [editing, setEditing] = useState<Partial<ApiVaultEntry> | null>(null);
   const [fetching, setFetching] = useState(false);
   const [applying, setApplying] = useState<string | null>(null);
+  const [switchingNative, setSwitchingNative] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [groupFilter, setGroupFilter] = useState('ALL');
   const [nativeQuery, setNativeQuery] = useState('');
@@ -29,6 +34,7 @@ export function ApiVaultSection() {
   const [showAllVault, setShowAllVault] = useState(false);
 
   useEffect(() => {
+    ensureApiLiveEventsBound();
     void ensureApiVaultLoaded();
   }, []);
 
@@ -138,25 +144,44 @@ export function ApiVaultSection() {
 
       {nativeProfiles.length > 0 && (
         <div class="stm-api-native-strip">
-          <div class="stn-form-row" style={{ alignItems: 'center' }}>
+          <div class="stn-form-row" style={{ alignItems: 'center', gap: '6px' }}>
             <small class="stn-muted" style={{ whiteSpace: 'nowrap' }}>
               <i class="fa-solid fa-plug" aria-hidden="true" /> 酒馆连接预设 ({nativeProfiles.length})：
             </small>
             <select
               class="text_pole stn-select"
+              disabled={switchingNative}
               value={activeNative?.id ?? ''}
               onChange={(e) => {
                 const v = (e.currentTarget as HTMLSelectElement).value;
-                if (v) void switchNativeProfile(v);
+                if (!v) return;
+                setSwitchingNative(true);
+                void switchNativeProfile(v).finally(() => setSwitchingNative(false));
               }}
             >
-              {!activeNative && <option value="">— 点选快速切换酒馆连接预设 —</option>}
+              {!activeNative && <option value="">— 未选用连接预设（点此切换） —</option>}
               {nativeProfiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.active ? `✓ ${p.name}（当前）` : p.name}
                 </option>
               ))}
             </select>
+            {activeNative && (
+              <button
+                type="button"
+                class="stm-ghost-pill"
+                style={{ flexShrink: 0 }}
+                disabled={switchingNative}
+                title={`重新应用连接预设「${activeNative.name}」的接口地址与模型`}
+                onClick={() => {
+                  setSwitchingNative(true);
+                  void switchNativeProfile(activeNative.id).finally(() => setSwitchingNative(false));
+                }}
+              >
+                <i class={`fa-solid ${switchingNative ? 'fa-spinner fa-spin' : 'fa-rotate-right'}`} aria-hidden="true" />
+                {switchingNative ? '切换中' : '重连'}
+              </button>
+            )}
           </div>
           {nativeProfiles.length <= 5 ? (
             <div class="stm-folder-pills" style={{ marginTop: '6px' }}>
@@ -164,8 +189,12 @@ export function ApiVaultSection() {
                 <button
                   key={p.id}
                   type="button"
+                  disabled={switchingNative}
                   class={`stm-pill ${p.active ? 'active' : ''}`}
-                  onClick={() => void switchNativeProfile(p.id)}
+                  onClick={() => {
+                    setSwitchingNative(true);
+                    void switchNativeProfile(p.id).finally(() => setSwitchingNative(false));
+                  }}
                 >
                   <i class="fa-solid fa-plug" aria-hidden="true" /> {p.name}
                 </button>
@@ -177,7 +206,7 @@ export function ApiVaultSection() {
                 <span class="stm-fold-lead">
                   <i class="fa-solid fa-chevron-right stm-fold-chev" /> 展开全部 {nativeProfiles.length} 个连接插头标签
                 </span>
-                <span class="stm-fold-meta">{activeNative ? `当前：${activeNative.name}` : '已收起防刷屏'}</span>
+                <span class="stm-fold-meta">{switchingNative ? '正在切换…' : activeNative ? `当前：${activeNative.name}` : '未选用连接预设'}</span>
               </summary>
               <div class="stm-fold-body">
                 {nativeProfiles.length > 8 && (
@@ -194,8 +223,12 @@ export function ApiVaultSection() {
                     <button
                       key={p.id}
                       type="button"
+                      disabled={switchingNative}
                       class={`stm-pill ${p.active ? 'active' : ''}`}
-                      onClick={() => void switchNativeProfile(p.id)}
+                      onClick={() => {
+                        setSwitchingNative(true);
+                        void switchNativeProfile(p.id).finally(() => setSwitchingNative(false));
+                      }}
                     >
                       <i class="fa-solid fa-plug" aria-hidden="true" /> {p.name}
                     </button>
@@ -341,7 +374,9 @@ export function ApiVaultSection() {
         <div class="stm-api-vault-grid">
           {visibleVault.map((rec) => {
             const meta = getApiSourceMeta(rec.source);
-            const isAct = curId === rec.id || (live.source === rec.source && live.model === rec.model && (!rec.url || live.url === rec.url));
+            const sameUrl = !rec.url || normalizeOpenAiBaseUrl(live.url) === normalizeOpenAiBaseUrl(rec.url);
+            const matchesLive = live.source === rec.source && live.model === rec.model && sameUrl;
+            const isAct = (!activeNative && curId === rec.id && (!rec.model || live.model === rec.model)) || matchesLive;
             return (
               <div key={rec.id} class={`stm-api-card ${isAct ? 'is-active' : ''}`}>
                 <div class="stm-api-card-main">

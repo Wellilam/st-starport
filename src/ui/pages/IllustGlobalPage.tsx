@@ -26,7 +26,7 @@ import {
   type MessageIllustration,
 } from '../../core/illust';
 import { personaCards, personaName, personaThumb, personaTitle } from '../../st/personas';
-import { askText, confirmText, ctx, settings, toast, type Any, type IllustBackendId, type IllustDisplaySize, type IllustOrientationMode, type NaiUcPresetId, type StylePreset } from '../../st/st';
+import { askText, confirmText, ctx, settings, toast, type Any, type DirectorPresetMode, type IllustBackendId, type IllustDisplaySize, type IllustOrientationMode, type NaiUcPresetId, type StylePreset } from '../../st/st';
 import { thumbnailUrl } from '../../tools/cards/cards';
 import {
   activeBaiBaiImageExtId,
@@ -81,7 +81,12 @@ import { openIllustrationLightbox } from '../../tools/illust/inlineMount';
 import { createStyleThumbnail, openNaiInspector } from '../../tools/illust/naiInspect';
 import { privateGalleryAddon } from '../../privateSlot';
 import { illustStudioTab, type IllustStudioTab } from '../views';
-import { apiVaultEntries, ensureApiVaultLoaded } from '../../tools/studio/apiVault';
+import {
+  apiVaultEntries,
+  ensureApiVaultLoaded,
+  getLoadedStChatPresetName,
+  listStChatPresetNames,
+} from '../../tools/studio/apiVault';
 import { CharacterRosterSection } from '../CharacterRosterSection';
 import { Tag, Toggle } from '../common';
 import { Section } from './parts';
@@ -182,11 +187,26 @@ export function IllustGlobalPage() {
   const [dirModels, setDirModels] = useState<string[]>([]);
   const [fetchingDirModels, setFetchingDirModels] = useState(false);
   const [testingDir, setTestingDir] = useState(false);
+  const [stPresetNames, setStPresetNames] = useState<string[]>(() => listStChatPresetNames());
+  useEffect(() => {
+    void ensureApiVaultLoaded();
+    setStPresetNames(listStChatPresetNames());
+  }, []);
+  const loadedStPreset = getLoadedStChatPresetName();
+  const vaultChannels = apiVaultEntries.value.filter((v) => Boolean(v.url?.trim()));
   const directorChannels = allDirectorChannels();
   const matchedActiveDirCh =
     directorChannels.find((c) => c.id === cfg.activeDirectorChannelId) ??
     directorChannels.find((c) => c.url === cfg.directorApiUrl.trim() && c.key === cfg.directorApiKey.trim() && c.model === cfg.directorModel.trim());
-  const [dirDraft, setDirDraft] = useState<{ id: string; name: string; url: string; key: string; model: string }>(() =>
+  const [dirDraft, setDirDraft] = useState<{
+    id: string;
+    name: string;
+    url: string;
+    key: string;
+    model: string;
+    reasoningEffort?: string;
+    stream?: boolean;
+  }>(() =>
     matchedActiveDirCh
       ? { ...matchedActiveDirCh }
       : {
@@ -195,6 +215,8 @@ export function IllustGlobalPage() {
           url: cfg.directorApiUrl || '',
           key: cfg.directorApiKey || '',
           model: cfg.directorModel || '',
+          reasoningEffort: cfg.directorReasoningEffort || '',
+          stream: Boolean(cfg.directorStream),
         },
   );
   const [syncingC8, setSyncingC8] = useState(false);
@@ -210,9 +232,46 @@ export function IllustGlobalPage() {
   const coverInputRef = useRef<HTMLInputElement>(null);
   const styleJsonInputRef = useRef<HTMLInputElement>(null);
   const externalPluginsRef = useRef<HTMLDetailsElement>(null);
+  const [showHowTo, setShowHowTo] = useState(false);
   const savedProfiles = allIllustProfiles();
   const privAddon = privateGalleryAddon.value;
   const illustTab: IllustStudioTab = rawIllustTab === 'delivery' && !privAddon?.Component ? 'conn' : rawIllustTab;
+
+  const naiShortLabel = (NAI_MODELS.find((m) => m.id === cfg.naiModel)?.label || cfg.naiModel || 'V4.5')
+    .replace(/^NovelAI\s*Diffusion\s*/i, '')
+    .replace(/^NovelAI\s*/i, '')
+    .slice(0, 14);
+  const connReady =
+    cfg.backend === 'novelai'
+      ? cfg.naiMode === 'st-proxy' || Boolean(cfg.naiApiKey.trim())
+      : cfg.backend === 'openai'
+        ? Boolean(cfg.oaiApiUrl.trim() && cfg.oaiApiKey.trim())
+        : cfg.backend === 'sdwebui'
+          ? Boolean(cfg.sdApiUrl.trim())
+          : Boolean(cfg.comfyApiUrl.trim());
+  const connSummary =
+    cfg.backend === 'novelai'
+      ? (!connReady ? '还没填密钥' : `NAI ${naiShortLabel} · ${cfg.naiMode === 'st-proxy' ? '代理' : '直连'}`)
+      : cfg.backend === 'openai'
+        ? (!connReady ? '还没填密钥' : `GPT · ${cfg.oaiModel || 'image-2'}`)
+        : cfg.backend === 'sdwebui'
+          ? (!connReady ? '还没填地址' : 'SD WebUI')
+          : (!connReady ? '还没填地址' : 'ComfyUI');
+  const directorReady =
+    (cfg.directorSource === 'st' || Boolean(cfg.directorApiUrl.trim())) &&
+    (cfg.directorPresetMode !== 'named-preset' || Boolean(cfg.directorPresetName?.trim()));
+  const presetSuffix =
+    cfg.directorPresetMode === 'current-preset'
+      ? ' · 当前预设'
+      : cfg.directorPresetMode === 'named-preset'
+        ? ` · ${cfg.directorPresetName || '待选预设'}`
+        : '';
+  const directorSummary = !directorReady
+    ? (cfg.directorPresetMode === 'named-preset' && !cfg.directorPresetName?.trim() ? '还没选预设' : '还没填地址')
+    : cfg.directorSource === 'st'
+      ? `跟随聊天模型${presetSuffix}`
+      : `${(cfg.directorModel || '独立模型').slice(0, 16)}${presetSuffix}`;
+  const hasUnimportedExt = (bbi.found || c8.found) && bbCounts.styles === 0 && c8Counts.styles === 0;
 
   const openExternalPlugins = () => {
     setIllustTab('conn');
@@ -396,18 +455,18 @@ export function IllustGlobalPage() {
 
   return (
     <div class="stn-page stm-illust-studio">
-      <div class="stm-studio-segbar" role="tablist" aria-label="星绘配置分区">
+      <div class="stm-studio-segbar" role="tablist" aria-label="星绘配置步骤">
         <button type="button" role="tab" aria-selected={illustTab === 'conn'} class={illustTab === 'conn' ? 'active' : ''} onClick={() => setIllustTab('conn')}>
-          <i class="fa-solid fa-plug" aria-hidden="true" /> 接口与连接
-        </button>
-        <button type="button" role="tab" aria-selected={illustTab === 'styles'} class={illustTab === 'styles' ? 'active' : ''} onClick={() => setIllustTab('styles')}>
-          <i class="fa-solid fa-palette" aria-hidden="true" /> 画风预设 ({presets.length})
+          <i class="fa-solid fa-plug" aria-hidden="true" /> ① 生图接口
         </button>
         <button type="button" role="tab" aria-selected={illustTab === 'director'} class={illustTab === 'director' ? 'active' : ''} onClick={() => setIllustTab('director')}>
-          <i class="fa-solid fa-clapperboard" aria-hidden="true" /> AI 导演与规则
+          <i class="fa-solid fa-clapperboard" aria-hidden="true" /> ② 导演模型
+        </button>
+        <button type="button" role="tab" aria-selected={illustTab === 'styles'} class={illustTab === 'styles' ? 'active' : ''} onClick={() => setIllustTab('styles')}>
+          <i class="fa-solid fa-palette" aria-hidden="true" /> ③ 画风预设 ({presets.length})
         </button>
         <button type="button" role="tab" aria-selected={illustTab === 'roster'} class={illustTab === 'roster' ? 'active' : ''} onClick={() => setIllustTab('roster')}>
-          <i class="fa-solid fa-address-card" aria-hidden="true" /> 角色库
+          <i class="fa-solid fa-address-card" aria-hidden="true" /> ④ 角色库
         </button>
         {privAddon?.Component && (
           <button type="button" role="tab" aria-selected={illustTab === 'delivery'} class={illustTab === 'delivery' ? 'active' : ''} onClick={() => setIllustTab('delivery')}>
@@ -416,7 +475,7 @@ export function IllustGlobalPage() {
         )}
       </div>
 
-      {/* 顶部一体化总控与通道切换条（进入私享图库投递页时自动让位，释放整屏照片墙空间） */}
+      {/* 顶部状态总览与步骤指示栏 */}
       {illustTab !== 'delivery' && (
       <div class="stm-illust-top-bar">
         <div class="stm-illust-top-row">
@@ -428,112 +487,22 @@ export function IllustGlobalPage() {
                 type="button"
                 class={`stm-quick-pill ${cfg.autoGenerate ? 'on' : ''}`}
                 onClick={() => updateIllustConfig({ autoGenerate: !cfg.autoGenerate })}
-                title="AI 回复完成后自动生成插图"
+                title="开启后，角色每次回复完会自动生成插图"
               >
                 <i class={`fa-solid ${cfg.autoGenerate ? 'fa-check' : 'fa-wand-magic-sparkles'}`} /> 自动配图
               </button>
               <button
                 type="button"
-                class={`stm-quick-pill ${cfg.placement === 'inline' ? 'on' : ''}`}
-                onClick={() => updateIllustConfig({ placement: cfg.placement === 'inline' ? 'bottom' : 'inline' })}
-                title="开启时嵌在正文对应原句下方；关闭时挂在消息底部"
+                class={`stm-quick-pill ${showHowTo ? 'on' : ''}`}
+                onClick={() => setShowHowTo((v) => !v)}
+                title="查看聊天里的三种生图方式"
               >
-                <i class="fa-solid fa-align-left" /> 嵌在正文中
-              </button>
-              <button
-                type="button"
-                class={`stm-quick-pill ${cfg.useBaiBaiBook !== false ? 'on' : ''}`}
-                onClick={() => updateIllustConfig({ useBaiBaiBook: cfg.useBaiBaiBook === false })}
-                title="自动读取柏宝书当前楼层衣物与地点，换装后不画旧衣服"
-              >
-                <i class="fa-solid fa-shirt" /> 联动换装
-              </button>
-              <button
-                type="button"
-                class={`stm-quick-pill ${cfg.autoCollapse ? 'on' : ''}`}
-                onClick={() => updateIllustConfig({ autoCollapse: !cfg.autoCollapse })}
-                title="开启后新生成的插图默认收起成细条防窥"
-              >
-                <i class="fa-solid fa-eye-slash" /> 默认折叠
+                <i class="fa-regular fa-circle-question" /> 使用说明
               </button>
             </div>
           </div>
 
           <div class="stm-illust-top-picks">
-            <div
-              class="stm-illust-count-pick"
-              title="柏宝绘式无上限动态张数：最少设 0 时，自动配图遇到平淡过渡楼层可自动跳过不出图；导演只在不同场景间挑图，不凑数；手动点插图或框选「划线生图」保底至少 1 张"
-            >
-              <span>单楼张数</span>
-              <input
-                type="number"
-                class="text_pole stm-count-num"
-                aria-label="单楼最少生图张数"
-                min={0}
-                step={1}
-                value={cfg.minImages ?? 1}
-                onChange={(e) => {
-                  const raw = Number((e.currentTarget as HTMLInputElement).value);
-                  const nextMin = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
-                  const curMax = cfg.maxImages ?? 1;
-                  updateIllustConfig({
-                    minImages: nextMin,
-                    maxImages: Math.max(1, nextMin, curMax),
-                  });
-                }}
-              />
-              <span class="stm-count-tilde">～</span>
-              <input
-                type="number"
-                class="text_pole stm-count-num"
-                aria-label="单楼最多生图张数"
-                min={1}
-                step={1}
-                value={cfg.maxImages ?? 1}
-                onChange={(e) => {
-                  const raw = Number((e.currentTarget as HTMLInputElement).value);
-                  const nextMax = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
-                  const curMin = cfg.minImages ?? 1;
-                  updateIllustConfig({
-                    minImages: Math.min(curMin, nextMax),
-                    maxImages: nextMax,
-                  });
-                }}
-              />
-              <span>张</span>
-            </div>
-
-            <label
-              class="stm-illust-height-pick"
-              title="多图同时出图路数：内置 1.5s 原子错峰发包闸门与 HTTP 429 自动读秒退避重试；官方站或严格 1 秒/次中转建议 1~2 路，宽松站可开 3~4 路"
-            >
-              <span>并发</span>
-              <select
-                class="text_pole stn-select"
-                value={String(cfg.concurrency ?? 1)}
-                onChange={(e) => updateIllustConfig({ concurrency: Number((e.currentTarget as HTMLSelectElement).value) })}
-              >
-                <option value="1">1 路（稳妥）</option>
-                <option value="2">2 路并发</option>
-                <option value="3">3 路并发</option>
-                <option value="4">4 路并发</option>
-              </select>
-            </label>
-
-            <label class="stm-illust-height-pick" title="聊天楼层内插图最大显示高度">
-              <span>显示高度</span>
-              <select
-                class="text_pole stn-select"
-                value={cfg.displaySize || 'medium'}
-                onChange={(e) => updateIllustConfig({ displaySize: (e.currentTarget as HTMLSelectElement).value as IllustDisplaySize })}
-              >
-                <option value="small">小 (400px)</option>
-                <option value="medium">中 (600px)</option>
-                <option value="large">大 (800px)</option>
-                <option value="full">铺满不限高</option>
-              </select>
-            </label>
-
             {privAddon && !privAddon.Component && (
               <button
                 type="button"
@@ -550,7 +519,7 @@ export function IllustGlobalPage() {
               type="button"
               class="stn-btn stn-btn-small"
               disabled={testingSample}
-              title="免进聊天跳过导演大模型，直接用当前通道、模型、画师串与 Vibe 试画一张样图测试连接与画风"
+              title="用当前接口和画风试画一张样图，确认连接是否正常"
               onClick={() => { void onRunSampleTest(); }}
             >
               <i class={`fa-solid ${testingSample ? 'fa-spinner fa-spin' : 'fa-flask'}`} />
@@ -561,101 +530,96 @@ export function IllustGlobalPage() {
               type="button"
               class="stn-btn stn-btn-small stn-btn-primary"
               disabled={savingNow}
-              title="所有改动均会自动保存；点击此按钮可立即强制写入酒馆服务端与防丢备份文件"
+              title="立即把当前设置保存到服务器"
               onClick={() => { void onSaveDefaultNow(); }}
             >
               <i class={`fa-solid ${savingNow ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
-              {savingNow ? '保存中…' : '保存默认'}
+              {savingNow ? '保存中…' : '保存'}
             </button>
           </div>
         </div>
 
-        <div class="stm-backend-segbar" role="tablist" aria-label="生图后端通道">
-          {BACKENDS.map((b) => (
-            <button
-              key={b.id}
-              type="button"
-              role="tab"
-              aria-selected={cfg.backend === b.id}
-              class={cfg.backend === b.id ? 'active' : ''}
-              onClick={() => {
-                setEditingStyleId(null);
-                updateIllustConfig({ backend: b.id });
-              }}
-            >
-              <i class={`fa-solid ${b.icon}`} aria-hidden="true" />
-              <span>{b.title}</span>
-            </button>
-          ))}
+        <div class="stm-guide-stepper" role="navigation" aria-label="配置状态概览">
+          <button
+            type="button"
+            class={`stm-guide-step ${illustTab === 'conn' ? 'is-current' : ''} ${connReady ? 'is-ok' : 'is-warn'}`}
+            onClick={() => setIllustTab('conn')}
+          >
+            <span class="stm-guide-step-badge">{connReady ? '✓' : '1'}</span>
+            <span class="stm-guide-step-text">
+              <b>生图接口</b>
+              <small>{connSummary}</small>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class={`stm-guide-step ${illustTab === 'director' ? 'is-current' : ''} ${directorReady ? 'is-ok' : 'is-warn'}`}
+            onClick={() => setIllustTab('director')}
+          >
+            <span class="stm-guide-step-badge">{directorReady ? '✓' : '2'}</span>
+            <span class="stm-guide-step-text">
+              <b>导演模型</b>
+              <small>{directorSummary}</small>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class={`stm-guide-step ${illustTab === 'styles' ? 'is-current' : ''} is-ok`}
+            onClick={() => setIllustTab('styles')}
+          >
+            <span class="stm-guide-step-badge">✓</span>
+            <span class="stm-guide-step-text">
+              <b>画风预设</b>
+              <small>{curStyle.name}</small>
+            </span>
+          </button>
         </div>
 
-        {/* 星港统一生图方案快切栏 */}
-        {(() => {
-          const activeOwnProfile = savedProfiles.find(
-            (prof) => cfg.activeProfileId === prof.id && cfg.backend === prof.backend && cfg.activeStyleId === prof.activeStyleId,
-          );
-          const effectiveSummary = cardOverride
-            ? `本卡锁定（${cardOverride.label}）`
-            : activeOwnProfile
-              ? `${activeOwnProfile.name} 方案`
-              : `${cfg.backend === 'novelai' ? 'NAI' : cfg.backend === 'openai' ? 'GPT' : cfg.backend} · ${curStyle.name}`;
-          return (
-            <div class="stm-profile-bar">
-              <span class="stm-profile-lead">
-                <i class="fa-solid fa-layer-group" /> 当前生效：<b>{effectiveSummary}</b>
-              </span>
-              <div class="stm-size-pills">
-                {savedProfiles.length === 0 ? (
-                  <small class="stn-muted">点右侧「存为新方案」即可打包通道、模型、画师串与 Vibe 一键快切</small>
-                ) : (
-                  savedProfiles.map((prof) => {
-                    const isAct = !cardOverride && activeOwnProfile?.id === prof.id;
-                    return (
-                      <span key={prof.id} class={`stm-profile-chip ${isAct ? 'active' : ''}`}>
-                        <button
-                          type="button"
-                          class="stm-profile-pick"
-                          onClick={() => applyIllustProfile(prof.id)}
-                          title={`切换至方案「${prof.name}」（${prof.backend}）`}
-                        >
-                          {prof.name}
-                        </button>
-                        {isAct && (
-                          <button
-                            type="button"
-                            class="stm-profile-mini-btn"
-                            title="用当前页面改动覆盖更新此方案"
-                            onClick={() => {
-                              saveCurrentAsIllustProfile(prof.name, prof.id);
-                              toast('success', `已更新方案「${prof.name}」`);
-                            }}
-                          >
-                            <i class="fa-solid fa-arrows-rotate" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          class="stm-profile-mini-btn danger"
-                          title={`删除方案「${prof.name}」`}
-                          onClick={async () => {
-                            if (await confirmText(`删除方案「${prof.name}」`, '仅删除方案快捷记录，不影响已存画师串。', '删除')) {
-                              deleteIllustProfile(prof.id);
-                            }
-                          }}
-                        >
-                          <i class="fa-solid fa-xmark" />
-                        </button>
-                      </span>
-                    );
-                  })
-                )}
-                <button type="button" class="stn-btn stn-btn-small" onClick={() => { void onSaveNewProfile(); }}>
-                  <i class="fa-solid fa-plus" /> 存为新方案
-                </button>
+        {hasUnimportedExt && (
+          <div class="stm-onboard-banner">
+            <div class="stm-onboard-banner-text">
+              <b><i class="fa-solid fa-wand-magic-sparkles" /> 检测到已安装{bbi.found && c8.found ? '柏宝绘与智绘姬' : bbi.found ? '柏宝绘' : '智绘姬'}</b>
+              <small>可以直接导入现有的生图接口、画师串、Vibe 和角色档案，不用重新填写</small>
+            </div>
+            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={openExternalPlugins}>
+              导入现有配置 ›
+            </button>
+          </div>
+        )}
+
+        {showHowTo && (
+          <div class="stm-howto-card">
+            <div class="stm-howto-head">
+              <b><i class="fa-regular fa-compass" /> 聊天里的三种生图方式</b>
+              <button type="button" class="stn-linkbtn" onClick={() => setShowHowTo(false)}>收起</button>
+            </div>
+            <div class="stm-howto-grid">
+              <div class="stm-howto-item">
+                <span class="stm-howto-ico"><i class="fa-solid fa-wand-magic-sparkles" /></span>
+                <div>
+                  <b>自动配图</b>
+                  <small>开启顶栏「自动配图」后，角色每次回复完会自动挑选画面插进正文。</small>
+                </div>
+              </div>
+              <div class="stm-howto-item">
+                <span class="stm-howto-ico"><i class="fa-solid fa-palette" /></span>
+                <div>
+                  <b>按楼层生图</b>
+                  <small>点消息右上角的「🎨」，或在聊天侧栏里选择历史楼层单独生图。</small>
+                </div>
+              </div>
+              <div class="stm-howto-item">
+                <span class="stm-howto-ico"><i class="fa-solid fa-pen-nib" /></span>
+                <div>
+                  <b>按段落生图</b>
+                  <small>选中或双击正文某一段，在精修栏点「为此段生图」，只画那一段。</small>
+                </div>
               </div>
             </div>
-          );
-        })()}
+          </div>
+        )}
 
         {sampleResult && (
           <div class="stm-sample-preview-bar">
@@ -742,51 +706,102 @@ export function IllustGlobalPage() {
         {illustTab === 'delivery' && privAddon?.Component && <privAddon.Component />}
         {illustTab === 'conn' && (
           <>
-          {/* 1. NovelAI 通道配置 */}
-          {cfg.backend === 'novelai' && (
-            <Section title="NovelAI 模型与连接">
-              <label class="stn-field">
-                <span class="stn-field-head"><span class="stn-field-label">NovelAI 模型版本</span></span>
-                <select class="text_pole stn-select" value={cfg.naiModel} onChange={(e) => updateIllustConfig({ naiModel: (e.currentTarget as HTMLSelectElement).value })}>
-                  {NAI_MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                </select>
-              </label>
-
-              <div class="stn-switch-row">
-                <div class="stn-switch-text">
-                  <span>启用双人角色独立分区防串色</span>
-                  <small>双人同框时将各角色外貌分槽投喂（V5 / V4.5 / V4）</small>
-                </div>
-                <Toggle checked={cfg.naiUseCharPrompts} onChange={(v) => updateIllustConfig({ naiUseCharPrompts: v })} />
-              </div>
-
-              <div class="stn-switch-row">
-                <div class="stn-switch-text">
-                  <span>自动附加官方质量词 (Add Quality Tags)</span>
-                  <small>对齐 NAI 官网开关，按当前模型自动补齐 masterpiece / very aesthetic 等质量后缀</small>
-                </div>
-                <Toggle checked={cfg.naiQualityToggle !== false} onChange={(v) => updateIllustConfig({ naiQualityToggle: v })} />
-              </div>
-
-              <label class="stn-field">
-                <span class="stn-field-head">
-                  <span class="stn-field-label">官方负面词档位 (Undesired Content)</span>
-                  <small class="stn-field-hint">与画师串负面词自动去重合并</small>
-                </span>
-                <select
-                  class="text_pole stn-select"
-                  value={cfg.naiUcPreset || 'heavy'}
-                  onChange={(e) => updateIllustConfig({ naiUcPreset: (e.currentTarget as HTMLSelectElement).value as NaiUcPresetId })}
+          <Section
+            title="生图通道与快捷方案"
+            hint="选择生图服务，也可以把当前参数和画风存成方案方便一键切换"
+          >
+            <div class="stm-backend-segbar" role="tablist" aria-label="生图后端通道">
+              {BACKENDS.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={cfg.backend === b.id}
+                  class={cfg.backend === b.id ? 'active' : ''}
+                  onClick={() => {
+                    setEditingStyleId(null);
+                    updateIllustConfig({ backend: b.id });
+                  }}
                 >
-                  {NAI_UC_PRESETS.map((u) => (
-                    <option key={u.id} value={u.id}>{u.label}</option>
-                  ))}
-                </select>
-              </label>
+                  <i class={`fa-solid ${b.icon}`} aria-hidden="true" />
+                  <span>{b.title}</span>
+                </button>
+              ))}
+            </div>
 
+            {(() => {
+              const activeOwnProfile = savedProfiles.find(
+                (prof) => cfg.activeProfileId === prof.id && cfg.backend === prof.backend && cfg.activeStyleId === prof.activeStyleId,
+              );
+              const effectiveSummary = cardOverride
+                ? `本卡锁定（${cardOverride.label}）`
+                : activeOwnProfile
+                  ? `${activeOwnProfile.name} 方案`
+                  : `${cfg.backend === 'novelai' ? 'NAI' : cfg.backend === 'openai' ? 'GPT' : cfg.backend} · ${curStyle.name}`;
+              return (
+                <div class="stm-profile-bar">
+                  <span class="stm-profile-lead">
+                    <i class="fa-solid fa-layer-group" /> 当前组合：<b>{effectiveSummary}</b>
+                  </span>
+                  <div class="stm-size-pills">
+                    {savedProfiles.map((prof) => {
+                      const isAct = !cardOverride && activeOwnProfile?.id === prof.id;
+                      return (
+                        <span key={prof.id} class={`stm-profile-chip ${isAct ? 'active' : ''}`}>
+                          <button
+                            type="button"
+                            class="stm-profile-pick"
+                            onClick={() => applyIllustProfile(prof.id)}
+                            title={`切换至方案「${prof.name}」（${prof.backend}）`}
+                          >
+                            {prof.name}
+                          </button>
+                          {isAct && (
+                            <button
+                              type="button"
+                              class="stm-profile-mini-btn"
+                              title="用当前页面改动覆盖更新此方案"
+                              onClick={() => {
+                                saveCurrentAsIllustProfile(prof.name, prof.id);
+                                toast('success', `已更新方案「${prof.name}」`);
+                              }}
+                            >
+                              <i class="fa-solid fa-arrows-rotate" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="stm-profile-mini-btn danger"
+                            title={`删除方案「${prof.name}」`}
+                            onClick={async () => {
+                              if (await confirmText(`删除方案「${prof.name}」`, '仅删除方案快捷记录，不影响已存画师串。', '删除')) {
+                                deleteIllustProfile(prof.id);
+                              }
+                            }}
+                          >
+                            <i class="fa-solid fa-xmark" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                    <button type="button" class="stn-btn stn-btn-small" onClick={() => { void onSaveNewProfile(); }}>
+                      <i class="fa-solid fa-plus" /> 存为快捷方案
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </Section>
+
+          {/* 1. NovelAI 通道配置（核心凭证与模型直接摊开，不再把填 Token 的框藏进折叠抽屉） */}
+          {cfg.backend === 'novelai' && (
+            <Section
+              title="NovelAI 连接与模型"
+              hint="填好密钥后，可以点右上角「试画样图」看看连接是否正常"
+            >
               {bbi.found && bbi.naiEndpoints.length > 0 && (
                 <div class="stm-baibai-plans">
-                  <small class="stn-muted">点选切换柏宝绘已存生图接入点（自动同步地址与密钥）：</small>
+                  <small class="stn-muted">从柏宝绘已存接入点填入地址与密钥：</small>
                   <div class="stm-size-pills">
                     {bbi.naiEndpoints.map((ep) => {
                       const cleanEpUrl = ep.url.replace(/\/+$/, '');
@@ -814,37 +829,83 @@ export function IllustGlobalPage() {
                 </div>
               )}
 
-              <details class="stm-fold" open={cfg.naiMode === 'direct' && !cfg.naiApiKey}>
+              <div class="stm-illust-editor-grid">
+                <label class="stn-field">
+                  <span class="stn-field-head"><span class="stn-field-label">模型版本</span></span>
+                  <select class="text_pole stn-select" value={cfg.naiModel} onChange={(e) => updateIllustConfig({ naiModel: (e.currentTarget as HTMLSelectElement).value })}>
+                    {NAI_MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                </label>
+
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">连接方式</span>
+                    <small class="stn-field-hint">{cfg.naiMode === 'st-proxy' ? '官方地址推荐' : '自定义反代用'}</small>
+                  </span>
+                  <select class="text_pole stn-select" value={cfg.naiMode} onChange={(e) => updateIllustConfig({ naiMode: (e.currentTarget as HTMLSelectElement).value as 'st-proxy' | 'direct' })}>
+                    <option value="st-proxy">走酒馆后端代理</option>
+                    <option value="direct">直连或自定义反代</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="stm-illust-editor-grid">
+                <label class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">NovelAI 密钥</span>
+                    <button type="button" class="stn-linkbtn" onClick={() => setShowKey(!showKey)}>{showKey ? '隐藏' : '显示'}</button>
+                  </span>
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    class="text_pole"
+                    value={cfg.naiApiKey}
+                    placeholder={cfg.naiMode === 'st-proxy' ? 'pst-...（酒馆里填过可留空）' : '填入 pst-... 或反代密钥'}
+                    onInput={(e) => updateIllustConfig({ naiApiKey: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                </label>
+
+                <label class="stn-field">
+                  <span class="stn-field-head"><span class="stn-field-label">接口地址</span><small class="stn-field-hint">用反代时可替换</small></span>
+                  <input class="text_pole" value={cfg.naiApiUrl} placeholder="https://image.novelai.net" onInput={(e) => updateIllustConfig({ naiApiUrl: (e.currentTarget as HTMLInputElement).value })} />
+                </label>
+              </div>
+
+              <details class="stm-fold">
                 <summary>
-                  <span class="stm-fold-lead"><i class="fa-solid fa-chevron-right stm-fold-chev" /> 连接凭证与 NAI 高级参数</span>
-                  <span class="stm-fold-meta">{naiConnMeta}</span>
+                  <span class="stm-fold-lead"><i class="fa-solid fa-chevron-right stm-fold-chev" /> 双人防串色、质量词与进阶参数</span>
+                  <span class="stm-fold-meta">默认已调优 · {naiConnMeta}</span>
                 </summary>
                 <div class="stm-fold-body">
-                  <label class="stn-field">
-                    <span class="stn-field-head"><span class="stn-field-label">连接方式</span><small class="stn-field-hint">酒馆代理可避免跨域拦截</small></span>
-                    <select class="text_pole stn-select" value={cfg.naiMode} onChange={(e) => updateIllustConfig({ naiMode: (e.currentTarget as HTMLSelectElement).value as 'st-proxy' | 'direct' })}>
-                      <option value="st-proxy">走酒馆后端代理（推荐 · 免跨域）</option>
-                      <option value="direct">浏览器直连或自定义反代（前端解压 ZIP）</option>
-                    </select>
-                  </label>
+                  <div class="stn-switch-row">
+                    <div class="stn-switch-text">
+                      <span>启用双人角色独立分区防串色</span>
+                      <small>双人同框时将各角色外貌分槽投喂，防止男女发色衣服互相污染（V5 / V4.5 / V4）</small>
+                    </div>
+                    <Toggle checked={cfg.naiUseCharPrompts} onChange={(v) => updateIllustConfig({ naiUseCharPrompts: v })} />
+                  </div>
+
+                  <div class="stn-switch-row">
+                    <div class="stn-switch-text">
+                      <span>自动附加官方质量词 (Add Quality Tags)</span>
+                      <small>对齐 NAI 官网开关，按当前模型自动补齐 masterpiece / very aesthetic 等质量后缀</small>
+                    </div>
+                    <Toggle checked={cfg.naiQualityToggle !== false} onChange={(v) => updateIllustConfig({ naiQualityToggle: v })} />
+                  </div>
 
                   <label class="stn-field">
                     <span class="stn-field-head">
-                      <span class="stn-field-label">NovelAI Persistent Token</span>
-                      <button type="button" class="stn-linkbtn" onClick={() => setShowKey(!showKey)}>{showKey ? '隐藏' : '显示'}</button>
+                      <span class="stn-field-label">官方负面词档位 (Undesired Content)</span>
+                      <small class="stn-field-hint">与画师串负面词自动去重合并</small>
                     </span>
-                    <input
-                      type={showKey ? 'text' : 'password'}
-                      class="text_pole"
-                      value={cfg.naiApiKey}
-                      placeholder="pst-...（已在酒馆填过密钥且走代理时可留空）"
-                      onInput={(e) => updateIllustConfig({ naiApiKey: (e.currentTarget as HTMLInputElement).value })}
-                    />
-                  </label>
-
-                  <label class="stn-field">
-                    <span class="stn-field-head"><span class="stn-field-label">NovelAI 生图地址</span><small class="stn-field-hint">用反代时可替换</small></span>
-                    <input class="text_pole" value={cfg.naiApiUrl} placeholder="https://image.novelai.net" onInput={(e) => updateIllustConfig({ naiApiUrl: (e.currentTarget as HTMLInputElement).value })} />
+                    <select
+                      class="text_pole stn-select"
+                      value={cfg.naiUcPreset || 'heavy'}
+                      onChange={(e) => updateIllustConfig({ naiUcPreset: (e.currentTarget as HTMLSelectElement).value as NaiUcPresetId })}
+                    >
+                      {NAI_UC_PRESETS.map((u) => (
+                        <option key={u.id} value={u.id}>{u.label}</option>
+                      ))}
+                    </select>
                   </label>
 
                   <div class="stm-illust-editor-grid">
@@ -1232,41 +1293,298 @@ export function IllustGlobalPage() {
               </details>
             </Section>
           )}
+          <Section
+            title="出图数量与显示设置"
+            hint="设置每楼生成张数、画幅方向，以及插图在消息里的显示方式"
+          >
+            <div class="stm-illust-editor-grid">
+              {showOrientSelect && (
+                <label class="stn-field">
+                  <span class="stn-field-head"><span class="stn-field-label">画幅方向</span></span>
+                  <select class="text_pole stn-select" value={cfg.orientationMode || 'auto'} onChange={(e) => updateIllustConfig({ orientationMode: (e.currentTarget as HTMLSelectElement).value as IllustOrientationMode })}>
+                    <option value="auto">自动横竖（单人竖图、双人或远景横图）</option>
+                    <option value="portrait">固定竖图</option>
+                    <option value="landscape">固定横图</option>
+                  </select>
+                </label>
+              )}
+
+              <div class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">每楼生图张数</span>
+                  <small class="stn-field-hint">最少设为 0 时可跳过平淡楼层</small>
+                </span>
+                <div class="stm-field-box stm-illust-count-pick">
+                  <span>最少</span>
+                  <input
+                    type="number"
+                    class="text_pole stm-count-num"
+                    aria-label="单楼最少生图张数"
+                    min={0}
+                    step={1}
+                    value={cfg.minImages ?? 1}
+                    onChange={(e) => {
+                      const raw = Number((e.currentTarget as HTMLInputElement).value);
+                      const nextMin = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+                      const curMax = cfg.maxImages ?? 1;
+                      updateIllustConfig({
+                        minImages: nextMin,
+                        maxImages: Math.max(1, nextMin, curMax),
+                      });
+                    }}
+                  />
+                  <span class="stm-count-tilde">～ 最多</span>
+                  <input
+                    type="number"
+                    class="text_pole stm-count-num"
+                    aria-label="单楼最多生图张数"
+                    min={1}
+                    step={1}
+                    value={cfg.maxImages ?? 1}
+                    onChange={(e) => {
+                      const raw = Number((e.currentTarget as HTMLInputElement).value);
+                      const nextMax = Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
+                      const curMin = cfg.minImages ?? 1;
+                      updateIllustConfig({
+                        minImages: Math.min(curMin, nextMax),
+                        maxImages: nextMax,
+                      });
+                    }}
+                  />
+                  <span>张</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stm-illust-editor-grid">
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">插图显示高度</span>
+                  <small class="stn-field-hint">点图片可全屏放大</small>
+                </span>
+                <select
+                  class="text_pole stn-select"
+                  value={cfg.displaySize || 'medium'}
+                  onChange={(e) => updateIllustConfig({ displaySize: (e.currentTarget as HTMLSelectElement).value as IllustDisplaySize })}
+                >
+                  <option value="small">小（最高 400px）</option>
+                  <option value="medium">中（最高 600px，推荐）</option>
+                  <option value="large">大（最高 800px）</option>
+                  <option value="full">原图比例不限高</option>
+                </select>
+              </label>
+
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">多图并发数</span>
+                  <small class="stn-field-hint">官方接口建议 1～2 路</small>
+                </span>
+                <select
+                  class="text_pole stn-select"
+                  value={String(cfg.concurrency ?? 1)}
+                  onChange={(e) => updateIllustConfig({ concurrency: Number((e.currentTarget as HTMLSelectElement).value) })}
+                >
+                  <option value="1">1 路（顺序生成，最稳）</option>
+                  <option value="2">2 路并发</option>
+                  <option value="3">3 路并发</option>
+                  <option value="4">4 路并发</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="stm-illust-pills">
+              <button
+                type="button"
+                class={`stm-quick-pill ${cfg.placement === 'inline' ? 'on' : ''}`}
+                onClick={() => updateIllustConfig({ placement: cfg.placement === 'inline' ? 'bottom' : 'inline' })}
+                title="开启时嵌在对应描写段落下方；关闭时放在本楼消息末尾"
+              >
+                <i class="fa-solid fa-align-left" /> {cfg.placement === 'inline' ? '嵌在对应段落下方' : '放在消息末尾'}
+              </button>
+              <button
+                type="button"
+                class={`stm-quick-pill ${cfg.useBaiBaiBook !== false ? 'on' : ''}`}
+                onClick={() => updateIllustConfig({ useBaiBaiBook: cfg.useBaiBaiBook === false })}
+                title="同步读取柏宝书记录的当前楼层服装与场景状态"
+              >
+                <i class="fa-solid fa-shirt" /> 同步柏宝书服装状态
+              </button>
+              <button
+                type="button"
+                class={`stm-quick-pill ${cfg.autoCollapse ? 'on' : ''}`}
+                onClick={() => updateIllustConfig({ autoCollapse: !cfg.autoCollapse })}
+                title="新生成的插图默认收起成一行摘要条，点开再看"
+              >
+                <i class="fa-solid fa-eye-slash" /> 新图默认收起
+              </button>
+            </div>
+
+            {!isGptMode && (
+              <details class="stm-fold">
+                <summary>
+                  <span class="stm-fold-lead"><i class="fa-solid fa-chevron-right stm-fold-chev" /> 自定义像素宽高与步数采样</span>
+                  <span class="stm-fold-meta">{samplingMeta}</span>
+                </summary>
+                <div class="stm-fold-body">
+                  <div class="stm-illust-editor-grid">
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">竖图尺寸（宽 × 高）</span></span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.portraitWidth || 832} onInput={(e) => { const w = Number((e.currentTarget as HTMLInputElement).value) || 832; updateIllustConfig({ portraitWidth: w, width: w }); }} />
+                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.portraitHeight || 1216} onInput={(e) => { const h = Number((e.currentTarget as HTMLInputElement).value) || 1216; updateIllustConfig({ portraitHeight: h, height: h }); }} />
+                      </div>
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">横图尺寸（宽 × 高）</span></span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.landscapeWidth || 1216} onInput={(e) => updateIllustConfig({ landscapeWidth: Number((e.currentTarget as HTMLInputElement).value) || 1216 })} />
+                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.landscapeHeight || 832} onInput={(e) => updateIllustConfig({ landscapeHeight: Number((e.currentTarget as HTMLInputElement).value) || 832 })} />
+                      </div>
+                    </label>
+                  </div>
+                  <div class="stm-size-pills">
+                    {COMMON_SIZES.map((sz) => (
+                      <button
+                        key={sz.label}
+                        type="button"
+                        class={`stn-btn stn-btn-small ${cfg.width === sz.width && cfg.height === sz.height && cfg.orientationMode !== 'auto' ? 'stn-btn-primary' : ''}`}
+                        onClick={() => updateIllustConfig({
+                          orientationMode: sz.width > sz.height ? 'landscape' : 'portrait',
+                          width: sz.width,
+                          height: sz.height,
+                          ...(sz.width > sz.height ? { landscapeWidth: sz.width, landscapeHeight: sz.height } : { portraitWidth: sz.width, portraitHeight: sz.height }),
+                        })}
+                      >
+                        锁{sz.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div class="stm-illust-editor-grid">
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">步数 Steps</span></span>
+                      <input type="number" min={1} max={60} class="text_pole" value={cfg.steps} onInput={(e) => updateIllustConfig({ steps: Number((e.currentTarget as HTMLInputElement).value) || 28 })} />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">引导系数 CFG</span></span>
+                      <input type="number" step={0.5} min={1} max={20} class="text_pole" value={cfg.cfgScale} onInput={(e) => updateIllustConfig({ cfgScale: Number((e.currentTarget as HTMLInputElement).value) || 5.5 })} />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">采样器 Sampler</span></span>
+                      <input class="text_pole" value={cfg.sampler} placeholder="k_euler_ancestral" onInput={(e) => updateIllustConfig({ sampler: (e.currentTarget as HTMLInputElement).value })} />
+                    </label>
+                    <label class="stn-field">
+                      <span class="stn-field-head"><span class="stn-field-label">种子 Seed</span><small class="stn-field-hint">-1 随机</small></span>
+                      <input type="number" class="text_pole" value={cfg.seed} onInput={(e) => updateIllustConfig({ seed: Number((e.currentTarget as HTMLInputElement).value) })} />
+                    </label>
+                  </div>
+                </div>
+              </details>
+            )}
+
+            <div class="stm-next-step-row">
+              <small class="stn-muted">生图接口设好后，可以点顶栏「试画样图」测试连接，或继续设置导演模型。</small>
+              <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => setIllustTab('director')}>
+                下一步：导演模型 <i class="fa-solid fa-arrow-right" />
+              </button>
+            </div>
+          </Section>
+
           {isNaiMode && <VibeSection />}
           </>
         )}
 
         {illustTab === 'director' && (
-          /* AI 导演与（仅扩散模型可见的）采样尺寸 */
-          <Section title={isGptMode ? 'AI 画面导演' : '构图策略与 AI 导演'}>
-            {showOrientSelect && (
+          <Section
+            title="导演模型与破限方式"
+            hint="先读本楼剧情、核对角色外貌，再整理成生图提示词交给生图接口"
+          >
+            <div class="stm-role-intro">
+              <i class="fa-solid fa-circle-info" />
+              <span>
+                导演模型只负责挑画面和写提示词，用 <code>deepseek-chat</code>、<code>flash</code> 这类轻量模型就够了，速度更快也更省额度。
+              </span>
+            </div>
+
+            <div class="stm-illust-editor-grid">
               <label class="stn-field">
-                <span class="stn-field-head"><span class="stn-field-label">横竖画幅策略</span></span>
-                <select class="text_pole stn-select" value={cfg.orientationMode || 'auto'} onChange={(e) => updateIllustConfig({ orientationMode: (e.currentTarget as HTMLSelectElement).value as IllustOrientationMode })}>
-                  <option value="auto">自动横竖（单人竖图，双人/远景横图）</option>
-                  <option value="portrait">固定竖版立绘</option>
-                  <option value="landscape">固定横版剧照</option>
+                <span class="stn-field-head">
+                  <span class="stn-field-label">导演模型来源</span>
+                  <small class="stn-field-hint">读剧情写提示词的模型</small>
+                </span>
+                <select class="text_pole stn-select" value={cfg.directorSource} onChange={(e) => updateIllustConfig({ directorSource: (e.currentTarget as HTMLSelectElement).value as 'st' | 'custom' })}>
+                  <option value="st">跟随当前聊天模型</option>
+                  <option value="custom">使用独立 API</option>
+                </select>
+              </label>
+
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">提示词与破限方式</span>
+                  <button
+                    type="button"
+                    class="stn-linkbtn"
+                    onClick={() => {
+                      const next = listStChatPresetNames();
+                      setStPresetNames(next);
+                      toast('info', next.length ? `已读取到 ${next.length} 套酒馆对话预设` : '暂未读取到酒馆对话预设列表');
+                    }}
+                  >
+                    刷新预设
+                  </button>
+                </span>
+                <select
+                  class="text_pole stn-select"
+                  value={cfg.directorPresetMode || 'independent'}
+                  onChange={(e) => {
+                    const nextMode = (e.currentTarget as HTMLSelectElement).value as DirectorPresetMode;
+                    if (nextMode === 'named-preset') setStPresetNames(listStChatPresetNames());
+                    updateIllustConfig({
+                      directorPresetMode: nextMode,
+                      ...(nextMode !== 'named-preset' ? { directorPresetName: '' } : {}),
+                    });
+                  }}
+                >
+                  <option value="independent">独立组装（推荐，更省 Token）</option>
+                  <option value="current-preset">使用酒馆当前预设</option>
+                  <option value="named-preset">使用指定酒馆预设</option>
+                </select>
+              </label>
+            </div>
+
+            {cfg.directorPresetMode === 'named-preset' && (
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">选择酒馆对话预设</span>
+                  <small class="stn-field-hint">只用于生图请求，不影响平时聊天</small>
+                </span>
+                <select
+                  class="text_pole stn-select"
+                  value={cfg.directorPresetName || ''}
+                  onChange={(e) => updateIllustConfig({ directorPresetName: (e.currentTarget as HTMLSelectElement).value })}
+                >
+                  <option value="">{stPresetNames.length ? '— 请选择一套预设 —' : '— 未读到预设列表（需开启酒馆助手） —'}</option>
+                  {stPresetNames.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                  {cfg.directorPresetName && !stPresetNames.includes(cfg.directorPresetName) && (
+                    <option value={cfg.directorPresetName}>{cfg.directorPresetName}</option>
+                  )}
                 </select>
               </label>
             )}
 
-            <label class="stn-field">
-              <span class="stn-field-head">
-                <span class="stn-field-label">导演模型来源</span>
-                <small class="stn-field-hint">负责读本楼正文挑选锚点句并拆解画面</small>
-              </span>
-              <select class="text_pole stn-select" value={cfg.directorSource} onChange={(e) => updateIllustConfig({ directorSource: (e.currentTarget as HTMLSelectElement).value as 'st' | 'custom' })}>
-                <option value="st">跟随酒馆当前聊天模型（开箱即用）</option>
-                <option value="custom">指定独立 LLM API（可保存多组、省主模型额度）</option>
-              </select>
-            </label>
+            <small class="stn-muted" style={{ display: 'block', marginTop: '-2px' }}>
+              {cfg.directorPresetMode === 'current-preset' || cfg.directorPresetMode === 'named-preset'
+                ? `当前使用酒馆预设${cfg.directorPresetMode === 'named-preset' ? (cfg.directorPresetName ? `「${cfg.directorPresetName}」` : '（还没选预设）') : (loadedStPreset ? `「${loadedStPreset}」` : '')}：直接套用预设里的破限和提示词结构，适合较严的接口，单次会多消耗预设本身的字数。`
+                : '当前为独立组装：只发送精简的生图规则和本楼正文，支持命中前缀缓存，Token 消耗更低。'}
+            </small>
 
-            {(cfg.directorSource === 'custom' || bbi.apiChannels.length > 0 || c8.llmChannels.length > 0) && (
+            {(cfg.directorSource === 'custom' || bbi.apiChannels.length > 0 || c8.llmChannels.length > 0 || vaultChannels.length > 0) && (
               <div class="stm-backend-config">
-                {(bbi.apiChannels.length > 0 || c8.llmChannels.length > 0) && (
+                {(bbi.apiChannels.length > 0 || c8.llmChannels.length > 0 || vaultChannels.length > 0) && (
                   <div class="stm-baibai-plans">
                     <div class="stn-field-head" style={{ marginBottom: '6px' }}>
-                      <small class="stn-muted">从外部插件一键导入副 API 渠道（含完整地址、Key 与模型）：</small>
+                      <small class="stn-muted">从连接保险箱或外部插件一键导入副 API 渠道（含地址、Key 与模型）：</small>
                       {bbi.apiChannels.length > 0 && (
                         <button
                           type="button"
@@ -1284,13 +1602,42 @@ export function IllustGlobalPage() {
                       )}
                     </div>
                     <div class="stm-size-pills">
+                      {vaultChannels.map((vc) => (
+                        <button
+                          key={vc.id}
+                          type="button"
+                          class={`stn-btn stn-btn-small ${cfg.directorSource === 'custom' && cfg.directorApiUrl === vc.url && cfg.directorModel === vc.model ? 'stn-btn-primary' : ''}`}
+                          onClick={async () => {
+                            const saved = upsertDirectorChannel({
+                              name: vc.name,
+                              url: vc.url,
+                              key: vc.apiKey,
+                              model: vc.model,
+                            });
+                            setDirDraft({ ...saved });
+                            setDirModels([]);
+                            await saveIllustSettingsNow();
+                            toast('success', `已从连接保险箱导入并切换至「${saved.name}」`);
+                          }}
+                        >
+                          保险箱 · {vc.name}（{vc.model || '默认'}）
+                        </button>
+                      ))}
                       {bbi.apiChannels.map((ch) => (
                         <button
                           key={ch.id}
                           type="button"
                           class={`stn-btn stn-btn-small ${cfg.directorSource === 'custom' && cfg.directorApiUrl === ch.url && cfg.directorModel === ch.model ? 'stn-btn-primary' : ''}`}
                           onClick={async () => {
-                            const saved = upsertDirectorChannel({ name: ch.name, url: ch.url, key: ch.key, model: ch.model });
+                            const saved = upsertDirectorChannel({
+                              name: ch.name,
+                              url: ch.url,
+                              key: ch.key,
+                              model: ch.model,
+                              reasoningEffort: ch.reasoningEffort,
+                              stream: ch.stream,
+                              temperature: ch.temperature,
+                            });
                             setDirDraft({ ...saved });
                             setDirModels([]);
                             await saveIllustSettingsNow();
@@ -1326,7 +1673,9 @@ export function IllustGlobalPage() {
                     ? savedRef.name !== dirDraft.name.trim() ||
                       savedRef.url !== dirDraft.url.trim() ||
                       savedRef.key !== dirDraft.key.trim() ||
-                      savedRef.model !== dirDraft.model.trim()
+                      savedRef.model !== dirDraft.model.trim() ||
+                      (savedRef.reasoningEffort || '') !== (dirDraft.reasoningEffort || '').trim() ||
+                      Boolean(savedRef.stream) !== Boolean(dirDraft.stream)
                     : Boolean(dirDraft.url.trim() || dirDraft.key.trim() || dirDraft.model.trim());
 
                   const onSaveChannel = async () => {
@@ -1497,6 +1846,48 @@ export function IllustGlobalPage() {
                               ))}
                             </select>
                           )}
+                        </div>
+                      </div>
+
+                      <div class="stm-illust-editor-grid">
+                        <label class="stn-field">
+                          <span class="stn-field-head">
+                            <span class="stn-field-label">思考强度 (reasoning_effort)</span>
+                            <small class="stn-field-hint">混合思考模型可设</small>
+                          </span>
+                          <select
+                            class="text_pole stn-select"
+                            value={dirDraft.reasoningEffort || ''}
+                            onChange={(e) => {
+                              const nextEffort = (e.currentTarget as HTMLSelectElement).value;
+                              setDirDraft({ ...dirDraft, reasoningEffort: nextEffort });
+                              updateIllustConfig({ directorReasoningEffort: nextEffort });
+                            }}
+                          >
+                            <option value="">自动 / 不传</option>
+                            <option value="minimal">minimal（极简）</option>
+                            <option value="low">low（轻量）</option>
+                            <option value="medium">medium（标准）</option>
+                            <option value="high">high（深度）</option>
+                          </select>
+                        </label>
+                        <div class="stn-field">
+                          <span class="stn-field-head">
+                            <span class="stn-field-label">流式接收 (SSE)</span>
+                            <small class="stn-field-hint">防止长思考超时</small>
+                          </span>
+                          <label class="stm-inline-check stm-field-box">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(dirDraft.stream)}
+                              onChange={(e) => {
+                                const nextStream = (e.currentTarget as HTMLInputElement).checked;
+                                setDirDraft({ ...dirDraft, stream: nextStream });
+                                updateIllustConfig({ directorStream: nextStream });
+                              }}
+                            />
+                            <span>开启流式接收</span>
+                          </label>
                         </div>
                       </div>
 
@@ -1743,67 +2134,17 @@ export function IllustGlobalPage() {
               </div>
             </details>
 
-            {!isGptMode && (
-              <details class="stm-fold">
-                <summary>
-                  <span class="stm-fold-lead"><i class="fa-solid fa-chevron-right stm-fold-chev" /> 详细尺寸与步数采样</span>
-                  <span class="stm-fold-meta">{samplingMeta}</span>
-                </summary>
-                <div class="stm-fold-body">
-                  <div class="stm-illust-editor-grid">
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">竖图尺寸（宽 × 高）</span></span>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.portraitWidth || 832} onInput={(e) => { const w = Number((e.currentTarget as HTMLInputElement).value) || 832; updateIllustConfig({ portraitWidth: w, width: w }); }} />
-                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.portraitHeight || 1216} onInput={(e) => { const h = Number((e.currentTarget as HTMLInputElement).value) || 1216; updateIllustConfig({ portraitHeight: h, height: h }); }} />
-                      </div>
-                    </label>
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">横图尺寸（宽 × 高）</span></span>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.landscapeWidth || 1216} onInput={(e) => updateIllustConfig({ landscapeWidth: Number((e.currentTarget as HTMLInputElement).value) || 1216 })} />
-                        <input type="number" step={64} min={256} max={2048} class="text_pole" value={cfg.landscapeHeight || 832} onInput={(e) => updateIllustConfig({ landscapeHeight: Number((e.currentTarget as HTMLInputElement).value) || 832 })} />
-                      </div>
-                    </label>
-                  </div>
-                  <div class="stm-size-pills">
-                    {COMMON_SIZES.map((sz) => (
-                      <button
-                        key={sz.label}
-                        type="button"
-                        class={`stn-btn stn-btn-small ${cfg.width === sz.width && cfg.height === sz.height && cfg.orientationMode !== 'auto' ? 'stn-btn-primary' : ''}`}
-                        onClick={() => updateIllustConfig({
-                          orientationMode: sz.width > sz.height ? 'landscape' : 'portrait',
-                          width: sz.width,
-                          height: sz.height,
-                          ...(sz.width > sz.height ? { landscapeWidth: sz.width, landscapeHeight: sz.height } : { portraitWidth: sz.width, portraitHeight: sz.height }),
-                        })}
-                      >
-                        锁{sz.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div class="stm-illust-editor-grid">
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">步数 Steps</span></span>
-                      <input type="number" min={1} max={60} class="text_pole" value={cfg.steps} onInput={(e) => updateIllustConfig({ steps: Number((e.currentTarget as HTMLInputElement).value) || 28 })} />
-                    </label>
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">引导系数 CFG</span></span>
-                      <input type="number" step={0.5} min={1} max={20} class="text_pole" value={cfg.cfgScale} onInput={(e) => updateIllustConfig({ cfgScale: Number((e.currentTarget as HTMLInputElement).value) || 5.5 })} />
-                    </label>
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">采样器 Sampler</span></span>
-                      <input class="text_pole" value={cfg.sampler} placeholder="k_euler_ancestral" onInput={(e) => updateIllustConfig({ sampler: (e.currentTarget as HTMLInputElement).value })} />
-                    </label>
-                    <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">种子 Seed</span><small class="stn-field-hint">-1 随机</small></span>
-                      <input type="number" class="text_pole" value={cfg.seed} onInput={(e) => updateIllustConfig({ seed: Number((e.currentTarget as HTMLInputElement).value) })} />
-                    </label>
-                  </div>
-                </div>
-              </details>
-            )}
+            <div class="stm-next-step-row">
+              <small class="stn-muted">导演模型设好后，选一套画风或看看角色库就可以开始生图了。</small>
+              <div class="stm-size-pills">
+                <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => setIllustTab('styles')}>
+                  下一步：画风预设 <i class="fa-solid fa-arrow-right" />
+                </button>
+                <button type="button" class="stn-btn stn-btn-small" onClick={() => setIllustTab('roster')}>
+                  查看角色库
+                </button>
+              </div>
+            </div>
           </Section>
         )}
 
@@ -1820,14 +2161,14 @@ export function IllustGlobalPage() {
             </summary>
             <div class="stm-fold-body">
               {(bbi.found || bbCounts.styles + bbCounts.roster + bbCounts.vibes > 0) && (
-                <div class="stn-switch-row">
-                  <div class="stn-switch-text">
-                    <span>
-                      柏宝绘 <Tag tone={bbi.found ? 'ok' : 'warn'}>{bbi.found ? '已检测' : '未检测到'}</Tag> <Tag tone={bbiRunning ? 'warn' : undefined}>{bbiRunning ? '正在运行' : '未运行'}</Tag>
-                    </span>
-                    <small>已导入：画师串 {bbCounts.styles} / 角色 {bbCounts.roster} / Vibe {bbCounts.vibes}</small>
+                <div class="stm-ext-sync-card">
+                  <div class="stm-ext-sync-head">
+                    <span class="stm-ext-sync-title">柏宝绘</span>
+                    <Tag tone={bbi.found ? 'ok' : 'warn'}>{bbi.found ? '已检测' : '未检测到'}</Tag>
+                    <Tag tone={bbiRunning ? 'warn' : undefined}>{bbiRunning ? '正在运行' : '未运行'}</Tag>
                   </div>
-                  <div class="stm-size-pills">
+                  <small class="stm-ext-sync-meta">已导入：画师串 {bbCounts.styles} · 角色 {bbCounts.roster} · Vibe {bbCounts.vibes}</small>
+                  <div class="stm-ext-sync-actions">
                     {bbi.found && (
                       <label class="stm-inline-check" title="开启：启动和切换聊天时自动补入柏宝绘新增内容；关闭：只在手动点同步时读取">
                         <input
@@ -1905,14 +2246,14 @@ export function IllustGlobalPage() {
                 </div>
               )}
               {(c8.found || c8Counts.styles + c8Counts.roster + c8Counts.vibes > 0) && (
-                <div class="stn-switch-row">
-                  <div class="stn-switch-text">
-                    <span>
-                      智绘姬 <Tag tone={c8.found ? 'ok' : 'warn'}>{c8.found ? '已检测' : '未检测到'}</Tag> <Tag tone={c8Running ? 'warn' : undefined}>{c8Running ? '正在运行' : '未运行'}</Tag>
-                    </span>
-                    <small>已导入：画师串 {c8Counts.styles} / 角色 {c8Counts.roster} / Vibe {c8Counts.vibes}</small>
+                <div class="stm-ext-sync-card">
+                  <div class="stm-ext-sync-head">
+                    <span class="stm-ext-sync-title">智绘姬</span>
+                    <Tag tone={c8.found ? 'ok' : 'warn'}>{c8.found ? '已检测' : '未检测到'}</Tag>
+                    <Tag tone={c8Running ? 'warn' : undefined}>{c8Running ? '正在运行' : '未运行'}</Tag>
                   </div>
-                  <div class="stm-size-pills">
+                  <small class="stm-ext-sync-meta">已导入：画师串 {c8Counts.styles} · 角色 {c8Counts.roster} · Vibe {c8Counts.vibes}</small>
+                  <div class="stm-ext-sync-actions">
                     <button
                       type="button"
                       class="stn-btn stn-btn-small"

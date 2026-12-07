@@ -644,6 +644,13 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
     );
   }
 
+  const absHeaderBtnsBase = 'left: auto !important; bottom: auto !important; width: auto !important; max-width: none !important; height: auto !important; margin: 0 !important; padding: 0 !important; transform: none !important; display: inline-flex !important; flex-wrap: nowrap !important; align-items: center !important; justify-content: flex-end !important; z-index: 12 !important;';
+  rules.push(
+    `${M} > .mes_block > .ch_name:has(.extraMesButtons.visible) { z-index: 35 !important; }`,
+    `${M} > .mes_block > .ch_name > .mes_buttons:has(> .extraMesButtons.visible) { z-index: 35 !important; opacity: 1 !important; }`,
+    `${M} > .mes_block > .ch_name > .mes_buttons > .extraMesButtons { position: absolute !important; top: calc(100% + 6px) !important; right: 0 !important; left: auto !important; bottom: auto !important; flex: 0 0 auto !important; order: 0 !important; width: max-content !important; min-width: 0 !important; max-width: min(calc(100vw - 36px), 336px) !important; height: auto !important; margin: 0 !important; transform: none !important; flex-wrap: wrap !important; justify-content: flex-end !important; gap: 2px !important; padding: 5px 7px !important; border-radius: 12px !important; background: color-mix(in srgb, var(--stnd-bg1, var(--SmartThemeBlurTintColor, #1e2029)) 95%, transparent) !important; backdrop-filter: blur(12px) !important; -webkit-backdrop-filter: blur(12px) !important; border: 1px solid var(--stnd-hairline, rgba(160, 175, 205, 0.26)) !important; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24) !important; z-index: 36 !important; }`,
+  );
+
   if (cfg.mode === 'poster') {
     const stageW = Math.round(cfg.posterHeight * 0.78);
     const title = cfg.posterTitle.trim();
@@ -668,7 +675,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
       `${M} > .mes_block > .ch_name > .flex-container { flex: 0 1 auto !important; justify-content: center !important; }`,
       `${M} > .mes_block > .ch_name .alignItemsBaseline, ${M} > .mes_block > .ch_name .stn-mes-meta { justify-content: center !important; }`,
       `${M} > .mes_block > .ch_name .name_text { font-size: 16px !important; font-weight: 700 !important; letter-spacing: 0.03em; }`,
-      `${M} > .mes_block > .ch_name > .mes_buttons { display: flex !important; align-items: center !important; flex-wrap: wrap !important; justify-content: flex-end !important; position: absolute !important; top: 10px !important; right: 10px !important; max-width: calc(100% - 20px) !important; z-index: 4; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; top: 10px !important; right: 10px !important; ${absHeaderBtnsBase} }`,
     );
   } else if (cfg.mode === 'polaroid') {
     /* 图三同款「拍立得手账便签贴」：
@@ -686,13 +693,13 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
       `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: 1.5px !important; overflow: hidden !important; border: 1px solid rgba(0, 0, 0, 0.08) !important; box-shadow: none !important; }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: 1.5px !important; }`,
       `${M} > .mes_block { display: block !important; width: auto !important; min-width: 0 !important; padding-left: 0 !important; overflow: visible !important; }`,
-      `${M} > .mes_block > .ch_name { position: relative !important; z-index: 2 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: flex-start !important; min-height: ${Math.max(84, ph - 16)}px !important; margin: 8px 0 14px ${noteOverlap}px !important; padding: 14px 16px 12px 26px !important; box-sizing: border-box !important; border-radius: 4px 10px 10px 4px !important; background: color-mix(in srgb, var(--stnd-bg2, var(--SmartThemeBlurTintColor, #252834)) 88%, rgba(255, 252, 245, 0.14)) !important; border: 1px solid var(--stnd-hairline, rgba(180, 185, 200, 0.2)) !important; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16) !important; }`,
+      `${M} > .mes_block > .ch_name { position: relative !important; z-index: 6 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: flex-start !important; min-height: ${Math.max(84, ph - 16)}px !important; margin: 8px 0 14px ${noteOverlap}px !important; padding: 14px 16px 12px 26px !important; box-sizing: border-box !important; border-radius: 4px 10px 10px 4px !important; background: color-mix(in srgb, var(--stnd-bg2, var(--SmartThemeBlurTintColor, #252834)) 88%, rgba(255, 252, 245, 0.14)) !important; border: 1px solid var(--stnd-hairline, rgba(180, 185, 200, 0.2)) !important; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16) !important; }`,
       `${M} > .mes_block > .ch_name::before { content: "${escapeCssString(decoTitle)}" !important; display: block !important; font-family: Georgia, "Times New Roman", cursive, serif !important; font-style: italic !important; font-weight: 700 !important; font-size: clamp(16px, 3.8vw, 22px) !important; letter-spacing: 0.04em !important; opacity: 0.46 !important; margin-bottom: 4px !important; line-height: 1.1 !important; pointer-events: none !important; }`,
       `${M} > .mes_block > .ch_name .name_text { font-family: "Songti SC", "Noto Serif SC", Georgia, serif !important; font-size: 16.5px !important; font-weight: 700 !important; letter-spacing: 0.06em !important; }`,
       `${M} > .mes_block > .ch_name .stn-mes-meta { margin-top: 6px !important; gap: 4px 10px !important; }`,
       `${M} > .mes_block > .ch_name .stn-mes-meta > :not(:empty)::before { content: "「"; opacity: 0.65; }`,
       `${M} > .mes_block > .ch_name .stn-mes-meta > :not(:empty)::after { content: "」"; opacity: 0.65; }`,
-      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; top: 8px !important; right: 8px !important; display: flex !important; align-items: center !important; z-index: 4 !important; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; top: 8px !important; right: 8px !important; ${absHeaderBtnsBase} }`,
       `${M} > .mes_block > .mes_text, ${M} > .mes_block > .mes_reasoning_details { clear: both !important; padding-top: 4px !important; }`,
       `${M} .stn-mes-actions { clear: both !important; padding-top: 4px; }`,
       `@media (max-width: 640px) { ${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { width: min(${pw}px, 36vw) !important; height: calc(min(${pw}px, 36vw) * 1.32) !important; padding: 5px 5px 16px 5px !important; } ${M} > .mes_block > .ch_name { margin-left: calc(min(${pw}px, 36vw) - 12px) !important; min-height: calc(min(${pw}px, 36vw) * 1.2) !important; padding: 10px 10px 10px 20px !important; } }`,
@@ -709,14 +716,15 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
       `${M} > .mes_block > .ch_name > .flex-container { flex: 0 1 auto !important; justify-content: center !important; }`,
       `${M} > .mes_block > .ch_name .alignItemsBaseline, ${M} > .mes_block > .ch_name .stn-mes-meta { justify-content: center !important; }`,
       `${M} > .mes_block > .ch_name .name_text { font-size: 15.5px !important; font-weight: 700 !important; }`,
-      `${M} > .mes_block > .ch_name > .mes_buttons { display: flex !important; align-items: center !important; flex-wrap: wrap !important; justify-content: flex-end !important; position: absolute !important; top: 10px !important; right: 10px !important; max-width: calc(100% - 20px) !important; z-index: 3; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; top: 10px !important; right: 10px !important; ${absHeaderBtnsBase} }`,
     );
   } else if (cfg.mode === 'top-left') {
     rules.push(
       `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; }`,
       `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
-      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; }`,
-      `${M} .ch_name { display: flex !important; align-items: center !important; flex-wrap: wrap !important; gap: 8px 14px !important; margin-bottom: 10px !important; min-height: ${cfg.size}px !important; }`,
+      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; overflow: visible !important; }`,
+      `${M} .ch_name { position: relative !important; z-index: 10 !important; display: flex !important; align-items: center !important; flex-wrap: nowrap !important; gap: 8px 14px !important; margin-bottom: 10px !important; min-height: ${cfg.size}px !important; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: relative !important; top: auto !important; right: auto !important; ${absHeaderBtnsBase} margin-left: auto !important; flex-shrink: 0 !important; }`,
       `${M} .mesAvatarWrapper { display: flex !important; padding: 0 !important; margin: 0 !important; flex: 0 0 auto !important; width: auto !important; }`,
       `${M} .mesAvatarWrapper .avatar { width: ${cfg.size}px !important; height: ${cfg.size}px !important; flex: 0 0 auto !important; margin: 0 !important; border-radius: ${cfg.radius}% !important; overflow: hidden !important; ${glowDecl} }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: ${cfg.radius}% !important; }`,
@@ -733,14 +741,14 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
       `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { display: block !important; width: calc(100% + 32px) !important; height: ${cfg.bannerHeight}px !important; margin: 0 -16px !important; padding: 0 !important; flex: 0 0 auto !important; position: relative !important; border-radius: ${topR} !important; overflow: hidden !important; }`,
       `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: ${topR} !important; border: none !important; box-shadow: none !important; -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 50%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.54) 77%, rgba(0, 0, 0, 0.22) 89%, transparent 100%) !important; mask-image: linear-gradient(to bottom, #000 0%, #000 50%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.54) 77%, rgba(0, 0, 0, 0.22) 89%, transparent 100%) !important; }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: ${topR} !important; }`,
-      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; margin-top: -${overlap}px !important; position: relative !important; z-index: 2 !important; }`,
-      `${M} > .mes_block > .ch_name { position: relative !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; text-align: center !important; margin-bottom: 12px !important; padding-bottom: 2px !important; }`,
+      `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; margin-top: -${overlap}px !important; position: relative !important; z-index: 2 !important; overflow: visible !important; }`,
+      `${M} > .mes_block > .ch_name { position: relative !important; z-index: 10 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; text-align: center !important; margin-bottom: 12px !important; padding-bottom: 2px !important; }`,
       `${M} > .mes_block > .ch_name > .flex-container { flex: 0 1 auto !important; justify-content: center !important; }`,
       `${M} > .mes_block > .ch_name .alignItemsBaseline, ${M} > .mes_block > .ch_name .stn-mes-meta { justify-content: center !important; }`,
       `${M} > .mes_block > .ch_name .name_text { font-family: "Songti SC", "Noto Serif SC", Georgia, serif !important; font-size: 18px !important; font-weight: 600 !important; letter-spacing: 0.12em !important; text-shadow: 0 1px 10px rgba(0, 0, 0, 0.2); }`,
       `${M} > .mes_block > .ch_name .stn-mes-meta { letter-spacing: 0.1em !important; margin-top: 4px !important; }`,
       `${M} > .mes_block > .ch_name::after { content: "▾  ·  ☾  ·  ▾" !important; display: block !important; width: 100% !important; text-align: center !important; font-size: 10px !important; letter-spacing: 0.22em !important; opacity: 0.42 !important; margin-top: 5px !important; pointer-events: none !important; }`,
-      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; right: 0 !important; bottom: 2px !important; display: flex !important; align-items: center !important; z-index: 3 !important; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: absolute !important; right: 0 !important; top: 0 !important; ${absHeaderBtnsBase} }`,
       `@media (max-width: 700px) { ${M} { padding: 0 12px 10px 12px !important; } ${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { width: calc(100% + 24px) !important; margin: 0 -12px !important; } }`,
     );
   } else if (cfg.mode === 'side-portrait') {
@@ -762,7 +770,8 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
       `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; padding: 0 !important; border-radius: 0 !important; border-top-left-radius: inherit !important; border: none !important; box-shadow: none !important; background: transparent !important; overflow: hidden !important; -webkit-mask-image: ${maskRight}, ${maskDown} !important; -webkit-mask-composite: source-in !important; mask-image: ${maskRight}, ${maskDown} !important; mask-composite: intersect !important; }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: 0 !important; border-top-left-radius: inherit !important; }`,
       `${M} > .mes_block { display: block !important; width: auto !important; min-width: 0 !important; padding-left: 0 !important; overflow: visible !important; overflow-x: visible !important; overflow-y: visible !important; }`,
-      `${M} > .mes_block > .ch_name { margin-bottom: 6px !important; }`,
+      `${M} > .mes_block > .ch_name { position: relative !important; z-index: 10 !important; align-items: center !important; flex-wrap: nowrap !important; margin-bottom: 6px !important; }`,
+      `${M} > .mes_block > .ch_name > .mes_buttons { position: relative !important; top: auto !important; right: auto !important; ${absHeaderBtnsBase} margin-left: auto !important; flex-shrink: 0 !important; }`,
       `${M} > .mes_block > .ch_name .name_text { font-size: 15.5px !important; font-weight: 700 !important; }`,
       `${M} > .mes_block > .mes_text { display: block !important; overflow: visible !important; }`,
       `${M} .stn-mes-actions { clear: both !important; padding-top: 4px; }`,

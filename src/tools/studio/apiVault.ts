@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import { normalizeOpenAiBaseUrl } from '../../core/illust';
 import { ctx, toast, type Any } from '../../st/st';
+import { withoutModelGuard } from '../model';
 import { idbGet, idbSet } from './idb';
 
 const VAULT_KEY = 'starmap_api_vault_v1';
@@ -46,6 +47,31 @@ export interface NativeConnProfile {
 export const apiVaultEntries = signal<ApiVaultEntry[]>([]);
 export const apiVaultLoaded = signal(false);
 export const activeVaultId = signal<string>('');
+export const apiLiveTick = signal<number>(0);
+
+let liveEventsBound = false;
+export function ensureApiLiveEventsBound(): void {
+  if (liveEventsBound) return;
+  const c = ctx();
+  const es = c?.eventSource;
+  const et = c?.eventTypes;
+  if (!es || !et) return;
+  liveEventsBound = true;
+  const bump = () => {
+    apiLiveTick.value++;
+    setTimeout(() => { apiLiveTick.value++; }, 260);
+  };
+  for (const k of [
+    'CONNECTION_PROFILE_LOADED',
+    'MAIN_API_CHANGED',
+    'CHATCOMPLETION_SOURCE_CHANGED',
+    'OAI_PRESET_CHANGED_AFTER',
+    'SETTINGS_UPDATED',
+    'ONLINE_STATUS_CHANGED',
+  ]) {
+    if (et[k]) es.on(et[k], bump);
+  }
+}
 
 export function getApiSourceMeta(src: string): ApiSourceDef {
   return API_SOURCES.find((s) => s.value === src) ?? API_SOURCES[0];
@@ -166,24 +192,81 @@ function dispatchValue(el: HTMLElement | null, val: string): void {
   }
 }
 
-export async function switchNativeProfile(profileId: string): Promise<boolean> {
+function detachNativeConnectionProfile(): void {
   try {
-    const sel = document.querySelector<HTMLSelectElement>('#connection_profiles');
-    if (sel) {
-      dispatchValue(sel, profileId);
-      toast('success', '已切换酒馆连接预设');
-      return true;
-    }
     const c = ctx();
-    const cmd = c.SlashCommandParser?.commands?.['profile'];
-    if (typeof cmd?.callback === 'function') {
-      await cmd.callback({}, profileId);
-      toast('success', '已切换酒馆连接预设');
-      return true;
+    const cm: Any = c.extensionSettings?.connectionManager;
+    const sel = document.querySelector<HTMLSelectElement>('#connection_profiles');
+    if (sel && sel.value) {
+      sel.value = '';
+      if (sel.options.length > 0) sel.selectedIndex = 0;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (cm && cm.selectedProfile) {
+      cm.selectedProfile = '';
     }
   } catch { /* ignore */ }
-  toast('warning', '未找到酒馆连接预设选择器');
-  return false;
+}
+
+export async function switchNativeProfile(profileId: string): Promise<boolean> {
+  ensureApiLiveEventsBound();
+  return withoutModelGuard(async () => {
+    try {
+      const c = ctx();
+      const cm: Any = c.extensionSettings?.connectionManager;
+      const profile = Array.isArray(cm?.profiles)
+        ? cm.profiles.find((p: Any) => String(p?.id) === String(profileId))
+        : null;
+      const profileName = String(profile?.name || profileId);
+
+      activeVaultId.value = '';
+      apiLiveTick.value++;
+
+      const waitLoaded = () => new Promise<void>((resolve) => {
+        const evt = c.eventTypes?.CONNECTION_PROFILE_LOADED;
+        if (!evt || !c.eventSource?.once) {
+          setTimeout(resolve, 450);
+          return;
+        }
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const timer = setTimeout(done, 4000);
+        c.eventSource.once(evt, () => {
+          clearTimeout(timer);
+          done();
+        });
+      });
+
+      const sel = document.querySelector<HTMLSelectElement>('#connection_profiles');
+      if (sel) {
+        const loadedPromise = waitLoaded();
+        const reloadBtn = document.getElementById('reload_connection_profile');
+        if (sel.value === profileId && reloadBtn) {
+          reloadBtn.click();
+        } else {
+          dispatchValue(sel, profileId);
+        }
+        await loadedPromise;
+        apiLiveTick.value++;
+        toast('success', `已切换酒馆连接预设「${profileName}」`);
+        return true;
+      }
+
+      const cmd = c.SlashCommandParser?.commands?.['profile'];
+      if (typeof cmd?.callback === 'function' && profile?.name) {
+        await cmd.callback({ await: 'true', timeout: '3000' }, String(profile.name));
+        apiLiveTick.value++;
+        toast('success', `已切换酒馆连接预设「${profileName}」`);
+        return true;
+      }
+    } catch { /* ignore */ }
+    toast('warning', '未找到酒馆连接预设选择器');
+    return false;
+  });
 }
 
 async function writeSecretKey(secretKey: string, keySel: string, rawKey: string): Promise<void> {
@@ -217,52 +300,59 @@ async function writeSecretKey(secretKey: string, keySel: string, rawKey: string)
 }
 
 export async function applyApiVaultEntry(rec: ApiVaultEntry): Promise<boolean> {
-  const c = ctx();
-  const oai: Any = c.chatCompletionSettings ?? null;
-  const meta = getApiSourceMeta(rec.source);
-  try {
-    const mainApiEl = document.querySelector<HTMLSelectElement>('#main_api');
-    if (mainApiEl && mainApiEl.value !== 'openai') dispatchValue(mainApiEl, 'openai');
+  ensureApiLiveEventsBound();
+  return withoutModelGuard(async () => {
+    const c = ctx();
+    const oai: Any = c.chatCompletionSettings ?? null;
+    const meta = getApiSourceMeta(rec.source);
+    try {
+      // 切换到保险箱独立连接时先解除酒馆原生连接预设选中态，避免顶栏仍显示旧连接预设为「（当前）」甚至反向串改原预设
+      detachNativeConnectionProfile();
 
-    const srcEl = document.querySelector<HTMLSelectElement>('#chat_completion_source');
-    if (srcEl && srcEl.value !== meta.value) dispatchValue(srcEl, meta.value);
-    if (oai) oai.chat_completion_source = meta.value;
+      const mainApiEl = document.querySelector<HTMLSelectElement>('#main_api');
+      if (mainApiEl && mainApiEl.value !== 'openai') dispatchValue(mainApiEl, 'openai');
 
-    await new Promise((r) => setTimeout(r, 80));
+      const srcEl = document.querySelector<HTMLSelectElement>('#chat_completion_source');
+      if (srcEl && srcEl.value !== meta.value) dispatchValue(srcEl, meta.value);
+      if (oai) oai.chat_completion_source = meta.value;
 
-    if (rec.url) {
-      if (meta.value === 'custom') {
-        dispatchValue(document.querySelector<HTMLElement>('#custom_api_url_text'), rec.url);
-        if (oai) oai.custom_url = rec.url;
-      } else {
-        dispatchValue(document.querySelector<HTMLElement>('#openai_reverse_proxy'), rec.url);
-        if (oai) oai.reverse_proxy = rec.url;
+      await new Promise((r) => setTimeout(r, 80));
+
+      if (rec.url) {
+        if (meta.value === 'custom') {
+          dispatchValue(document.querySelector<HTMLElement>('#custom_api_url_text'), rec.url);
+          if (oai) oai.custom_url = rec.url;
+        } else {
+          dispatchValue(document.querySelector<HTMLElement>('#openai_reverse_proxy'), rec.url);
+          if (oai) oai.reverse_proxy = rec.url;
+        }
       }
-    }
 
-    if (rec.apiKey) {
-      await writeSecretKey(meta.secretKey, meta.keySel, rec.apiKey);
-    }
-
-    if (rec.model) {
-      dispatchValue(document.querySelector<HTMLElement>(meta.modelSel), rec.model);
-      if (meta.value === 'custom') {
-        dispatchValue(document.querySelector<HTMLElement>('#model_custom_select'), rec.model);
+      if (rec.apiKey) {
+        await writeSecretKey(meta.secretKey, meta.keySel, rec.apiKey);
       }
-      if (oai && meta.modelField) oai[meta.modelField] = rec.model;
+
+      if (rec.model) {
+        dispatchValue(document.querySelector<HTMLElement>(meta.modelSel), rec.model);
+        if (meta.value === 'custom') {
+          dispatchValue(document.querySelector<HTMLElement>('#model_custom_select'), rec.model);
+        }
+        if (oai && meta.modelField) oai[meta.modelField] = rec.model;
+      }
+
+      c.saveSettingsDebounced?.();
+      const connBtn = document.querySelector<HTMLElement>('#api_button_openai');
+      if (connBtn) setTimeout(() => { try { connBtn.click(); } catch { /* ignore */ } }, 100);
+
+      activeVaultId.value = rec.id;
+      apiLiveTick.value++;
+      toast('success', `已切换至 API「${rec.name}」`);
+      return true;
+    } catch (err) {
+      toast('warning', `切换 API 失败：${(err as Error)?.message ?? '未知错误'}`);
+      return false;
     }
-
-    c.saveSettingsDebounced?.();
-    const connBtn = document.querySelector<HTMLElement>('#api_button_openai');
-    if (connBtn) setTimeout(() => { try { connBtn.click(); } catch { /* ignore */ } }, 100);
-
-    activeVaultId.value = rec.id;
-    toast('success', `已切换至 API「${rec.name}」`);
-    return true;
-  } catch (err) {
-    toast('warning', `切换 API 失败：${(err as Error)?.message ?? '未知错误'}`);
-    return false;
-  }
+  });
 }
 
 function extractModelIds(payload: Any): string[] {
@@ -361,9 +451,94 @@ export async function fetchModelsFromEndpoint(rawUrl: string, apiKey: string, so
   }
 }
 
+function textOfChoiceField(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) {
+    return v
+      .map((item) => (typeof item === 'string' ? item : typeof (item as Any)?.text === 'string' ? (item as Any).text : ''))
+      .join('');
+  }
+  return '';
+}
+
+function extractChatPayloadText(data: Any): string {
+  const choice = data?.choices?.[0];
+  const msg = choice?.message ?? choice?.delta ?? data;
+  const content = textOfChoiceField(msg?.content) || textOfChoiceField(choice?.text) || textOfChoiceField(data?.content);
+  if (content.trim()) return content;
+  const reasoning = textOfChoiceField(msg?.reasoning_content) || textOfChoiceField(msg?.reasoning) || textOfChoiceField(msg?.thinking);
+  return reasoning;
+}
+
+async function readChatSseResponse(resp: Response): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) {
+    const data: Any = await resp.json().catch(() => null);
+    if (data?.error) throw new Error(typeof data.error === 'string' ? data.error : data.error?.message || '流式请求返回错误');
+    return data ? extractChatPayloadText(data) : '';
+  }
+  const decoder = new TextDecoder();
+  let buf = '';
+  let rawAll = '';
+  let seenDataLine = false;
+  let contentOut = '';
+  let reasoningOut = '';
+
+  const consumeLine = (line: string) => {
+    const t = line.trim();
+    if (!t || !t.startsWith('data:')) return;
+    seenDataLine = true;
+    const payload = t.slice(5).trim();
+    if (payload === '[DONE]') return;
+    try {
+      const json: Any = JSON.parse(payload);
+      if (json?.error) {
+        throw new Error(typeof json.error === 'string' ? json.error : json.error?.message || '流式接口返回错误');
+      }
+      const choice = json?.choices?.[0];
+      const src = choice?.delta ?? choice?.message;
+      const piece = textOfChoiceField(src?.content) || textOfChoiceField(choice?.text);
+      if (piece) contentOut += piece;
+      const rPiece = textOfChoiceField(src?.reasoning_content) || textOfChoiceField(src?.reasoning) || textOfChoiceField(src?.thinking);
+      if (rPiece) reasoningOut += rPiece;
+    } catch (e) {
+      if (e instanceof Error && !/JSON/.test(e.message)) throw e;
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value, { stream: true });
+    if (!seenDataLine) rawAll += chunk;
+    buf += chunk;
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) consumeLine(line);
+  }
+  const tail = (buf + decoder.decode()).trim();
+  if (tail) consumeLine(tail);
+
+  // 兼容忽略 stream:true 直接返回整段 JSON 的反代端点
+  if (!seenDataLine && rawAll.trim().startsWith('{')) {
+    try {
+      const fallbackJson: Any = JSON.parse(rawAll);
+      if (fallbackJson?.error) {
+        throw new Error(typeof fallbackJson.error === 'string' ? fallbackJson.error : fallbackJson.error?.message || '接口返回错误');
+      }
+      return extractChatPayloadText(fallbackJson);
+    } catch (e) {
+      if (e instanceof Error && !/JSON/.test(e.message)) throw e;
+    }
+  }
+  return contentOut.trim() ? contentOut : reasoningOut;
+}
+
 /**
  * 通过酒馆服务端 `/api/backends/chat-completions/generate` 代转发调用独立 OpenAI 兼容对话渠道（无酒馆后端时自动回退浏览器直连）：
  * - 规避火山方舟、天翼云等云厂商无浏览器 CORS 导致的 `Failed to fetch`；
+ * - 当配置了 `reasoningEffort`（思考强度）时，自动改走 `custom` 源 + `custom_include_body` 原样透传（绕过酒馆对 `openai` 源仅放行 o1/o3/gpt-5 的模型白名单，使 DeepSeek-V4.1-Flash 等混合推理模型正常开启思考）；
+ * - 支持 `stream` SSE 流式接收并兼容 `reasoning_content` 提取；
  * - 固定携带 `tool_choice: 'none'`，避免第三方前端拦截脚本将严格协议请求改写成工具调用；
  * - 不写入酒馆 secrets，也不污染主界面当前聊天模型。
  */
@@ -374,44 +549,72 @@ export async function requestChatViaStProxy(opts: {
   messages: Array<{ role: string; content: unknown }>;
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: string;
+  stream?: boolean;
 }): Promise<string> {
   const base = normalizeOpenAiBaseUrl(opts.rawUrl);
   if (!base) throw new Error('尚未填写 API 地址');
   const cleanKey = opts.apiKey.trim();
   const model = opts.model.trim() || 'gpt-4o-mini';
+  const effort = String(opts.reasoningEffort ?? '').trim();
+  const useStream = Boolean(opts.stream);
+  const temp = opts.temperature ?? 1.0;
+  const maxTokens = opts.maxTokens ?? 16384;
   const c = ctx();
 
   if (typeof c?.getRequestHeaders === 'function') {
+    const commonBody = {
+      model,
+      messages: opts.messages,
+      temperature: temp,
+      max_tokens: maxTokens,
+      stream: useStream,
+      tool_choice: 'none',
+      presence_penalty: 0,
+      frequency_penalty: 0,
+    };
+    const proxyPayload = effort
+      ? {
+          chat_completion_source: 'custom',
+          custom_url: base,
+          custom_include_headers: JSON.stringify({ Authorization: `Bearer ${cleanKey}` }),
+          custom_include_body: JSON.stringify({ reasoning_effort: effort }),
+          ...commonBody,
+        }
+      : {
+          chat_completion_source: 'openai',
+          reverse_proxy: base,
+          proxy_password: cleanKey,
+          ...commonBody,
+        };
+
     const resp = await fetch('/api/backends/chat-completions/generate', {
       method: 'POST',
       headers: c.getRequestHeaders(),
-      body: JSON.stringify({
-        chat_completion_source: 'openai',
-        reverse_proxy: base,
-        proxy_password: cleanKey,
-        model,
-        messages: opts.messages,
-        temperature: opts.temperature ?? 0.4,
-        max_tokens: opts.maxTokens ?? 4096,
-        stream: false,
-        tool_choice: 'none',
-        presence_penalty: 0,
-        frequency_penalty: 0,
-      }),
+      body: JSON.stringify(proxyPayload),
     });
     if (resp.status !== 404) {
       if (!resp.ok) {
         const detail = (await resp.text().catch(() => '')).slice(0, 180);
         throw new Error(`HTTP ${resp.status}${detail ? `：${detail}` : ''}`);
       }
+      if (useStream) {
+        const streamed = await readChatSseResponse(resp);
+        if (!streamed.trim()) throw new Error('流式返回内容为空（可能被上游内容安全截断）');
+        return streamed;
+      }
       const data: Any = await resp.json();
       if (data?.error) {
         const errMsg = typeof data.error === 'string' ? data.error : data.error?.message || JSON.stringify(data.error).slice(0, 160);
         throw new Error(errMsg);
       }
-      const content = data?.choices?.[0]?.message?.content ?? data?.content;
-      if (!content) throw new Error('返回内容为空');
-      return typeof content === 'string' ? content : JSON.stringify(content);
+      const finishReason = data?.choices?.[0]?.finish_reason;
+      const content = extractChatPayloadText(data);
+      if (!content) {
+        if (finishReason === 'content_filter') throw new Error('触发上游接口内容安全拦截 (content_filter)');
+        throw new Error('返回内容为空');
+      }
+      return content;
     }
   }
 
@@ -423,8 +626,10 @@ export async function requestChatViaStProxy(opts: {
     headers,
     body: JSON.stringify({
       model,
-      temperature: opts.temperature ?? 0.4,
+      temperature: temp,
+      max_tokens: maxTokens,
       stream: false,
+      ...(effort ? { reasoning_effort: effort } : {}),
       messages: opts.messages,
     }),
   });
@@ -433,7 +638,438 @@ export async function requestChatViaStProxy(opts: {
     throw new Error(`HTTP ${res.status}${detail ? `：${detail}` : ''}`);
   }
   const data: Any = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
+  const content = extractChatPayloadText(data);
   if (!content) throw new Error('返回内容为空');
-  return String(content);
+  return content;
+}
+
+// ------------------------------------------------ 酒馆对话预设（OpenAI Preset）读取与借壳执行 ---
+
+interface TavernHelperPresetBridge {
+  getLoadedPresetName?: () => string;
+  getPresetNames?: () => string[];
+  getPreset?: (name: string) => { settings?: { reasoning_effort?: string } };
+  generate?: (config: Record<string, unknown>) => Promise<unknown>;
+}
+
+function getTavernHelperBridge(): TavernHelperPresetBridge | null {
+  const th = (globalThis as { TavernHelper?: TavernHelperPresetBridge }).TavernHelper;
+  return th && typeof th === 'object' ? th : null;
+}
+
+/** 获取当前酒馆正在使用的对话补全预设名称 */
+export function getLoadedStChatPresetName(): string {
+  const th = getTavernHelperBridge();
+  try {
+    const loaded = th?.getLoadedPresetName?.()?.trim();
+    if (loaded && loaded !== 'in_use') return loaded;
+  } catch { /* ignore */ }
+  const sel = document.querySelector<HTMLSelectElement>('#settings_preset_openai');
+  const opt = sel?.selectedOptions?.[0];
+  return String(opt?.textContent || sel?.value || '').trim();
+}
+
+/** 列出酒馆已保存的全部对话补全预设名称（优先走酒馆助手 API，回退读取原生下拉框） */
+export function listStChatPresetNames(): string[] {
+  const th = getTavernHelperBridge();
+  try {
+    const names = th?.getPresetNames?.();
+    if (Array.isArray(names) && names.length > 0) {
+      return names
+        .map((n) => String(n ?? '').trim())
+        .filter((n) => Boolean(n) && n !== 'in_use');
+    }
+  } catch { /* fallback to DOM */ }
+  const sel = document.querySelector<HTMLSelectElement>('#settings_preset_openai');
+  if (!sel) return [];
+  const out: string[] = [];
+  for (const opt of Array.from(sel.options)) {
+    const label = String(opt.textContent || opt.value || '').trim();
+    if (label && label !== 'in_use' && !out.includes(label)) out.push(label);
+  }
+  return out;
+}
+
+function isAllowedPresetExtPromptKey(key: string): boolean {
+  return (
+    key === 'DEPTH_PROMPT' ||
+    key === 'PERSONA_DESCRIPTION' ||
+    key === 'TEMP_USER_MESSAGE' ||
+    key.startsWith('customDepthWI-') ||
+    key.startsWith('TH-CustomInjects-')
+  );
+}
+
+function maskExtPromptsForPresetCall(extPrompts: Record<string, Record<string, unknown>> | undefined): () => void {
+  if (!extPrompts || typeof extPrompts !== 'object') return () => undefined;
+  const saved = new Map<string, { existed: boolean; orig?: Record<string, unknown>; masked: Record<string, unknown> }>();
+  for (const key of Object.keys(extPrompts)) {
+    if (isAllowedPresetExtPromptKey(key)) continue;
+    const cur = extPrompts[key];
+    if (!cur || typeof cur !== 'object') continue;
+    const masked = { ...cur, value: '', scan: false };
+    saved.set(key, { existed: true, orig: cur, masked });
+    extPrompts[key] = masked;
+  }
+  if (!('2_floating_prompt' in extPrompts)) {
+    const placeholder = { value: '', position: 1, depth: 4, scan: false, role: 0 };
+    saved.set('2_floating_prompt', { existed: false, masked: placeholder });
+    extPrompts['2_floating_prompt'] = placeholder;
+  }
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    for (const [key, rec] of saved) {
+      const cur = extPrompts[key];
+      if (cur !== rec.masked && cur !== undefined && key !== '2_floating_prompt') continue;
+      if (rec.existed && rec.orig) extPrompts[key] = rec.orig;
+      else delete extPrompts[key];
+    }
+  };
+}
+
+function maskLastUserMessageMacro(c: Any, overrideText: string): () => void {
+  const entry = c?.macros?.registry?.getMacro?.('lastUserMessage');
+  if (!entry || typeof entry.handler !== 'function') return () => undefined;
+  const orig = entry.handler;
+  const wrapped = () => overrideText;
+  entry.handler = wrapped;
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    if (entry.handler === wrapped) entry.handler = orig;
+  };
+}
+
+function readPresetEffortFallback(th: TavernHelperPresetBridge, presetName: string, c: Any): string {
+  let raw = '';
+  try {
+    const pe = th.getPreset?.(presetName)?.settings?.reasoning_effort;
+    if (typeof pe === 'string') raw = pe.trim();
+  } catch { /* ignore */ }
+  if (!raw && presetName === 'in_use') {
+    const cur = c?.chatCompletionSettings?.reasoning_effort;
+    if (typeof cur === 'string') raw = cur.trim();
+  }
+  if (!raw || raw.toLowerCase() === 'auto') return '';
+  if (raw.toLowerCase() === 'min') return 'minimal';
+  return raw;
+}
+
+const PRESET_DIRECTOR_REMINDER =
+  '[Format Reminder] Follow the illustration director protocol placed in the chatHistory slot above: do NOT continue novel prose or output status bars; output `<thinking>...</thinking>` immediately followed by the single valid JSON object (no markdown fences).';
+
+function spliceDirectorIntoPresetChat(
+  eventData: unknown,
+  reqMarker: string,
+  wiMarker: string,
+  wiEndMarker: string,
+  tailMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+): boolean {
+  if (!eventData || typeof eventData !== 'object') return false;
+  const rec = eventData as { chat?: unknown; dryRun?: unknown };
+  if (rec.dryRun === true || !Array.isArray(rec.chat)) return false;
+  const chat = rec.chat as Array<Record<string, unknown>>;
+  const hasReq = chat.some((m) => textOfChoiceField(m?.content).includes(reqMarker));
+  const lastWi = chat.reduce((acc, m, idx) => (textOfChoiceField(m?.content).includes(wiMarker) ? idx : acc), -1);
+  if (!hasReq && lastWi === -1) return false;
+
+  let replacedUserIdx = -1;
+  if (!hasReq && lastWi !== -1) {
+    for (let i = lastWi + 1; i < chat.length; i++) {
+      const cand = chat[i];
+      if (!cand || typeof cand !== 'object') continue;
+      if (cand.role === 'user') {
+        replacedUserIdx = i;
+        break;
+      }
+      if (cand.role !== 'system') break;
+    }
+  }
+
+  const beforeSlot: Array<Record<string, unknown>> = [];
+  const afterSlot: Array<Record<string, unknown>> = [];
+  let reached = false;
+  for (let i = 0; i < chat.length; i++) {
+    const item = chat[i];
+    if (!item || typeof item !== 'object') continue;
+    const raw = textOfChoiceField(item.content);
+    const hitReq = raw.includes(reqMarker);
+    const hitWi = raw.includes(wiMarker);
+    if (hitReq || hitWi || i === replacedUserIdx) {
+      reached = true;
+      if (item.role === 'system' && hitWi) {
+        const sIdx = raw.indexOf(wiMarker);
+        const eIdx = raw.lastIndexOf(wiEndMarker);
+        const bPart = raw.slice(0, sIdx).replaceAll(reqMarker, '').trim();
+        const aPart = (eIdx !== -1 ? raw.slice(eIdx + wiEndMarker.length) : '').replaceAll(reqMarker, '').trim();
+        if (bPart) beforeSlot.push({ ...item, content: bPart });
+        if (aPart) afterSlot.push({ ...item, content: aPart });
+      }
+      continue;
+    }
+    if (reached) afterSlot.push(item);
+    else beforeSlot.push(item);
+  }
+
+  let finalAfter = afterSlot;
+  if (afterSlot.length > 0) {
+    let lockStart = afterSlot.length;
+    while (lockStart > 0) {
+      const cand = afterSlot[lockStart - 1];
+      const role = cand?.role;
+      const len = textOfChoiceField(cand?.content).trim().length;
+      if ((role === 'user' || role === 'assistant') && len > 0 && len <= 600) lockStart -= 1;
+      else break;
+    }
+    const remRole = lockStart < afterSlot.length ? 'system' : 'user';
+    finalAfter = [
+      ...afterSlot.slice(0, lockStart),
+      { role: remRole, content: PRESET_DIRECTOR_REMINDER },
+      ...afterSlot.slice(lockStart),
+    ];
+  }
+
+  const nextChat: Array<Record<string, unknown>> = [
+    ...beforeSlot,
+    ...tailMessages.map((m) => ({ role: m.role, content: m.content })),
+    ...finalAfter,
+  ];
+  if (nextChat.length > 0) {
+    const last = nextChat[nextChat.length - 1];
+    nextChat[nextChat.length - 1] = {
+      ...last,
+      content: `${reqMarker}\n${textOfChoiceField(last.content)}`,
+    };
+  }
+  chat.splice(0, chat.length, ...nextChat);
+  return true;
+}
+
+function buildNativeActivePresetMessagesFallback(
+  c: Any,
+  tailMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+  const oai = c?.chatCompletionSettings;
+  const prompts: Any[] = Array.isArray(oai?.prompts) ? oai.prompts : [];
+  if (!prompts.length) return tailMessages;
+  const byId = new Map<string, Any>();
+  for (const p of prompts) {
+    if (p?.identifier) byId.set(String(p.identifier), p);
+  }
+  const orderGroup = Array.isArray(oai?.prompt_order)
+    ? (oai.prompt_order.find((g: Any) => Number(g?.character_id) === 100001) ?? oai.prompt_order[0])
+    : null;
+  const orderList: Any[] = Array.isArray(orderGroup?.order) ? orderGroup.order : [];
+  const skipMarkers = new Set([
+    'worldInfoBefore', 'worldInfoAfter', 'charDescription', 'charPersonality',
+    'scenario', 'personaDescription', 'dialogueExamples', 'enhanceDefinitions',
+  ]);
+  const before: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  const after: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  let hitHistory = false;
+  const sub = typeof c?.substituteParams === 'function' ? (s: string) => String(c.substituteParams(s) ?? s) : (s: string) => s;
+
+  for (const item of orderList) {
+    if (!item || item.enabled === false) continue;
+    const id = String(item.identifier || '');
+    if (id === 'chatHistory') {
+      hitHistory = true;
+      continue;
+    }
+    if (skipMarkers.has(id)) continue;
+    const def = byId.get(id);
+    if (!def || def.marker === true || typeof def.content !== 'string' || !def.content.trim()) continue;
+    const role: 'system' | 'user' | 'assistant' =
+      def.role === 'user' || def.role === 'assistant' ? def.role : 'system';
+    const text = sub(def.content).trim();
+    if (!text) continue;
+    if (hitHistory) after.push({ role, content: text });
+    else before.push({ role, content: text });
+  }
+  if (!before.length && !after.length) return tailMessages;
+  return [
+    ...before,
+    ...tailMessages,
+    ...after,
+    ...(after.length ? [{ role: 'user' as const, content: PRESET_DIRECTOR_REMINDER }] : []),
+  ];
+}
+
+/**
+ * 使用酒馆当前或指定的对话补全预设（OpenAI Preset）包裹星绘导演任务并发起生成：
+ * - 优先通过酒馆助手 `TavernHelper.generate` 原生挂载预设完整前后置破限、思维链与世界书槽位；
+ * - 未安装酒馆助手时，当前预设模式自动回退读取 `chatCompletionSettings.prompts` 原生词条顺序组装；
+ * - 同时支持「跟随酒馆主 API」与「指定独立导演副 API 渠道」。
+ */
+export async function requestChatViaStPreset(opts: {
+  presetMode: 'current-preset' | 'named-preset';
+  presetName?: string;
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  worldInfoScanText?: string;
+  customChannel?: {
+    rawUrl: string;
+    apiKey: string;
+    model: string;
+    temperature?: number;
+    maxTokens?: number;
+    reasoningEffort?: string;
+    stream?: boolean;
+  };
+}): Promise<string> {
+  const c = ctx();
+  const th = getTavernHelperBridge();
+  const tailMessages = opts.messages.filter((m) => m.content.trim().length > 0);
+  const selectedPreset = opts.presetMode === 'named-preset'
+    ? String(opts.presetName ?? '').trim()
+    : 'in_use';
+
+  if (opts.presetMode === 'named-preset' && !selectedPreset) {
+    throw new Error('已选「使用指定酒馆预设」，请先在下拉框中选择一个具体的酒馆对话预设');
+  }
+
+  if (typeof th?.generate === 'function') {
+    const genId = `stm-dir-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const reqMarker = `[STM_DIR_REQ:${genId}]`;
+    const wiMarker = `[STM_DIR_WI:${genId}]`;
+    const wiEndMarker = `[STM_DIR_WI_END:${genId}]`;
+
+    const customApi: Record<string, unknown> = {
+      max_tokens: opts.customChannel?.maxTokens ?? 32768,
+    };
+    if (opts.customChannel) {
+      const base = normalizeOpenAiBaseUrl(opts.customChannel.rawUrl);
+      if (!base) throw new Error('尚未填写独立导演 API 地址');
+      const effectiveEffort =
+        String(opts.customChannel.reasoningEffort ?? '').trim() ||
+        readPresetEffortFallback(th, selectedPreset, c);
+      customApi.apiurl = base;
+      customApi.key = opts.customChannel.apiKey.trim();
+      customApi.model = opts.customChannel.model.trim() || 'gpt-4o-mini';
+      customApi.temperature = opts.customChannel.temperature ?? 1.0;
+      customApi.source = effectiveEffort ? 'custom' : 'openai';
+      if (customApi.source === 'custom' && effectiveEffort) {
+        customApi.custom_include_body = { reasoning_effort: effectiveEffort };
+      }
+    }
+
+    const shouldStream = opts.customChannel
+      ? Boolean(opts.customChannel.stream)
+      : Boolean(c?.chatCompletionSettings?.stream_openai);
+
+    const scanText = String(opts.worldInfoScanText ?? '').trim();
+    const scanPrompts = scanText
+      ? [{ role: 'assistant', content: `${wiMarker}\n${scanText}\n${wiEndMarker}` }]
+      : [{ role: 'assistant', content: `${wiMarker}${wiEndMarker}` }];
+
+    let releaseExtShield: (() => void) | null = maskExtPromptsForPresetCall(c?.extensionPrompts);
+    let releaseMacroGuard: (() => void) | null = maskLastUserMessageMacro(
+      c,
+      '为上方已完结的剧情正文提取插画分镜并输出 <thinking>...</thinking> 与唯一合法 JSON 对象（不要续写小说正文）。',
+    );
+    const restoreGuards = () => {
+      releaseExtShield?.();
+      releaseExtShield = null;
+      releaseMacroGuard?.();
+      releaseMacroGuard = null;
+    };
+
+    const es: Any = c?.eventSource;
+    const promptReadyEvt = c?.eventTypes?.CHAT_COMPLETION_PROMPT_READY ?? 'chat_completion_prompt_ready';
+    const afterDataEvt = c?.eventTypes?.GENERATE_AFTER_DATA ?? 'generate_after_data';
+    const settingsReadyEvt = c?.eventTypes?.CHAT_COMPLETION_SETTINGS_READY ?? 'chat_completion_settings_ready';
+    let spliced = false;
+
+    const onPromptReady = (ev: unknown) => {
+      if (spliceDirectorIntoPresetChat(ev, reqMarker, wiMarker, wiEndMarker, tailMessages)) {
+        spliced = true;
+        restoreGuards();
+      }
+    };
+    const onAfterData = (ev: Any) => {
+      if (!spliced && Array.isArray(ev?.prompt)) {
+        spliced = spliceDirectorIntoPresetChat({ chat: ev.prompt, dryRun: false }, reqMarker, wiMarker, wiEndMarker, tailMessages);
+      }
+      if (spliced) restoreGuards();
+    };
+    const onSettingsReady = (payload: Any) => {
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.messages)) return;
+      const hit = payload.messages.some((m: Any) => textOfChoiceField(m?.content).includes(reqMarker));
+      if (!hit) return;
+      restoreGuards();
+      for (const m of payload.messages) {
+        if (m && typeof m.content === 'string' && m.content.includes(reqMarker)) {
+          m.content = m.content.replaceAll(`${reqMarker}\n`, '').replaceAll(reqMarker, '');
+        }
+      }
+      if (typeof payload.assistant_prefill === 'string' && payload.assistant_prefill.length > 0) {
+        payload.assistant_prefill = '';
+      }
+      const hasTools = Array.isArray(payload.tools) && payload.tools.length > 0;
+      if (!hasTools && payload.tool_choice === undefined) {
+        payload.tool_choice = 'none';
+      }
+    };
+
+    try {
+      es?.on?.(promptReadyEvt, onPromptReady);
+      es?.on?.(afterDataEvt, onAfterData);
+      es?.on?.(settingsReadyEvt, onSettingsReady);
+
+      const rawRes: Any = await th.generate({
+        generation_id: genId,
+        preset_name: selectedPreset,
+        user_input: reqMarker,
+        should_stream: shouldStream,
+        should_silence: true,
+        should_return_reasoning: true,
+        overrides: {
+          chat_history: { prompts: scanPrompts, author_note: '' },
+        },
+        ...(opts.customChannel ? { custom_api: customApi } : {}),
+      });
+
+      const out = typeof rawRes === 'string'
+        ? rawRes.trim()
+        : (
+            textOfChoiceField(rawRes?.content).trim() ||
+            textOfChoiceField(rawRes?.reasoning).trim() ||
+            extractChatPayloadText(rawRes)
+          );
+      if (!out) throw new Error('酒馆预设模式下导演模型返回内容为空');
+      return out;
+    } finally {
+      restoreGuards();
+      const unbind = es?.off ? es.off.bind(es) : es?.removeListener?.bind(es);
+      unbind?.(promptReadyEvt, onPromptReady);
+      unbind?.(afterDataEvt, onAfterData);
+      unbind?.(settingsReadyEvt, onSettingsReady);
+    }
+  }
+
+  if (opts.presetMode === 'named-preset') {
+    throw new Error('「使用指定酒馆预设」需安装并启用「酒馆助手 (Tavern Helper)」，或请改选「使用酒馆当前预设 / 独立组装」');
+  }
+
+  // 无酒馆助手时的原生当前预设兜底：读取 chatCompletionSettings.prompts 前后置词条包裹发送
+  const wrapped = buildNativeActivePresetMessagesFallback(c, tailMessages);
+  if (opts.customChannel) {
+    return requestChatViaStProxy({
+      rawUrl: opts.customChannel.rawUrl,
+      apiKey: opts.customChannel.apiKey,
+      model: opts.customChannel.model,
+      temperature: opts.customChannel.temperature,
+      maxTokens: opts.customChannel.maxTokens,
+      reasoningEffort: opts.customChannel.reasoningEffort,
+      stream: opts.customChannel.stream,
+      messages: wrapped,
+    });
+  }
+  if (typeof c?.generateRaw === 'function') {
+    const out = await c.generateRaw({ prompt: wrapped });
+    if (typeof out === 'string' && out.trim()) return out.trim();
+  }
+  throw new Error('当前酒馆环境无法执行预设导演请求，请切换为独立组装模式或配置独立导演 API');
 }

@@ -144,10 +144,12 @@ export function ParagraphEditorDialog() {
       <section class="stm-para-sheet stn-scope" role="dialog" aria-label="局部段落精修">
         <TitleBar
           icon="fa-pen-nib"
-          title={`段落精修 · #${st.mesId + 1} ${st.charName || ''}`}
+          title={`段落精修 · #${st.mesId} ${st.charName || ''}`}
           disabled={rewriting || saving}
           onClose={closeParaEditor}
-        >
+        />
+
+        <div class="stm-para-toolbar" role="toolbar" aria-label="段落操作栏">
           <label class="stm-para-trig" title="设置局部精修的触发方式">
             <span>触发</span>
             <select
@@ -188,7 +190,7 @@ export function ParagraphEditorDialog() {
           >
             全文编辑
           </button>
-        </TitleBar>
+        </div>
 
         <div class="stm-para-body">
           {!st.located ? (

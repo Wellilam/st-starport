@@ -707,14 +707,14 @@ export function Shell() {
  * （电脑上酒馆一直把焦点放在输入框里，所以只在触屏上这样做。）
  */
 function keepPageInPlace(): void {
-  const touch = window.matchMedia?.('(pointer: coarse)');
   const reset = () => {
     if (!shellActive.value) return;
     const b = document.body;
     if (scrollX || scrollY) scrollTo(0, 0);
     if (b.scrollTop || b.scrollLeft) { b.scrollTop = 0; b.scrollLeft = 0; }
   };
-  const editing = () => !!touch?.matches && !!document.activeElement?.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+  // 兼容柏宝阁等 Android WebView（部分混合 WebView 下 pointer: coarse 为 false，键盘弹起推页面时同样严禁强拉回顶打断输入法）
+  const editing = () => !!document.activeElement?.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
   document.addEventListener('scroll', (e) => {
     if ((e.target === document || e.target === document.body) && !editing()) reset();
   }, { capture: true, passive: true });

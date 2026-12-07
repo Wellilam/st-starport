@@ -121,6 +121,9 @@ describe('themeCssScan utilities', () => {
     expect(bannerCss).toContain('overflow: visible !important;');
     expect(bannerCss).toContain('height: 520px !important;');
     expect(bannerCss).toContain('▾  ·  ☾  ·  ▾');
+    expect(bannerCss).toContain('top: calc(100% + 6px) !important;');
+    expect(bannerCss).toContain('position: absolute !important; right: 0 !important; top: 0 !important; left: auto !important; bottom: auto !important; width: auto !important;');
+    expect(bannerCss).not.toContain('right: 0 !important; bottom: 2px !important;');
 
     const polaroidCss = buildBigAvatarCss({ ...DEFAULT_BIG_AVATAR, mode: 'polaroid' });
     expect(polaroidCss).toContain('rotate(-3.4deg)');
