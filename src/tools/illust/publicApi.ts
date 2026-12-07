@@ -18,14 +18,18 @@ import {
   activateStylePreset,
   activeStylePreset,
   allStylePresets,
+  cancelAllIllustGenerations,
+  cancelFloorGeneration,
   generateIllustrationForMessage,
   generateRawIllustration,
   generatingFloors,
+  generatingIllusts,
   getDirectorPresets,
   getEffectiveChatRosterState,
   getIllustConfig,
   readMessageIllustrations,
   setActiveDirectorMode,
+  setAutoGeneratePaused,
   visibleStylePresets,
   type RawIllustGenerateOptions,
   type RawIllustGenerateResult,
@@ -46,6 +50,7 @@ export interface StarPortIllustPublicApi {
   getStatus: () => {
     enabled: boolean;
     autoGenerate: boolean;
+    autoGeneratePaused: boolean;
     backend: string;
     model: string;
     activeStyleId: string;
@@ -53,6 +58,8 @@ export interface StarPortIllustPublicApi {
     directorModeId: string;
     isGenerating: boolean;
   };
+  setAutoPaused: (paused: boolean, opts?: { stopRunning?: boolean; quiet?: boolean }) => void;
+  cancelGeneration: (mesId?: number, opts?: { quiet?: boolean }) => number;
   listStyles: (opts?: { allBackends?: boolean }) => Array<{
     id: string;
     name: string;
@@ -105,7 +112,7 @@ function isSameTreeFrame(source: MessageEventSource | null): boolean {
 export function createStarPortIllustApi(): StarPortIllustPublicApi {
   return {
     get version() {
-      return installedVersion() || '3.3.22';
+      return installedVersion() || '3.3.23';
     },
 
     isReady() {
@@ -131,13 +138,30 @@ export function createStarPortIllustApi(): StarPortIllustPublicApi {
       return {
         enabled: cfg.enabled,
         autoGenerate: cfg.autoGenerate,
+        autoGeneratePaused: Boolean(cfg.autoGeneratePaused),
         backend: cfg.backend,
         model,
         activeStyleId: style.id,
         activeStyleName: style.name,
         directorModeId: dp.activeModeId,
-        isGenerating: Object.keys(generatingFloors.value).length > 0,
+        isGenerating:
+          Object.keys(generatingFloors.value).length > 0 ||
+          Object.keys(generatingIllusts.value).length > 0,
       };
+    },
+
+    setAutoPaused(paused, opts) {
+      setAutoGeneratePaused(Boolean(paused), {
+        stopRunning: opts?.stopRunning ?? false,
+        quiet: opts?.quiet ?? true,
+      });
+    },
+
+    cancelGeneration(mesId, opts) {
+      if (typeof mesId === 'number' && Number.isFinite(mesId) && mesId >= 0) {
+        return cancelFloorGeneration(Math.floor(mesId), { quiet: opts?.quiet ?? true }) ? 1 : 0;
+      }
+      return cancelAllIllustGenerations({ quiet: opts?.quiet ?? true });
     },
 
     listStyles(opts) {
@@ -247,6 +271,17 @@ export function registerStarPortIllustSlashCommands(): void {
       ? Math.floor(rawFloor)
       : undefined;
 
+    if (args.pause !== undefined && args.pause !== '') {
+      const wantPause = String(args.pause).toLowerCase() !== 'false' && String(args.pause) !== '0';
+      api.setAutoPaused(wantPause, { stopRunning: wantPause, quiet: false });
+      return wantPause ? 'paused' : 'resumed';
+    }
+
+    if (String(args.stop ?? '').toLowerCase() === 'true' || String(args.stop ?? '') === '1') {
+      const n = api.cancelGeneration(targetFloor, { quiet: false });
+      return String(n);
+    }
+
     const isDraft = String(args.draft ?? '').toLowerCase() === 'true';
     if (isDraft) {
       api.openDraftDialog(text || '（请在此输入或补充想拆解的画面片段）', targetFloor);
@@ -271,7 +306,7 @@ export function registerStarPortIllustSlashCommands(): void {
   };
 
   const helpString =
-    '调用星绘生图引擎。支持参数：floor=楼层号（省略为最新楼）、mode=default|comic|gaze_duo|gaze_c|gaze_u、style=画风名、raw=true（纯生图返回图片URL不入楼）、draft=true（打开0点数生词微调窗）；末尾可附画面文字。';
+    '调用星绘生图引擎。支持参数：floor=楼层号（省略为最新楼）、mode=default|comic|gaze_duo|gaze_c|gaze_u、style=画风名、pause=true|false（暂停或恢复自动生图）、stop=true（停止当前生图）、raw=true（纯生图返回图片URL不入楼）、draft=true（打开0点数生词微调窗）；末尾可附画面文字。';
 
   try {
     if (!c.SlashCommandParser.commands?.['starport-illust']) {
@@ -345,6 +380,20 @@ export function installStarPortIllustPublicApi(): StarPortIllustPublicApi {
             if (action === 'setDirectorMode') {
               api.setDirectorMode(String(payload.modeId ?? ''));
               return reply(true, true);
+            }
+            if (action === 'setAutoPaused') {
+              api.setAutoPaused(Boolean(payload.paused), {
+                stopRunning: Boolean(payload.stopRunning),
+                quiet: payload.quiet !== false,
+              });
+              return reply(true, api.getStatus());
+            }
+            if (action === 'cancelGeneration') {
+              const count = api.cancelGeneration(
+                typeof payload.mesId === 'number' ? payload.mesId : undefined,
+                { quiet: payload.quiet !== false },
+              );
+              return reply(true, count);
             }
             if (action === 'generateForFloor') {
               const res = await api.generateForFloor(

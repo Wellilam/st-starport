@@ -29,6 +29,7 @@ import {
   findDuplicatePersonaAnchorKeys,
   hasStyleBoundRecipe,
   injectComfyWorkflowPlaceholders,
+  isErroredOrRateLimitedFloorMessage,
   isGptNaturalOnlyStyle,
   isNaiArtistOnlyStyle,
   isNaiV4Family,
@@ -114,6 +115,7 @@ import {
 } from '../studio/apiVault';
 import {
   IllustHttpError,
+  isAbortError,
   normalizeConcurrency,
   parseRetryHintMs,
   runWithIllustRateLimit,
@@ -181,7 +183,7 @@ export function bumpIllust(): void {
 
 const LOCAL_ILLUST_PREFS_KEY = 'stn-illust-prefs-v1';
 const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
-  'enabled', 'autoGenerate', 'placement', 'backend', 'activeStyleId',
+  'enabled', 'autoGenerate', 'autoGeneratePaused', 'placement', 'backend', 'activeStyleId',
   'directorSource', 'directorPresetMode', 'directorPresetName',
   'directorApiUrl', 'directorModel', 'directorReasoningEffort', 'directorStream', 'directorTemperature',
   'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
@@ -249,7 +251,11 @@ export interface UpdateIllustOptions {
 
 export function updateIllustConfig(patch: Partial<IllustConfig>, opts: UpdateIllustOptions = {}): void {
   const s = settings();
-  const next: IllustConfig = { ...getIllustConfig(), ...patch };
+  const normalizedPatch: Partial<IllustConfig> =
+    'autoGenerate' in patch && patch.autoGenerate !== undefined && !('autoGeneratePaused' in patch)
+      ? { ...patch, autoGeneratePaused: false }
+      : patch;
+  const next: IllustConfig = { ...getIllustConfig(), ...normalizedPatch };
   // 切换生图后端或提示词模式时，若当前选中的是另一阵营专属画风（如 NAI 画师串 vs GPT 自然语言画风），自动切到匹配的默认画风
   if (!patch.activeStyleId) {
     const all = allStylePresets();
@@ -292,6 +298,150 @@ export function updateIllustConfig(patch: Partial<IllustConfig>, opts: UpdateIll
   }
 
   illustTick.value++;
+}
+
+/** 当前按楼层运行中的生图取消控制器 */
+const activeFloorAborts = new Map<number, AbortController>();
+/** 当前按单张卡片重绘运行中的取消控制器 */
+const activeIllustAborts = new Map<string, AbortController>();
+
+function makeUserAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('已手动停止生图', 'AbortError');
+  }
+  const err = new Error('已手动停止生图');
+  err.name = 'AbortError';
+  return err;
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(makeUserAbortError());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(makeUserAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          resolve(val);
+        }
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      },
+    );
+  });
+}
+
+/** 当前是否处于「自动配图已开启，但被玩家手动临时暂停」状态 */
+export function isAutoGeneratePaused(): boolean {
+  const cfg = getIllustConfig();
+  return Boolean(cfg.enabled && cfg.autoGenerate && cfg.autoGeneratePaused);
+}
+
+/** 手动停止指定楼层正在进行的拆词/生图任务 */
+export function cancelFloorGeneration(messageId: number, opts?: { quiet?: boolean }): boolean {
+  const ctrl = activeFloorAborts.get(messageId);
+  const wasBusy = Boolean(ctrl || generatingFloors.value[messageId]);
+  if (ctrl) {
+    activeFloorAborts.delete(messageId);
+    ctrl.abort();
+  }
+  if (generatingFloors.value[messageId]) {
+    const next = { ...generatingFloors.value };
+    delete next[messageId];
+    generatingFloors.value = next;
+  }
+  if (generatingFloorAnchors.value[messageId]) {
+    const nextA = { ...generatingFloorAnchors.value };
+    delete nextA[messageId];
+    generatingFloorAnchors.value = nextA;
+  }
+  if (wasBusy && !opts?.quiet) {
+    toast('info', `已停止第 #${messageId} 楼生图`);
+  }
+  return wasBusy;
+}
+
+/** 手动停止某张已有插图的原地重绘任务 */
+export function cancelIllustCardGeneration(illustId: string, opts?: { quiet?: boolean }): boolean {
+  const ctrl = activeIllustAborts.get(illustId);
+  const wasBusy = Boolean(ctrl || generatingIllusts.value[illustId]);
+  if (ctrl) {
+    activeIllustAborts.delete(illustId);
+    ctrl.abort();
+  }
+  if (generatingIllusts.value[illustId]) {
+    const next = { ...generatingIllusts.value };
+    delete next[illustId];
+    generatingIllusts.value = next;
+  }
+  if (wasBusy && !opts?.quiet) {
+    toast('info', '已停止该插图重绘');
+  }
+  return wasBusy;
+}
+
+/** 一键停止当前全部正在进行的楼层与单图生图任务 */
+export function cancelAllIllustGenerations(opts?: { quiet?: boolean }): number {
+  let count = 0;
+  for (const id of [...activeFloorAborts.keys()]) {
+    if (cancelFloorGeneration(id, { quiet: true })) count++;
+  }
+  for (const idStr of Object.keys(generatingFloors.value)) {
+    const id = Number(idStr);
+    if (Number.isFinite(id) && cancelFloorGeneration(id, { quiet: true })) count++;
+  }
+  for (const illId of [...activeIllustAborts.keys()]) {
+    if (cancelIllustCardGeneration(illId, { quiet: true })) count++;
+  }
+  for (const illId of Object.keys(generatingIllusts.value)) {
+    if (cancelIllustCardGeneration(illId, { quiet: true })) count++;
+  }
+  if (count > 0 && !opts?.quiet) {
+    toast('info', `已停止当前生图任务`);
+  }
+  return count;
+}
+
+/**
+ * 手动暂停或恢复「自动配图」（不关闭 `autoGenerate` 总偏好，方便随时一键暂停/继续；`stopRunning: true` 时顺带中止正在跑的生图）。
+ */
+export function setAutoGeneratePaused(
+  paused: boolean,
+  opts?: { stopRunning?: boolean; quiet?: boolean },
+): void {
+  const stopped = paused && opts?.stopRunning ? cancelAllIllustGenerations({ quiet: true }) : 0;
+  updateIllustConfig({ autoGeneratePaused: paused });
+  if (!opts?.quiet) {
+    if (paused) {
+      toast(
+        'info',
+        stopped > 0
+          ? '已停止当前生图并暂停自动配图（手动点🎨仍可出图，点「恢复自动」即可继续）'
+          : '已暂停自动配图（手动点🎨仍可正常出图，随时可一键恢复）',
+      );
+    } else {
+      toast('success', '已恢复自动配图');
+    }
+  }
+}
+
+export function toggleAutoGeneratePaused(opts?: { stopRunning?: boolean; quiet?: boolean }): boolean {
+  const next = !Boolean(getIllustConfig().autoGeneratePaused);
+  setAutoGeneratePaused(next, opts);
+  return next;
 }
 
 /** 立即将当前全局生图设置强制写入酒馆后端与双份防丢存档（供显式「保存设置」按钮使用） */
@@ -2707,13 +2857,16 @@ export async function callDirectorModel(
       : null;
 
   if (usePreset) {
-    return requestChatViaStPreset({
-      presetMode,
-      presetName: cfg.directorPresetName,
-      messages: msgList,
-      worldInfoScanText: opts?.worldInfoScanText,
-      customChannel: subEndpoint ?? undefined,
-    });
+    return raceWithAbort(
+      requestChatViaStPreset({
+        presetMode,
+        presetName: cfg.directorPresetName,
+        messages: msgList,
+        worldInfoScanText: opts?.worldInfoScanText,
+        customChannel: subEndpoint ?? undefined,
+      }),
+      opts?.signal,
+    );
   }
 
   if (subEndpoint) {
@@ -2730,7 +2883,7 @@ export async function callDirectorModel(
       });
     } catch (err) {
       if (opts?.signal?.aborted || (err as { name?: string })?.name === 'AbortError') {
-        throw new DOMException('已取消请求', 'AbortError');
+        throw makeUserAbortError();
       }
       throw new Error(`副 API（${subEndpoint.label}）返回错误：${(err as Error)?.message || String(err)}`);
     }
@@ -2738,13 +2891,19 @@ export async function callDirectorModel(
 
   const c = ctx();
   if (typeof c.generateRaw === 'function') {
-    const out = messagesOverride && messagesOverride.length > 0
-      ? await c.generateRaw({ prompt: msgList, responseLength: 32768 })
-      : await c.generateRaw({ systemPrompt: system, prompt: user });
+    const out = await raceWithAbort(
+      messagesOverride && messagesOverride.length > 0
+        ? c.generateRaw({ prompt: msgList, responseLength: 32768 })
+        : c.generateRaw({ systemPrompt: system, prompt: user }),
+      opts?.signal,
+    );
     if (typeof out === 'string' && out.trim()) return out;
   }
   if (typeof c.generateQuietPrompt === 'function') {
-    const out = await c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}` });
+    const out = await raceWithAbort(
+      c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}` }),
+      opts?.signal,
+    );
     if (typeof out === 'string' && out.trim()) return out;
   }
   throw new Error('当前未配置副 API 且酒馆主聊天模型未连接，请先在「星绘 › 独立导演 API」或「API 保险箱」添加一条副 API。');
@@ -2772,11 +2931,18 @@ async function syncNaiSecretIfProvided(apiKey: string): Promise<void> {
   } catch { /* ignore if unavailable */ }
 }
 
-async function generateViaNovelAIStProxy(cfg: IllustConfig, assembled: AssembledPrompt, seed: number, model: string): Promise<{ base64: string; mime: string; model: string }> {
+async function generateViaNovelAIStProxy(
+  cfg: IllustConfig,
+  assembled: AssembledPrompt,
+  seed: number,
+  model: string,
+  signal?: AbortSignal,
+): Promise<{ base64: string; mime: string; model: string }> {
   await syncNaiSecretIfProvided(cfg.naiApiKey);
   const res = await fetch('/api/novelai/generate-image', {
     method: 'POST',
     headers: ctx().getRequestHeaders(),
+    signal,
     body: JSON.stringify({
       prompt: assembled.basePrompt,
       negative_prompt: assembled.negativePrompt,
@@ -2818,6 +2984,7 @@ async function generateViaNovelAIDirect(
   seed: number,
   model: string,
   vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
+  signal?: AbortSignal,
 ): Promise<{ base64: string; mime: string; model: string }> {
   const token = cfg.naiApiKey.trim();
   if (!token) throw new Error('直连或公益站模式下请先填写 NovelAI API Key / Token');
@@ -2907,6 +3074,7 @@ async function generateViaNovelAIDirect(
       action: 'generate',
       parameters,
     }),
+    signal,
   });
 
   if (!res.ok) {
@@ -2928,6 +3096,7 @@ async function generateViaNovelAI(
   assembled: AssembledPrompt,
   seed: number,
   vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
+  signal?: AbortSignal,
 ): Promise<{ base64: string; mime: string; model: string }> {
   const model = cfg.naiModel || 'nai-diffusion-4-5-full';
   const hasKey = Boolean(cfg.naiApiKey.trim());
@@ -2937,27 +3106,34 @@ async function generateViaNovelAI(
   // 启用了 Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送 Vibe / V5 参数
   if (((isNaiV5(model) || hasActiveVibes) && hasKey) || cfg.naiMode === 'direct') {
     try {
-      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle);
+      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
     } catch (e) {
+      if (signal?.aborted || isAbortError(e)) throw e;
       // 若官方站直连遇到浏览器网络/跨域拦截且非 V5、也未启用 Vibe，自动回退酒馆后端代理兜底
       if (isOfficial && !isNaiV5(model) && !hasActiveVibes && e instanceof TypeError) {
-        return await generateViaNovelAIStProxy(cfg, assembled, seed, model);
+        return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
       }
       throw e;
     }
   }
 
   try {
-    return await generateViaNovelAIStProxy(cfg, assembled, seed, model);
+    return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
   } catch (e) {
+    if (signal?.aborted || isAbortError(e)) throw e;
     if (hasKey && !(e instanceof IllustHttpError && e.status === 429)) {
-      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle);
+      return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
     }
     throw e;
   }
 }
 
-async function generateViaSdWebui(cfg: IllustConfig, assembled: AssembledPrompt, seed: number): Promise<{ base64: string; mime: string; model: string }> {
+async function generateViaSdWebui(
+  cfg: IllustConfig,
+  assembled: AssembledPrompt,
+  seed: number,
+  signal?: AbortSignal,
+): Promise<{ base64: string; mime: string; model: string }> {
   const payload = {
     prompt: assembled.fullPrompt,
     negative_prompt: assembled.negativePrompt,
@@ -2979,6 +3155,7 @@ async function generateViaSdWebui(cfg: IllustConfig, assembled: AssembledPrompt,
         auth: cfg.sdAuth,
         ...payload,
       }),
+      signal,
     });
     if (!res.ok) throw new Error(`SD WebUI 代理请求失败（HTTP ${res.status}），请检查地址 ${cfg.sdApiUrl} 是否已启动并开启 --api`);
     const data = await res.json();
@@ -2993,6 +3170,7 @@ async function generateViaSdWebui(cfg: IllustConfig, assembled: AssembledPrompt,
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
+    signal,
   });
   if (!res.ok) throw new Error(`SD WebUI 返回 HTTP ${res.status}`);
   const data = await res.json();
@@ -3001,7 +3179,12 @@ async function generateViaSdWebui(cfg: IllustConfig, assembled: AssembledPrompt,
   return { base64: b64, mime: 'image/png', model: cfg.sdModel || 'SD WebUI' };
 }
 
-async function generateViaComfyUI(cfg: IllustConfig, assembled: AssembledPrompt, seed: number): Promise<{ base64: string; mime: string; model: string }> {
+async function generateViaComfyUI(
+  cfg: IllustConfig,
+  assembled: AssembledPrompt,
+  seed: number,
+  signal?: AbortSignal,
+): Promise<{ base64: string; mime: string; model: string }> {
   const baseUrl = trimSlash(cfg.comfyApiUrl) || 'http://127.0.0.1:8188';
   const promptGraph = injectComfyWorkflowPlaceholders(cfg.comfyWorkflowJson, {
     prompt: assembled.fullPrompt,
@@ -3019,6 +3202,7 @@ async function generateViaComfyUI(cfg: IllustConfig, assembled: AssembledPrompt,
       method: 'POST',
       headers: ctx().getRequestHeaders(),
       body: JSON.stringify({ url: baseUrl, prompt: JSON.stringify(promptGraph) }),
+      signal,
     });
     if (proxyRes.ok) {
       const raw = (await proxyRes.text()).trim();
@@ -3030,12 +3214,16 @@ async function generateViaComfyUI(cfg: IllustConfig, assembled: AssembledPrompt,
         if (typeof j?.data === 'string') return { base64: j.data, mime: 'image/png', model: 'ComfyUI' };
       } catch { /* fallthrough */ }
     }
-  } catch { /* fallthrough to direct ComfyUI API */ }
+  } catch (e) {
+    if (signal?.aborted || isAbortError(e)) throw e;
+    /* fallthrough to direct ComfyUI API */
+  }
 
   const submitRes = await fetch(`${baseUrl}/prompt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt: promptGraph }),
+    signal,
   });
   if (!submitRes.ok) {
     throw new Error(`无法连接 ComfyUI（HTTP ${submitRes.status}）。若本地直连受跨域拦截，请带 --enable-cors-header 启动 ComfyUI。`);
@@ -3045,8 +3233,9 @@ async function generateViaComfyUI(cfg: IllustConfig, assembled: AssembledPrompt,
 
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 1200));
-    const histRes = await fetch(`${baseUrl}/history/${encodeURIComponent(promptId)}`);
+    if (signal?.aborted) throw makeUserAbortError();
+    await raceWithAbort(new Promise((r) => setTimeout(r, 1200)), signal);
+    const histRes = await fetch(`${baseUrl}/history/${encodeURIComponent(promptId)}`, { signal });
     if (!histRes.ok) continue;
     const hist = await histRes.json();
     const outputs = hist?.[promptId]?.outputs;
@@ -3059,7 +3248,7 @@ async function generateViaComfyUI(cfg: IllustConfig, assembled: AssembledPrompt,
           subfolder: String(imgInfo.subfolder ?? ''),
           type: String(imgInfo.type ?? 'output'),
         });
-        const viewRes = await fetch(`${baseUrl}/view?${q.toString()}`);
+        const viewRes = await fetch(`${baseUrl}/view?${q.toString()}`, { signal });
         if (!viewRes.ok) throw new Error(`读取 ComfyUI 输出图片失败（HTTP ${viewRes.status}）`);
         const bytes = new Uint8Array(await viewRes.arrayBuffer());
         return { base64: uint8ToBase64(bytes), mime: 'image/png', model: 'ComfyUI' };
@@ -3297,6 +3486,7 @@ async function generateViaOpenAIImage(
   assembled: AssembledPrompt,
   seed: number,
   sizeStr = `${cfg.width}x${cfg.height}`,
+  signal?: AbortSignal,
 ): Promise<{ base64?: string; remoteUrl?: string; mime: string; model: string }> {
   const key = cfg.oaiApiKey.trim();
   if (!key) throw new Error('请先在「星航台 › 剧情生图」填写 GPT / OpenAI 生图接口的 API Key');
@@ -3316,6 +3506,7 @@ async function generateViaOpenAIImage(
   ) {
     const resolvedRefs: Array<{ name: string; dataUrl: string }> = [];
     for (const ref of assembled.refImages.slice(0, 3)) {
+      if (signal?.aborted) throw makeUserAbortError();
       const dataUrl = await resolveRefImageToDataUrl(ref.imageUrl, 640);
       if (dataUrl) resolvedRefs.push({ name: ref.name, dataUrl });
     }
@@ -3370,9 +3561,11 @@ async function generateViaOpenAIImage(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
+        signal,
       });
       return { res: r, text: await r.text() };
     } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw err;
       // 若对话式生图接口拦截浏览器跨域直连，自动改走酒馆服务端 /generate 代转发
       const c = ctx();
       if (protocol === 'chat' && typeof c?.getRequestHeaders === 'function') {
@@ -3386,6 +3579,7 @@ async function generateViaOpenAIImage(
             tool_choice: 'none',
             ...payload,
           }),
+          signal,
         });
         return { res: proxyRes, text: await proxyRes.text() };
       }
@@ -3397,7 +3591,7 @@ async function generateViaOpenAIImage(
   // 若对话式网关不支持多模态 image_url 数组返回 400 / 415 / 422，错峰 1.4s 自动无感降级为纯文本高精度锁脸提示词重试
   if (!res.ok && protocol === 'chat' && multimodalReqBody && (res.status === 400 || res.status === 415 || res.status === 422)) {
     console.info(`[StarNav] 对话生图接口不支持参考图输入 (HTTP ${res.status})，1.4s 后自动回退纯文本五官硬锁脸重试`);
-    await new Promise((r) => setTimeout(r, 1400));
+    await raceWithAbort(new Promise((r) => setTimeout(r, 1400)), signal);
     ({ res, text: rawText } = await postBody(textOnlyChatBody));
   }
   // 若中转网关因不支持某个可选字段（如 quality / resolution / response_format）返回 400 / 422，先错峰等待 1.4s 再剥离可选字段重试，防止回退请求自身撞上「每 1 秒只能请求一次」
@@ -3405,7 +3599,7 @@ async function generateViaOpenAIImage(
     const fallbackBody = buildFallbackMinimalImagesBody(reqBody, res.status, rawText);
     if (fallbackBody) {
       console.info(`[StarNav] 生图接口返回 HTTP ${res.status}，1.4s 后剥离可选画质参数回退最简请求重试`);
-      await new Promise((r) => setTimeout(r, 1400));
+      await raceWithAbort(new Promise((r) => setTimeout(r, 1400)), signal);
       ({ res, text: rawText } = await postBody(fallbackBody));
     }
   }
@@ -3427,12 +3621,15 @@ async function generateViaOpenAIImage(
   const url = String(extracted.url ?? '');
   if (!url) throw new Error('生图接口未返回有效的图片地址');
   try {
-    const imgRes = await fetch(url);
+    const imgRes = await fetch(url, { signal });
     if (imgRes.ok) {
       const bytes = new Uint8Array(await imgRes.arrayBuffer());
       return { base64: uint8ToBase64(bytes), mime: imgRes.headers.get('content-type') || 'image/png', model };
     }
-  } catch { /* 若中转图床跨域禁 fetch，直接保留原始图片 URL 供 <img> 正常渲染 */ }
+  } catch (e) {
+    if (signal?.aborted || isAbortError(e)) throw e;
+    /* 若中转图床跨域禁 fetch，直接保留原始图片 URL 供 <img> 正常渲染 */
+  }
   return { remoteUrl: url, mime: 'image/png', model };
 }
 
@@ -3749,6 +3946,20 @@ export async function generateIllustrationForMessage(
 ): Promise<MessageIllustration | null> {
   const c = ctx();
   const message = c.chat?.[messageId];
+  const cfg = getIllustConfig();
+  if (opts.isAutoTrigger) {
+    if (!cfg.enabled || !cfg.autoGenerate || cfg.autoGeneratePaused) {
+      return null;
+    }
+    if (!message || typeof message.mes !== 'string' || !message.mes.trim()) {
+      return null;
+    }
+    const errGuard = isErroredOrRateLimitedFloorMessage(message, settings().thinkTags);
+    if (errGuard.blocked) {
+      console.info(`[StarPort] 跳过第 #${messageId} 楼自动生图（检测到主楼 429 或报错输出：${errGuard.reason ?? 'error'}）`);
+      return null;
+    }
+  }
   if (!message || typeof message.mes !== 'string' || !message.mes.trim()) {
     toast('warning', '这条消息还没有正文内容，无法生成插图。');
     return null;
@@ -3764,7 +3975,14 @@ export async function generateIllustrationForMessage(
     return null;
   }
 
-  const cfg = getIllustConfig();
+  const abortCtrl = new AbortController();
+  const { signal } = abortCtrl;
+  if (targetIllustId) {
+    activeIllustAborts.set(targetIllustId, abortCtrl);
+  } else {
+    activeFloorAborts.set(messageId, abortCtrl);
+  }
+
   const char = currentCharacter();
   const user = activeUserInfo();
   const charName = String(char?.name || message.name || '角色');
@@ -3777,6 +3995,7 @@ export async function generateIllustrationForMessage(
   const style = activeStylePreset();
 
   const setStatus = (label: string | null) => {
+    if (label && signal.aborted) return;
     if (targetIllustId) {
       const next = { ...generatingIllusts.value };
       if (label) next[targetIllustId] = label;
@@ -3892,12 +4111,14 @@ export async function generateIllustrationForMessage(
       });
       const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
         worldInfoScanText: effectiveStoryText,
+        signal,
         ...(opts.channelChoiceId !== undefined
           ? { channelChoiceId: opts.channelChoiceId, bypassPreset: true }
           : focusPassage
             ? { channelChoiceId: cfg.selectionChannelId || 'auto-sub', bypassPreset: true }
             : {}),
       });
+      if (signal.aborted) throw makeUserAbortError();
 
       // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」，同卡所有聊天存档共享且当楼即刻生效！
       if (cfg.autoLockCharacters !== false) {
@@ -4057,15 +4278,17 @@ export async function generateIllustrationForMessage(
       const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string }>(
         gateKey,
         async () => {
+          if (signal.aborted) throw makeUserAbortError();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
-          if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle);
-          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed);
-          if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, actualSeed);
-          return generateViaOpenAIImage(runCfg, assembled, actualSeed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`);
+          if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
+          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed, signal);
+          if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, actualSeed, signal);
+          return generateViaOpenAIImage(runCfg, assembled, actualSeed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`, signal);
         },
         {
           concurrency,
           minIntervalMs,
+          signal,
           onRetry: ({ attempt, maxRetries, waitMs, status }) => {
             const secText = (waitMs / 1000).toFixed(1).replace(/\.0$/, '');
             const reason = status === 429 ? '触发接口限流冷却' : `连接波动 (${status ?? '网络'})`;
@@ -4073,8 +4296,10 @@ export async function generateIllustrationForMessage(
           },
         },
       );
+      if (signal.aborted) throw makeUserAbortError();
 
       const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime);
+      if (signal.aborted) throw makeUserAbortError();
       const createdAt = new Date().toISOString();
       const versionSnap: IllustrationVersion = {
         createdAt,
@@ -4140,11 +4365,15 @@ export async function generateIllustrationForMessage(
     const workerCount = Math.min(plans.length, concurrency);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
-        while (cursor < plans.length) {
+        while (cursor < plans.length && !signal.aborted) {
           const idx = cursor++;
           try {
             await runSceneIndex(idx);
           } catch (err) {
+            if (signal.aborted || isAbortError(err)) {
+              if (!firstError) firstError = err instanceof Error ? err : makeUserAbortError();
+              break;
+            }
             failedCount++;
             if (!firstError) firstError = err instanceof Error ? err : new Error(String(err));
           }
@@ -4160,6 +4389,10 @@ export async function generateIllustrationForMessage(
       });
     }
 
+    if (signal.aborted) {
+      return lastRecord;
+    }
+
     if (completedCount === 0 && firstError) {
       throw firstError;
     }
@@ -4169,11 +4402,21 @@ export async function generateIllustrationForMessage(
     }
     return lastRecord;
   } catch (e) {
+    if (signal.aborted || isAbortError(e)) {
+      return null;
+    }
     const msg = (e as Error).message || String(e);
     setErr(msg);
     toast('error', msg, `${APP_NAME} · 生图失败`, { timeOut: 9000 });
     return null;
   } finally {
+    if (targetIllustId) {
+      if (activeIllustAborts.get(targetIllustId) === abortCtrl) {
+        activeIllustAborts.delete(targetIllustId);
+      }
+    } else if (activeFloorAborts.get(messageId) === abortCtrl) {
+      activeFloorAborts.delete(messageId);
+    }
     setStatus(null);
     if (!targetIllustId && generatingFloorAnchors.value[messageId]) {
       const nextAnchors = { ...generatingFloorAnchors.value };

@@ -10,12 +10,15 @@ import {
   extractAllEntriesFromZip,
   extractFirstImageFromZip,
   injectComfyWorkflowPlaceholders,
+  isErroredOrRateLimitedFloorMessage,
   matchStylePreset,
   normalizeStyleBoundRecipe,
   parseStylePresetsJsonImport,
   parseStylePresetsZipEntries,
   parseStyleTagsInput,
+  resolveIllustConfig,
 } from './illust';
+import { IllustHttpError, isAbortError, runWithIllustRateLimit } from './illustRateLimit';
 import {
   emptyRosterFields,
   extractBaiBaiRosterEntries,
@@ -296,5 +299,62 @@ describe('Batch 3C — Per-floor character appearance delta timeline', () => {
     ];
     expect(extractBaiBaiRosterEntries(bbiStore, bbiChat, 0)[0].fields.outfit).toBe('white shirt');
     expect(extractBaiBaiRosterEntries(bbiStore, bbiChat, 1)[0].fields.outfit).toBe('wedding dress');
+  });
+});
+
+describe('Auto-generation 429 / upstream error guard & AbortSignal cancellation', () => {
+  it('blocks auto-generation on HTTP 429, NewAPI/OneAPI/proxy error messages, and unclosed thinking crashes', () => {
+    expect(isErroredOrRateLimitedFloorMessage({ mes: 'HTTP 429 Too Many Requests' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '当前分组上游负载已饱和，请稍后再试 (request id: 20261207)' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '请求过于频繁，触发限流 (429)' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '该令牌额度已用尽 (insufficient_user_quota)' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '{"error":{"message":"Rate limit reached for model","code":429}}' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '她刚抬起手——\n\n[API Error: 429 RESOURCE_EXHAUSTED]' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '<thinking>\n让我先构思一下接下来的剧情与神态……' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>cloudflare</body></html>' }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '正常文字但带错误标记', is_error: true }).blocked).toBe(true);
+    expect(isErroredOrRateLimitedFloorMessage({ mes: '安全拦截中断', extra: { finish_reason: 'SAFETY' } }).blocked).toBe(true);
+  });
+
+  it('never false-positives on normal story prose mentioning 429 or error words', () => {
+    expect(
+      isErroredOrRateLimitedFloorMessage({
+        mes: '她推开 429 号房间的木门，走廊尽头的旧终端屏幕上闪过一行淡淡的「系统报错」，风衣下摆还带着夜雨的潮气。',
+      }).blocked,
+    ).toBe(false);
+
+    expect(
+      isErroredOrRateLimitedFloorMessage({
+        mes: '<thinking>先铺垫雨夜重逢的氛围。</thinking>\n“别管那个破服务器的 502 提示了，”她笑着合上笔记本电脑，抬眸看向你，“今晚的咖啡还没凉。”',
+      }).blocked,
+    ).toBe(false);
+  });
+
+  it('persists autoGeneratePaused in IllustConfig and aborts rate-limited retry sleeps immediately', async () => {
+    expect(resolveIllustConfig({}).autoGeneratePaused).toBe(false);
+    expect(resolveIllustConfig({ autoGenerate: true, autoGeneratePaused: true }).autoGeneratePaused).toBe(true);
+
+    const ctrl = new AbortController();
+    let attempts = 0;
+    const started = Date.now();
+    const promise = runWithIllustRateLimit(
+      'test-abort-429-gate',
+      async () => {
+        attempts++;
+        throw new IllustHttpError('429 Too Many Requests', 429, 8000);
+      },
+      {
+        minIntervalMs: 0,
+        maxAttempts: 3,
+        signal: ctrl.signal,
+        onRetry: () => {
+          setTimeout(() => ctrl.abort(), 25);
+        },
+      },
+    );
+
+    await expect(promise).rejects.toSatisfy((err: unknown) => isAbortError(err));
+    expect(attempts).toBe(1);
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 });

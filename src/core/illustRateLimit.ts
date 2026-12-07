@@ -160,17 +160,63 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function makeAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('已手动停止生图', 'AbortError');
+  }
+  const err = new Error('已手动停止生图');
+  err.name = 'AbortError';
+  return err;
+}
+
+function sleepWithSignal(
+  ms: number,
+  sleepFn: (ms: number) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) return sleepFn(ms);
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(makeAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    sleepFn(ms).then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      },
+    );
+  });
+}
+
 export async function acquireIllustSlot(
   gateId: string,
   opts: {
     concurrency?: number;
     minIntervalMs?: number;
+    signal?: AbortSignal;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<() => void> {
+  if (opts.signal?.aborted) throw makeAbortError();
   const nowFn = opts.now ?? Date.now;
-  const sleepFn = opts.sleep ?? defaultSleep;
+  const rawSleep = opts.sleep ?? defaultSleep;
+  const sleepFn = (ms: number) => sleepWithSignal(ms, rawSleep, opts.signal);
   const minInterval = Math.max(0, opts.minIntervalMs ?? ILLUST_DEFAULT_MIN_INTERVAL_MS);
   const g = gateOf(gateId);
   g.limit = normalizeConcurrency(opts.concurrency ?? g.limit);
@@ -178,8 +224,24 @@ export async function acquireIllustSlot(
   if (g.running < g.limit) {
     g.running++;
   } else {
-    await new Promise<void>((resolve) => {
-      g.waiting.push(resolve);
+    await new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        opts.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = g.waiting.indexOf(wake);
+        if (idx >= 0) g.waiting.splice(idx, 1);
+        reject(makeAbortError());
+      };
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          reject(makeAbortError());
+          return;
+        }
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      g.waiting.push(wake);
     });
   }
 
@@ -235,6 +297,7 @@ export async function runWithIllustRateLimit<T>(
     concurrency?: number;
     minIntervalMs?: number;
     maxAttempts?: number;
+    signal?: AbortSignal;
     onRetry?: (info: IllustRetryNotice) => void;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
@@ -243,19 +306,26 @@ export async function runWithIllustRateLimit<T>(
 ): Promise<T> {
   const maxAttempts = Math.max(1, opts.maxAttempts ?? ILLUST_MAX_ATTEMPTS);
   const maxRetries = maxAttempts - 1;
-  const sleepFn = opts.sleep ?? defaultSleep;
+  const rawSleep = opts.sleep ?? defaultSleep;
+  const sleepFn = (ms: number) => sleepWithSignal(ms, rawSleep, opts.signal);
   const nowFn = opts.now ?? Date.now;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (opts.signal?.aborted) throw makeAbortError();
     const release = await acquireIllustSlot(gateId, {
       concurrency: opts.concurrency,
       minIntervalMs: opts.minIntervalMs,
+      signal: opts.signal,
       now: nowFn,
-      sleep: sleepFn,
+      sleep: rawSleep,
     });
     try {
+      if (opts.signal?.aborted) throw makeAbortError();
       return await task();
     } catch (err) {
+      if (opts.signal?.aborted || isAbortError(err)) {
+        throw isAbortError(err) ? err : makeAbortError();
+      }
       const status = (err as { status?: unknown } | null | undefined)?.status;
       const retryAfterMs = (err as { retryAfterMs?: unknown } | null | undefined)?.retryAfterMs;
       const normalizedHint = typeof retryAfterMs === 'number' ? retryAfterMs : null;

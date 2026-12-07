@@ -25,11 +25,13 @@ import {
   allVibeItems,
   applyIllustProfile,
   bindImageAsCharacterRef,
+  cancelAllIllustGenerations,
   clearCurrentCardIllustOverride,
   currentCardIllustOverrideInfo,
   generateIllustrationForMessage,
   generateManualFloorIllustration,
   generatingFloors,
+  generatingIllusts,
   getDirectorPresets,
   getIllustConfig,
   hasBaiBaiBookAvailable,
@@ -40,8 +42,10 @@ import {
   saveCurrentAsIllustProfile,
   setActiveDirectorMode,
   setAllChatIllustrationsCollapsed,
+  setAutoGeneratePaused,
   setIllustrationAsCurrentUserAvatar,
   setVibeStrength,
+  toggleAutoGeneratePaused,
   toggleVibeActive,
   updateIllustConfig,
   visibleStylePresets,
@@ -122,6 +126,9 @@ export function IllustChatView() {
   });
 
   const busyFloorList = Object.entries(generatingFloors.value);
+  const busyCardCount = Object.keys(generatingIllusts.value).length;
+  const anyGenerating = busyFloorList.length > 0 || busyCardCount > 0;
+  const autoPaused = Boolean(cfg.autoGenerate && cfg.autoGeneratePaused);
 
   const jumpToFloor = (floor: number) => {
     const el = document.querySelector(`#chat > .mes[mesid="${floor}"]`);
@@ -255,7 +262,33 @@ export function IllustChatView() {
                     ? `生成最新楼插图 (#${activeTargetFloor})`
                     : `生成第 #${activeTargetFloor} 楼插图`}
             </button>
+            {anyGenerating && (
+              <button
+                type="button"
+                class="stn-btn stn-btn-small stm-stop-btn"
+                title="立即停止当前全部正在进行的生图或重绘任务"
+                onClick={() => cancelAllIllustGenerations()}
+              >
+                <i class="fa-solid fa-stop" /> 停止
+              </button>
+            )}
           </div>
+          {cfg.autoGenerate && (
+            <div class={`stm-auto-pause-bar ${autoPaused ? 'is-paused' : ''}`}>
+              <span>
+                <i class={`fa-solid ${autoPaused ? 'fa-circle-pause' : 'fa-wand-magic-sparkles'}`} />{' '}
+                {autoPaused ? '自动配图已手动暂停（手动点生图仍可用）' : '自动配图运行中（主楼 429 或报错时自动跳过）'}
+              </span>
+              <button
+                type="button"
+                class={`stn-btn stn-btn-small ${autoPaused ? 'stn-btn-primary' : ''}`}
+                title={autoPaused ? '恢复 AI 回复后自动配图' : '临时暂停自动配图（若正在生图则一并停止）'}
+                onClick={() => toggleAutoGeneratePaused({ stopRunning: true })}
+              >
+                <i class={`fa-solid ${autoPaused ? 'fa-play' : 'fa-pause'}`} /> {autoPaused ? '恢复自动' : '暂停自动'}
+              </button>
+            </div>
+          )}
           {busyFloorList.length > 0 ? (
             <small class="stn-muted">正在生成：{busyFloorList.map(([f, st]) => `#${f} ${st}`).join('；')}</small>
           ) : (
@@ -663,8 +696,24 @@ export function IllustChatView() {
             </div>
           </div>
           <div class="stn-switch-row">
-            <div class="stn-switch-text"><span>AI 回复后自动配图</span></div>
-            <Toggle checked={cfg.autoGenerate} onChange={(v) => updateIllustConfig({ autoGenerate: v })} />
+            <div class="stn-switch-text">
+              <span>AI 回复后自动配图{autoPaused ? '（已暂停）' : ''}</span>
+              <small>主楼返回 429 或报错时自动跳过不出图</small>
+            </div>
+            <div class="stm-chat-count-range">
+              {cfg.autoGenerate && (
+                <button
+                  type="button"
+                  class={`stm-quick-pill ${autoPaused ? 'is-paused' : ''}`}
+                  style={{ height: '24px', padding: '0 8px', fontSize: '11.5px' }}
+                  onClick={() => setAutoGeneratePaused(!autoPaused, { stopRunning: true })}
+                  title={autoPaused ? '恢复自动配图' : '临时暂停自动配图'}
+                >
+                  <i class={`fa-solid ${autoPaused ? 'fa-play' : 'fa-pause'}`} /> {autoPaused ? '恢复' : '暂停'}
+                </button>
+              )}
+              <Toggle checked={cfg.autoGenerate} onChange={(v) => updateIllustConfig({ autoGenerate: v })} />
+            </div>
           </div>
           <div class="stn-switch-row">
             <div class="stn-switch-text"><span>插在正文对应描写段落下方</span></div>

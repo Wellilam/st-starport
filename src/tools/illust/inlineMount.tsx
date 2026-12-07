@@ -13,6 +13,7 @@ import {
   DISPLAY_SIZE_HEIGHTS,
   findBestParagraphIndex,
   isAiStoryChatMessage,
+  isErroredOrRateLimitedFloorMessage,
   isStoryChatMessage,
   NAI_MODELS,
   OAI_IMAGE_MODELS,
@@ -20,9 +21,11 @@ import {
   type DirectorScenePlan,
   type MessageIllustration,
 } from '../../core/illust';
-import { ctx, toast, type Any, type IllustBackendId } from '../../st/st';
+import { ctx, settings, toast, type Any, type IllustBackendId } from '../../st/st';
 import {
   bindImageAsCharacterRef,
+  cancelFloorGeneration,
+  cancelIllustCardGeneration,
   createNewUserPersonaFromIllustration,
   deleteMessageIllustration,
   floorErrors,
@@ -38,6 +41,7 @@ import {
   pruneChatTimelineForCurrentFloors,
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
+  setAutoGeneratePaused,
   setIllustrationAsCurrentUserAvatar,
   setMessageIllustrationCollapsed,
   switchIllustrationVersion,
@@ -351,8 +355,20 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
         <div class={`stm-card-regen-status ${cardErr && !cardBusy ? 'is-error' : 'is-busy'}`} onClick={(e) => e.stopPropagation()}>
           {cardBusy && (
             <div class="stm-floor-busy-line">
-              <span class="stn-think-spin" />
-              <span>{cardBusy}</span>
+              <div class="stm-floor-busy-main">
+                <span class="stn-think-spin" />
+                <span>{cardBusy}</span>
+              </div>
+              <div class="stm-floor-busy-acts">
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small stm-stop-btn"
+                  title="立即停止本次重绘"
+                  onClick={() => cancelIllustCardGeneration(item.id)}
+                >
+                  <i class="fa-solid fa-stop" /> 停止
+                </button>
+              </div>
             </div>
           )}
           {!cardBusy && cardErr && (
@@ -476,6 +492,8 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
 }
 
 function FloorStatusBox({ messageId }: { messageId: number }) {
+  void illustTick.value;
+  const cfg = getIllustConfig();
   const busy = generatingFloors.value[messageId];
   const err = floorErrors.value[messageId];
   const [manualOpen, setManualOpen] = useState(false);
@@ -488,8 +506,30 @@ function FloorStatusBox({ messageId }: { messageId: number }) {
     <div class={`stm-floor-status ${err ? 'is-error' : 'is-busy'}`}>
       {busy && (
         <div class="stm-floor-busy-line">
-          <span class="stn-think-spin" />
-          <span>{busy}</span>
+          <div class="stm-floor-busy-main">
+            <span class="stn-think-spin" />
+            <span>{busy}</span>
+          </div>
+          <div class="stm-floor-busy-acts">
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stm-stop-btn"
+              title="立即停止本楼正在进行的生图"
+              onClick={() => cancelFloorGeneration(messageId)}
+            >
+              <i class="fa-solid fa-stop" /> 停止
+            </button>
+            {cfg.autoGenerate && !cfg.autoGeneratePaused && (
+              <button
+                type="button"
+                class="stn-btn stn-btn-small"
+                title="停止当前生图并临时暂停自动配图（后续可随时在侧栏或星绘顶栏一键恢复）"
+                onClick={() => setAutoGeneratePaused(true, { stopRunning: true })}
+              >
+                <i class="fa-solid fa-pause" /> 暂停自动
+              </button>
+            )}
+          </div>
         </div>
       )}
       {!busy && err && (
@@ -654,7 +694,9 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
     el.classList.toggle('fa-palette', !busy);
     el.classList.toggle('fa-spinner', busy);
     el.classList.toggle('fa-spin', busy);
-    el.title = busy ? `第 #${mesId} 楼：${generatingFloors.value[mesId]}` : `为第 #${mesId} 楼手动生成插图`;
+    el.title = busy
+      ? `第 #${mesId} 楼：${generatingFloors.value[mesId]}（点击立即停止）`
+      : `为第 #${mesId} 楼手动生成插图`;
     el.setAttribute('aria-label', el.title);
   };
 
@@ -675,7 +717,10 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
     e.stopPropagation();
     const id = Number(btn.dataset.mesid);
     if (!Number.isFinite(id) || id < 0) return;
-    if (generatingFloors.value[id]) return;
+    if (generatingFloors.value[id]) {
+      cancelFloorGeneration(id);
+      return;
+    }
     void generateIllustrationForMessage(id);
   });
   btn.addEventListener('keydown', (e) => {
@@ -872,16 +917,35 @@ export function installIllustChatIntegration(): void {
     });
   }
 
-  // 开启「AI 回复自动配图」时，在收到角色新回复后自动触发导演拆解与生图
+  let lastGenerationStoppedAt = 0;
+  if (et.GENERATION_STOPPED) {
+    es?.on(et.GENERATION_STOPPED, () => {
+      lastGenerationStoppedAt = Date.now();
+    });
+  }
+
+  // 开启「AI 回复自动配图」时，在收到角色新回复后自动触发导演拆解与生图（遇到手动暂停、玩家中途点停止、主楼 429 或报错时静默跳过）
   if (et.MESSAGE_RECEIVED) {
     es?.on(et.MESSAGE_RECEIVED, (mesId: unknown, type: unknown) => {
       if (type === 'first_message' || type === 'impersonate') return;
+      if (Date.now() - lastGenerationStoppedAt < 1200) return;
       const cfg = getIllustConfig();
-      if (!cfg.enabled || !cfg.autoGenerate) return;
+      if (!cfg.enabled || !cfg.autoGenerate || cfg.autoGeneratePaused) return;
       const id = Number(mesId);
       const m: Any = c.chat?.[id];
       if (!Number.isFinite(id) || id < 0 || !isAiStoryChatMessage(m)) return;
+      const errGuard = isErroredOrRateLimitedFloorMessage(m, settings().thinkTags);
+      if (errGuard.blocked) {
+        console.info(`[StarPort] 主楼 #${id} 检测到 429 或报错输出（${errGuard.reason ?? 'error'}），跳过自动生图`);
+        return;
+      }
       setTimeout(() => {
+        if (Date.now() - lastGenerationStoppedAt < 1200) return;
+        const liveCfg = getIllustConfig();
+        if (!liveCfg.enabled || !liveCfg.autoGenerate || liveCfg.autoGeneratePaused) return;
+        const liveMsg: Any = c.chat?.[id];
+        if (!isAiStoryChatMessage(liveMsg)) return;
+        if (isErroredOrRateLimitedFloorMessage(liveMsg, settings().thinkTags).blocked) return;
         void generateIllustrationForMessage(id, { isAutoTrigger: true });
       }, 220);
     });

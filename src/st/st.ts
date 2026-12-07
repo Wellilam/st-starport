@@ -340,6 +340,8 @@ export type DirectorPresetMode = 'independent' | 'current-preset' | 'named-prese
 export interface IllustConfig {
   enabled: boolean;
   autoGenerate: boolean;
+  /** 手动临时暂停自动生图（保持 autoGenerate 开启状态，但收到新回复时暂不自动触发，一键即可恢复） */
+  autoGeneratePaused?: boolean;
   placement: 'inline' | 'bottom';
   backend: IllustBackendId;
   activeStyleId: string;

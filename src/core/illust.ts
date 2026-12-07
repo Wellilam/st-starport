@@ -395,6 +395,7 @@ export function defaultIllustConfig(): IllustConfig {
   return {
     enabled: true,
     autoGenerate: false,
+    autoGeneratePaused: false,
     placement: 'inline',
     backend: 'novelai',
     activeStyleId: 'nai-v4-lightnovel',
@@ -505,7 +506,14 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
       directorPresets.builtinThinkingOverrides.default = merged.naiThinkingPrompt.trim();
     }
   }
-  return { ...merged, ...range, concurrency, directorPresetMode, directorPresets };
+  return {
+    ...merged,
+    autoGeneratePaused: Boolean(merged.autoGeneratePaused),
+    ...range,
+    concurrency,
+    directorPresetMode,
+    directorPresets,
+  };
 }
 
 export const DISPLAY_SIZE_HEIGHTS: Record<IllustConfig['displaySize'], number | null> = {
@@ -1250,6 +1258,123 @@ export function isStoryChatMessage(message: unknown): boolean {
 export function isAiStoryChatMessage(message: unknown): boolean {
   if (!isStoryChatMessage(message)) return false;
   return !(message as Record<string, unknown>).is_user;
+}
+
+const EXPLICIT_ERROR_BANNER_RE =
+  /(?:^|\n)\s*(?:[⚠️❌🚫❗]+\s*)?(?:\[\s*)?(?:API\s*Error|OpenAI\s*Error|Anthropic\s*Error|Claude\s*Error|Gemini\s*Error|Vertex\s*Error|Upstream\s*Error|Proxy\s*Error|Network\s*Error|Error|Exception|Request\s*Failed|Generation\s*Failed|请求失败|生成失败|接口报错|上游报错|调用失败|连接失败)\s*[:：\]-]/i;
+
+const BRACKET_HTTP_ERR_RE =
+  /\[\s*(?:Error|HTTP\s*429|429|500|502|503|504|RESOURCE_EXHAUSTED|rate[_\s-]?limit)[^\]]*\]/i;
+
+const RATE_LIMIT_OR_429_RE =
+  /\b(?:HTTP\s*(?:status\s*)?429|status(?:\s*code)?\s*[:=]\s*429|error(?:\s*code)?\s*[:=]?\s*429|429\s+Too\s+Many\s+Requests|Too\s+Many\s+Requests|RESOURCE_EXHAUSTED|rate[_\s-]?limit(?:ed|_exceeded|\s+exceeded|\s+reached)?|insufficient(?:_user)?_quota|quota_not_enough)\b|(?:触发|遇到|返回|报错|错误(?:代码|码)?)\s*429\b|\b429\s*(?:错误|限流|报错|请求过多)|请求过于频繁|请求次数过多|速率限制|频率限制|并发限制|额度不足|余额不足|(?:令牌)?(?:配额|额度)(?:已)?(?:耗尽|用尽)|当前分组上游负载已饱和|可用渠道不足|无可用渠道|没有可用的渠道|每\s*\d+(?:\.\d+)?\s*秒只能请求/i;
+
+const UPSTREAM_OR_HTTP_ERR_RE =
+  /\b(?:500\s+Internal\s+Server\s+Error|502\s+Bad\s+Gateway|503\s+Service\s+Unavailable|504\s+Gateway\s+Time-?out|401\s+Unauthorized|402\s+Payment\s+Required|403\s+Forbidden|404\s+Not\s+Found|invalid_api_key|insufficient(?:_user)?_quota|model_not_found|context_length_exceeded|overloaded_error|bad_response_status_code|PROHIBITED_CONTENT|No\s+response\s+from\s+upstream)\b|上游(?:接口|服务|节点|负载)?(?:错误|报错|超时|不可用|异常|繁忙)|接口返回错误|返回内容为空|空回复|模型未返回内容|连接上游失败|finishReason\s*[:=]\s*(?:SAFETY|BLOCKLIST|PROHIBITED_CONTENT|RECITATION|OTHER)/i;
+
+/**
+ * 检测主楼 AI 回复是否属于 429 限流、上游反代报错、流式中途崩溃（仅剩未闭合思考块）或空错误气泡：
+ * - 用于「自动配图」前置拦截：主楼报错或 429 时绝不盲目触发自动生图浪费点数；
+ * - 严格兼顾长篇正常小说（如正文中出现“429号房间”或对话提及“系统报错”）绝不误拦。
+ */
+export function isErroredOrRateLimitedFloorMessage(
+  message: unknown,
+  extraThinkTags?: string[],
+): { blocked: boolean; reason?: string } {
+  if (!message || typeof message !== 'object') {
+    return { blocked: true, reason: 'empty_message' };
+  }
+  const m = message as Record<string, unknown>;
+  const extra = m.extra && typeof m.extra === 'object' ? (m.extra as Record<string, unknown>) : null;
+  if (m.is_error === true || extra?.isError === true || Boolean(extra?.error)) {
+    return { blocked: true, reason: 'message_error_flag' };
+  }
+  if (/^(?:error|content_filter|safety|blocklist|prohibited_content|recitation)$/i.test(String(extra?.finish_reason ?? ''))) {
+    return { blocked: true, reason: String(extra?.finish_reason) };
+  }
+
+  const rawMes = String(m.mes ?? '').trim();
+  if (!rawMes) {
+    return { blocked: true, reason: 'empty_content' };
+  }
+
+  // 1) Cloudflare / Nginx 网关整页 HTML 报错（502 / 504 / 429）
+  if (
+    /<(?:!doctype\s+html|html|head|title)\b/i.test(rawMes) &&
+    /\b(?:429\s+Too\s+Many\s+Requests|500\s+Internal\s+Server\s+Error|502\s+Bad\s+Gateway|503\s+Service\s+Unavailable|504\s+Gateway\s+Time-?out|Error\s+52[0-6])\b/i.test(rawMes)
+  ) {
+    return { blocked: true, reason: 'gateway_html_error' };
+  }
+
+  // 2) 剥离已闭合思考块与流式中断遗留的「未闭合思考块」，确认是否真正产出了剧情正文
+  const thinkNames = [
+    'think',
+    'thinking',
+    'thought',
+    'reasoning',
+    'cot',
+    'prethink',
+    ...(extraThinkTags ?? []).map((t) => String(t).trim().toLowerCase()).filter(Boolean),
+  ];
+  let withoutThink = rawMes
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\/?!--[^>]*>/g, '')
+    .replace(/^\s*\[[^\]]+\]:\s*#\s*\([^\r\n]*\)\s*$/gm, '');
+  for (const tag of thinkNames) {
+    const esc = escapeRegex(tag);
+    withoutThink = withoutThink.replace(new RegExp(`<${esc}(?:\\s[^>]*|)>[\\s\\S]*?<\\/${esc}>`, 'gi'), '');
+    // 流式中途触发 429 / 断流时常见：只有开头 `<thinking>...` 没有闭合标签，后面根本没有正文
+    withoutThink = withoutThink.replace(new RegExp(`<${esc}(?:\\s[^>]*|)>[\\s\\S]*$`, 'i'), '');
+  }
+  if (!withoutThink.trim()) {
+    return { blocked: true, reason: 'aborted_in_thinking' };
+  }
+
+  const cleanProse = extractStoryBodyForDirector(withoutThink, extraThinkTags).trim();
+  if (!cleanProse) {
+    return { blocked: true, reason: 'empty_story_body' };
+  }
+
+  // 3) 整段直接吐出 JSON 错误对象（如 `{"error":{"message":"...","code":429}}`）
+  if (cleanProse.startsWith('{') && cleanProse.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(cleanProse) as Record<string, unknown>;
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        ('error' in parsed ||
+          (typeof parsed.status === 'number' && parsed.status >= 400) ||
+          (typeof parsed.code === 'number' && parsed.code >= 400) ||
+          (typeof parsed.detail === 'string' && (RATE_LIMIT_OR_429_RE.test(parsed.detail) || UPSTREAM_OR_HTTP_ERR_RE.test(parsed.detail))))
+      ) {
+        return { blocked: true, reason: 'json_error_payload' };
+      }
+    } catch { /* not pure JSON */ }
+  }
+
+  // 4) 头部或尾部带明确的反代错误横幅（兼容流式吐了一半正文后在末尾追加 `[API Error: 429 ...]` 的情况）
+  const headSlice = cleanProse.slice(0, 280);
+  const tailSlice = cleanProse.slice(-280);
+  if (
+    EXPLICIT_ERROR_BANNER_RE.test(headSlice) ||
+    EXPLICIT_ERROR_BANNER_RE.test(tailSlice) ||
+    BRACKET_HTTP_ERR_RE.test(headSlice) ||
+    BRACKET_HTTP_ERR_RE.test(tailSlice)
+  ) {
+    return { blocked: true, reason: 'explicit_error_banner' };
+  }
+
+  // 5) 短消息报错体识别（<= 680 字，覆盖各类中转站 429 限流、上游饱和、配额耗尽、502/503/504 与空回复提示，不误伤长篇正常小说）
+  if (cleanProse.length <= 680) {
+    if (RATE_LIMIT_OR_429_RE.test(cleanProse)) {
+      return { blocked: true, reason: 'rate_limit_429' };
+    }
+    if (UPSTREAM_OR_HTTP_ERR_RE.test(cleanProse)) {
+      return { blocked: true, reason: 'upstream_api_error' };
+    }
+  }
+
+  return { blocked: false };
 }
 
 /** 生成楼层选择器用的干净剧情摘要（先完整剥离 `<水印>`、数学乱码注释、`<thinking>` 与状态栏，避免下拉框里全是水印符号） */

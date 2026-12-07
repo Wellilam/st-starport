@@ -62,11 +62,15 @@ import {
   autoLocateComfyPlaceholdersWithAI,
   allDirectorChannels,
   applyDirectorChannel,
+  cancelAllIllustGenerations,
   deleteDirectorChannel,
   fetchComfyCheckpoints,
   fetchDirectorModels,
+  generatingFloors,
+  generatingIllusts,
   importBaiBaiChannelsToDirector,
   testDirectorConnection,
+  toggleAutoGeneratePaused,
   upsertDirectorChannel,
   clearAllLegacyPersonaAnchors,
   clearCharAnchor,
@@ -667,10 +671,31 @@ export function IllustGlobalPage() {
                 type="button"
                 class={`stm-quick-pill ${cfg.autoGenerate ? 'on' : ''}`}
                 onClick={() => updateIllustConfig({ autoGenerate: !cfg.autoGenerate })}
-                title="开启后，角色每次回复完会自动生成插图"
+                title="开启后，角色每次回复完会自动生成插图（主楼 429 或报错时自动跳过）"
               >
                 <i class={`fa-solid ${cfg.autoGenerate ? 'fa-check' : 'fa-wand-magic-sparkles'}`} /> 自动配图
               </button>
+              {cfg.autoGenerate && (
+                <button
+                  type="button"
+                  class={`stm-quick-pill ${cfg.autoGeneratePaused ? 'is-paused' : ''}`}
+                  onClick={() => toggleAutoGeneratePaused({ stopRunning: true })}
+                  title={cfg.autoGeneratePaused ? '点此恢复 AI 回复后自动配图' : '临时手动暂停自动配图（保持开关记忆，随时可一键恢复）'}
+                >
+                  <i class={`fa-solid ${cfg.autoGeneratePaused ? 'fa-play' : 'fa-pause'}`} />{' '}
+                  {cfg.autoGeneratePaused ? '自动已暂停（点此恢复）' : '暂停自动'}
+                </button>
+              )}
+              {(Object.keys(generatingFloors.value).length > 0 || Object.keys(generatingIllusts.value).length > 0) && (
+                <button
+                  type="button"
+                  class="stm-quick-pill is-stop"
+                  onClick={() => cancelAllIllustGenerations()}
+                  title="立即停止当前正在进行的全部拆词与生图请求"
+                >
+                  <i class="fa-solid fa-stop" /> 停止生图
+                </button>
+              )}
               <button
                 type="button"
                 class={`stm-quick-pill ${cfg.selectionPreviewMode !== false ? 'on' : ''}`}
