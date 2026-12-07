@@ -11,6 +11,7 @@ import { charsTick } from '../shell/characters';
 import { confirmText, ctx, currentCharacter, toast, type Any } from '../st/st';
 import {
   activeUserInfo,
+  addIllustrationToUserRotation,
   bindImageAsCharacterRef,
   deleteServerImageByPath,
   illustTick,
@@ -413,6 +414,14 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                           title={`设为「${user.name}」的头像`}
                         >
                           设头像
+                        </button>
+                        <button
+                          type="button"
+                          class="stn-linkbtn"
+                          title={`加入「${user.name}」的头像轮换池，不替换头像`}
+                          onClick={() => { void addIllustrationToUserRotation(item.imageUrl, item.plan.captionZh); }}
+                        >
+                          加轮换池
                         </button>
                       </div>
                     </div>
