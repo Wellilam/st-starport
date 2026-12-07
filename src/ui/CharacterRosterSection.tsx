@@ -1320,7 +1320,9 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
                 title={`一键从当前人设「${user.name}」提炼外貌加入全局角色库，按需开关`}
               >
                 <i class={`fa-solid ${extractingUser ? 'fa-spinner fa-spin' : 'fa-user-check'}`} />
-                {extractingUser ? '提炼中…' : `导入 User(${user.name})`}
+                {extractingUser
+                  ? '提炼中…'
+                  : `导入 User(${user.name.length > 5 ? `${user.name.slice(0, 4)}…` : user.name})`}
               </button>
               <button
                 type="button"

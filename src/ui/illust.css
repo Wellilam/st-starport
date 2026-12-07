@@ -2737,15 +2737,20 @@
 }
 
 @media (max-width: 720px) {
-  .stn-sheet.stm-nai-sheet {
+  .stn-sheet.stm-nai-sheet,
+  .stn-sheet.stm-nai-sheet.stm-roster-modal-sheet {
     top: 0;
     left: 0;
+    right: 0;
     transform: none;
+    width: 100vw;
     width: 100dvw;
+    height: 100vh;
     height: 100dvh;
     max-height: none;
     border-radius: 0;
     border: 0;
+    box-sizing: border-box;
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
@@ -3467,8 +3472,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 10px;
 }
 
 .stm-bbi-fold-btn {
@@ -3483,7 +3489,20 @@
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  min-width: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.stm-bbi-fold-btn > b {
+  white-space: nowrap;
+}
+
+.stm-bbi-group-head > .stm-sec-act-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .stm-bbi-caret {
@@ -3683,7 +3702,12 @@
 
 .stn-sheet.stm-nai-sheet.stm-roster-modal-sheet {
   z-index: 2147483642;
-  width: min(640px, calc(100dvw - 24px));
+}
+
+@media (min-width: 721px) {
+  .stn-sheet.stm-nai-sheet.stm-roster-modal-sheet {
+    width: min(640px, calc(100dvw - 24px));
+  }
 }
 
 .stm-roster-modal-topbar {
