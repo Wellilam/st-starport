@@ -12,7 +12,7 @@ import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { moveGlobalTab, resolveOrderedGlobalTabs, toggleGlobalTabVisible, type GlobalTabPrefs } from '../../core/tabPrefs';
 import { APP_NAME, askText, confirmText, ctx, currentCharacter, loaded, saveSettings, settings, toast, type Any } from '../../st/st';
-import { createPersona, currentPersona, deletePersona, lockChatPersona, personaCards, personaDesc, personaIds, personaImage, personaLabel, personaName, personaThumb, personaTitle, pickAvatar, renamePersona, setPersonaAvatar, setPersonaDesc, setPersonaTitle, switchUserAvatarSafely, type PickedAvatar } from '../../st/personas';
+import { createPersona, currentPersona, deletePersona, lockChatPersona, personaCards, personaDesc, personaImage, personaLabel, personaName, personaThumb, personaTitle, pickAvatar, renamePersona, setPersonaAvatar, setPersonaDesc, setPersonaTitle, switchUserAvatarSafely, type PickedAvatar } from '../../st/personas';
 import {
   allCharacters,
   archiveVersion,
@@ -88,6 +88,7 @@ import { PresetScriptsSection, ScriptsPage } from './ScriptsPage';
 import { IllustGlobalPage } from './IllustGlobalPage';
 import { WishPoolPage } from './WishPoolPage';
 import { NotebookView } from '../NotebookView';
+import { AvatarRotationPage, AvatarRotationWorkspace } from './AvatarRotationPage';
 import { MenuHead, MenuOpt, ModelForm, PickRow, Popup, type Opt } from './setupParts';
 import { MoreMenu } from '../Menu';
 import { applyStoredLookProfile, allLookProfiles, deleteLookProfile, importLookProfileJson, lookProfilesTick, saveCurrentAsLookProfile } from '../../tools/lookProfiles';
@@ -715,10 +716,14 @@ function ModelsPage() {
  * 正在聊的卡用自己的人设时，换全局不动现在的人设，离开这张卡后生效。
  * 下面是全部人设：头像、名字、描述，点进去改（PersonaDetail），不用先换成正在用的。
  */
+function openWardrobeAvatarRotation(id: string): void {
+  openDetail({ kind: 'persona-avatar-rotation', id }, GLOBAL_TAB_LABELS.personas);
+}
+
 function PersonasPage() {
   return (
     <div class="stn-page">
-      <EmbeddedWardrobeView />
+      <EmbeddedWardrobeView openAvatarRotation={openWardrobeAvatarRotation} />
     </div>
   );
 }
@@ -821,6 +826,7 @@ function PersonaDetail({ id }: { id: string }) {
         <div class="stn-persona-av">
           <img src={personaImage(id)} alt="" />
           <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={async () => { const p = await pickAvatar(); if (p) await run(() => setPersonaAvatar(id, p)); }}>换头像</button>
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => openDetail({ kind: 'persona-avatar-rotation', id }, personaName(id))}>头像轮换 <i class="fa-solid fa-chevron-right" aria-hidden="true" /></button>
         </div>
         <label class="stn-field">
           <span class="stn-field-head"><span class="stn-field-label">名字</span><small class="stn-field-hint">发送给 AI，作为故事中的称呼。</small></span>
@@ -1749,6 +1755,9 @@ function DetailBody() {
       {e.d.kind === 'world' && <WorldDetail name={e.d.name} />}
       {e.d.kind === 'theme' && <ThemeDetail name={e.d.name} />}
       {e.d.kind === 'persona' && <PersonaDetail key={e.d.id} id={e.d.id} />}
+      {e.d.kind === 'persona-avatar-rotation' && <AvatarRotationPage key={e.d.id} id={e.d.id} />}
+      {e.d.kind === 'character-avatar-rotation' && <AvatarRotationWorkspace key={e.d.id}
+        target={{ kind: 'character', id: e.d.id }} name={e.d.name} avatarUrl={`/characters/${encodeURIComponent(e.d.id)}`} />}
       {e.d.kind === 'persona-new' && <PersonaNew forCard={e.d.forCard} forChat={e.d.forChat} />}
     </div>
   );

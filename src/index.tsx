@@ -23,7 +23,7 @@ import { ILLUSTRATION_NAME } from './core/name';
 import { DEFAULT_THINK_TAGS, parseThinkTags, prefixTag } from './core/think';
 import { installThinkFold, refreshThinkFold, thinkFoldSupported, thinkTags } from './tools/thinkFold';
 import { installStore } from './st/store';
-import { checkForUpdate, newVersion, updateNow, installedManifest, installedVersion, installUpdateCheck } from './tools/update';
+import { checkForUpdate, newVersion, updateNow, installedManifest, installedVersion, installUpdateCheck, loadInstalledManifest } from './tools/update';
 import { installModelGuard } from './tools/model';
 import { installCharactersWatch } from './shell/characters';
 import { closeDrawer, installDrawers, openDrawers } from './shell/drawers';
@@ -64,6 +64,7 @@ import { registerPrivateGalleryAddon } from './privateSlot';
 import { startPrivateEdition } from './privateEntry';
 import { installBundledCompanionsIdleBoot } from './tools/ecosystem';
 import { installChatPersonaMismatchGuard } from './st/personas';
+import { installAvatarRotation } from './st/avatarRotation';
 import { IllustLightbox, installIllustChatIntegration, lightboxIllust } from './tools/illust/inlineMount';
 import { closeNaiInspector, naiInspectorOpen, naiInspectorState, openNaiInspector } from './tools/illust/naiInspect';
 import { closeParaEditor, closeSelectionIllust, getParaEditTrigger, installParagraphQuickEdit, paraEditorOpen, paraEditorState, selectionIllustOpen, selectionIllustState, setParaEditTrigger, type ParaEditTrigger } from './tools/paraEdit';
@@ -71,7 +72,7 @@ import { useLazyComponent } from './ui/LazyMount';
 import { dismissBlockingHostOverlays } from './ui/hostCompat';
 import { Panel, openPanel, panelOpen } from './ui/Panel';
 import { PersonaQuickPopover, closePersonaPopover, personaPopoverOpen } from './ui/PersonaQuickPopover';
-import { charFolderModalState, closeSheet, configureViews, detailStack, gachaOpen, goBack, openGlobal, openStarPaint, openView, resolveView, sheetOpen, sheetStandaloneIllust, shellActive } from './ui/views';
+import { charFolderModalState, closeSheet, configureViews, detailStack, gachaOpen, goBack, openGlobal, openStarPaint, openView, resolveView, sheetOpen, sheetStandaloneIllust, shellActive, VIEW_ICONS, VIEW_LABELS } from './ui/views';
 import { installThemeScriptBindWatch } from './tools/studio/themeBind';
 import { installThemeStudioRuntime } from './tools/studio/themeStudio';
 import { installPerfEngine } from './tools/perfEngine';
@@ -127,10 +128,24 @@ const SWITCH_WAIT_MS = 4000;
 function addMenuButton(): boolean {
   const menu = document.getElementById('extensionsMenu');
   if (!menu) return false;
+  const itemClass = 'list-group-item flex-container flexGap5 interactable';
+  if (!menu.querySelector('#stn_workbench_menu_button')) {
+    const workbench = document.createElement('div');
+    workbench.id = 'stn_workbench_menu_button';
+    workbench.className = itemClass;
+    workbench.tabIndex = 0;
+    workbench.setAttribute('role', 'button');
+    workbench.innerHTML = `<div class="fa-solid ${VIEW_ICONS.global} extensionsMenuExtensionButton" aria-hidden="true"></div><span>${VIEW_LABELS.global}</span>`;
+    workbench.addEventListener('click', () => {
+      dismissBlockingHostOverlays();
+      openGlobal();
+    });
+    menu.append(workbench);
+  }
   if (document.getElementById('stm_menu_button')) return true;
   const item = document.createElement('div');
   item.id = 'stm_menu_button';
-  item.className = 'list-group-item flex-container flexGap5 interactable';
+  item.className = itemClass;
   item.tabIndex = 0;
   item.innerHTML = `<div class="fa-solid fa-compass extensionsMenuExtensionButton"></div><span>${APP_NAME}</span>`;
   item.addEventListener('click', () => {
@@ -414,7 +429,7 @@ function addSlashCommand(): void {
 }
 
 async function init(): Promise<void> {
-  await preloadModules();
+  await Promise.all([preloadModules(), loadInstalledManifest()]);
   installLongTaskLog();
   applyLook();
   watchStThemeSwitch();
@@ -502,6 +517,7 @@ async function init(): Promise<void> {
   safeInstall('drawerPolish', installDrawerPolish);
   safeInstall('recentWatch', installRecentWatch);
   safeInstall('charactersWatch', installCharactersWatch);
+  safeInstall('avatarRotation', installAvatarRotation);
 
   // One focus at a time: an ST panel opening closes our overlay.
   openDrawers.subscribe((open) => { if (open.length && sheetOpen.value) closeSheet(); });
