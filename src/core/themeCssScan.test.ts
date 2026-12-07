@@ -113,15 +113,20 @@ describe('themeCssScan utilities', () => {
 
     for (const mode of ['top-center', 'top-left', 'banner', 'side-portrait', 'polaroid'] as const) {
       const css = buildBigAvatarCss({ ...DEFAULT_BIG_AVATAR, mode });
-      expect(css).toContain(':not(.smallSysMes):not([is_system="true"])');
+      expect(css).toContain(':not(.smallSysMes):not([type]:not([type=""]))');
+      expect(css).not.toContain(':not([is_system="true"])');
       expect(css).toContain('flex: 0 0 auto !important;');
+      expect(css).toContain('touch-action: pan-y !important;');
+      expect(css).toContain('overflow: visible !important; overflow-x: visible !important; overflow-y: visible !important;');
+      expect(css).toContain('backdrop-filter: none !important;');
       expect(css.length).toBeGreaterThan(200);
     }
     const bannerCss = buildBigAvatarCss({ ...DEFAULT_BIG_AVATAR, mode: 'banner', bannerHeight: 520 });
     expect(bannerCss).toContain('overflow: visible !important;');
     expect(bannerCss).toContain('height: 520px !important;');
     expect(bannerCss).toContain('▾  ·  ☾  ·  ▾');
-    expect(bannerCss).toContain('top: calc(100% + 6px) !important;');
+    expect(bannerCss).toContain('top: calc(100% + 4px) !important;');
+    expect(bannerCss).toContain('> .extraMesButtons { top: 0 !important; }');
     expect(bannerCss).toContain('position: absolute !important; right: 0 !important; top: 0 !important; left: auto !important; bottom: auto !important; width: auto !important;');
     expect(bannerCss).not.toContain('right: 0 !important; bottom: 2px !important;');
 

@@ -776,7 +776,7 @@ function Version() {
   return (
     <button
       type="button"
-      class="stn-ver stm-ver-btn"
+      class="stn-ver stm-shell-ver"
       disabled={checking}
       title={checking ? '正在检查远端新版本…' : `当前版本 v${v} · 点击检查更新`}
       onClick={(e) => { e.stopPropagation(); void checkForUpdate(true); }}

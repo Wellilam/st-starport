@@ -457,18 +457,18 @@
   width: 0;
   min-width: 0;
   max-width: 100%;
-  height: 30px;
-  padding: 3px 8px;
-  border-radius: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
   background: var(--ps-bg-track);
   border: 1px solid rgba(255, 255, 255, 0.1);
   color: var(--ps-text-main);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
   cursor: pointer;
   text-align: left;
-  font-size: 12.2px;
+  font-size: 12.8px;
   overflow: hidden;
   box-sizing: border-box;
   transition: border-color 0.14s ease, background 0.14s ease;
@@ -594,10 +594,10 @@
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: var(--ps-bg-input);
   color: var(--ps-text-muted);
-  font-size: 11.6px;
+  font-size: 12px;
   font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 6px;
+  padding: 5px 11px;
+  border-radius: 7px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -800,8 +800,8 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
-  gap: 10px;
-  padding: 10px;
+  gap: 14px;
+  padding: 12px 14px;
   box-sizing: border-box;
 }
 
@@ -820,26 +820,26 @@
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--ps-bg-card);
   border: 1px solid var(--ps-border-subtle);
 }
 
-/* 极简紧凑顶栏（左边仅 2 行，右边仅 1 行，绝不挤压条目列表） */
+/* 舒展清爽顶栏 */
 .st-ps-pane-top {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 10px;
+  padding: 12px 14px;
   background: rgba(255, 255, 255, 0.012);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   flex-shrink: 0;
 }
 
 .st-ps-bar-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -864,14 +864,14 @@
 .st-ps-manage-top-acts {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
 .st-ps-compact-btn {
-  padding: 3px 9px !important;
-  font-size: 12px !important;
-  height: 28px;
+  padding: 0 11px !important;
+  font-size: 12.2px !important;
+  height: 32px;
   flex-shrink: 0;
 }
 
@@ -890,8 +890,8 @@
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
-  padding-right: 24px !important;
-  background-position: right 7px center !important;
+  padding-right: 26px !important;
+  background-position: right 8px center !important;
   background-repeat: no-repeat !important;
 }
 
@@ -900,12 +900,12 @@
 .st-ps-save-input {
   flex: 1 1 0;
   min-width: 0;
-  height: 28px !important;
+  height: 34px !important;
   line-height: normal !important;
-  padding: 2px 9px !important;
-  font-size: 12.2px !important;
+  padding: 0 11px !important;
+  font-size: 12.6px !important;
   margin: 0 !important;
-  border-radius: 6px !important;
+  border-radius: 8px !important;
   background-color: var(--ps-bg-input) !important;
   border: 1px solid var(--ps-border-input) !important;
   color: var(--ps-text-main) !important;
@@ -1001,50 +1001,53 @@ select.st-ps-select {
   font-size: 12px;
 }
 
-/* 条目主列表（占比 82%+） */
+/* 条目主列表 */
 .st-ps-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px 8px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
 }
 
 .st-ps-row {
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.048);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.018);
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .st-ps-row:hover:not(.is-marker) {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.048);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .st-ps-row.is-marker:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.025);
 }
 
 /* 左侧选中态：纯净冷银高亮（彻底告别脏黄色） */
 .st-ps-row.is-checked {
-  background: rgba(255, 255, 255, 0.065);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.072);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 .st-ps-row.is-marker {
-  opacity: 0.65;
+  background: transparent;
+  border-color: transparent;
+  opacity: 0.68;
 }
 
 .st-ps-target-row.is-anchor-target {
-  background: rgba(255, 255, 255, 0.048);
-  border-color: rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.052);
+  border-color: rgba(255, 255, 255, 0.14);
 }
 
 .st-ps-target-row.is-staged {
-  background: rgba(56, 189, 248, 0.06);
+  background: rgba(56, 189, 248, 0.065);
   box-shadow: inset 2px 0 0 var(--ps-ice);
 }
 
@@ -1063,9 +1066,9 @@ select.st-ps-select {
 .st-ps-row-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
-  min-height: 34px;
+  gap: 10px;
+  padding: 9px 12px;
+  min-height: 44px;
   cursor: pointer;
   box-sizing: border-box;
 }
@@ -1075,14 +1078,14 @@ select.st-ps-select {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 .st-ps-row.is-marker .st-ps-row-main {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
 .st-ps-row-title-line {
@@ -1095,7 +1098,7 @@ select.st-ps-select {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -1321,17 +1324,17 @@ select.st-ps-select {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  line-height: 1.36;
-  font-size: 12.8px;
+  line-height: 1.42;
+  font-size: 13.2px;
   font-weight: 500;
   color: var(--ps-text-title);
 }
 
 .st-ps-meta-tag {
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.05);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.055);
   color: var(--ps-text-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -1465,8 +1468,10 @@ select.st-ps-select {
 }
 
 .st-ps-wrap-tabs-row {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 7px 8px;
 }
 
 .st-ps-subbar-spacer {
@@ -1476,9 +1481,9 @@ select.st-ps-select {
 
 /* 提示词分组折叠卡片（支持 baibaiToolkit 分组文件夹与视觉成对边框分组） */
 .st-ps-group-card {
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.016);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
   margin: 2px 0;
   overflow: hidden;
   flex-shrink: 0;
@@ -1486,8 +1491,8 @@ select.st-ps-select {
 }
 
 .st-ps-group-card.is-open {
-  border-color: rgba(255, 255, 255, 0.13);
-  background: rgba(255, 255, 255, 0.022);
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.024);
 }
 
 .st-ps-group-card.has-checked {
@@ -1497,9 +1502,9 @@ select.st-ps-select {
 .st-ps-group-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 9px;
-  min-height: 36px;
+  gap: 9px;
+  padding: 10px 12px;
+  min-height: 44px;
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
@@ -1602,12 +1607,12 @@ select.st-ps-select {
 }
 
 .st-ps-group-body {
-  padding: 3px 5px 5px 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.055);
-  background: rgba(6, 7, 9, 0.44);
+  padding: 8px 10px 10px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(6, 7, 9, 0.38);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
 }
 
 .st-ps-section-divider {
@@ -1615,12 +1620,12 @@ select.st-ps-select {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 6px 4px 2px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
+  margin: 10px 2px 4px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11.4px;
+  font-size: 11.8px;
   font-weight: 600;
   color: #cbd5e1;
 }
@@ -1709,7 +1714,7 @@ select.st-ps-select {
 .st-ps-row-btns {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
@@ -1750,14 +1755,15 @@ select.st-ps-select {
   border: none;
   background: transparent;
   color: var(--ps-text-muted);
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   padding: 0;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .st-ps-icon-act:hover {
@@ -1896,12 +1902,12 @@ select.st-ps-select {
 .st-ps-ed-select {
   width: auto !important;
   flex: 0 0 auto !important;
-  height: 28px !important;
-  font-size: 12px !important;
-  padding: 2px 24px 2px 8px !important;
-  border-radius: 6px !important;
+  height: 34px !important;
+  font-size: 12.5px !important;
+  padding: 0 28px 0 10px !important;
+  border-radius: 8px !important;
   background-color: var(--ps-bg-input) !important;
-  background-position: right 7px center !important;
+  background-position: right 8px center !important;
   background-repeat: no-repeat !important;
   border: 1px solid rgba(255, 255, 255, 0.09) !important;
   color: var(--ps-text-main) !important;
@@ -1910,19 +1916,19 @@ select.st-ps-select {
 
 .st-ps-ed-depth {
   width: 58px !important;
-  height: 28px !important;
+  height: 32px !important;
   font-size: 12px !important;
-  border-radius: 6px !important;
+  border-radius: 7px !important;
   background: var(--ps-bg-input) !important;
   margin: 0 !important;
 }
 
 .st-ps-ed-textarea {
   width: 100%;
-  font-size: 12px !important;
-  line-height: 1.5;
-  padding: 7px 9px !important;
-  border-radius: 6px !important;
+  font-size: 12.2px !important;
+  line-height: 1.55;
+  padding: 9px 11px !important;
+  border-radius: 8px !important;
   background: var(--ps-bg-input) !important;
   border: 1px solid rgba(255, 255, 255, 0.09) !important;
   margin: 0 !important;
@@ -1931,9 +1937,9 @@ select.st-ps-select {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-/* 底部单行极简保存栏（仅占 42px 高度） */
+/* 底部单行保存栏 */
 .st-ps-footer {
-  padding: 7px 10px;
+  padding: 10px 14px;
   background: var(--ps-bg-footer);
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   flex-shrink: 0;
@@ -1942,13 +1948,13 @@ select.st-ps-select {
 .st-ps-footer-single {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .st-ps-save-btn {
-  padding: 4px 13px !important;
-  height: 28px;
+  padding: 0 14px !important;
+  height: 32px;
   flex-shrink: 0;
 }
 
@@ -2049,9 +2055,9 @@ select.st-ps-select {
 
 .st-ps-enable-pill {
   appearance: none;
-  font-size: 10.6px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 1.5px 6px;
+  padding: 2.5px 8px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
@@ -2072,10 +2078,10 @@ select.st-ps-select {
 }
 
 .st-ps-wi-slot-tag {
-  font-size: 10.5px;
+  font-size: 10.8px;
   font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 1.5px 6px;
+  border-radius: 5px;
   background: rgba(56, 189, 248, 0.14);
   border: 1px solid rgba(56, 189, 248, 0.3);
   color: #7dd3fc;
@@ -2085,15 +2091,22 @@ select.st-ps-select {
 
 .st-ps-row-btns.is-always {
   display: inline-flex;
+  transition: opacity 0.14s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .st-ps-manage-row:not(:hover):not(:focus-within):not(.is-checked) .st-ps-row-btns.is-always {
+    opacity: 0.35;
+  }
 }
 
 .st-ps-batch-move-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
-  padding: 6px 8px;
-  border-radius: 6px;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 8px;
   background: rgba(56, 189, 248, 0.075);
   border: 1px solid rgba(56, 189, 248, 0.28);
 }
@@ -2184,23 +2197,23 @@ select.st-ps-select {
   }
 
   .st-ps-group-head {
-    gap: 5px;
-    padding: 6px 7px;
+    gap: 7px;
+    padding: 8px 10px;
   }
 
   .st-ps-group-acts {
-    gap: 3px;
+    gap: 4px;
   }
 
   .st-ps-group-btn {
-    height: 21px;
-    padding: 0 5px;
-    font-size: 10.4px;
+    height: 23px;
+    padding: 0 6px;
+    font-size: 10.6px;
   }
 
   .st-ps-manage-row .st-ps-row-head {
-    gap: 4px;
-    padding: 6px 5px;
+    gap: 7px;
+    padding: 8px 9px;
   }
 
   .st-ps-manage-row .st-ps-drag-handle {

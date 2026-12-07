@@ -734,7 +734,7 @@ body.clawd-mobile-layout .stn-panel {
 .stn-navrow:hover { background: var(--g2h); }
 .stn-navrow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .stn-navrow-img { flex: none; width: 28px; height: 28px; border-radius: 50%; object-fit: cover; object-position: 50% 20%; }
-.stn-navrow-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.stn-navrow-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .stn-navrow-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stn-navrow-sub { font-size: 11.5px; color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stn-navrow-trail { flex: none; display: flex; gap: 6px; align-items: center; }
@@ -1143,6 +1143,8 @@ input.stn-cb.stn-cb[type='checkbox']:focus-visible { outline: 2px solid var(--st
 /* 聊天工具箱和全局工具箱（以及其他整页）用同一套：卡片之间、卡片内边距都是 12px。
    聊天工具箱是窄栏，面板边也用 12px，标题、标签和卡片的左边对成一条线。 */
 :is(.stn-panel, .stn-scope) { --stnd-card: var(--stnd-s-3); }
+.stn-sheet.stn-scope { --stnd-card: var(--stnd-s-4); --stnd-row-y: 10px; }
+.stn-sheet.stn-scope .stn-page { gap: var(--stnd-s-4); }
 .stn-panel .stn-dock-titlebar { padding-left: var(--stnd-s-3); }
 .stn-panel .stn-header-tabs { padding-left: var(--stnd-s-3); padding-right: var(--stnd-s-3); }
 .stn-panel .stn-body { padding: var(--stnd-s-3) var(--stnd-s-3) var(--stnd-s-5); }
@@ -2984,10 +2986,10 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
 .stm-workbench-mode-bar {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  margin-bottom: 10px;
-  border-radius: 8px;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 12px;
+  border-radius: 10px;
   background: var(--g3);
   border: 0;
 }
@@ -2995,19 +2997,19 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
 .stm-workbench-mode-bar button {
   flex: 1 1 0%;
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 10px;
+  min-height: 33px;
+  padding: 5px 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7.5px;
   background: transparent;
   color: var(--t2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -3042,7 +3044,11 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
 /* 库列表实时搜索框与最大滚动高度保护 */
 .stm-folder-search {
   width: 100%;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+}
+
+.stn-list-filter {
+  margin-bottom: 6px;
 }
 
 .stm-capped-folder-list {
@@ -3424,22 +3430,33 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
   box-shadow: none !important;
 }
 
-/* 内嵌时隐藏重复的「预设与世界书缝合管理 v1.x」大标题，只留干净的分段条与同步按钮 */
-#stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-title {
+/* 内嵌时隐藏重复的「预设与世界书缝合管理 v1.x」大标题以及第三层「管理预设/管理世界书」切换条，消除双层边框套盒 */
+#stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-title,
+#stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-domain-seg {
   display: none !important;
 }
 
 #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-header {
   background: transparent !important;
-  padding: 8px 10px !important;
+  padding: 10px 14px !important;
   border-bottom: 1px solid var(--hair) !important;
+}
+
+#stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-manage-wrap {
+  padding: 0 !important;
+}
+
+#stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-manage-pane {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
 }
 
 #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-nav {
   border: 0 !important;
   background: var(--g3) !important;
-  padding: 2px !important;
-  border-radius: 8px !important;
+  padding: 2.5px !important;
+  border-radius: 8.5px !important;
 }
 
 #stm_ps_workbench_modal.stm-embedded-stitcher [data-action="close-workbench"] {
@@ -4464,6 +4481,26 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
 
 :is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window :is(.st-ps-picker-trigger:hover, .st-ps-picker-trigger.is-open) {
   background: var(--g2-hover, #e8e9ef) !important;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window .st-ps-row:not(.is-marker):not(.is-checked):not(.is-staged):not(.is-anchor-target) {
+  background: rgba(0, 0, 0, 0.018);
+  border-color: rgba(0, 0, 0, 0.055);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window .st-ps-row:not(.is-marker):hover {
+  background: rgba(0, 0, 0, 0.042);
+  border-color: rgba(0, 0, 0, 0.11);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window .st-ps-group-card {
+  background: rgba(0, 0, 0, 0.02);
+  border-color: rgba(0, 0, 0, 0.075);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window .st-ps-group-body {
+  background: rgba(255, 255, 255, 0.55);
+  border-top-color: rgba(0, 0, 0, 0.06);
 }
 
 /* 主按钮与选中胶囊：深底浅字 */

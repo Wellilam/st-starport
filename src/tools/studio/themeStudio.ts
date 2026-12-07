@@ -28,6 +28,7 @@ import {
 import { currentStTheme, lookOn, stThemes, watchSurface } from '../../look/look';
 import { bigAvatarLayoutMode } from '../../shell/mesActions';
 import { ctx, toast } from '../../st/st';
+import { invalidatePerfFloorHeights } from '../perfEngine';
 import { idbGet, idbSet } from './idb';
 
 const FONTS_STORE_KEY = 'stm_studio_fonts_v1';
@@ -271,7 +272,7 @@ function syncHighResChatAvatars(enabled: boolean): void {
     return;
   }
   if (enabled) {
-    for (const img of chat.querySelectorAll<HTMLImageElement>('.mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper .avatar img')) {
+    for (const img of chat.querySelectorAll<HTMLImageElement>('.mes:not(.smallSysMes):not([type]:not([type=""])) .mesAvatarWrapper .avatar img')) {
       upgradeSingleAvatarImg(img);
     }
     if (!avatarHiResMo) {
@@ -279,7 +280,7 @@ function syncHighResChatAvatars(enabled: boolean): void {
         if (!shouldEnableHiResAvatars(studioBigAvatar.value)) return;
         for (const r of records) {
           if (r.type === 'attributes' && r.target instanceof HTMLImageElement) {
-            if (r.target.closest('#chat .mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper .avatar')) {
+            if (r.target.closest('#chat .mes:not(.smallSysMes):not([type]:not([type=""])) .mesAvatarWrapper .avatar')) {
               const curSrc = r.target.getAttribute('src') ?? '';
               if (resolveHighResAvatarUrl(curSrc)) {
                 delete r.target.dataset.stmHiFailed;
@@ -291,11 +292,11 @@ function syncHighResChatAvatars(enabled: boolean): void {
             for (const n of r.addedNodes) {
               if (!(n instanceof Element)) continue;
               if (n.classList.contains('mes') || n.querySelector('.mesAvatarWrapper')) addedMes = true;
-              if (n instanceof HTMLImageElement && n.closest('#chat .mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper .avatar')) {
+              if (n instanceof HTMLImageElement && n.closest('#chat .mes:not(.smallSysMes):not([type]:not([type=""])) .mesAvatarWrapper .avatar')) {
                 upgradeSingleAvatarImg(n);
               } else {
                 for (const img of n.querySelectorAll<HTMLImageElement>('.mesAvatarWrapper .avatar img, .avatar img')) {
-                  if (img.closest('#chat .mes:not(.smallSysMes):not([is_system="true"]) .mesAvatarWrapper')) {
+                  if (img.closest('#chat .mes:not(.smallSysMes):not([type]:not([type=""])) .mesAvatarWrapper')) {
                     upgradeSingleAvatarImg(img);
                   }
                 }
@@ -443,7 +444,7 @@ function runExternalAvatarFrameScan(resetFirst = false): void {
   if (!chat) return;
 
   const wrappers = chat.querySelectorAll<HTMLElement>(
-    '.mes:not(.smallSysMes):not([is_system="true"]):not([hidden]) .mesAvatarWrapper',
+    '.mes:not(.smallSysMes):not([type]:not([type=""])):not([hidden]) .mesAvatarWrapper',
   );
   for (const wrap of wrappers) {
     if (wrap.dataset.stmExtTheme === curTheme && wrap.classList.contains('stm-ext-fill-wrapper')) continue;
@@ -497,11 +498,26 @@ export function recheckExternalAvatarFit(): void {
   toast('success', '已重新检测并适配当前主题的头像相框尺寸');
 }
 
+let lastBigAvatarPerfKey = '';
+
+function estimateBigAvatarFloorHeight(cfg: BigAvatarConfig): number {
+  if (cfg.mode === 'banner') return cfg.bannerHeight + 210;
+  if (cfg.mode === 'poster') return cfg.posterHeight + 210;
+  if (cfg.mode === 'polaroid' || cfg.mode === 'side-portrait') return Math.round(cfg.size * 1.65) + 170;
+  if (cfg.mode === 'top-center' || cfg.mode === 'top-left') return cfg.size + 185;
+  return 260;
+}
+
 export function applyBigAvatarToDom(): void {
   const cfg = normalizeBigAvatarConfig(studioBigAvatar.value);
   bigAvatarLayoutMode.value = cfg.mode;
   ensureStyleTag('stm-studio-big-avatar-style').textContent = buildBigAvatarCss(cfg);
   ensureStyleTag('stm-studio-ext-avatar-style').textContent = buildExternalAvatarAssistCss(cfg, !lookOn.value);
+  const perfKey = `${cfg.mode}:${cfg.size}:${cfg.bannerHeight}:${cfg.posterHeight}`;
+  if (perfKey !== lastBigAvatarPerfKey) {
+    lastBigAvatarPerfKey = perfKey;
+    invalidatePerfFloorHeights(estimateBigAvatarFloorHeight(cfg));
+  }
   syncHighResChatAvatars(shouldEnableHiResAvatars(cfg));
   scheduleExternalAvatarFit(!cfg.autoFitExternal || cfg.mode !== 'off' || lookOn.value);
 }

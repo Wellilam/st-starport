@@ -282,8 +282,8 @@ body.stn-shell.stn-shell-lcollapsed .stn-left { display: none; }
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
-  margin-left: -8px;
+  padding: 6px 7px;
+  margin-left: -7px;
   border: 0;
   border-radius: var(--stnd-r-s);
   background: transparent;
@@ -294,8 +294,30 @@ body.stn-shell.stn-shell-lcollapsed .stn-left { display: none; }
 }
 .stn-brand:hover { background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent)); }
 .stn-brand-mark { font-size: 16px; color: var(--stnd-accent, #7c8cff); } /* 品牌标志 */
-.stn-left-brand { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.stn-ver { font-size: 11.5px; color: var(--stnd-text3, #6b707a); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stn-left-brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.stn-ver { font-size: 11px; color: var(--stnd-text3, #6b707a); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button.stn-ver.stm-shell-ver {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: var(--stnd-text3, #7a8291);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+button.stn-ver.stm-shell-ver:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: var(--SmartThemeBodyColor);
+}
 /* 有新版本：普通按钮（浅底、细边、圆角矩形），右上角一个红点 */
 button.stn-ver.new {
   position: relative; display: inline-flex; align-items: center; margin: 0 0 0 4px; padding: 3px 10px;
@@ -1490,9 +1512,11 @@ body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-dra
 body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus > * { margin-top: 0 !important; margin-bottom: 0 !important; align-self: center; }
 /* #world_popup 没选世界书时会被酒馆藏起来，所以不改它的 display，间距用子元素的外边距 */
 body.stn-shell #WorldInfo #world_popup > * { margin-top: 0 !important; margin-bottom: 0 !important; }
-body.stn-shell #WorldInfo #world_popup > * + * { margin-top: 10px !important; }
+body.stn-shell #WorldInfo #world_popup > * + * { margin-top: 12px !important; }
 body.stn-shell #WorldInfo #world_popup > hr { display: none; }
 body.stn-shell #WorldInfo #world_popup > .flex-container > * { margin-top: 0 !important; margin-bottom: 0 !important; }
+body.stn-shell #WorldInfo:not(.stn-wi-off) #world_popup_entries_list .world_entry { margin-bottom: 8px; }
+body.stn-shell #left-nav-panel #completion_prompt_manager #completion_prompt_manager_list > li { margin-bottom: 5px; padding-top: 6px; padding-bottom: 6px; }
 @media (max-width: 1000px) {
   body.stn-shell #right-nav-panel .tag { min-height: 32px; align-items: center; }
 }

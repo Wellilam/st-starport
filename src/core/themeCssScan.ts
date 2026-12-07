@@ -307,7 +307,7 @@ export function buildExternalAvatarAssistCss(rawCfg: BigAvatarConfig, externalTh
   if (cfg.mode !== 'off') return '';
 
   const rules: string[] = [];
-  const M = 'html body #chat .mes:not(.smallSysMes):not([is_system="true"])';
+  const M = 'html body #chat .mes:not(.smallSysMes):not([type]:not([type=""]))';
   const scaleFactor = Number((cfg.externalScale / 100).toFixed(3));
 
   if (cfg.autoFitExternal) {
@@ -603,14 +603,20 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
   const cfg = normalizeBigAvatarConfig(rawCfg);
   if (cfg.mode === 'off') return '';
 
-  const M = 'html body #chat .mes:not(.smallSysMes):not([is_system="true"]):not([hidden]):not([style*="display: none"]):not([style*="display:none"])';
+  /* 仅排除真正的系统小字条（.smallSysMes）或带明确系统类型（narrator/comment 等）的节点；
+     酒馆 /hide 隐藏的历史剧情与 User 楼层（is_system="true" type=""）照常享有大头排版与悬浮菜单 */
+  const S = ':not(.smallSysMes):not([type]:not([type=""]))';
+  const M = `html body #chat .mes${S}:not([hidden]):not([style*="display: none"]):not([style*="display:none"])`;
   const glowDecl = cfg.frameGlow
     ? 'border: 2px solid color-mix(in srgb, var(--stnd-accent, var(--SmartThemeQuoteColor, #7aa2f7)) 42%, rgba(255, 255, 255, 0.55)) !important; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), 0 0 0 3px color-mix(in srgb, var(--stnd-accent, var(--SmartThemeQuoteColor, #7aa2f7)) 12%, transparent) !important;'
     : 'border: 1px solid var(--stnd-hairline, var(--SmartThemeBorderColor, rgba(128, 128, 140, 0.22))) !important; box-shadow: none !important;';
 
   const rules: string[] = [
+    /* 保障大头立绘/宽幅画卷区的纵向触控滑动丝滑直通 #chat，不被巨幅 img 拖拽/长按手势拦截 */
+    'html body #chat { touch-action: pan-y; -webkit-overflow-scrolling: touch; }',
     /* 关键：#chat 是纵向 flex 容器，必须锁死 flex-shrink: 0 防止消息高度被压缩成细横条 */
     `${M} { flex: 0 0 auto !important; position: relative !important; }`,
+    `${M} .mesAvatarWrapper, ${M} .mesAvatarWrapper .avatar, ${M} .mesAvatarWrapper .avatar img { touch-action: pan-y !important; -webkit-user-drag: none !important; user-select: none !important; -webkit-touch-callout: none !important; }`,
     /* 高清原图铺满防拉伸 + 竖版立绘脸部精准对焦防切头 */
     `${M} .mesAvatarWrapper .avatar img { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; object-fit: cover !important; object-position: 50% ${cfg.focusY}% !important; display: block !important; border: none !important; box-shadow: none !important; }`,
     /* 去除酒馆原生最后一条消息头像下方预留的空白高垫层 */
@@ -630,7 +636,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
   if (useCardSurface && cfg.mode !== 'banner') {
     rules.push(
       `${M} { padding: 14px 16px 14px 16px !important; margin-bottom: 14px !important; border-radius: ${cardR}px !important; background-color: var(--stnd-bg1, var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.72))) !important; background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 48%) !important; border: 1px solid var(--stnd-hairline, var(--SmartThemeBorderColor, rgba(160, 175, 205, 0.16))) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 20px rgba(0, 0, 0, 0.14) !important; }`,
-      `html.stn-look body #chat .mes[is_user="true"]:not(.smallSysMes):not([is_system="true"]):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) { background-color: color-mix(in srgb, var(--stnd-accent) 7%, var(--stnd-bg1)) !important; }`,
+      `html.stn-look body #chat .mes[is_user="true"]${S}:not([hidden]):not([style*="display: none"]):not([style*="display:none"]) { background-color: color-mix(in srgb, var(--stnd-accent) 7%, var(--stnd-bg1)) !important; }`,
     );
   }
 
@@ -644,11 +650,16 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
     );
   }
 
-  const absHeaderBtnsBase = 'left: auto !important; bottom: auto !important; width: auto !important; max-width: none !important; height: auto !important; margin: 0 !important; padding: 0 !important; transform: none !important; display: inline-flex !important; flex-wrap: nowrap !important; align-items: center !important; justify-content: flex-end !important; z-index: 12 !important;';
+  /* 必须显式重置酒馆原生 .mes_buttons { overflow-x: hidden }（CSS 规范会将 overflow-y 计算为 auto，导致绝对定位的 .extraMesButtons 被困在 36×36 甚至 2×2 的迷你纵向滚动缝里） */
+  const absHeaderBtnsBase = 'left: auto !important; bottom: auto !important; width: auto !important; max-width: none !important; min-width: 0 !important; height: auto !important; max-height: none !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; transform: none !important; display: inline-flex !important; flex-wrap: nowrap !important; align-items: center !important; justify-content: flex-end !important; overflow: visible !important; overflow-x: visible !important; overflow-y: visible !important; contain: none !important; clip-path: none !important; transition: opacity 0.15s ease !important; z-index: 12 !important;';
   rules.push(
-    `${M} > .mes_block > .ch_name:has(.extraMesButtons.visible) { z-index: 35 !important; }`,
-    `${M} > .mes_block > .ch_name > .mes_buttons:has(> .extraMesButtons.visible) { z-index: 35 !important; opacity: 1 !important; }`,
-    `${M} > .mes_block > .ch_name > .mes_buttons > .extraMesButtons { position: absolute !important; top: calc(100% + 6px) !important; right: 0 !important; left: auto !important; bottom: auto !important; flex: 0 0 auto !important; order: 0 !important; width: max-content !important; min-width: 0 !important; max-width: min(calc(100vw - 36px), 336px) !important; height: auto !important; margin: 0 !important; transform: none !important; flex-wrap: wrap !important; justify-content: flex-end !important; gap: 2px !important; padding: 5px 7px !important; border-radius: 12px !important; background: color-mix(in srgb, var(--stnd-bg1, var(--SmartThemeBlurTintColor, #1e2029)) 95%, transparent) !important; backdrop-filter: blur(12px) !important; -webkit-backdrop-filter: blur(12px) !important; border: 1px solid var(--stnd-hairline, rgba(160, 175, 205, 0.26)) !important; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24) !important; z-index: 36 !important; }`,
+    `${M}:has(.extraMesButtons.visible), ${M} > .mes_block:has(.extraMesButtons.visible), ${M} > .mes_block > .ch_name:has(.extraMesButtons.visible) { overflow: visible !important; z-index: 35 !important; }`,
+    `${M} > .mes_block > .ch_name > .mes_buttons:has(> .extraMesButtons.visible) { overflow: visible !important; z-index: 35 !important; opacity: 1 !important; }`,
+    `${M} > .mes_block > .ch_name > .mes_buttons > .extraMesButtons { position: absolute !important; top: calc(100% + 4px) !important; right: 0 !important; left: auto !important; bottom: auto !important; flex: 0 0 auto !important; order: 0 !important; width: max-content !important; min-width: 0 !important; max-width: min(calc(100vw - 32px), 328px) !important; height: auto !important; max-height: none !important; min-height: 0 !important; margin: 0 !important; transform: none !important; flex-direction: row !important; flex-wrap: wrap !important; align-items: center !important; justify-content: flex-end !important; gap: 4px !important; padding: 6px 8px !important; border-radius: 12px !important; overflow: visible !important; overflow-x: visible !important; overflow-y: visible !important; contain: none !important; clip-path: none !important; transition: opacity 0.15s ease !important; touch-action: manipulation !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background-color: var(--SmartThemeFastUIBGColor, #1e2029) !important; background-image: linear-gradient(var(--stnd-bg1, rgba(30, 32, 41, 0.96)), var(--stnd-bg1, rgba(30, 32, 41, 0.96))) !important; border: 1px solid var(--stnd-line, rgba(160, 175, 205, 0.28)) !important; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32) !important; z-index: 36 !important; }`,
+    `html.stn-look body #chat .mes${S}:not([hidden]):not([style*="display: none"]):not([style*="display:none"]) > .mes_block > .ch_name > .mes_buttons > .extraMesButtons { background: var(--stnd-bg2) !important; }`,
+    `${M}:is(:not([bookmark_link]), [bookmark_link=""]) > .mes_block > .ch_name > .mes_buttons:not(:has(> :is(.stm-mes-illust-btn, .mes_button:not(.extraMesButtonsHint):not(.mes_bookmark)))) > .extraMesButtons { top: 0 !important; }`,
+    `${M} > .mes_block > .ch_name > .mes_buttons > .extraMesButtons > div { box-sizing: border-box !important; width: 34px !important; height: 34px !important; min-width: 34px !important; padding: 0 !important; margin: 0 !important; border-radius: 8px !important; font-size: 15px !important; line-height: 34px !important; text-align: center !important; opacity: 0.86 !important; filter: none !important; }`,
+    `${M} > .mes_block > .ch_name > .mes_buttons > .extraMesButtons > div:hover, ${M} > .mes_block > .ch_name > .mes_buttons > .extraMesButtons > div:active { opacity: 1 !important; background: rgba(128, 138, 160, 0.18) !important; }`,
   );
 
   if (cfg.mode === 'poster') {
@@ -659,7 +670,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
     const subAlpha = Math.min(0.75, (cfg.posterTitleOpacity / 100) * 1.05).toFixed(2);
     rules.push(
       `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; padding-top: 20px !important; }`,
-      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes${S}, html body:not(.stn-mes-layout) #chat .mes.last_mes${S} { padding-bottom: 30px !important; }`,
       `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { align-self: center !important; position: relative !important; display: block !important; width: ${stageW}px !important; max-width: 92% !important; height: ${cfg.posterHeight}px !important; padding: 0 !important; margin: 4px auto 14px auto !important; flex: 0 0 auto !important; overflow: visible !important; }`,
       `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: 0 !important; border: none !important; box-shadow: none !important; overflow: hidden !important; -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000), linear-gradient(#000, #000) !important; -webkit-mask-repeat: no-repeat, no-repeat, no-repeat !important; -webkit-mask-size: 28.5% 62%, 37% 100%, 28.5% 58% !important; -webkit-mask-position: 0% 68%, 50% 0%, 100% 33% !important; mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000), linear-gradient(#000, #000) !important; mask-repeat: no-repeat, no-repeat, no-repeat !important; mask-size: 28.5% 62%, 37% 100%, 28.5% 58% !important; mask-position: 0% 68%, 50% 0%, 100% 33% !important; }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: 0 !important; }`,
@@ -686,7 +697,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
     const decoTitle = cfg.posterTitle.trim() || 'LOVE · Archive';
     rules.push(
       `${M} { display: flow-root !important; padding-top: 18px !important; }`,
-      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes${S}, html body:not(.stn-mes-layout) #chat .mes.last_mes${S} { padding-bottom: 30px !important; }`,
       `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { float: left !important; position: relative !important; z-index: 3 !important; display: block !important; width: ${pw}px !important; height: ${ph}px !important; padding: 6px 6px 20px 6px !important; margin: 2px 0 14px 4px !important; box-sizing: border-box !important; background: #f7f4ee !important; border-radius: 3px !important; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.18) !important; transform: rotate(-3.4deg) !important; overflow: visible !important; }`,
       `${M} > .mesAvatarWrapper::before { content: "" !important; position: absolute !important; top: -7px !important; left: 26% !important; width: 44% !important; height: 14px !important; background: rgba(235, 228, 212, 0.58) !important; border: 1px solid rgba(255, 255, 255, 0.35) !important; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12) !important; transform: rotate(2.5deg) !important; pointer-events: none !important; z-index: 4 !important; }`,
       `${M}:has(.stn-edit-bar) > .mesAvatarWrapper { float: none !important; transform: none !important; margin: 0 0 10px 0 !important; }`,
@@ -707,7 +718,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
   } else if (cfg.mode === 'top-center') {
     rules.push(
       `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; padding-top: 18px !important; }`,
-      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes${S}, html body:not(.stn-mes-layout) #chat .mes.last_mes${S} { padding-bottom: 30px !important; }`,
       `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { align-self: center !important; display: flex !important; justify-content: center !important; align-items: center !important; padding: 0 !important; margin: 0 0 10px 0 !important; width: auto !important; flex: 0 0 auto !important; }`,
       `${M} .mesAvatarWrapper .avatar { width: ${cfg.size}px !important; height: ${cfg.size}px !important; flex: 0 0 auto !important; margin: 0 !important; border-radius: ${cfg.radius}% !important; overflow: hidden !important; ${glowDecl} }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: ${cfg.radius}% !important; }`,
@@ -721,7 +732,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
   } else if (cfg.mode === 'top-left') {
     rules.push(
       `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; }`,
-      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 30px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes${S}, html body:not(.stn-mes-layout) #chat .mes.last_mes${S} { padding-bottom: 30px !important; }`,
       `${M} > .mes_block { width: 100% !important; padding-left: 0 !important; min-width: 0 !important; overflow: visible !important; }`,
       `${M} .ch_name { position: relative !important; z-index: 10 !important; display: flex !important; align-items: center !important; flex-wrap: nowrap !important; gap: 8px 14px !important; margin-bottom: 10px !important; min-height: ${cfg.size}px !important; }`,
       `${M} > .mes_block > .ch_name > .mes_buttons { position: relative !important; top: auto !important; right: auto !important; ${absHeaderBtnsBase} margin-left: auto !important; flex-shrink: 0 !important; }`,
@@ -736,8 +747,8 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
     const topR = `${cfg.bannerRadius}px ${cfg.bannerRadius}px 0 0`;
     rules.push(
       `${M} { display: flex; flex-direction: column !important; align-items: stretch !important; padding: 0 16px 14px 16px !important; margin-bottom: 14px !important; border-radius: ${cfg.bannerRadius}px !important; overflow: visible !important; background-color: var(--stnd-bg1, var(--SmartThemeBlurTintColor, rgba(24, 25, 32, 0.72))); border: 1px solid var(--stnd-hairline, var(--SmartThemeBorderColor, rgba(128, 128, 140, 0.16))) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.16); }`,
-      `html.stn-look body #chat .mes[is_user="true"]:not(.smallSysMes):not([is_system="true"]):not([hidden]):not([style*="display: none"]):not([style*="display:none"]) { background-color: color-mix(in srgb, var(--stnd-accent) 7%, var(--stnd-bg1)) !important; }`,
-      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 32px !important; }`,
+      `html.stn-look body #chat .mes[is_user="true"]${S}:not([hidden]):not([style*="display: none"]):not([style*="display:none"]) { background-color: color-mix(in srgb, var(--stnd-accent) 7%, var(--stnd-bg1)) !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes${S}, html body:not(.stn-mes-layout) #chat .mes.last_mes${S} { padding-bottom: 32px !important; }`,
       `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { display: block !important; width: calc(100% + 32px) !important; height: ${cfg.bannerHeight}px !important; margin: 0 -16px !important; padding: 0 !important; flex: 0 0 auto !important; position: relative !important; border-radius: ${topR} !important; overflow: hidden !important; }`,
       `${M} .mesAvatarWrapper .avatar { width: 100% !important; height: 100% !important; margin: 0 !important; border-radius: ${topR} !important; border: none !important; box-shadow: none !important; -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 50%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.54) 77%, rgba(0, 0, 0, 0.22) 89%, transparent 100%) !important; mask-image: linear-gradient(to bottom, #000 0%, #000 50%, rgba(0, 0, 0, 0.84) 64%, rgba(0, 0, 0, 0.54) 77%, rgba(0, 0, 0, 0.22) 89%, transparent 100%) !important; }`,
       `${M} .mesAvatarWrapper .avatar img { border-radius: ${topR} !important; }`,
@@ -762,7 +773,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig): string {
     const maskDown = 'linear-gradient(to bottom, #000 0%, #000 48%, rgba(0, 0, 0, 0.82) 63%, rgba(0, 0, 0, 0.46) 77%, rgba(0, 0, 0, 0.16) 90%, transparent 100%)';
     rules.push(
       `${M} { display: flow-root !important; padding: 12px 14px 12px 14px !important; }`,
-      `html body:not(.stn-compact) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]), html body:not(.stn-mes-layout) #chat .mes.last_mes:not(.smallSysMes):not([is_system="true"]) { padding-bottom: 28px !important; }`,
+      `html body:not(.stn-compact) #chat .mes.last_mes${S}, html body:not(.stn-mes-layout) #chat .mes.last_mes${S} { padding-bottom: 28px !important; }`,
       `${M} > .for_checkbox { display: none !important; }`,
       `${M} > input.del_checkbox[style*="grid"], ${M} > input.del_checkbox[style*="block"] { float: left !important; margin: 2px 10px 4px 0 !important; position: relative !important; z-index: 5 !important; }`,
       `${M} > .mesAvatarWrapper, ${M} .ch_name > .mesAvatarWrapper { float: left !important; position: relative !important; display: block !important; width: ${w}px !important; height: ${h}px !important; padding: 0 !important; margin: -12px 14px 4px -14px !important; border: none !important; box-shadow: none !important; background: transparent !important; border-radius: 0 !important; border-top-left-radius: inherit !important; overflow: hidden !important; z-index: 1 !important; }`,

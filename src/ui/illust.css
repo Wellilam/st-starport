@@ -334,7 +334,7 @@
   user-select: none;
 }
 
-.stm-ver-btn {
+.stm-ver-overlay .stm-ver-btn {
   border: none;
   background: transparent;
   color: inherit;
@@ -352,7 +352,7 @@
   flex: none;
 }
 
-.stm-ver-btn:hover {
+.stm-ver-overlay .stm-ver-btn:hover {
   background: rgba(255, 255, 255, 0.16);
   color: #fff;
 }

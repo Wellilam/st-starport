@@ -54,9 +54,9 @@ function ensureHibernateCss(): void {
     document.head.appendChild(el);
   }
   el.textContent = `
-#chat > .mes.stm-mes-hibernate:not(.last_mes):not(.selected):not(:focus-within) {
+#chat > .mes.stm-mes-hibernate:not(.last_mes):not(.selected):not(:focus-within):not(:has(.extraMesButtons.visible)) {
   content-visibility: auto;
-  contain-intrinsic-size: auto var(--stm-floor-h, 260px);
+  contain-intrinsic-size: auto var(--stm-floor-h, var(--stm-default-floor-h, 260px));
 }
 @keyframes stm-catalog-flash {
   0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--stnd-accent, #5b8def) 72%, transparent); }
@@ -176,8 +176,10 @@ function syncOffscreenHibernation(chatEl: HTMLElement): void {
     m.classList.remove('stm-mes-hibernate');
   }
   for (const m of hibernate) {
-    const h = Math.round(m.offsetHeight || 0);
-    if (h >= 44) m.style.setProperty('--stm-floor-h', `${h}px`);
+    if (!m.classList.contains('stm-mes-hibernate')) {
+      const h = Math.round(m.offsetHeight || 0);
+      if (h >= 44) m.style.setProperty('--stm-floor-h', `${h}px`);
+    }
     m.classList.add('stm-mes-hibernate');
     for (const img of Array.from(m.querySelectorAll<HTMLImageElement>('img:not([decoding])'))) {
       img.decoding = 'async';
@@ -227,6 +229,34 @@ export function setPerfFloorWindowEnabled(on: boolean): void {
   s.perfFloorWindowEnabled = on;
   saveSettings();
   runPerfSync();
+}
+
+/**
+ * 当大头立绘/全画幅模式切换或异步从 IndexedDB 恢复后，旧的离屏固有高度（--stm-floor-h = 180~260px）
+ * 会与真实画幅高度（520~820px）产生数百像素落差，导致上下滑动穿越视口时猛烈跳位。
+ * 调用此函数可在保持底部阅读锚点不跳的前提下作废旧高度缓存，并在下一帧按新几何重新采样。
+ */
+export function invalidatePerfFloorHeights(defaultFloorHeight = 260): void {
+  const chat = document.getElementById('chat');
+  if (!chat) return;
+  const clamped = Math.max(160, Math.min(1200, Math.round(defaultFloorHeight || 260)));
+  chat.style.setProperty('--stm-default-floor-h', `${clamped}px`);
+  const distFromBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+  const stickBottom = distFromBottom <= 120;
+  for (const m of Array.from(chat.querySelectorAll<HTMLElement>(':scope > .mes'))) {
+    m.style.removeProperty('--stm-floor-h');
+    m.classList.remove('stm-mes-hibernate');
+  }
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      if (stickBottom) {
+        chat.scrollTop = Math.max(0, chat.scrollHeight - chat.clientHeight - distFromBottom);
+      }
+      runPerfSync();
+    });
+  } else {
+    schedulePerfSync();
+  }
 }
 
 /**

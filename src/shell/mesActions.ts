@@ -205,7 +205,8 @@ function syncSoon(): void {
 
 function layout(mes: Element): void {
   const phone = phoneOn.value;
-  const isSys = mes.classList.contains('smallSysMes') || mes.getAttribute('is_system') === 'true';
+  // 酒馆 /hide 隐藏的历史剧情楼层只打 is_system="true" 且 type=""，不应被当成系统小字条剥夺大头排版
+  const isSys = mes.classList.contains('smallSysMes') || Boolean(mes.getAttribute('type'));
   const bigMode = isSys ? 'off' : bigAvatarLayoutMode.value;
   const last = mes.classList.contains('last_mes');
   // 关的时候先放回按钮，再放回头像（头像原来在左箭头前面）
