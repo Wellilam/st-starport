@@ -63,7 +63,9 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
   const [folders, setFolders] = useState<string[]>([]);
   const [activeFolder, setActiveFolder] = useState<string>('');
   const [albumItems, setAlbumItems] = useState<ServerAlbumImageItem[]>([]);
-  const [loadingAlbum, setLoadingAlbum] = useState(false);
+  const [loadingAlbum, setLoadingAlbum] = useState(() =>
+    mode === 'global' && !char && !c.groupId,
+  );
 
   const [selecting, setSelecting] = useState(false);
   const [pickedKeys, setPickedKeys] = useState<Set<string>>(new Set());
@@ -250,7 +252,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
         </div>
 
         <div class="stm-sec-act-group">
-          {privAddon && (
+          {privAddon && mode === 'chat' && (
             <button
               type="button"
               class="stn-btn stn-btn-small stn-btn-primary"
@@ -452,7 +454,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
           }
         >
           {loadingAlbum ? (
-            <small class="stn-muted">正在读取相册目录…</small>
+            <div class="stm-gallery-loading">正在读取相册目录…</div>
           ) : folders.length === 0 || albumItems.length === 0 ? (
             <Empty>还没有找到已保存的角色插图文件。</Empty>
           ) : (

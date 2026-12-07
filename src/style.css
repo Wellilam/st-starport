@@ -130,7 +130,7 @@ body.clawd-mobile-layout .stn-panel {
 }
 .stn-close:hover { color: var(--stn-fg); }
 
-.stn-body { flex: 1; min-width: 0; max-width: 100%; overflow-x: hidden; overflow-y: auto; padding: var(--stnd-s-3) var(--stnd-s-4) var(--stnd-s-5); }
+.stn-body { flex: 1; min-width: 0; max-width: 100%; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; padding: var(--stnd-s-3) var(--stnd-s-4) var(--stnd-s-5); }
 
 .stn-empty {
   padding: 32px 12px;
