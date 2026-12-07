@@ -2431,6 +2431,159 @@ export function deleteMessageIllustration(messageId: number, illustId: string): 
   writeMessageIllustrations(messageId, next);
 }
 
+export interface ServerAlbumImageItem {
+  folder: string;
+  fileName: string;
+  /** 传给酒馆 `/api/images/delete` 的相对路径：`user/images/<folder>/<fileName>` */
+  relPath: string;
+  /** 供 `<img src>` 安全加载的编码 URL */
+  url: string;
+}
+
+/** 列出酒馆服务端 `user/images/` 下的角色/画廊相册文件夹（自动置顶当前角色） */
+export async function listServerImageFolders(): Promise<string[]> {
+  const c = ctx();
+  if (typeof c?.getRequestHeaders !== 'function') return [];
+  try {
+    const res = await fetch('/api/images/folders', {
+      method: 'POST',
+      headers: c.getRequestHeaders(),
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) return [];
+    const arr = await res.json();
+    if (!Array.isArray(arr)) return [];
+    const curOwner = c.groupId ? String(c.groupId) : String(currentCharacter()?.name ?? '').trim();
+    const cleaned = arr
+      .map((x) => String(x ?? '').trim())
+      .filter((name) => name && name !== 'starmap_styles' && !name.startsWith('_'));
+    cleaned.sort((a, b) => {
+      if (curOwner && a === curOwner) return -1;
+      if (curOwner && b === curOwner) return 1;
+      return a.localeCompare(b, 'zh-Hans-CN');
+    });
+    return cleaned;
+  } catch {
+    return [];
+  }
+}
+
+/** 列出指定角色相册文件夹中的全部图片（按最新修改时间倒序） */
+export async function listServerFolderImages(folder: string): Promise<ServerAlbumImageItem[]> {
+  const cleanFolder = String(folder ?? '').trim();
+  const c = ctx();
+  if (!cleanFolder || typeof c?.getRequestHeaders !== 'function') return [];
+  try {
+    const res = await fetch('/api/images/list', {
+      method: 'POST',
+      headers: c.getRequestHeaders(),
+      body: JSON.stringify({
+        folder: cleanFolder,
+        sortField: 'date',
+        sortOrder: 'desc',
+      }),
+    });
+    if (!res.ok) return [];
+    const files = await res.json();
+    if (!Array.isArray(files)) return [];
+    return files
+      .map((f) => String(f ?? '').trim())
+      .filter(Boolean)
+      .map((fileName) => ({
+        folder: cleanFolder,
+        fileName,
+        relPath: `user/images/${cleanFolder}/${fileName}`,
+        url: `/user/images/${encodeURIComponent(cleanFolder)}/${encodeURIComponent(fileName)}`,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** 删除酒馆服务端 `user/images/` 下的单张图片原文件，并同步清理当前聊天楼层中的失效引用 */
+export async function deleteServerImageByPath(rawPathOrUrl: string): Promise<boolean> {
+  const c = ctx();
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const ref = parseLocalUserImageRef(rawPathOrUrl, origin);
+  if (!ref || typeof c?.getRequestHeaders !== 'function') return false;
+  const cleanRel = `user/images/${ref.folder}/${ref.fileName}`;
+  try {
+    const res = await fetch('/api/images/delete', {
+      method: 'POST',
+      headers: c.getRequestHeaders(),
+      body: JSON.stringify({ path: cleanRel }),
+    });
+    if (res.ok || res.status === 404) {
+      pruneChatIllustrationsByImagePaths([cleanRel]);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 从指定楼层删除一张插图，并在该图片文件未被当前存档其他插图复用时同步删除磁盘原文件。
+ */
+export async function removeIllustrationAndFile(
+  messageId: number,
+  illustId: string,
+  opts?: { deleteDiskFile?: boolean },
+): Promise<void> {
+  const c = ctx();
+  const chat: Any[] = Array.isArray(c.chat) ? c.chat : [];
+  const message = chat[messageId];
+  if (!message) return;
+
+  const target = readMessageIllustrations(message).find((x) => x.id === illustId);
+  deleteMessageIllustration(messageId, illustId);
+
+  if (!target || opts?.deleteDiskFile === false) return;
+
+  const candidateUrls = new Set<string>();
+  if (target.imageUrl) candidateUrls.add(target.imageUrl);
+  if (Array.isArray(target.versions)) {
+    for (const v of target.versions) {
+      if (v?.imageUrl) candidateUrls.add(v.imageUrl);
+    }
+  }
+  if (!candidateUrls.size) return;
+
+  // 检查剩余楼层（含其他 Swipe）是否仍引用相同图片路径，防止误删被多处引用的图
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const stillUsedKeys = new Set<string>();
+  for (const msg of chat) {
+    if (!msg || typeof msg !== 'object') continue;
+    const scanArr = (arr: unknown) => {
+      if (!Array.isArray(arr)) return;
+      for (const rawIt of arr) {
+        const it = rawIt as MessageIllustration | undefined;
+        if (!it || typeof it !== 'object') continue;
+        const k = normalizeLocalUserImageKey(it.imageUrl, origin);
+        if (k) stillUsedKeys.add(k);
+        if (Array.isArray(it.versions)) {
+          for (const v of it.versions) {
+            const vk = normalizeLocalUserImageKey(v?.imageUrl ?? '', origin);
+            if (vk) stillUsedKeys.add(vk);
+          }
+        }
+      }
+    };
+    scanArr(msg.extra?.starmap_illust);
+    if (Array.isArray(msg.swipe_info)) {
+      for (const sw of msg.swipe_info) scanArr(sw?.extra?.starmap_illust);
+    }
+  }
+
+  for (const url of candidateUrls) {
+    const key = normalizeLocalUserImageKey(url, origin);
+    if (key && !stillUsedKeys.has(key)) {
+      await deleteServerImageByPath(url);
+    }
+  }
+}
+
 /** 获取当前聊天存档内全部生效的本地 `/user/images/...` 插图条目（供 ST-Bai-Discord-Gallery 等联动插件免硬编码读取） */
 export function collectCurrentChatGalleryRefs(): Array<{
   floor: number;

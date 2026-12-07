@@ -21,13 +21,12 @@ import {
   type DirectorScenePlan,
   type MessageIllustration,
 } from '../../core/illust';
-import { ctx, settings, toast, type Any, type IllustBackendId } from '../../st/st';
+import { confirmText, ctx, settings, toast, type Any, type IllustBackendId } from '../../st/st';
 import {
   bindImageAsCharacterRef,
   cancelFloorGeneration,
   cancelIllustCardGeneration,
   createNewUserPersonaFromIllustration,
-  deleteMessageIllustration,
   floorErrors,
   generateIllustrationForMessage,
   generatingFloorAnchors,
@@ -41,12 +40,14 @@ import {
   pruneChatTimelineForCurrentFloors,
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
+  removeIllustrationAndFile,
   setAutoGeneratePaused,
   setIllustrationAsCurrentUserAvatar,
   setMessageIllustrationCollapsed,
   switchIllustrationVersion,
   updateIllustConfig,
 } from './engine';
+import { openStarPaint } from '../../ui/views';
 import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, STATUS_MOUNT_CLS } from './domStory';
 import { openNaiInspector } from './naiInspect';
 import { Tag } from '../../ui/common';
@@ -232,7 +233,7 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     { icon: 'fa-magnifying-glass-sparkles', text: '解析此图画师串与参数', onClick: () => { void onInspectImage(); } },
     { icon: 'fa-eye-slash', text: '隐藏收起插图', onClick: () => toggleCollapse(true) },
     { icon: 'fa-download', text: '下载保存原图', onClick: () => downloadImage(item.imageUrl, item.plan.captionZh || 'illust') },
-    { icon: 'fa-trash-can', text: '从本楼移除插图', danger: true, onClick: () => deleteMessageIllustration(messageId, item.id) },
+    { icon: 'fa-trash-can', text: '从本楼移除并清理原图', danger: true, onClick: () => { void removeIllustrationAndFile(messageId, item.id, { deleteDiskFile: true }); } },
   ];
 
   const oaiKnownModels = OAI_IMAGE_MODELS.map((m) => m.id as string);
@@ -662,12 +663,40 @@ export function IllustLightbox() {
             <small>{liveItem.backend} · {liveItem.model} · {liveItem.width}×{liveItem.height} · Seed {liveItem.seed}</small>
           </div>
           <div class="stm-lightbox-btns">
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              onClick={() => {
+                closeLb();
+                openStarPaint('gallery');
+              }}
+            >
+              <i class="fa-regular fa-images" /> 打开画廊
+            </button>
             <button type="button" class="stn-btn stn-btn-small" onClick={() => { void setIllustrationAsCurrentUserAvatar(liveItem.imageUrl); }}>
               <i class="fa-solid fa-user-check" /> 设为当前 User 头像
             </button>
             <button type="button" class="stn-btn stn-btn-small" onClick={() => downloadImage(liveItem.imageUrl, liveItem.plan.captionZh || 'illust')}>
               <i class="fa-solid fa-download" /> 下载原图
             </button>
+            {lbCtx && (
+              <button
+                type="button"
+                class="stn-btn stn-btn-small stm-stop-btn"
+                onClick={() => {
+                  const targetFloor = lbCtx.messageId;
+                  const targetId = lbCtx.illustId;
+                  void (async () => {
+                    if (!(await confirmText('删除这张插图？', '将从所在楼层移除并同步清理原图文件。', '删除'))) return;
+                    closeLb();
+                    await removeIllustrationAndFile(targetFloor, targetId, { deleteDiskFile: true });
+                    toast('info', '已删除该插图');
+                  })();
+                }}
+              >
+                <i class="fa-solid fa-trash-can" /> 删除此图
+              </button>
+            )}
             <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={closeLb}>关闭</button>
           </div>
         </div>

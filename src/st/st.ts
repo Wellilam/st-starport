@@ -12,7 +12,10 @@
 import { SIDE_EFFECT_MACRO } from '../core/macros';
 import type { CardRecord, ModelChoice, RegexOwner, SourceRecord } from '../core/cards';
 import type { RosterCharacterEntry } from '../core/charRoster';
+import type { ChatSaveNote } from '../core/chatNotes';
 import type { LookProfile } from '../core/lookProfile';
+import type { MemoItem, QuoteMarkItem } from '../core/notebook';
+import type { GlobalTabPrefs } from '../core/tabPrefs';
 import { APP_NAME } from '../core/name';
 
 export type Any = any;
@@ -581,6 +584,16 @@ export interface StnSettings {
   ignoredOverlapPlugins?: string[];
   /** 许愿池收信中转接口地址（留空时使用内置默认 Cloudflare Worker 地址） */
   wishEndpointUrl?: string;
+  /** 星航台页签显示开关与自定义排序偏好 */
+  globalTabPrefs?: GlobalTabPrefs;
+  /** 聊天存档中文备注别名与分支置顶记录（键：`char:<avatar>::<chatId>` 或 `group:<id>::<chatId>`） */
+  chatNotes: Record<string, ChatSaveNote>;
+  /** 手账 · 小剧场与常用指令备忘录（键：memo id） */
+  memos: Record<string, MemoItem>;
+  /** 手账 · 自定义备忘分组列表 */
+  memoGroups?: string[];
+  /** 手账 · 划线金句摘录本（键：quote id） */
+  quoteMarks: Record<string, QuoteMarkItem>;
   /** NovelAI Vibe 氛围参考库（键：vibe id；编码正文存 `/user/files/` 或本地 IndexedDB） */
   vibes: Record<string, VibeItem>;
 }
@@ -665,6 +678,9 @@ export function settings(): StnSettings {
   s.illustProfiles ??= {};
   s.lookProfiles ??= {};
   s.vibes ??= {};
+  s.chatNotes ??= {};
+  s.memos ??= {};
+  s.quoteMarks ??= {};
   s.illust ??= {};
   s.deleted ??= {};
   // 美化默认开着；已经在用别人的美化（酒馆主题带自定义 CSS）的，默认不开，免得两套打架

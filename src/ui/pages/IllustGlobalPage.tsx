@@ -120,6 +120,7 @@ import {
   listStChatPresetNames,
 } from '../../tools/studio/apiVault';
 import { CharacterRosterSection } from '../CharacterRosterSection';
+import { IllustGalleryPanel } from '../IllustGalleryPanel';
 import { Tag, Toggle } from '../common';
 import { Section } from './parts';
 import { VibeSection } from './VibeSection';
@@ -652,6 +653,9 @@ export function IllustGlobalPage() {
         <button type="button" role="tab" aria-selected={illustTab === 'roster'} class={illustTab === 'roster' ? 'active' : ''} onClick={() => setIllustTab('roster')}>
           <i class="fa-solid fa-address-card" aria-hidden="true" /> ④ 角色库
         </button>
+        <button type="button" role="tab" aria-selected={illustTab === 'gallery'} class={illustTab === 'gallery' ? 'active' : ''} onClick={() => setIllustTab('gallery')}>
+          <i class="fa-regular fa-images" aria-hidden="true" /> ⑤ 插图画廊
+        </button>
         {privAddon?.Component && (
           <button type="button" role="tab" aria-selected={illustTab === 'delivery'} class={illustTab === 'delivery' ? 'active' : ''} onClick={() => setIllustTab('delivery')}>
             <i class={`fa-solid ${privAddon.icon || 'fa-paper-plane'}`} aria-hidden="true" /> {privAddon.label}
@@ -660,7 +664,7 @@ export function IllustGlobalPage() {
       </div>
 
       {/* 顶部状态总览与步骤指示栏 */}
-      {illustTab !== 'delivery' && (
+      {illustTab !== 'delivery' && illustTab !== 'gallery' && (
       <div class="stm-illust-top-bar">
         <div class="stm-illust-top-row">
           <div class="stm-illust-master">
@@ -928,6 +932,7 @@ export function IllustGlobalPage() {
       )}
 
       <div class="stn-page-group">
+        {illustTab === 'gallery' && <IllustGalleryPanel mode="global" />}
         {illustTab === 'delivery' && privAddon?.Component && <privAddon.Component />}
         {illustTab === 'conn' && (
           <>

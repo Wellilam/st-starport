@@ -19,6 +19,7 @@ import {
 } from '../core/paraEdit';
 import { APP_NAME, chatBusy, ctx, saveSettings, settings, toast } from '../st/st';
 import { callDirectorModel, generateIllustrationForMessage, getIllustConfig } from './illust/engine';
+import { addQuoteMarkFromChatFloor, openNotebook } from './notebook';
 
 export type ParaEditTrigger = 'select' | 'dblclick' | 'triple' | 'off';
 
@@ -272,12 +273,14 @@ export function installParagraphQuickEdit(): void {
   if (installed) return;
   installed = true;
 
-  // 1. 划选文字悬浮双联胶囊（「✦ 精修重写 | 🎨 划线生图」）+ 「先选中文字再连点两下」保留快照
+  // 1. 划选文字悬浮三联胶囊（「✦ 精修 | 🎨 生图 | ★ 摘录」）+ 「先选中文字再连点两下」保留快照
   type SelectionSnap = { mesEl: HTMLElement; mesText: HTMLElement; blockEl: HTMLElement | null; text: string };
   let pillEl: HTMLDivElement | null = null;
   let editBtnEl: HTMLButtonElement | null = null;
   let sepEl: HTMLSpanElement | null = null;
   let illustBtnEl: HTMLButtonElement | null = null;
+  let sep2El: HTMLSpanElement | null = null;
+  let quoteBtnEl: HTMLButtonElement | null = null;
   let pendingSelection: SelectionSnap | null = null;
   let recentSelection: (SelectionSnap & { expiresAt: number }) | null = null;
   let selTimer: ReturnType<typeof setTimeout> | undefined;
@@ -368,6 +371,22 @@ export function installParagraphQuickEdit(): void {
     return snap;
   };
 
+  const triggerSelectionQuote = (snap: SelectionSnap) => {
+    const mesId = Number(snap.mesEl.getAttribute('mesid'));
+    if (!Number.isFinite(mesId) || mesId < 0) return;
+    try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+    const saved = addQuoteMarkFromChatFloor(mesId, snap.text);
+    if (!saved) return;
+    if (snap.blockEl) {
+      snap.blockEl.classList.add('stm-para-active');
+      setTimeout(() => snap.blockEl?.classList.remove('stm-para-active'), 1100);
+    }
+    toast('success', '已摘录到金句手账 · 点此打开手账查看', APP_NAME, {
+      timeOut: 4500,
+      onclick: () => openNotebook('quotes'),
+    });
+  };
+
   const ensurePill = (): HTMLDivElement => {
     if (pillEl && document.body.contains(pillEl)) return pillEl;
     pillEl = document.createElement('div');
@@ -379,7 +398,8 @@ export function installParagraphQuickEdit(): void {
     editBtnEl = document.createElement('button');
     editBtnEl.type = 'button';
     editBtnEl.className = 'stm-sel-pill-act';
-    editBtnEl.innerHTML = '<span class="stm-sel-pill-star">✦</span><span>精修重写</span>';
+    editBtnEl.title = '局部精修重写选中段落';
+    editBtnEl.innerHTML = '<span class="stm-sel-pill-star">✦</span><span>精修</span>';
     editBtnEl.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -394,7 +414,8 @@ export function installParagraphQuickEdit(): void {
     illustBtnEl = document.createElement('button');
     illustBtnEl.type = 'button';
     illustBtnEl.className = 'stm-sel-pill-act';
-    illustBtnEl.innerHTML = '<i class="fa-solid fa-palette stm-sel-pill-pal" aria-hidden="true"></i><span>划线生图</span>';
+    illustBtnEl.title = '围绕选中文字划线生图';
+    illustBtnEl.innerHTML = '<i class="fa-solid fa-palette stm-sel-pill-pal" aria-hidden="true"></i><span>生图</span>';
     illustBtnEl.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -402,12 +423,28 @@ export function installParagraphQuickEdit(): void {
       if (snap) triggerSelectionIllust(snap);
     });
 
+    sep2El = document.createElement('span');
+    sep2El.className = 'stm-sel-pill-sep';
+    sep2El.setAttribute('aria-hidden', 'true');
+
+    quoteBtnEl = document.createElement('button');
+    quoteBtnEl.type = 'button';
+    quoteBtnEl.className = 'stm-sel-pill-act';
+    quoteBtnEl.title = '一键收藏到金句摘录手账';
+    quoteBtnEl.innerHTML = '<i class="fa-solid fa-star stm-sel-pill-mark" aria-hidden="true"></i><span>摘录</span>';
+    quoteBtnEl.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const snap = consumeSnap();
+      if (snap) triggerSelectionQuote(snap);
+    });
+
     pillEl.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
 
-    pillEl.append(editBtnEl, sepEl, illustBtnEl);
+    pillEl.append(editBtnEl, sepEl, illustBtnEl, sep2El, quoteBtnEl);
     document.body.appendChild(pillEl);
     return pillEl;
   };
@@ -437,7 +474,7 @@ export function installParagraphQuickEdit(): void {
   const updateSelectionPill = () => {
     const canEdit = getParaEditTrigger() !== 'off';
     const canIllust = getIllustConfig().enabled !== false;
-    if ((!canEdit && !canIllust) || paraEditorOpen() || selectionIllustOpen() || chatBusy()) {
+    if (paraEditorOpen() || selectionIllustOpen() || chatBusy()) {
       hidePill(0);
       return;
     }
@@ -465,8 +502,11 @@ export function installParagraphQuickEdit(): void {
     if (editBtnEl) editBtnEl.hidden = !canEdit;
     if (illustBtnEl) illustBtnEl.hidden = !canIllust;
     if (sepEl) sepEl.hidden = !(canEdit && canIllust);
+    if (sep2El) sep2El.hidden = !(canEdit || canIllust);
+    if (quoteBtnEl) quoteBtnEl.hidden = false;
 
-    const estW = canEdit && canIllust ? 196 : 112;
+    const btnCount = (canEdit ? 1 : 0) + (canIllust ? 1 : 0) + 1;
+    const estW = btnCount * 68;
     pill.hidden = false;
     applyPillLayout(pill, range, estW);
 

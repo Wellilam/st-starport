@@ -960,11 +960,39 @@
   gap: 8px;
 }
 
-/* 本存档插图画廊 */
+/* 本存档插图画廊与全局全角色相册 */
+.stm-gallery-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stm-gallery-source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stm-album-folder-pick {
+  max-width: 170px;
+  height: 28px !important;
+  min-height: 28px !important;
+  font-size: 12px !important;
+  padding: 0 22px 0 8px !important;
+}
+
 .stm-gallery-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+@media (min-width: 680px) {
+  .stm-gallery-grid.is-wide {
+    grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  }
 }
 
 .stm-gallery-item {
@@ -974,6 +1002,64 @@
   background: var(--g3, rgba(128, 138, 160, 0.06));
   display: flex;
   flex-direction: column;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.stm-gallery-item.is-picked {
+  border-color: var(--stnd-accent, #4578f6);
+  box-shadow: 0 0 0 1px var(--stnd-accent, #4578f6);
+}
+
+.stm-gallery-thumb-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.stm-gallery-del-orb,
+.stm-gallery-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 16, 26, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #f3f5f9;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.stm-gallery-del-orb {
+  opacity: 0.78;
+}
+
+.stm-gallery-del-orb:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(229, 72, 77, 0.88);
+  border-color: rgba(255, 180, 180, 0.4);
+  color: #fff;
+}
+
+.stm-gallery-check.on {
+  background: var(--stnd-accent, #4578f6);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+}
+
+.stm-gallery-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .stm-gallery-thumb {
