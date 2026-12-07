@@ -6,23 +6,42 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
+  applyCheckpointToComfyWorkflow,
+  autoInjectComfyApiPlaceholders,
+  BUILTIN_DIRECTOR_MODE_LABELS,
   BUILTIN_STYLE_PRESETS,
+  builtinDirectorFullSpec,
+  builtinDirectorFullThinking,
+  buildComfyTemplateJson,
   buildOpenAiImageEndpointUrl,
+  COMFY_SIMPLE_TEMPLATES,
   COMMON_SIZES,
+  createCustomDirectorMode,
+  createCustomDirectorThinking,
   DEFAULT_COMFY_WORKFLOW,
   DEFAULT_DIRECTOR_JAILBREAK,
-  DEFAULT_NAI_PROMPT_SPEC,
   DEFAULT_NAI_THINKING_COT,
+  detectComfyWorkflowCheckpoint,
   DIRECTOR_PREFERENCE_PRESETS,
   findDuplicatePersonaAnchorKeys,
+  formatStyleBoundRecipeSummary,
+  hasStyleBoundRecipe,
+  isBuiltinDirectorModeId,
+  isValidDirectorThinkingId,
+  listDirectorModeOptions,
+  listDirectorThinkingOptions,
   matchStylePreset,
   NAI_MODELS,
   NAI_UC_PRESETS,
   OAI_IMAGE_MODELS,
+  parseStyleTagsInput,
+  resolveBoundThinkingIdForMode,
   resolveOpenAiProtocol,
   resolveStylePresetSource,
   shouldUseNaturalPromptForOpenAi,
+  STARPORT_NAI_BASE_SKELETON,
   styleSourceLabel,
+  type BuiltinDirectorModeId,
   type MessageIllustration,
 } from '../../core/illust';
 import { personaCards, personaName, personaThumb, personaTitle } from '../../st/personas';
@@ -31,16 +50,20 @@ import { thumbnailUrl } from '../../tools/cards/cards';
 import {
   activeBaiBaiImageExtId,
   activeChatu8ExtId,
+  activateStylePreset,
   activeStylePreset,
   allIllustProfiles,
+  allVibeItems,
   applyBaiBaiPlan,
   applyChatu8BananaConfig,
   applyChatu8LlmChannel,
   applyChatu8NaiProfile,
   applyIllustProfile,
+  autoLocateComfyPlaceholdersWithAI,
   allDirectorChannels,
   applyDirectorChannel,
   deleteDirectorChannel,
+  fetchComfyCheckpoints,
   fetchDirectorModels,
   importBaiBaiChannelsToDirector,
   testDirectorConnection,
@@ -58,22 +81,27 @@ import {
   deleteIllustProfile,
   deleteStylePreset,
   exportCustomStylePresetsToFile,
+  exportDirectorPresetsToJsonFile,
   fetchOpenAiImageModels,
   generateSampleTestImage,
+  getDirectorPresets,
   getIllustConfig,
   illustTick,
-  importStylePresetsFromJsonText,
+  importDirectorPresetsFromJsonText,
+  importStylePresetsFromFile,
   inspectBaiBaiSnapshot,
   inspectChatu8Snapshot,
   saveCurrentAsIllustProfile,
   saveIllustSettingsNow,
   saveStylePreset,
+  setActiveDirectorMode,
   syncCurrentCardIllustOverride,
   syncFromBaiBaiImage,
   syncFromChatu8,
   syncPromptsFromBaiBaiImage,
   takeoverFromBaiBaiImage,
   takeoverFromChatu8,
+  updateDirectorPresets,
   updateIllustConfig,
   visibleStylePresets,
 } from '../../tools/illust/engine';
@@ -222,12 +250,28 @@ export function IllustGlobalPage() {
   const [syncingC8, setSyncingC8] = useState(false);
   const [oaiRemoteModels, setOaiRemoteModels] = useState<string[]>([]);
   const [fetchingOaiModels, setFetchingOaiModels] = useState(false);
+  const [comfyModels, setComfyModels] = useState<string[]>([]);
+  const [fetchingComfyModels, setFetchingComfyModels] = useState(false);
+  const [locatingComfyAi, setLocatingComfyAi] = useState(false);
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
   const rawIllustTab = illustStudioTab.value;
   const setIllustTab = (next: IllustStudioTab) => { illustStudioTab.value = next; };
   const [promptModTab, setPromptModTab] = useState<'naiSpec' | 'naiThinking' | 'jailbreak'>('naiSpec');
+  const dp = getDirectorPresets();
+  const directorModes = listDirectorModeOptions(dp);
+  const directorThinkings = listDirectorThinkingOptions(dp);
+  const activeDirectorOpt = directorModes.find((m) => m.id === dp.activeModeId) ?? directorModes[0];
+  const boundThinkingId = resolveBoundThinkingIdForMode(dp, dp.activeModeId);
+  const [selectedThinkingId, setSelectedThinkingId] = useState<string>(() => boundThinkingId);
+  useEffect(() => {
+    setSelectedThinkingId(resolveBoundThinkingIdForMode(getDirectorPresets(), dp.activeModeId));
+  }, [dp.activeModeId]);
+  const effectiveThinkingId = isValidDirectorThinkingId(dp, selectedThinkingId) ? selectedThinkingId : boundThinkingId;
+  const directorJsonInputRef = useRef<HTMLInputElement>(null);
   const [styleQuery, setStyleQuery] = useState('');
   const [styleSrcFilter, setStyleSrcFilter] = useState<'all' | 'custom' | 'baibai' | 'chatu8' | 'builtin'>('all');
+  const [styleTagFilter, setStyleTagFilter] = useState<string>('');
+  const [styleTagDraft, setStyleTagDraft] = useState<string>('');
   const [coverTargetId, setCoverTargetId] = useState<string | null>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
   const styleJsonInputRef = useRef<HTMLInputElement>(null);
@@ -266,11 +310,12 @@ export function IllustGlobalPage() {
       : cfg.directorPresetMode === 'named-preset'
         ? ` · ${cfg.directorPresetName || '待选预设'}`
         : '';
+  const modeSummarySuffix = activeDirectorOpt ? ` · ${activeDirectorOpt.shortLabel}` : '';
   const directorSummary = !directorReady
     ? (cfg.directorPresetMode === 'named-preset' && !cfg.directorPresetName?.trim() ? '还没选预设' : '还没填地址')
     : cfg.directorSource === 'st'
-      ? `跟随聊天模型${presetSuffix}`
-      : `${(cfg.directorModel || '独立模型').slice(0, 16)}${presetSuffix}`;
+      ? `跟随聊天模型${presetSuffix}${modeSummarySuffix}`
+      : `${(cfg.directorModel || '独立模型').slice(0, 14)}${presetSuffix}${modeSummarySuffix}`;
   const hasUnimportedExt = (bbi.found || c8.found) && bbCounts.styles === 0 && c8Counts.styles === 0;
 
   const openExternalPlugins = () => {
@@ -318,8 +363,22 @@ export function IllustGlobalPage() {
       ? 'all'
       : styleSrcFilter;
 
+  const tagCountMap = new Map<string, number>();
+  for (const p of presets) {
+    for (const t of p.tags ?? []) {
+      const clean = t.trim();
+      if (!clean) continue;
+      tagCountMap.set(clean, (tagCountMap.get(clean) ?? 0) + 1);
+    }
+  }
+  const allStyleTags = [...tagCountMap.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const effectiveTagFilter = styleTagFilter && tagCountMap.has(styleTagFilter) ? styleTagFilter : '';
+
   const filteredPresets = presets.filter((p) => {
     if (!matchStylePreset(p, styleQuery)) return false;
+    if (effectiveTagFilter && !(p.tags ?? []).some((t) => t.toLowerCase() === effectiveTagFilter.toLowerCase())) {
+      return false;
+    }
     if (effectiveSrcFilter === 'all') return true;
     const src = resolveStylePresetSource(p);
     if (effectiveSrcFilter === 'builtin') return src === 'builtin' || src === 'gpt';
@@ -327,6 +386,10 @@ export function IllustGlobalPage() {
   });
   const selectedStyle = editingStyleId ? presets.find((p) => p.id === editingStyleId) ?? null : null;
   const isBuiltin = selectedStyle ? BUILTIN_STYLE_PRESETS.some((b) => b.id === selectedStyle.id) : false;
+  useEffect(() => {
+    setStyleTagDraft(selectedStyle?.tags?.join(', ') ?? '');
+  }, [selectedStyle?.id]);
+  const availableVibeGroups = [...new Set(allVibeItems().map((v) => (v.group || '').trim()).filter(Boolean))];
 
   const triggerPickCover = (presetId: string, e?: Event) => {
     e?.stopPropagation();
@@ -384,11 +447,21 @@ export function IllustGlobalPage() {
       if (!f) return;
       try {
         const txt = await f.text();
+        if (!txt.includes('%prompt%')) {
+          const located = autoInjectComfyApiPlaceholders(txt);
+          updateIllustConfig({ comfyWorkflowJson: located.workflowJson });
+          if (located.matchedSlots.includes('prompt')) {
+            toast('success', `已导入「${f.name}」并自动完成占位符打标（${located.matchedSlots.map((s) => `%${s}%`).join('、')}）`);
+          } else {
+            toast('warning', `已导入「${f.name}」，但未识别到常规提示词连线，可点击「AI 辅助打标」识别自定义节点`);
+          }
+          return;
+        }
         JSON.parse(txt);
         updateIllustConfig({ comfyWorkflowJson: txt });
         toast('success', `已导入 ComfyUI 工作流「${f.name}」`);
       } catch (e) {
-        toast('error', `工作流文件不是有效 JSON：${(e as Error).message}`);
+        toast('error', (e as Error).message);
       }
     }, { once: true });
     input.click();
@@ -442,15 +515,122 @@ export function IllustGlobalPage() {
   };
 
   const handleStyleJsonPicked = async (e: Event) => {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    const inputEl = e.currentTarget as HTMLInputElement;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
     if (!file) return;
     try {
-      const txt = await file.text();
-      const count = importStylePresetsFromJsonText(txt);
-      toast('success', `已成功导入 ${count} 条画师串/画风预设！`);
+      const { count, coverCount: importedCovers } = await importStylePresetsFromFile(file);
+      toast(
+        'success',
+        importedCovers > 0
+          ? `已成功导入 ${count} 条画师串预设（含 ${importedCovers} 张样图封面）！`
+          : `已成功导入 ${count} 条画师串/画风预设！`,
+      );
     } catch (err) {
       toast('error', (err as Error).message);
     }
+  };
+
+  const handleDirectorJsonPicked = async (e: Event) => {
+    const inputEl = e.currentTarget as HTMLInputElement;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const { added, updated } = importDirectorPresetsFromJsonText(txt, 'merge');
+      toast('success', `已导入导演分镜与思维链配置（新增 ${added} 项，更新 ${updated} 项）`);
+    } catch (err) {
+      toast('error', (err as Error).message);
+    }
+  };
+
+  const onCreateCustomDirectorMode = async () => {
+    const name = await askText('新建自定义导演分镜模式', `自定义分镜 ${dp.customModes.length + 1}`, '创建模式');
+    if (!name) return;
+    const created = createCustomDirectorMode(name, '');
+    updateDirectorPresets((prev) => ({
+      ...prev,
+      activeModeId: created.id,
+      customModes: [...prev.customModes, created],
+    }));
+    setPromptModTab('naiSpec');
+    toast('success', `已创建并切换至导演模式「${created.name}」`);
+  };
+
+  const onRenameCustomDirectorMode = async (modeId: string, curName: string) => {
+    const name = await askText('重命名自定义导演模式', curName, '保存名称');
+    if (!name) return;
+    updateDirectorPresets((prev) => ({
+      ...prev,
+      customModes: prev.customModes.map((m) => (m.id === modeId ? { ...m, name: name.trim() || m.name } : m)),
+    }));
+    toast('success', `已重命名为「${name.trim()}」`);
+  };
+
+  const onDeleteCustomDirectorMode = async (modeId: string, curName: string) => {
+    if (!(await confirmText(`删除导演模式「${curName}」`, '删除后将切回「默认叙事」模式，绑定的独立思维链不会被一并删除。', '删除'))) return;
+    updateDirectorPresets((prev) => {
+      const nextBindings = { ...prev.customModeThinkingBindings };
+      delete nextBindings[modeId];
+      return {
+        ...prev,
+        activeModeId: prev.activeModeId === modeId ? 'default' : prev.activeModeId,
+        customModes: prev.customModes.filter((m) => m.id !== modeId),
+        customModeThinkingBindings: nextBindings,
+      };
+    });
+    toast('info', `已删除自定义导演模式「${curName}」`);
+  };
+
+  const onCreateCustomThinking = async () => {
+    const name = await askText('新建独立思维链', `自定义思维链 ${dp.customThinkings.length + 1}`, '创建思维链');
+    if (!name) return;
+    const created = createCustomDirectorThinking(name, DEFAULT_NAI_THINKING_COT);
+    const activeIsCustom = !isBuiltinDirectorModeId(dp.activeModeId);
+    updateDirectorPresets((prev) => ({
+      ...prev,
+      customThinkings: [...prev.customThinkings, created],
+      customModeThinkingBindings: activeIsCustom
+        ? { ...prev.customModeThinkingBindings, [prev.activeModeId]: created.id }
+        : prev.customModeThinkingBindings,
+    }));
+    setSelectedThinkingId(created.id);
+    setPromptModTab('naiThinking');
+    toast(
+      'success',
+      activeIsCustom
+        ? `已创建思维链「${created.name}」并自动绑定至当前自定义模式`
+        : `已创建独立思维链「${created.name}」（可在任意自定义导演模式中绑定使用）`,
+    );
+  };
+
+  const onRenameCustomThinking = async (thinkingId: string, curName: string) => {
+    const name = await askText('重命名独立思维链', curName, '保存名称');
+    if (!name) return;
+    updateDirectorPresets((prev) => ({
+      ...prev,
+      customThinkings: prev.customThinkings.map((t) => (t.id === thinkingId ? { ...t, name: name.trim() || t.name } : t)),
+    }));
+    toast('success', `已重命名思维链为「${name.trim()}」`);
+  };
+
+  const onDeleteCustomThinking = async (thinkingId: string, curName: string) => {
+    if (!(await confirmText(`删除思维链「${curName}」`, '已绑定此思维链的自定义导演模式将自动回落使用默认思维链。', '删除'))) return;
+    updateDirectorPresets((prev) => {
+      const nextBindings = { ...prev.customModeThinkingBindings };
+      for (const [mId, tId] of Object.entries(nextBindings)) {
+        if (tId === thinkingId) delete nextBindings[mId];
+      }
+      return {
+        ...prev,
+        customThinkings: prev.customThinkings.filter((t) => t.id !== thinkingId),
+        customModeThinkingBindings: nextBindings,
+      };
+    });
+    setSelectedThinkingId('default');
+    toast('info', `已删除独立思维链「${curName}」`);
   };
 
   return (
@@ -493,6 +673,14 @@ export function IllustGlobalPage() {
               </button>
               <button
                 type="button"
+                class={`stm-quick-pill ${cfg.selectionPreviewMode !== false ? 'on' : ''}`}
+                onClick={() => updateIllustConfig({ selectionPreviewMode: cfg.selectionPreviewMode === false })}
+                title="开启后，框选正文点「划线生图」会先由副 API 拆解生图词供预览微调（不耗生图点数）；关闭则一键直接出图"
+              >
+                <i class={`fa-solid ${cfg.selectionPreviewMode !== false ? 'fa-check' : 'fa-sliders'}`} /> 划线先预览生词
+              </button>
+              <button
+                type="button"
                 class={`stm-quick-pill ${showHowTo ? 'on' : ''}`}
                 onClick={() => setShowHowTo((v) => !v)}
                 title="查看聊天里的三种生图方式"
@@ -503,6 +691,18 @@ export function IllustGlobalPage() {
           </div>
 
           <div class="stm-illust-top-picks">
+            <label class="stm-top-mode-pick" title={activeDirectorOpt?.hint || '切换导演分镜模式'}>
+              <i class="fa-solid fa-clapperboard" aria-hidden="true" />
+              <select
+                value={dp.activeModeId}
+                onChange={(e) => setActiveDirectorMode((e.currentTarget as HTMLSelectElement).value, false)}
+              >
+                {directorModes.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+
             {privAddon && !privAddon.Component && (
               <button
                 type="button"
@@ -1266,33 +1466,161 @@ export function IllustGlobalPage() {
           )}
 
           {/* 4. ComfyUI 通道配置 */}
-          {cfg.backend === 'comfyui' && (
-            <Section title="ComfyUI 工作流连接">
-              <label class="stn-field">
-                <span class="stn-field-head"><span class="stn-field-label">ComfyUI 地址</span></span>
-                <input class="text_pole" value={cfg.comfyApiUrl} placeholder="http://127.0.0.1:8188" onInput={(e) => updateIllustConfig({ comfyApiUrl: (e.currentTarget as HTMLInputElement).value })} />
-              </label>
-              <details class="stm-fold">
-                <summary>
-                  <span class="stm-fold-lead"><i class="fa-solid fa-chevron-right stm-fold-chev" /> 工作流 API JSON 模板</span>
-                  <span class="stm-fold-meta">支持占位符替换</span>
-                </summary>
-                <div class="stm-fold-body">
+          {cfg.backend === 'comfyui' && (() => {
+            const curCkpt = detectComfyWorkflowCheckpoint(cfg.comfyWorkflowJson);
+            const hasPromptPlaceholder = cfg.comfyWorkflowJson.includes('%prompt%');
+            const onRunAutoLocate = () => {
+              try {
+                const res = autoInjectComfyApiPlaceholders(cfg.comfyWorkflowJson);
+                updateIllustConfig({ comfyWorkflowJson: res.workflowJson });
+                if (res.matchedSlots.includes('prompt')) {
+                  toast('success', `已自动识别并打标：${res.matchedSlots.map((s) => `%${s}%`).join(' · ')}`);
+                } else {
+                  toast('warning', res.warnings[0] || '未找到常规正向词节点，可点右侧「AI 辅助打标」');
+                }
+              } catch (err) {
+                toast('error', (err as Error).message);
+              }
+            };
+            const onRunAiLocate = async () => {
+              if (locatingComfyAi) return;
+              setLocatingComfyAi(true);
+              try {
+                const res = await autoLocateComfyPlaceholdersWithAI(cfg.comfyWorkflowJson);
+                updateIllustConfig({ comfyWorkflowJson: res.workflowJson });
+                if (res.matchedSlots.includes('prompt')) {
+                  toast('success', `副模型已完成节点打标：${res.matchedSlots.map((s) => `%${s}%`).join(' · ')}`);
+                } else {
+                  toast('warning', res.warnings[0] || '副模型未找到正向文本输入槽');
+                }
+              } catch (err) {
+                toast('error', `AI 打标失败：${(err as Error).message}`);
+              } finally {
+                setLocatingComfyAi(false);
+              }
+            };
+            const onFetchComfyModels = async () => {
+              if (fetchingComfyModels) return;
+              setFetchingComfyModels(true);
+              try {
+                const list = await fetchComfyCheckpoints(cfg.comfyApiUrl);
+                if (!list.length) {
+                  toast('warning', '未从 ComfyUI 读取到底模列表（请检查地址或跨域 --enable-cors-header），可直接手填底模文件名');
+                } else {
+                  setComfyModels(list);
+                  toast('success', `已读取到 ${list.length} 个已安装底模`);
+                }
+              } catch (err) {
+                toast('error', (err as Error).message);
+              } finally {
+                setFetchingComfyModels(false);
+              }
+            };
+            return (
+              <Section
+                title="ComfyUI 工作流连接"
+                hint="内置主流简易架构模板一键即用；粘贴原始 API 工作流后也可一键自动识别并打上 %prompt% 占位符"
+              >
+                <div class="stm-illust-editor-grid">
+                  <label class="stn-field">
+                    <span class="stn-field-head"><span class="stn-field-label">ComfyUI 地址</span></span>
+                    <input class="text_pole" value={cfg.comfyApiUrl} placeholder="http://127.0.0.1:8188" onInput={(e) => updateIllustConfig({ comfyApiUrl: (e.currentTarget as HTMLInputElement).value })} />
+                  </label>
                   <div class="stn-field">
                     <span class="stn-field-head">
-                      <span class="stn-field-label">API 格式 JSON</span>
-                      <span style={{ display: 'inline-flex', gap: '8px' }}>
-                        <button type="button" class="stn-linkbtn" onClick={importWorkflowFile}>导入 JSON</button>
-                        <button type="button" class="stn-linkbtn" onClick={() => updateIllustConfig({ comfyWorkflowJson: DEFAULT_COMFY_WORKFLOW })}>恢复默认</button>
-                      </span>
+                      <span class="stn-field-label">当前工作流底模文件名</span>
+                      <button type="button" class="stn-linkbtn" disabled={fetchingComfyModels} onClick={() => { void onFetchComfyModels(); }}>
+                        {fetchingComfyModels ? '读取中…' : '读取服务端底模'}
+                      </button>
                     </span>
-                    <small class="stn-muted">占位符：正向词 <code>%prompt%</code>、反向词 <code>%negative%</code>、种子/宽高 <code>%seed%</code> / <code>%width%</code> / <code>%height%</code>。</small>
-                    <textarea class="text_pole stm-mono-area" rows={5} value={cfg.comfyWorkflowJson} onInput={(e) => updateIllustConfig({ comfyWorkflowJson: (e.currentTarget as HTMLTextAreaElement).value })} />
+                    <input
+                      class="text_pole"
+                      value={curCkpt}
+                      placeholder="例如 animagine-xl-3.1.safetensors"
+                      onInput={(e) => {
+                        const v = (e.currentTarget as HTMLInputElement).value;
+                        try {
+                          const nextJson = applyCheckpointToComfyWorkflow(cfg.comfyWorkflowJson, v);
+                          updateIllustConfig({ comfyWorkflowJson: nextJson });
+                        } catch { /* ignore when custom graph has no ckpt_name */ }
+                      }}
+                    />
                   </div>
                 </div>
-              </details>
-            </Section>
-          )}
+
+                {comfyModels.length > 0 && (
+                  <select
+                    class="text_pole stn-select"
+                    value={comfyModels.includes(curCkpt) ? curCkpt : ''}
+                    onChange={(e) => {
+                      const v = (e.currentTarget as HTMLSelectElement).value;
+                      if (!v) return;
+                      try {
+                        updateIllustConfig({ comfyWorkflowJson: applyCheckpointToComfyWorkflow(cfg.comfyWorkflowJson, v) });
+                        toast('success', `已将工作流底模切换为「${v}」`);
+                      } catch (err) {
+                        toast('warning', (err as Error).message);
+                      }
+                    }}
+                  >
+                    <option value="">— 从已读取的 {comfyModels.length} 个 ComfyUI 底模中选择 —</option>
+                    {comfyModels.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                )}
+
+                <div class="stn-field">
+                  <span class="stn-field-head">
+                    <span class="stn-field-label">简易架构模板（免手写连线，点选后填入上方底模名即可出图）</span>
+                  </span>
+                  <div class="stm-size-pills">
+                    {COMFY_SIMPLE_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        class="stn-btn stn-btn-small"
+                        title={tpl.desc}
+                        onClick={() => {
+                          const keepCkpt = curCkpt && tpl.id !== 'flux_unet' && tpl.id !== 'flux_aio' ? curCkpt : tpl.defaultCheckpoint;
+                          updateIllustConfig({ comfyWorkflowJson: buildComfyTemplateJson(tpl.id, keepCkpt) });
+                          toast('success', `已载入模板「${tpl.label}」`);
+                        }}
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <details class="stm-fold" open={!hasPromptPlaceholder}>
+                  <summary>
+                    <span class="stm-fold-lead"><i class="fa-solid fa-chevron-right stm-fold-chev" /> 工作流 API JSON 与占位符智能打标</span>
+                    <span class="stm-fold-meta">{hasPromptPlaceholder ? '✓ 已含 %prompt%' : '待打标 %prompt%'}</span>
+                  </summary>
+                  <div class="stm-fold-body">
+                    <div class="stn-field">
+                      <span class="stn-field-head">
+                        <span class="stn-field-label">API 格式 JSON（ComfyUI Save API Format）</span>
+                        <span class="stm-sec-act-group">
+                          <button type="button" class="stn-linkbtn" onClick={importWorkflowFile}>导入 JSON</button>
+                          <button type="button" class="stn-linkbtn" onClick={onRunAutoLocate} title="沿采样器连线自动查找正负面词、种子与宽高并打上 %prompt% 占位符">
+                            智能识别打标
+                          </button>
+                          <button type="button" class="stn-linkbtn" disabled={locatingComfyAi} onClick={() => { void onRunAiLocate(); }} title="针对第三方复杂自定义节点，调用副模型自动识别输入字段">
+                            {locatingComfyAi ? 'AI 识别中…' : 'AI 辅助打标'}
+                          </button>
+                          <button type="button" class="stn-linkbtn" onClick={() => updateIllustConfig({ comfyWorkflowJson: DEFAULT_COMFY_WORKFLOW })}>恢复默认</button>
+                        </span>
+                      </span>
+                      <small class="stn-muted">
+                        占位符：正向词 <code>%prompt%</code>、反向词 <code>%negative%</code>、种子/宽高/采样 <code>%seed%</code> / <code>%width%</code> / <code>%height%</code> / <code>%steps%</code> / <code>%cfg%</code>。直接粘贴原始 API JSON 后点「智能识别打标」即可自动填好。
+                      </small>
+                      <textarea class="text_pole stm-mono-area" rows={6} value={cfg.comfyWorkflowJson} onInput={(e) => updateIllustConfig({ comfyWorkflowJson: (e.currentTarget as HTMLTextAreaElement).value })} />
+                    </div>
+                  </div>
+                </details>
+              </Section>
+            );
+          })()}
           <Section
             title="出图数量与显示设置"
             hint="设置每楼生成张数、画幅方向，以及插图在消息里的显示方式"
@@ -1927,114 +2255,462 @@ export function IllustGlobalPage() {
               </div>
             )}
 
-            <details class="stm-fold" open={isNaiMode}>
-              <summary>
-                <span class="stm-fold-lead">
-                  <i class="fa-solid fa-chevron-right stm-fold-chev" /> NAI 规范 · NAI 思维链 · 导演破限
-                </span>
-                <span class="stm-fold-meta">
-                  {[
-                    cfg.enableJailbreak !== false ? '破限已开' : '',
-                    isNaiMode && cfg.enableNaiSpec !== false ? '规范已开' : '',
-                    isNaiMode && cfg.enableNaiThinking !== false ? '思维链已开' : '',
-                  ].filter(Boolean).join(' · ') || '已关闭'}
-                </span>
-              </summary>
-              <div class="stm-fold-body">
-                <div class="stm-illust-pills" style={{ justifyContent: 'space-between', width: '100%' }}>
-                  <div class="stm-illust-pills">
-                    <button
-                      type="button"
-                      class={`stm-quick-pill ${cfg.enableJailbreak !== false ? 'on' : ''}`}
-                      onClick={() => updateIllustConfig({ enableJailbreak: cfg.enableJailbreak === false })}
-                      title="在导演请求顶部注入虚构沙盒破限声明，降低副 API 道德说教与拒答率"
-                    >
-                      <i class="fa-solid fa-unlock-keyhole" /> 导演破限
-                    </button>
-                    <button
-                      type="button"
-                      class={`stm-quick-pill ${cfg.enableNaiSpec !== false ? 'on' : ''}`}
-                      onClick={() => updateIllustConfig({ enableNaiSpec: cfg.enableNaiSpec === false })}
-                      title="严格约束 Base 与各角色分区的硬边界、强制表情与视线词、启用 source#/target# 施受标签与景别对齐"
-                    >
-                      <i class="fa-solid fa-ruler-combined" /> NAI 规范
-                    </button>
-                    <button
-                      type="button"
-                      class={`stm-quick-pill ${cfg.enableNaiThinking !== false ? 'on' : ''}`}
-                      onClick={() => updateIllustConfig({ enableNaiThinking: cfg.enableNaiThinking === false })}
-                      title="让导演模型输出 JSON 前先在 <thinking> 内走完人物清点、服装视觉指纹时间线与槽位快检"
-                    >
-                      <i class="fa-solid fa-brain" /> NAI 思维链
-                    </button>
-                  </div>
+            <div class="stm-director-mode-panel">
+              <div class="stm-director-mode-head">
+                <div class="stm-director-mode-title">
+                  <b><i class="fa-solid fa-clapperboard" /> 导演分镜模式</b>
+                  <small>切换构图视角、多格漫画或第一视角凝视，自动匹配对应思维链与防冲突负面词清洗</small>
+                </div>
+                <div class="stm-sec-act-group">
+                  <button
+                    type="button"
+                    class="stn-linkbtn"
+                    onClick={() => { void onCreateCustomDirectorMode(); }}
+                    title="新建一套可独立编写规范并绑定专属思维链的自定义导演模式"
+                  >
+                    + 新建模式
+                  </button>
+                  <button
+                    type="button"
+                    class="stn-linkbtn"
+                    onClick={() => exportDirectorPresetsToJsonFile()}
+                    title="将当前全部导演模式微调与独立思维链导出为 JSON 备份"
+                  >
+                    导出 JSON
+                  </button>
+                  <button
+                    type="button"
+                    class="stn-linkbtn"
+                    onClick={() => directorJsonInputRef.current?.click()}
+                    title="导入导演分镜模式与思维链 JSON 备份（兼容星港与柏宝绘备份格式）"
+                  >
+                    导入 JSON
+                  </button>
                   {bbi.found && (
                     <button
                       type="button"
                       class="stn-linkbtn"
                       onClick={() => { syncPromptsFromBaiBaiImage(); }}
-                      title="从柏宝绘设置中一键读取你自定义修改过的破限词、NAI 规范与 NAI 思维链"
+                      title="从柏宝绘设置中无损同步导演模式、思维链与前置破限词"
                     >
-                      从柏宝绘导入词条
+                      同步柏宝绘
                     </button>
                   )}
+                  <input
+                    ref={directorJsonInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: 'none' }}
+                    onChange={(e) => { void handleDirectorJsonPicked(e); }}
+                  />
                 </div>
-                <div class="stm-style-view-seg" role="tablist" aria-label="切换提示词模块编辑" style={{ alignSelf: 'flex-start' }}>
+              </div>
+
+              <div class="stm-director-mode-pills" role="radiogroup" aria-label="选择导演分镜模式">
+                {directorModes.map((m) => {
+                  const isAct = dp.activeModeId === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isAct}
+                      class={`stm-director-mode-pill ${isAct ? 'active' : ''}`}
+                      onClick={() => setActiveDirectorMode(m.id, false)}
+                      title={m.hint}
+                    >
+                      <span>{m.label}</span>
+                      {m.isCustomEdited && <em class="stm-mode-dot" title={m.builtin ? '已自定义微调' : '自定义模式'} />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeDirectorOpt && (
+                <div class="stm-director-mode-banner">
+                  <div class="stm-director-mode-banner-text">
+                    <b>{activeDirectorOpt.label}</b>
+                    <span>{activeDirectorOpt.hint}</span>
+                  </div>
+                  {!activeDirectorOpt.builtin && (
+                    <div class="stm-director-custom-bar">
+                      <label class="stm-director-bind-select">
+                        <span>绑定思维链：</span>
+                        <select
+                          class="text_pole stn-select"
+                          value={boundThinkingId}
+                          onChange={(e) => {
+                            const tid = (e.currentTarget as HTMLSelectElement).value;
+                            updateDirectorPresets((prev) => {
+                              const nextBindings = { ...prev.customModeThinkingBindings };
+                              if (!tid || tid === 'default') delete nextBindings[activeDirectorOpt.id];
+                              else nextBindings[activeDirectorOpt.id] = tid;
+                              return { ...prev, customModeThinkingBindings: nextBindings };
+                            });
+                            setSelectedThinkingId(tid || 'default');
+                          }}
+                        >
+                          {directorThinkings.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.builtin ? `内置 · ${t.label}` : `自定义 · ${t.label}`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <span class="stm-sec-act-group">
+                        <button
+                          type="button"
+                          class="stn-linkbtn"
+                          onClick={() => { void onRenameCustomDirectorMode(activeDirectorOpt.id, activeDirectorOpt.label); }}
+                        >
+                          重命名
+                        </button>
+                        <button
+                          type="button"
+                          class="stn-linkbtn danger"
+                          onClick={() => { void onDeleteCustomDirectorMode(activeDirectorOpt.id, activeDirectorOpt.label); }}
+                        >
+                          删除模式
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div class="stm-illust-pills">
+                <button
+                  type="button"
+                  class={`stm-quick-pill ${cfg.enableJailbreak !== false ? 'on' : ''}`}
+                  onClick={() => updateIllustConfig({ enableJailbreak: cfg.enableJailbreak === false })}
+                  title="在导演请求顶部注入虚构创作沙盒声明，降低副 API 拒答与说教率"
+                >
+                  <i class="fa-solid fa-unlock-keyhole" /> 导演破限
+                </button>
+                <button
+                  type="button"
+                  class={`stm-quick-pill ${cfg.enableNaiSpec !== false ? 'on' : ''}`}
+                  onClick={() => updateIllustConfig({ enableNaiSpec: cfg.enableNaiSpec === false })}
+                  title="启用当前导演模式的 NAI 分镜构图规范、Base 与角色分区硬边界及表情视线约束"
+                >
+                  <i class="fa-solid fa-ruler-combined" /> NAI 规范
+                </button>
+                <button
+                  type="button"
+                  class={`stm-quick-pill ${cfg.enableNaiThinking !== false ? 'on' : ''}`}
+                  onClick={() => updateIllustConfig({ enableNaiThinking: cfg.enableNaiThinking === false })}
+                  title="让导演模型输出 JSON 前先在 <thinking> 内执行人物清点、服装视觉指纹与模式专项快检"
+                >
+                  <i class="fa-solid fa-brain" /> NAI 思维链
+                </button>
+                {bbi.found && (
+                  <button
+                    type="button"
+                    class="stm-quick-pill"
+                    onClick={() => { syncPromptsFromBaiBaiImage(); }}
+                    title="从柏宝绘无损导入规范、思维链与前置破限词"
+                  >
+                    <i class="fa-solid fa-download" /> 从柏宝绘导入词条
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <details class="stm-fold" open>
+              <summary>
+                <span class="stm-fold-lead">
+                  <i class="fa-solid fa-chevron-right stm-fold-chev" /> NAI 规范 · NAI 思维链 · 导演破限
+                </span>
+                <span class="stm-fold-meta">
+                  {`当前：${activeDirectorOpt?.shortLabel || '默认叙事'}`}
+                </span>
+              </summary>
+              <div class="stm-fold-body">
+                <div class="stm-prompt-mod-seg" role="tablist" aria-label="切换提示词模块编辑">
                   <button type="button" class={promptModTab === 'naiSpec' ? 'active' : ''} onClick={() => setPromptModTab('naiSpec')}>
-                    NAI 规范 {cfg.naiSpecPrompt?.trim() ? '· 已改' : ''}
+                    <span>NAI 规范</span>
+                    {activeDirectorOpt?.isCustomEdited && <em class="stm-mode-dot" title="当前模式规范已自定义" />}
                   </button>
                   <button type="button" class={promptModTab === 'naiThinking' ? 'active' : ''} onClick={() => setPromptModTab('naiThinking')}>
-                    NAI 思维链 {cfg.naiThinkingPrompt?.trim() ? '· 已改' : ''}
+                    <span>NAI 思维链</span>
+                    {directorThinkings.some((t) => t.isCustomEdited) && <em class="stm-mode-dot" title="含自定义或微调思维链" />}
                   </button>
                   <button type="button" class={promptModTab === 'jailbreak' ? 'active' : ''} onClick={() => setPromptModTab('jailbreak')}>
-                    导演破限 {cfg.jailbreakPrompt?.trim() ? '· 已改' : ''}
+                    <span>导演破限</span>
+                    {Boolean(cfg.jailbreakPrompt?.trim()) && <em class="stm-mode-dot" title="导演破限词已自定义" />}
                   </button>
                 </div>
 
-                {(() => {
-                  const isSpec = promptModTab === 'naiSpec';
-                  const isThink = promptModTab === 'naiThinking';
-                  const fieldKey: 'naiSpecPrompt' | 'naiThinkingPrompt' | 'jailbreakPrompt' = isSpec
-                    ? 'naiSpecPrompt'
-                    : isThink
-                      ? 'naiThinkingPrompt'
-                      : 'jailbreakPrompt';
-                  const defaultText = isSpec
-                    ? DEFAULT_NAI_PROMPT_SPEC
-                    : isThink
-                      ? DEFAULT_NAI_THINKING_COT
-                      : DEFAULT_DIRECTOR_JAILBREAK;
-                  const curVal = cfg[fieldKey] ?? '';
-                  const isCustomized = Boolean(curVal.trim());
-                  const modTitle = isSpec
-                    ? 'NAI 提示词规范（支持 {{#nl}}…{{/nl}} 与 {{^nl}}…{{/nl}} 自然语言条件段）'
-                    : isThink
-                      ? 'NAI 三层输出前思维链（先在 <thinking> 锁死服装指纹与槽位再输出 JSON）'
-                      : '导演前置破限词（置顶于 System 最前端，降低副 API 拒答）';
+                {promptModTab === 'naiSpec' && (() => {
+                  const actId = dp.activeModeId;
+                  const isBuilt = isBuiltinDirectorModeId(actId);
+                  const builtinDefault = isBuilt ? builtinDirectorFullSpec(actId, dp.baseSkeleton) : STARPORT_NAI_BASE_SKELETON;
+                  const curVal = isBuilt
+                    ? (dp.builtinOverrides[actId] ?? '')
+                    : (dp.customModes.find((m) => m.id === actId)?.spec ?? '');
+                  const hasOverride = Boolean(curVal.trim());
                   return (
                     <div class="stn-field">
                       <span class="stn-field-head">
-                        <span class="stn-field-label">{modTitle}</span>
+                        <span class="stn-field-label" title={isBuilt ? `「${BUILTIN_DIRECTOR_MODE_LABELS[actId]}」分镜规范（支持 {{#nl}}…{{/nl}} 条件段）` : `自定义模式「${activeDirectorOpt?.label || ''}」分镜规范`}>
+                          {isBuilt
+                            ? `NAI 规范 · ${BUILTIN_DIRECTOR_MODE_LABELS[actId]}`
+                            : `NAI 规范 · ${activeDirectorOpt?.label || '自定义模式'}`}
+                        </span>
+                        <span class="stm-sec-act-group">
+                          {isBuilt ? (
+                            !hasOverride ? (
+                              <button
+                                type="button"
+                                class="stn-linkbtn"
+                                onClick={() =>
+                                  updateDirectorPresets((prev) => ({
+                                    ...prev,
+                                    builtinOverrides: { ...prev.builtinOverrides, [actId]: builtinDefault },
+                                  }))
+                                }
+                              >
+                                载入内置微调
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                class="stn-linkbtn"
+                                onClick={() => {
+                                  updateDirectorPresets((prev) => ({
+                                    ...prev,
+                                    builtinOverrides: { ...prev.builtinOverrides, [actId]: '' },
+                                  }));
+                                  toast('info', `已恢复「${BUILTIN_DIRECTOR_MODE_LABELS[actId]}」内置默认规范`);
+                                }}
+                              >
+                                恢复默认
+                              </button>
+                            )
+                          ) : (
+                            !hasOverride && (
+                              <button
+                                type="button"
+                                class="stn-linkbtn"
+                                onClick={() =>
+                                  updateDirectorPresets((prev) => ({
+                                    ...prev,
+                                    customModes: prev.customModes.map((m) =>
+                                      m.id === actId ? { ...m, spec: builtinDirectorFullSpec('default', prev.baseSkeleton) } : m,
+                                    ),
+                                  }))
+                                }
+                              >
+                                载入默认模板
+                              </button>
+                            )
+                          )}
+                        </span>
+                      </span>
+                      <textarea
+                        class="text_pole stm-mono-area"
+                        rows={7}
+                        value={curVal}
+                        placeholder={
+                          isBuilt
+                            ? `【当前使用内置模组自动拼装（留空即保持最新内置规则；点右上角可载入全文微调）】\n\n${builtinDefault.slice(0, 340)}…`
+                            : '在此编写该自定义导演模式的分镜构图要求（若仅写分镜段，运行时会自动在顶部拼装 NovelAI 分区公共骨架）…'
+                        }
+                        onInput={(e) => {
+                          const val = (e.currentTarget as HTMLTextAreaElement).value;
+                          if (isBuilt) {
+                            updateDirectorPresets((prev) => ({
+                              ...prev,
+                              builtinOverrides: { ...prev.builtinOverrides, [actId]: val },
+                            }));
+                          } else {
+                            updateDirectorPresets((prev) => ({
+                              ...prev,
+                              customModes: prev.customModes.map((m) => (m.id === actId ? { ...m, spec: val } : m)),
+                            }));
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                })()}
+
+                {promptModTab === 'naiThinking' && (() => {
+                  const activeThinkOpt =
+                    directorThinkings.find((t) => t.id === effectiveThinkingId) ?? directorThinkings[0];
+                  const tId = activeThinkOpt?.id || 'default';
+                  const isBuiltThink = isBuiltinDirectorModeId(tId);
+                  const builtinThinkDefault = isBuiltThink
+                    ? builtinDirectorFullThinking(tId as BuiltinDirectorModeId, DEFAULT_NAI_THINKING_COT)
+                    : DEFAULT_NAI_THINKING_COT;
+                  const curThinkVal = isBuiltThink
+                    ? (dp.builtinThinkingOverrides[tId as BuiltinDirectorModeId] ?? '')
+                    : (dp.customThinkings.find((t) => t.id === tId)?.text ?? '');
+                  const hasThinkOverride = Boolean(curThinkVal.trim());
+                  const boundCustomNames = (activeThinkOpt?.boundCustomModeIds ?? [])
+                    .map((mid) => dp.customModes.find((m) => m.id === mid)?.name)
+                    .filter(Boolean);
+                  const canBindToActiveCustom = !isBuiltinDirectorModeId(dp.activeModeId) && boundThinkingId !== tId;
+
+                  return (
+                    <div class="stm-thinking-studio">
+                      <div class="stm-thinking-bar">
+                        <div class="stm-director-mode-pills">
+                          {directorThinkings.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              class={`stm-director-mode-pill ${tId === t.id ? 'active' : ''}`}
+                              onClick={() => setSelectedThinkingId(t.id)}
+                            >
+                              <span>{t.builtin ? t.label : `自定义 · ${t.label}`}</span>
+                              {t.isCustomEdited && <em class="stm-mode-dot" />}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            class="stn-btn stn-btn-small"
+                            onClick={() => { void onCreateCustomThinking(); }}
+                          >
+                            + 新建思维链
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="stm-thinking-meta-row">
+                        <small class="stn-muted">
+                          {isBuiltThink
+                            ? `一对一绑定内置模式「${BUILTIN_DIRECTOR_MODE_LABELS[tId as BuiltinDirectorModeId]}」${boundCustomNames.length ? `，并被自定义模式「${boundCustomNames.join('、')}」复用` : ''}`
+                            : boundCustomNames.length
+                              ? `当前已绑定至自定义模式：「${boundCustomNames.join('、')}」`
+                              : '尚未绑定到自定义导演模式（切换到自定义模式后可一键绑定）'}
+                        </small>
+                        <span class="stm-sec-act-group">
+                          {canBindToActiveCustom && (
+                            <button
+                              type="button"
+                              class="stn-linkbtn"
+                              onClick={() => {
+                                updateDirectorPresets((prev) => ({
+                                  ...prev,
+                                  customModeThinkingBindings: {
+                                    ...prev.customModeThinkingBindings,
+                                    [prev.activeModeId]: tId,
+                                  },
+                                }));
+                                toast('success', `已将此思维链绑定至「${activeDirectorOpt?.label || '当前自定义模式'}」`);
+                              }}
+                            >
+                              绑定到当前模式「{activeDirectorOpt?.shortLabel}」
+                            </button>
+                          )}
+                          {isBuiltThink ? (
+                            !hasThinkOverride ? (
+                              <button
+                                type="button"
+                                class="stn-linkbtn"
+                                onClick={() =>
+                                  updateDirectorPresets((prev) => ({
+                                    ...prev,
+                                    builtinThinkingOverrides: {
+                                      ...prev.builtinThinkingOverrides,
+                                      [tId]: builtinThinkDefault,
+                                    },
+                                  }))
+                                }
+                              >
+                                载入内置全文微调
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                class="stn-linkbtn"
+                                onClick={() => {
+                                  updateDirectorPresets((prev) => ({
+                                    ...prev,
+                                    builtinThinkingOverrides: { ...prev.builtinThinkingOverrides, [tId]: '' },
+                                  }));
+                                  toast('info', '已恢复为该模式内置默认思维链');
+                                }}
+                              >
+                                恢复内置默认
+                              </button>
+                            )
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                class="stn-linkbtn"
+                                onClick={() => { void onRenameCustomThinking(tId, activeThinkOpt?.label || '自定义思维链'); }}
+                              >
+                                重命名
+                              </button>
+                              <button
+                                type="button"
+                                class="stn-linkbtn danger"
+                                onClick={() => { void onDeleteCustomThinking(tId, activeThinkOpt?.label || '自定义思维链'); }}
+                              >
+                                删除
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <textarea
+                        class="text_pole stm-mono-area"
+                        rows={7}
+                        value={curThinkVal}
+                        placeholder={
+                          isBuiltThink
+                            ? `【当前自动启用该模式专属内置思维链（留空即生效）】\n\n${builtinThinkDefault.slice(0, 340)}…`
+                            : '编写该独立思维链在输出 JSON 前的 <thinking> 核对步骤（支持 {{#nl}}…{{/nl}} 条件段）…'
+                        }
+                        onInput={(e) => {
+                          const val = (e.currentTarget as HTMLTextAreaElement).value;
+                          if (isBuiltThink) {
+                            updateDirectorPresets((prev) => ({
+                              ...prev,
+                              builtinThinkingOverrides: { ...prev.builtinThinkingOverrides, [tId]: val },
+                            }));
+                          } else {
+                            updateDirectorPresets((prev) => ({
+                              ...prev,
+                              customThinkings: prev.customThinkings.map((t) => (t.id === tId ? { ...t, text: val } : t)),
+                            }));
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                })()}
+
+                {promptModTab === 'jailbreak' && (() => {
+                  const curVal = cfg.jailbreakPrompt ?? '';
+                  const isCustomized = Boolean(curVal.trim());
+                  return (
+                    <div class="stn-field">
+                      <span class="stn-field-head">
+                        <span class="stn-field-label" title="置顶于导演请求 System 最前端，降低副 API 拒答与说教">导演前置破限词</span>
                         <span class="stm-sec-act-group">
                           {!isCustomized ? (
                             <button
                               type="button"
                               class="stn-linkbtn"
-                              onClick={() => updateIllustConfig({ [fieldKey]: defaultText })}
-                              title="将内置默认全文载入编辑框以便在此基础上增删微调"
+                              onClick={() => updateIllustConfig({ jailbreakPrompt: DEFAULT_DIRECTOR_JAILBREAK })}
                             >
-                              载入内置全文微调
+                              载入内置微调
                             </button>
                           ) : (
                             <button
                               type="button"
                               class="stn-linkbtn"
                               onClick={() => {
-                                updateIllustConfig({ [fieldKey]: '' });
-                                toast('info', '已恢复为星绘内置默认词条');
+                                updateIllustConfig({ jailbreakPrompt: '' });
+                                toast('info', '已恢复为星绘内置默认破限词');
                               }}
                             >
-                              恢复内置默认
+                              恢复默认
                             </button>
                           )}
                         </span>
@@ -2043,8 +2719,8 @@ export function IllustGlobalPage() {
                         class="text_pole stm-mono-area"
                         rows={6}
                         value={curVal}
-                        placeholder={`【当前使用内置默认（留空即自动启用内置默认，可点右上角「载入内置全文微调」或直接粘贴柏宝绘词条）】\n\n${defaultText.slice(0, 300)}…`}
-                        onInput={(e) => updateIllustConfig({ [fieldKey]: (e.currentTarget as HTMLTextAreaElement).value })}
+                        placeholder={`【当前使用内置默认（留空即自动启用内置默认）】\n\n${DEFAULT_DIRECTOR_JAILBREAK.slice(0, 300)}…`}
+                        onInput={(e) => updateIllustConfig({ jailbreakPrompt: (e.currentTarget as HTMLTextAreaElement).value })}
                       />
                     </div>
                   );
@@ -2349,7 +3025,7 @@ export function IllustGlobalPage() {
                     <button
                       type="button"
                       class="stn-btn stn-btn-small stn-btn-quiet"
-                      title="从 JSON 文件导入画师串预设（兼容星绘与柏宝绘格式）"
+                      title="导入画师串预设（支持带封面图的 .zip 画风包与 .json，兼容星绘与柏宝绘格式）"
                       onClick={() => {
                         if (styleJsonInputRef.current) {
                           styleJsonInputRef.current.value = '';
@@ -2362,8 +3038,8 @@ export function IllustGlobalPage() {
                     <button
                       type="button"
                       class="stn-btn stn-btn-small stn-btn-quiet"
-                      title="将全部自建与导入的画师串预设导出为 JSON 文件备份"
-                      onClick={exportCustomStylePresetsToFile}
+                      title="导出自建与导入的画师串预设（含封面图时自动打包为带图 .zip 包）"
+                      onClick={() => { void exportCustomStylePresetsToFile(); }}
                     >
                       导出
                     </button>
@@ -2376,7 +3052,7 @@ export function IllustGlobalPage() {
             }
           >
             <input ref={coverInputRef} type="file" accept="image/*" hidden onChange={(e) => { void handleCoverPicked(e); }} />
-            <input ref={styleJsonInputRef} type="file" accept=".json,application/json" hidden onChange={(e) => { void handleStyleJsonPicked(e); }} />
+            <input ref={styleJsonInputRef} type="file" accept=".zip,.json,application/zip,application/json" hidden onChange={(e) => { void handleStyleJsonPicked(e); }} />
 
             {isGptNatural ? (
               /* GPT 自然语言画风磁贴：点选即用、中文说明，无空洞海报和英文 Tag 堆砌 */
@@ -2391,8 +3067,7 @@ export function IllustGlobalPage() {
                       class={`stm-gpt-style-tile ${isCur ? 'current' : ''} ${isSel ? 'editing' : ''}`}
                       onClick={() => {
                         if (!isCur) {
-                          updateIllustConfig({ activeStyleId: p.id });
-                          toast('success', `已切换画风为「${p.name}」`);
+                          activateStylePreset(p.id);
                         }
                       }}
                     >
@@ -2468,11 +3143,33 @@ export function IllustGlobalPage() {
                   </div>
                 </div>
 
+                {allStyleTags.length > 0 && (
+                  <div class="stm-home-folder-strip" role="tablist" aria-label="画风分类标签筛选">
+                    <button
+                      type="button"
+                      class={`stm-folder-chip ${!effectiveTagFilter ? 'active' : ''}`}
+                      onClick={() => setStyleTagFilter('')}
+                    >
+                      全部标签
+                    </button>
+                    {allStyleTags.map(([tag, cnt]) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        class={`stm-folder-chip ${effectiveTagFilter === tag ? 'active' : ''}`}
+                        onClick={() => setStyleTagFilter(effectiveTagFilter === tag ? '' : tag)}
+                      >
+                        #{tag} <small>{cnt}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div class="stm-style-toolbar">
                   <input
                     type="search"
                     class="text_pole stn-input stm-style-search"
-                    placeholder={`搜索 ${presets.length} 条画师串、正面词或名称…`}
+                    placeholder={`搜索 ${presets.length} 条画师串、标签、正面词或名称…`}
                     value={styleQuery}
                     onInput={(e) => setStyleQuery((e.currentTarget as HTMLInputElement).value)}
                   />
@@ -2510,8 +3207,7 @@ export function IllustGlobalPage() {
                             class={`stm-style-card ${isCur ? 'current' : ''} ${isSel ? 'selected' : ''} ${previewSrc ? 'has-cover' : 'no-cover'}`}
                             onClick={() => {
                               if (!isCur) {
-                                updateIllustConfig({ activeStyleId: p.id });
-                                toast('success', `已切换画风为「${p.name}」`);
+                                activateStylePreset(p.id);
                               }
                             }}
                           >
@@ -2546,10 +3242,14 @@ export function IllustGlobalPage() {
                             <div class="stm-style-card-foot" onClick={(e) => e.stopPropagation()}>
                               <b class="stm-style-card-title" title={p.name} onClick={() => {
                                 if (!isCur) {
-                                  updateIllustConfig({ activeStyleId: p.id });
-                                  toast('success', `已切换画风为「${p.name}」`);
+                                  activateStylePreset(p.id);
                                 }
-                              }}>{p.name}</b>
+                              }}>
+                                {p.name}
+                                {hasStyleBoundRecipe(p.boundRecipe) && (
+                                  <i class="fa-solid fa-bolt" style={{ marginLeft: '4px', fontSize: '11px', opacity: 0.8 }} title={`已绑定专属配方：${formatStyleBoundRecipeSummary(p.boundRecipe)}`} />
+                                )}
+                              </b>
                               <button
                                 type="button"
                                 class="stm-gpt-edit-btn"
@@ -2571,14 +3271,14 @@ export function IllustGlobalPage() {
                       const isSel = selectedStyle?.id === p.id;
                       const previewSrc = resolveStyleCoverSrc(p.previewPath);
                       const hue = styleCardHue(p.id + p.name);
+                      const recipeNote = formatStyleBoundRecipeSummary(p.boundRecipe);
                       return (
                         <div
                           key={p.id}
                           class={`stm-style-row ${isCur ? 'current' : ''} ${isSel ? 'selected' : ''}`}
                           onClick={() => {
                             if (!isCur) {
-                              updateIllustConfig({ activeStyleId: p.id });
-                              toast('success', `已切换画风为「${p.name}」`);
+                              activateStylePreset(p.id);
                             }
                           }}
                         >
@@ -2613,6 +3313,10 @@ export function IllustGlobalPage() {
                                   if (src === 'custom') return <Tag tone="ok">自建</Tag>;
                                   return <Tag>内置</Tag>;
                                 })()}
+                                {(p.tags ?? []).slice(0, 3).map((tg) => (
+                                  <Tag key={tg}>#{tg}</Tag>
+                                ))}
+                                {recipeNote && <Tag tone="accent" title={`切到此画风自动套用：${recipeNote}`}>配方</Tag>}
                                 {isCur && <Tag tone="accent">正在用</Tag>}
                               </div>
                               <span class="stm-style-row-snippet">{p.descZh || p.prefixTags || p.suffixTags || '暂无固定词'}</span>
@@ -2655,10 +3359,28 @@ export function IllustGlobalPage() {
                     <button type="button" class="stn-linkbtn" onClick={() => setEditingStyleId(null)}>收起</button>
                   </span>
                 </div>
-                <label class="stn-field">
-                  <span class="stn-field-head"><span class="stn-field-label">预设名称</span></span>
-                  <input class="text_pole" value={selectedStyle.name} onInput={(e) => saveStylePreset({ ...selectedStyle, name: (e.currentTarget as HTMLInputElement).value })} />
-                </label>
+                <div class="stm-illust-editor-grid">
+                  <label class="stn-field">
+                    <span class="stn-field-head"><span class="stn-field-label">预设名称</span></span>
+                    <input class="text_pole" value={selectedStyle.name} onInput={(e) => saveStylePreset({ ...selectedStyle, name: (e.currentTarget as HTMLInputElement).value })} />
+                  </label>
+                  <label class="stn-field">
+                    <span class="stn-field-head">
+                      <span class="stn-field-label">分类标签（选填）</span>
+                      <small class="stn-muted">逗号分隔，如：厚涂, 光影, 漫画</small>
+                    </span>
+                    <input
+                      class="text_pole"
+                      value={styleTagDraft}
+                      placeholder="例如：厚涂, 复古, 水彩, 韩漫"
+                      onInput={(e) => {
+                        const raw = (e.currentTarget as HTMLInputElement).value;
+                        setStyleTagDraft(raw);
+                        saveStylePreset({ ...selectedStyle, tags: parseStyleTagsInput(raw) });
+                      }}
+                    />
+                  </label>
+                </div>
                 {isGptNatural && (
                   <label class="stn-field">
                     <span class="stn-field-head"><span class="stn-field-label">中文风格简介（选填）</span></span>
@@ -2719,19 +3441,193 @@ export function IllustGlobalPage() {
                   </>
                 )}
                 {!isGptMode && (
-                  <label class="stn-field">
-                    <span class="stn-field-head">
-                      <span class="stn-field-label">负面提示词 (Negative / UC)</span>
-                      <small class="stn-muted">全局屏蔽的低质或违禁词</small>
-                    </span>
-                    <textarea
-                      class="text_pole"
-                      rows={3}
-                      value={selectedStyle.negativeTags}
-                      placeholder="例如 lowres, worst quality, bad anatomy, bad hands, extra digits, text, watermark"
-                      onInput={(e) => saveStylePreset({ ...selectedStyle, negativeTags: (e.currentTarget as HTMLTextAreaElement).value })}
-                    />
-                  </label>
+                  <>
+                    <label class="stn-field">
+                      <span class="stn-field-head">
+                        <span class="stn-field-label">负面提示词 (Negative / UC)</span>
+                        <small class="stn-muted">全局屏蔽的低质或违禁词</small>
+                      </span>
+                      <textarea
+                        class="text_pole"
+                        rows={3}
+                        value={selectedStyle.negativeTags}
+                        placeholder="例如 lowres, worst quality, bad anatomy, bad hands, extra digits, text, watermark"
+                        onInput={(e) => saveStylePreset({ ...selectedStyle, negativeTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                      />
+                    </label>
+
+                    <details class="stm-fold" open={hasStyleBoundRecipe(selectedStyle.boundRecipe)}>
+                      <summary>
+                        <span class="stm-fold-lead">
+                          <i class="fa-solid fa-chevron-right stm-fold-chev" /> 绑定专属配方（切到此画风时自动套用参数 / 分镜 / Vibe）
+                        </span>
+                        <span class="stm-fold-meta">
+                          {formatStyleBoundRecipeSummary(selectedStyle.boundRecipe) || '未绑定'}
+                        </span>
+                      </summary>
+                      <div class="stm-fold-body">
+                        <div class="stn-field-head">
+                          <small class="stn-muted">留空的项在切换画风时保持原样不改动。</small>
+                          <span class="stm-sec-act-group">
+                            <button
+                              type="button"
+                              class="stn-linkbtn"
+                              onClick={() => {
+                                saveStylePreset({
+                                  ...selectedStyle,
+                                  boundRecipe: {
+                                    ...selectedStyle.boundRecipe,
+                                    sampler: cfg.sampler,
+                                    steps: cfg.steps,
+                                    cfgScale: cfg.cfgScale,
+                                    directorModeId: dp.activeModeId,
+                                  },
+                                });
+                                toast('success', `已将当前采样参数与导演模式绑定至「${selectedStyle.name}」`);
+                              }}
+                            >
+                              一键记录当前参数与分镜
+                            </button>
+                            {hasStyleBoundRecipe(selectedStyle.boundRecipe) && (
+                              <button
+                                type="button"
+                                class="stn-linkbtn danger"
+                                onClick={() => {
+                                  saveStylePreset({ ...selectedStyle, boundRecipe: undefined });
+                                  toast('info', '已解除该画风的专属配方绑定');
+                                }}
+                              >
+                                解除绑定
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                        <div class="stm-illust-editor-grid">
+                          <label class="stn-field">
+                            <span class="stn-field-head"><span class="stn-field-label">绑定采样器</span></span>
+                            <input
+                              class="text_pole"
+                              placeholder="不绑定（如 k_euler_ancestral）"
+                              value={selectedStyle.boundRecipe?.sampler ?? ''}
+                              onInput={(e) =>
+                                saveStylePreset({
+                                  ...selectedStyle,
+                                  boundRecipe: { ...selectedStyle.boundRecipe, sampler: (e.currentTarget as HTMLInputElement).value },
+                                })
+                              }
+                            />
+                          </label>
+                          <label class="stn-field">
+                            <span class="stn-field-head"><span class="stn-field-label">绑定步数 / CFG</span></span>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                              <input
+                                type="number"
+                                min={1}
+                                max={60}
+                                class="text_pole"
+                                placeholder="步数（不绑定）"
+                                value={selectedStyle.boundRecipe?.steps ?? ''}
+                                onInput={(e) => {
+                                  const v = (e.currentTarget as HTMLInputElement).value.trim();
+                                  saveStylePreset({
+                                    ...selectedStyle,
+                                    boundRecipe: {
+                                      ...selectedStyle.boundRecipe,
+                                      steps: v ? Number(v) : undefined,
+                                    },
+                                  });
+                                }}
+                              />
+                              <input
+                                type="number"
+                                step={0.5}
+                                min={1}
+                                max={20}
+                                class="text_pole"
+                                placeholder="CFG（不绑定）"
+                                value={selectedStyle.boundRecipe?.cfgScale ?? ''}
+                                onInput={(e) => {
+                                  const v = (e.currentTarget as HTMLInputElement).value.trim();
+                                  saveStylePreset({
+                                    ...selectedStyle,
+                                    boundRecipe: {
+                                      ...selectedStyle.boundRecipe,
+                                      cfgScale: v ? Number(v) : undefined,
+                                    },
+                                  });
+                                }}
+                              />
+                            </div>
+                          </label>
+                          <label class="stn-field">
+                            <span class="stn-field-head"><span class="stn-field-label">联动导演分镜模式</span></span>
+                            <select
+                              class="text_pole stn-select"
+                              value={selectedStyle.boundRecipe?.directorModeId ?? ''}
+                              onChange={(e) =>
+                                saveStylePreset({
+                                  ...selectedStyle,
+                                  boundRecipe: {
+                                    ...selectedStyle.boundRecipe,
+                                    directorModeId: (e.currentTarget as HTMLSelectElement).value || undefined,
+                                  },
+                                })
+                              }
+                            >
+                              <option value="">— 不联动切换分镜模式 —</option>
+                              {directorModes.map((m) => (
+                                <option key={m.id} value={m.id}>{m.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label class="stn-field">
+                            <span class="stn-field-head">
+                              <span class="stn-field-label">联动 Vibe 分组</span>
+                              {availableVibeGroups.length > 0 && <small class="stn-muted">现有 {availableVibeGroups.length} 组</small>}
+                            </span>
+                            {availableVibeGroups.length > 0 ? (
+                              <select
+                                class="text_pole stn-select"
+                                value={selectedStyle.boundRecipe?.vibeGroup ?? ''}
+                                onChange={(e) =>
+                                  saveStylePreset({
+                                    ...selectedStyle,
+                                    boundRecipe: {
+                                      ...selectedStyle.boundRecipe,
+                                      vibeGroup: (e.currentTarget as HTMLSelectElement).value || undefined,
+                                    },
+                                  })
+                                }
+                              >
+                                <option value="">— 不联动切换 Vibe 分组 —</option>
+                                {availableVibeGroups.map((g) => (
+                                  <option key={g} value={g}>{g}</option>
+                                ))}
+                                {selectedStyle.boundRecipe?.vibeGroup && !availableVibeGroups.includes(selectedStyle.boundRecipe.vibeGroup) && (
+                                  <option value={selectedStyle.boundRecipe.vibeGroup}>{selectedStyle.boundRecipe.vibeGroup}</option>
+                                )}
+                              </select>
+                            ) : (
+                              <input
+                                class="text_pole"
+                                placeholder="填入 Vibe 分组名（切画风时自动启用该组）"
+                                value={selectedStyle.boundRecipe?.vibeGroup ?? ''}
+                                onInput={(e) =>
+                                  saveStylePreset({
+                                    ...selectedStyle,
+                                    boundRecipe: {
+                                      ...selectedStyle.boundRecipe,
+                                      vibeGroup: (e.currentTarget as HTMLInputElement).value,
+                                    },
+                                  })
+                                }
+                              />
+                            )}
+                          </label>
+                        </div>
+                      </div>
+                    </details>
+                  </>
                 )}
                 {!isBuiltin && (
                   <div>

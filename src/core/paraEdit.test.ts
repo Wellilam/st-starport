@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildParagraphRewritePrompt,
   cleanRewrittenParagraph,
+  computeSelectionPillPosition,
   locateParagraphInRawMessage,
   locateUnprotectedSubstring,
   normalizeProseForMatch,
+  rectsOverlapWithPad,
   spliceParagraphEdit,
 } from './paraEdit';
 
@@ -92,5 +94,60 @@ describe('paraEdit core', () => {
     expect(subHit!.start).toBeGreaterThan(sampleRaw.indexOf('</水印>'));
     expect(subHit!.rawSlice).toBe('车厢里的冷气');
     expect(locateUnprotectedSubstring(sampleRaw, '轿车后座')).toBeNull();
+  });
+
+  it('positions selection pill without colliding with mobile native copy menu or third-party excerpt bars', () => {
+    const firstRect = { left: 24, top: 260, right: 340, bottom: 282, width: 316, height: 22 };
+    const lastRect = { left: 24, top: 286, right: 150, bottom: 308, width: 126, height: 22 };
+    const mobileNativeMenuZone = {
+      left: 24,
+      top: firstRect.top - 58,
+      right: 224,
+      bottom: firstRect.top - 4,
+      width: 200,
+      height: 54,
+    };
+
+    // 1. Without obstacles, prefers inline-right or clean below-selection spot, never entering mobile top menu zone
+    const basePos = computeSelectionPillPosition({
+      firstRect,
+      lastRect,
+      pillWidth: 188,
+      pillHeight: 34,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    });
+    const baseRect = {
+      left: basePos.left,
+      top: basePos.top,
+      right: basePos.left + 188,
+      bottom: basePos.top + 34,
+      width: 188,
+      height: 34,
+    };
+    expect(rectsOverlapWithPad(baseRect, mobileNativeMenuZone, 4)).toBe(false);
+
+    // 2. When #be-float-bar (book-excerpt) occupies the spot below lastRect, avoids both #be-float-bar AND native top menu
+    const beFloatBar = { left: 24, top: 316, right: 170, bottom: 352, width: 146, height: 36 };
+    const fullLineLastRect = { left: 24, top: 286, right: 356, bottom: 308, width: 332, height: 22 };
+    const sidePos = computeSelectionPillPosition({
+      firstRect,
+      lastRect: fullLineLastRect,
+      pillWidth: 188,
+      pillHeight: 34,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      obstacleRects: [beFloatBar],
+    });
+    const sideRect = {
+      left: sidePos.left,
+      top: sidePos.top,
+      right: sidePos.left + 188,
+      bottom: sidePos.top + 34,
+      width: 188,
+      height: 34,
+    };
+    expect(rectsOverlapWithPad(sideRect, beFloatBar, 4)).toBe(false);
+    expect(rectsOverlapWithPad(sideRect, mobileNativeMenuZone, 4)).toBe(false);
   });
 });

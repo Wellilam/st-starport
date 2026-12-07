@@ -22,7 +22,7 @@ import {
   type RosterCharacterFields,
 } from '../core/charRoster';
 import { personaThumb } from '../st/personas';
-import { confirmText, ctx, currentCharacter, toast } from '../st/st';
+import { askText, confirmText, ctx, currentCharacter, toast } from '../st/st';
 import { thumbnailUrl } from '../tools/cards/cards';
 import {
   activeCardScopeKey,
@@ -31,6 +31,7 @@ import {
   cardCoverDirectUrl,
   copyGlobalEntryToChat,
   deleteCardRosterEntry,
+  deleteChatCharacterSnapshot,
   deleteGlobalRosterEntry,
   exportRosterToJsonFile,
   extractAppearanceTagsWithAI,
@@ -39,6 +40,7 @@ import {
   extractVisualCharacterFieldsFromImage,
   getCardLockPrefs,
   getCardRosterEntries,
+  getCharacterTimelineSnapshots,
   getChatRosterEntries,
   getGlobalRosterEntries,
   getIllustConfig,
@@ -47,6 +49,7 @@ import {
   importRosterFromJsonText,
   parseCharacterDraftFromImageFile,
   promoteChatEntryToGlobal,
+  recordChatFloorSnapshots,
   syncBaiBaiBookCharactersToRoster,
   syncFromBaiBaiImage,
   syncFromChatu8,
@@ -683,6 +686,96 @@ function CharacterEditorModal({
             </div>
           </div>
 
+          {(() => {
+            const c = ctx();
+            const chatLen = Array.isArray(c.chat) ? c.chat.length : 0;
+            const lookupName = (name.trim() || existing?.name || '').trim();
+            const timelineSnaps = lookupName ? getCharacterTimelineSnapshots({ name: lookupName, aliases: parseAliasesInput(aliasInput, lookupName) }) : [];
+            if (!chatLen && !timelineSnaps.length) return null;
+            return (
+              <details class="stm-fold" open={timelineSnaps.length > 0}>
+                <summary>
+                  <span class="stm-fold-lead">
+                    <i class="fa-solid fa-chevron-right stm-fold-chev" /> 本存档楼层穿搭时间线 ({timelineSnaps.length})
+                  </span>
+                  <span class="stm-fold-meta">重绘旧楼层自动回溯当时穿搭</span>
+                </summary>
+                <div class="stm-fold-body">
+                  <div class="stn-field-head">
+                    <small class="stn-muted">生图遇到明确换装会自动按楼层记入本存档时间线，回翻前文重绘绝不把后面新衣服穿回去。</small>
+                    <span class="stm-sec-act-group">
+                      {chatLen > 0 && lookupName && (
+                        <button
+                          type="button"
+                          class="stn-linkbtn"
+                          onClick={async () => {
+                            const curFloor = Math.max(0, chatLen - 1);
+                            const outfitVal = await askText(`记录「${lookupName}」自第 #${curFloor} 楼起的新穿搭 Tag`, fields.outfit, '记录换装');
+                            if (!outfitVal) return;
+                            recordChatFloorSnapshots([{ name: lookupName, snap: { mesId: curFloor, outfit: outfitVal, note: '手动记录' } }]);
+                            toast('success', `已记录「${lookupName}」自第 #${curFloor} 楼起的穿搭节点`);
+                          }}
+                        >
+                          + 记当前楼 (#{Math.max(0, chatLen - 1)}) 换装
+                        </button>
+                      )}
+                      {timelineSnaps.length > 0 && lookupName && (
+                        <button
+                          type="button"
+                          class="stn-linkbtn danger"
+                          onClick={() => {
+                            deleteChatCharacterSnapshot(lookupName);
+                            toast('info', `已清空「${lookupName}」在本存档的穿搭时间线`);
+                          }}
+                        >
+                          清空时间线
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  {timelineSnaps.length === 0 ? (
+                    <small class="stn-muted">当前存档暂无换装节点（将始终使用角色基础常驻着装）。</small>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {timelineSnaps.map((sn) => (
+                        <div
+                          key={sn.mesId}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            padding: '6px 9px',
+                            borderRadius: '8px',
+                            background: 'var(--g2)',
+                            border: '1px solid var(--hair)',
+                            fontSize: '12px',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <b>#{sn.mesId} 楼起</b>
+                            {sn.note && <span class="stn-muted"> · {sn.note}</span>}
+                            <div style={{ marginTop: '2px', wordBreak: 'break-word' }}>
+                              <code>{sn.outfit || sn.hair || sn.extra}</code>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            class="stn-linkbtn danger"
+                            title={`移除第 #${sn.mesId} 楼穿搭节点`}
+                            onClick={() => deleteChatCharacterSnapshot(lookupName, sn.mesId)}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            );
+          })()}
+
           <div class="stm-roster-foot stm-roster-modal-foot">
             <div class="stm-sec-act-group">
               {!isNew && existing && (
@@ -771,6 +864,7 @@ function RosterChipCard({
   const chips = buildEntryChips(entry);
   const badge = entrySourceBadge(entry, scope);
   const isEnabled = entry.enabled !== false;
+  const timelineCount = getCharacterTimelineSnapshots(entry).length;
 
   return (
     <div class={`stm-bbi-char-card ${isEnabled ? '' : 'is-off'}`}>
@@ -788,6 +882,7 @@ function RosterChipCard({
           <Tag tone={badge.tone}>{badge.text}</Tag>
           {overriddenByCard && <Tag>本卡已覆盖</Tag>}
           {overridesGlobal && <Tag tone="accent">覆盖全局</Tag>}
+          {timelineCount > 0 && <Tag tone="ok" title="当前聊天存档记录了按楼层换装时间线，重绘旧楼自动回溯">穿搭×{timelineCount}</Tag>}
           {entry.refImage && <Tag tone="accent">参考图</Tag>}
           <span onClick={(e) => e.stopPropagation()}>
             <Toggle

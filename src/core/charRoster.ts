@@ -45,6 +45,21 @@ export interface RosterCharacterFields {
 
 export type RosterEntrySource = 'manual' | 'ai' | 'baibai' | 'chatu8' | 'card';
 
+/** 按楼层演进的角色穿搭与外貌增量快照（绑定具体聊天存档楼层，重绘早期楼层时自动回溯至 `<= targetFloor` 的状态） */
+export interface CharacterFloorSnapshot {
+  /** 生效起始消息楼层号（0-based `mesId`） */
+  mesId: number;
+  /** 自该楼层起生效的英文服装 Tag */
+  outfit: string;
+  /** 可选：自该楼层起发生的持久发型变化（如剪短发、束发造型变更） */
+  hair?: string;
+  /** 可选：自该楼层起新增的持久标志物（如眼罩、绷带） */
+  extra?: string;
+  /** 简明中文备注（如当楼分镜摘要） */
+  note?: string;
+  updatedAt: string;
+}
+
 export interface RosterCharacterEntry {
   id: string;
   /** 角色主名称（与正文中的人物真名一致） */
@@ -61,6 +76,8 @@ export interface RosterCharacterEntry {
   nlLock: string;
   /** 可选：角色参考头像/立绘图片地址或 Data URL（供支持多模态的生图接口垫图锁脸） */
   refImage?: string;
+  /** 可选：当前聊天存档挂载在该角色上的按楼层穿搭演进快照（升序） */
+  floorSnapshots?: CharacterFloorSnapshot[];
   source?: RosterEntrySource;
   enabled: boolean;
   updatedAt: string;
@@ -303,6 +320,8 @@ export function normalizeRosterEntry(raw: unknown, defaultSource: RosterEntrySou
       ? src
       : defaultSource;
 
+  const floorSnapshots = normalizeFloorSnapshots(obj.floorSnapshots);
+
   return {
     id: cleanSingleLine(obj.id) || makeRosterEntryId(name),
     name,
@@ -312,6 +331,7 @@ export function normalizeRosterEntry(raw: unknown, defaultSource: RosterEntrySou
     rawTags,
     nlLock,
     ...(refImage ? { refImage } : {}),
+    ...(floorSnapshots.length > 0 ? { floorSnapshots } : {}),
     source,
     enabled: obj.enabled !== false,
     updatedAt: typeof obj.updatedAt === 'string' && obj.updatedAt ? obj.updatedAt : new Date().toISOString(),
@@ -466,6 +486,7 @@ export function anchorToRosterEntry(
 export function extractBaiBaiRosterEntries(
   rawStore: unknown,
   chatMessages?: unknown[],
+  maxMesId?: number,
 ): RosterCharacterEntry[] {
   const byName = new Map<string, RosterCharacterEntry>();
   const arr = Array.isArray(rawStore)
@@ -492,9 +513,13 @@ export function extractBaiBaiRosterEntries(
     }
   }
 
-  // 重放柏宝绘存在各楼层 `extra.bbiCharChanges` 中的自动建档与永久变化记录
+  // 重放柏宝绘存在各楼层 `extra.bbiCharChanges` 中的自动建档与永久变化记录（指定 maxMesId 时仅重放到目标楼层为止，防未来衣服穿越）
   if (Array.isArray(chatMessages)) {
-    for (const m of chatMessages) {
+    const upperBound = typeof maxMesId === 'number' && maxMesId >= 0
+      ? Math.min(chatMessages.length, maxMesId + 1)
+      : chatMessages.length;
+    for (let floorIdx = 0; floorIdx < upperBound; floorIdx++) {
+      const m = chatMessages[floorIdx];
       if (!m || typeof m !== 'object') continue;
       const msg = m as Record<string, unknown>;
       const swipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
@@ -1241,4 +1266,266 @@ export function parseRosterJsonImport(rawText: string): RosterCharacterEntry[] {
   if (single && hasMeaningfulRosterVisuals(single)) return [single];
 
   return [];
+}
+
+// ------------------------------------------------ 按楼层演进的角色外貌时间线快照 ---
+
+export const MAX_FLOOR_SNAPSHOTS_PER_CHAR = 24;
+
+export function normalizeFloorSnapshots(raw: unknown): CharacterFloorSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const byFloor = new Map<number, CharacterFloorSnapshot>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const mesId = Number(o.mesId);
+    if (!Number.isInteger(mesId) || mesId < 0) continue;
+    const outfit = splitCommaClean(cleanSingleLine(o.outfit ?? o.outfitTags)).join(', ');
+    const hair = splitCommaClean(cleanSingleLine(o.hair)).join(', ') || undefined;
+    const extra = splitCommaClean(cleanSingleLine(o.extra)).join(', ') || undefined;
+    const note = cleanSingleLine(o.note ?? o.stateSummary) || undefined;
+    if (!outfit && !hair && !extra) continue;
+    byFloor.set(mesId, {
+      mesId,
+      outfit,
+      ...(hair ? { hair } : {}),
+      ...(extra ? { extra } : {}),
+      ...(note ? { note: note.slice(0, 48) } : {}),
+      updatedAt: typeof o.updatedAt === 'string' && o.updatedAt ? o.updatedAt : new Date().toISOString(),
+    });
+  }
+  return [...byFloor.values()]
+    .sort((a, b) => a.mesId - b.mesId)
+    .slice(-MAX_FLOOR_SNAPSHOTS_PER_CHAR);
+}
+
+/**
+ * 向聊天时间线字典写入某角色在 `mesId` 楼的穿搭/外貌变化快照：
+ * - 同楼层重复记录原地更新；
+ * - 若与紧邻的前序快照穿搭/发型完全一致（无实际变化），自动去重不堆垃圾记录；
+ * - 单角色最多保留最近 24 条变化节点。
+ */
+export function recordFloorSnapshotInTimeline(
+  timelineMap: Record<string, CharacterFloorSnapshot[]> | undefined,
+  charName: string,
+  snap: Omit<CharacterFloorSnapshot, 'updatedAt'> & { updatedAt?: string },
+  maxPerChar = MAX_FLOOR_SNAPSHOTS_PER_CHAR,
+): { next: Record<string, CharacterFloorSnapshot[]>; changed: boolean } {
+  const key = normalizeRosterKeyName(charName);
+  const base = timelineMap && typeof timelineMap === 'object' ? timelineMap : {};
+  if (!key || !Number.isInteger(snap.mesId) || snap.mesId < 0) {
+    return { next: { ...base }, changed: false };
+  }
+  const cleanOutfit = splitCommaClean(cleanSingleLine(snap.outfit)).join(', ');
+  const cleanHair = splitCommaClean(cleanSingleLine(snap.hair)).join(', ') || undefined;
+  const cleanExtra = splitCommaClean(cleanSingleLine(snap.extra)).join(', ') || undefined;
+  const cleanNote = cleanSingleLine(snap.note) || undefined;
+  if (!cleanOutfit && !cleanHair && !cleanExtra) {
+    return { next: { ...base }, changed: false };
+  }
+
+  const prevList = normalizeFloorSnapshots(base[key]);
+  const withoutSameFloor = prevList.filter((s) => s.mesId !== snap.mesId);
+  const immediatePrev = [...withoutSameFloor].reverse().find((s) => s.mesId < snap.mesId);
+  if (
+    immediatePrev &&
+    immediatePrev.outfit.toLowerCase() === cleanOutfit.toLowerCase() &&
+    (immediatePrev.hair || '').toLowerCase() === (cleanHair || '').toLowerCase() &&
+    (immediatePrev.extra || '').toLowerCase() === (cleanExtra || '').toLowerCase()
+  ) {
+    return { next: { ...base }, changed: false };
+  }
+
+  const record: CharacterFloorSnapshot = {
+    mesId: snap.mesId,
+    outfit: cleanOutfit,
+    ...(cleanHair ? { hair: cleanHair } : {}),
+    ...(cleanExtra ? { extra: cleanExtra } : {}),
+    ...(cleanNote ? { note: cleanNote.slice(0, 48) } : {}),
+    updatedAt: snap.updatedAt || new Date().toISOString(),
+  };
+  const merged = [...withoutSameFloor, record]
+    .sort((a, b) => a.mesId - b.mesId)
+    .slice(-Math.max(1, maxPerChar));
+
+  return {
+    next: { ...base, [key]: merged },
+    changed: true,
+  };
+}
+
+/**
+ * 当用户删除消息或回退分支导致最大楼层号缩小时，自动清理 `mesId > maxValidMesId` 的未来悬空快照。
+ */
+export function pruneTimelineSnapshotsAfterFloor(
+  timelineMap: Record<string, CharacterFloorSnapshot[]> | undefined,
+  maxValidMesId: number,
+): { next: Record<string, CharacterFloorSnapshot[]>; prunedCount: number } {
+  if (!timelineMap || typeof timelineMap !== 'object') return { next: {}, prunedCount: 0 };
+  const next: Record<string, CharacterFloorSnapshot[]> = {};
+  let prunedCount = 0;
+  for (const [k, rawArr] of Object.entries(timelineMap)) {
+    const snaps = normalizeFloorSnapshots(rawArr);
+    const kept = maxValidMesId < 0 ? [] : snaps.filter((s) => s.mesId <= maxValidMesId);
+    prunedCount += snaps.length - kept.length;
+    if (kept.length > 0) next[k] = kept;
+  }
+  return { next, prunedCount };
+}
+
+/**
+ * 按目标楼层号 `targetMesId` 解析角色名册的当时外貌与穿搭：
+ * - 若传入 `targetMesId`（如重绘第 #5 楼），仅采用 `mesId <= 5` 的最近一次快照覆盖 `fields.outfit` / `hair` / `extra`，绝不把第 #25 楼的新衣服泄漏回第 #5 楼；
+ * - 若第 #5 楼之前从未换装，则自动保持角色卡片初始常驻 `fields.outfit`；
+ * - 未传 `targetMesId` 时，采用最新一条时间线快照作为当前最新楼状态，并在 `entry.floorSnapshots` 上附带完整时间线供面板检视。
+ */
+export function resolveRosterForTargetFloor(
+  entries: RosterCharacterEntry[],
+  targetMesId?: number,
+  timelineMap?: Record<string, CharacterFloorSnapshot[]>,
+): RosterCharacterEntry[] {
+  const hasMap = Boolean(timelineMap && typeof timelineMap === 'object' && Object.keys(timelineMap).length > 0);
+  return entries.map((entry) => {
+    const keyCandidates = [
+      normalizeRosterKeyName(entry.name),
+      ...entry.aliases.map((a) => normalizeRosterKeyName(a)),
+    ].filter(Boolean);
+
+    const combinedRaw: CharacterFloorSnapshot[] = [...(entry.floorSnapshots ?? [])];
+    if (hasMap && timelineMap) {
+      for (const k of keyCandidates) {
+        if (Array.isArray(timelineMap[k])) {
+          combinedRaw.push(...timelineMap[k]);
+        }
+      }
+    }
+    const allSnaps = normalizeFloorSnapshots(combinedRaw);
+    if (allSnaps.length === 0) {
+      return entry;
+    }
+
+    const activeSnap = typeof targetMesId === 'number' && targetMesId >= 0
+      ? [...allSnaps].reverse().find((s) => s.mesId <= targetMesId)
+      : allSnaps[allSnaps.length - 1];
+
+    if (!activeSnap) {
+      return {
+        ...entry,
+        fields: { ...entry.fields },
+        floorSnapshots: allSnaps,
+      };
+    }
+
+    return {
+      ...entry,
+      fields: {
+        ...entry.fields,
+        ...(activeSnap.outfit ? { outfit: activeSnap.outfit } : {}),
+        ...(activeSnap.hair ? { hair: activeSnap.hair } : {}),
+        ...(activeSnap.extra ? { extra: activeSnap.extra } : {}),
+      },
+      floorSnapshots: allSnaps,
+    };
+  });
+}
+
+const GARMENT_NOUN_RE =
+  /\b(?:dress|gown|skirt|miniskirt|shirt|t-shirt|blouse|jacket|coat|overcoat|trench\s+coat|suit|tuxedo|blazer|hoodie|sweater|cardigan|pullover|vest|waistcoat|uniform|sailor\s+collar|serafuku|kimono|yukata|hanfu|cheongsam|qipao|robe|bathrobe|cloak|cape|armor|armour|apron|pajamas|pyjamas|nightgown|negligee|lingerie|bikini|swimsuit|swimwear|bodysuit|leotard|jumpsuit|overalls|shorts|pants|trousers|slacks|jeans|leggings|sweatpants|windbreaker|parka|tank\s+top|crop\s+top|camisole|halterneck|sundress|wedding\s+dress)\b/i;
+
+const NON_GARMENT_ACTION_RE =
+  /\b(?:looking|smiling|smile|grin|laughing|blush|crying|tears|frown|angry|sad|sitting|standing|lying|kneeling|walking|running|holding|hugging|kissing|reaching|grabbing|leaning|upper\s+body|close-up|medium\s+shot|full\s+body|wide\s+shot|cowboy\s+shot|from\s+above|from\s+below|from\s+behind|from\s+side|pov|head\s+out\s+of\s+frame|faceless|source#|target#|mutual#)\b/i;
+
+/** 从单人当楼 `dynamicTags` 中提取纯服饰词（剔除表情、视线、景别与动作词） */
+export function extractClothingTagsFromDynamic(dynamicRaw: string): string {
+  if (!dynamicRaw || /\b(?:head\s+out\s+of\s+frame|faceless)\b/i.test(dynamicRaw)) return '';
+  const garments: string[] = [];
+  for (const tag of splitCommaClean(dynamicRaw)) {
+    if (NON_GARMENT_ACTION_RE.test(tag)) continue;
+    if (GARMENT_NOUN_RE.test(tag)) {
+      garments.push(tag);
+    }
+  }
+  return garments.join(', ');
+}
+
+/**
+ * 从某楼导演返回结果与分镜计划中自动采集本楼角色的新穿搭快照（仅在检测到明确新服装且与该楼前序生效穿搭不同时产出增量）。
+ */
+export function extractDirectorFloorSnapshots(
+  rawTextOrObj: unknown,
+  plans: ReadonlyArray<{ captionZh?: string; presentCharacters?: SceneCharacterAppearance[] }>,
+  resolvedRosterAtFloor: RosterCharacterEntry[],
+  mesId: number,
+): Array<{ name: string; snap: Omit<CharacterFloorSnapshot, 'updatedAt'> }> {
+  if (!Number.isInteger(mesId) || mesId < 0 || !resolvedRosterAtFloor.length) return [];
+  const updates = new Map<string, { name: string; snap: Omit<CharacterFloorSnapshot, 'updatedAt'> }>();
+
+  // 1) 兼容显式 changes / outfitChanges 指令
+  let rootObj: Record<string, unknown> | null = null;
+  if (typeof rawTextOrObj === 'string') {
+    const stripped = rawTextOrObj
+      .replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, '')
+      .replace(/```(?:json)?/gi, '')
+      .trim();
+    const i = stripped.indexOf('{');
+    const j = stripped.lastIndexOf('}');
+    if (i !== -1 && j > i) {
+      try {
+        const parsed = JSON.parse(stripped.slice(i, j + 1));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          rootObj = parsed as Record<string, unknown>;
+        }
+      } catch { /* ignore */ }
+    }
+  } else if (rawTextOrObj && typeof rawTextOrObj === 'object' && !Array.isArray(rawTextOrObj)) {
+    rootObj = rawTextOrObj as Record<string, unknown>;
+  }
+
+  const rawChanges = Array.isArray(rootObj?.outfitChanges)
+    ? rootObj!.outfitChanges
+    : Array.isArray(rootObj?.changes)
+      ? rootObj!.changes
+      : [];
+  for (const rawCh of rawChanges) {
+    if (!rawCh || typeof rawCh !== 'object') continue;
+    const ch = rawCh as Record<string, unknown>;
+    if (ch.kind === 'new') continue;
+    const hit = findEntryByNameOrAlias(resolvedRosterAtFloor, String(ch.name ?? ''));
+    if (!hit) continue;
+    const field = String(ch.field ?? 'outfit');
+    const val = splitCommaClean(cleanSingleLine(ch.outfit ?? ch.value)).join(', ');
+    if (!val) continue;
+    if (field === 'outfit' && val.toLowerCase() !== hit.fields.outfit.trim().toLowerCase()) {
+      updates.set(hit.id, {
+        name: hit.name,
+        snap: { mesId, outfit: val, note: cleanSingleLine(ch.note) || undefined },
+      });
+    } else if (field === 'hair' && val.toLowerCase() !== hit.fields.hair.trim().toLowerCase()) {
+      updates.set(hit.id, {
+        name: hit.name,
+        snap: { mesId, outfit: hit.fields.outfit, hair: val, note: cleanSingleLine(ch.note) || undefined },
+      });
+    }
+  }
+
+  // 2) 从本楼分镜 `presentCharacters[].dynamicTags` 中提取明确换装词
+  for (const plan of plans) {
+    for (const pc of plan.presentCharacters ?? []) {
+      const hit = findEntryByNameOrAlias(resolvedRosterAtFloor, pc.name);
+      if (!hit || updates.has(hit.id)) continue;
+      const detectedOutfit = extractClothingTagsFromDynamic(pc.dynamicTags ?? '');
+      if (!detectedOutfit) continue;
+      if (detectedOutfit.toLowerCase() === hit.fields.outfit.trim().toLowerCase()) continue;
+      updates.set(hit.id, {
+        name: hit.name,
+        snap: {
+          mesId,
+          outfit: detectedOutfit,
+          ...(plan.captionZh ? { note: cleanSingleLine(plan.captionZh).slice(0, 36) } : {}),
+        },
+      });
+    }
+  }
+
+  return [...updates.values()];
 }

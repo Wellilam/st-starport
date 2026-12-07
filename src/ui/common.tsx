@@ -128,6 +128,6 @@ export function NavRow({ title, sub, img, trailing, external, onClick, hint }: {
 }
 
 /** A small neutral tag (e.g. 正在用 / 全局开着). `tone` only adds a coloured dot. */
-export function Tag({ children, tone }: { children: ComponentChildren; tone?: 'ok' | 'warn' | 'bad' | 'accent' }) {
-  return <span class={`stn-tag ${tone ? `tone-${tone}` : ''}`}>{children}</span>;
+export function Tag({ children, tone, title }: { children: ComponentChildren; tone?: 'ok' | 'warn' | 'bad' | 'accent'; title?: string }) {
+  return <span class={`stn-tag ${tone ? `tone-${tone}` : ''}`} title={title}>{children}</span>;
 }

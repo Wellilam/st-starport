@@ -45,7 +45,7 @@ import { Empty, NavRow, CheckRow, Tag, Toggle, useTokenCount } from '../common';
 import { attachBook, detachBook, globalValue, heldByCard, keptForCard, modelHolder, presetModel, setCardItem, setGlobal, setGlobalModel, setPresetModel, trueGlobalWorlds } from '../../tools/env/setup';
 import { currentModel, modelLabel, modelsApply, presetBindsConnection, presetConnection, sameModel, SOURCE_LABEL, stModelList, type ModelChoice } from '../../tools/model';
 import type { ComponentChildren } from 'preact';
-import { currentDetail, detailStack, GLOBAL_TAB_GROUPS, GLOBAL_TAB_ICONS, GLOBAL_TAB_LABELS, globalTab, goBack, openDetail, setGlobalTab, VIEW_LABELS, type GlobalTab } from '../views';
+import { currentDetail, detailStack, GLOBAL_TAB_GROUPS, GLOBAL_TAB_ICONS, GLOBAL_TAB_LABELS, globalTab, goBack, openDetail, openStarPortWorldbook, requestedWorldBook, setGlobalTab, VIEW_LABELS, type GlobalTab } from '../views';
 import { getBoundScriptsForTheme, listGlobalScriptOptions, themeBindTick, toggleThemeScriptBinding } from '../../tools/studio/themeBind';
 import { thInstalled, thTick } from '../../tools/scripts/th';
 import { ApiVaultSection } from './ApiVaultSection';
@@ -382,6 +382,7 @@ function FolderList({ kind, names: allNames, title, hint, back, sub, trail, filt
       </>
     ) : (
       <>
+        <button type="button" class="stn-btn stn-btn-small" onClick={() => void openImport()}><i class="fa-solid fa-file-import" /> 导入</button>
         <button type="button" class="stn-btn stn-btn-small" onClick={() => { void newFolder(); }}><i class="fa-solid fa-folder-plus" /> 新建文件夹</button>
         <button type="button" class="stn-btn stn-btn-small" onClick={org.start}>管理</button>
       </>
@@ -580,10 +581,26 @@ function AvatarStack({ cards }: { cards: { avatar: string; name: string }[] }) {
 
 // ----------------------------------------------------------- presets ---
 
+const pendingWorkbenchPreset = signal<string>('');
+
+function openPresetInStarPortWorkbench(name: string): void {
+  pendingWorkbenchPreset.value = name;
+  goBack();
+}
+
 function PresetsPage() {
   void archiveVersion.value;
   void sourcesTick.value;
-  const [tabMode, setTabMode] = useState<'workbench' | 'library'>('workbench');
+  const requestedPreset = pendingWorkbenchPreset.value;
+  const [tabMode, setTabMode] = useState<'workbench' | 'library'>(() => (requestedPreset ? 'workbench' : 'workbench'));
+  const [focusPreset, setFocusPreset] = useState<string>(() => requestedPreset);
+  useEffect(() => {
+    if (pendingWorkbenchPreset.value) {
+      setFocusPreset(pendingWorkbenchPreset.value);
+      setTabMode('workbench');
+      pendingWorkbenchPreset.value = '';
+    }
+  }, [requestedPreset]);
   const report = envReport.value;
   useEffect(() => { if (tabMode === 'library') refreshEnv(); }, [tabMode]);
   const names = presetNames();
@@ -596,16 +613,21 @@ function PresetsPage() {
   return (
     <div class="stn-page">
       <CompanionTakeoverBanner />
-      <div class="stm-workbench-mode-bar" role="tablist">
-        <button type="button" class={tabMode === 'workbench' ? 'active' : ''} onClick={() => setTabMode('workbench')}>
-          排序与缝合
-        </button>
-        <button type="button" class={tabMode === 'library' ? 'active' : ''} onClick={() => setTabMode('library')}>
-          全局与预设库 ({names.length})
+      <div class="stm-workbench-top-row">
+        <div class="stm-workbench-mode-bar" role="tablist">
+          <button type="button" class={tabMode === 'workbench' ? 'active' : ''} onClick={() => setTabMode('workbench')}>
+            排序与缝合
+          </button>
+          <button type="button" class={tabMode === 'library' ? 'active' : ''} onClick={() => setTabMode('library')}>
+            全局与预设库 ({names.length})
+          </button>
+        </div>
+        <button type="button" class="stn-btn stn-btn-small stm-workbench-import-btn" onClick={() => void openImport()} title="导入预设、世界书、正则或角色卡">
+          <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
         </button>
       </div>
       {tabMode === 'workbench' ? (
-        <EmbeddedStitcherView domain="preset" />
+        <EmbeddedStitcherView domain="preset" targetName={focusPreset || undefined} />
       ) : (
         <div class={`stn-page-cols ${org ? 'one' : ''}`}>
           {!org && (
@@ -900,11 +922,13 @@ function PresetDetail({ name }: { name: string }) {
         tags={<>{name === cur && <Tag tone="accent">正在用</Tag>}{name === global && <Tag>全局</Tag>}{grpCount > 0 && <Tag>{grpCount} 个条目组</Tag>}</>}
         note={exists && name !== cur ? '这个预设没在用。酒馆只能编辑正在用的预设。' : undefined}
         actions={exists ? <>
-          {toGlobal && <button type="button" class="stn-btn stn-btn-primary stn-btn-small" disabled={busy} onClick={async () => { setBusy(true); try { await setGlobal('preset', name); } finally { setBusy(false); } }}>设为全局预设</button>}
-          {hasStitcher && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('manage')}><i class="fa-solid fa-up-down-left-right" /> 自由拖排 ↗</button>}
-          {hasStitcher && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('preset')}><i class="fa-solid fa-scissors" /> 双栏缝合 ↗</button>}
+          <button type="button" class="stn-btn stn-btn-primary stn-btn-small" onClick={() => openPresetInStarPortWorkbench(name)}>
+            <i class="fa-solid fa-pen-to-square" /> 在星港工作台编辑
+          </button>
+          {toGlobal && <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={async () => { setBusy(true); try { await setGlobal('preset', name); } finally { setBusy(false); } }}>设为全局预设</button>}
+          {hasStitcher && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('preset')}><i class="fa-solid fa-scissors" /> 弹窗双栏缝合 ↗</button>}
           <button type="button" class="stn-btn stn-btn-small" aria-disabled={name !== cur} onClick={() => name === cur ? openDrawer('preset')
-            : void editOtherPreset(name, 'preset')}>编辑预设 <i class="fa-solid fa-arrow-up-right-from-square" /></button>
+            : void editOtherPreset(name, 'preset')}>酒馆原生面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button>
         </> : undefined} />
       {!exists && <div class="stn-warn">找不到这个预设，可能被删除或改名了。</div>}
       <NotesSection kind="preset" id={name} />
@@ -920,10 +944,23 @@ function PresetDetail({ name }: { name: string }) {
 
 // ------------------------------------------------------------ worlds ---
 
+function openWorldInStarPortWorkbench(name: string): void {
+  openStarPortWorldbook(name);
+}
+
 function WorldsPage() {
   void archiveVersion.value;
   void sourcesTick.value;
-  const [tabMode, setTabMode] = useState<'workbench' | 'library'>('workbench');
+  const requestedBook = requestedWorldBook.value;
+  const [tabMode, setTabMode] = useState<'workbench' | 'library'>(() => (requestedBook ? 'workbench' : 'workbench'));
+  const [focusBook, setFocusBook] = useState<string>(() => requestedBook);
+  useEffect(() => {
+    if (requestedWorldBook.value) {
+      setFocusBook(requestedWorldBook.value);
+      setTabMode('workbench');
+      requestedWorldBook.value = '';
+    }
+  }, [requestedBook]);
   const report = envReport.value;
   useEffect(() => { if (tabMode === 'library') refreshEnv(); }, [tabMode]);
   const [busy, setBusy] = useState(false);
@@ -945,16 +982,21 @@ function WorldsPage() {
           <button type="button" class="stn-btn stn-btn-primary stn-btn-small" disabled={busy} onClick={async () => { setBusy(true); try { await importAllMissingWorlds(); } finally { setBusy(false); } }}>全部导入</button>
         </div>
       )}
-      <div class="stm-workbench-mode-bar" role="tablist">
-        <button type="button" class={tabMode === 'workbench' ? 'active' : ''} onClick={() => setTabMode('workbench')}>
-          排序与缝合
-        </button>
-        <button type="button" class={tabMode === 'library' ? 'active' : ''} onClick={() => setTabMode('library')}>
-          全局与书库 ({names.length})
+      <div class="stm-workbench-top-row">
+        <div class="stm-workbench-mode-bar" role="tablist">
+          <button type="button" class={tabMode === 'workbench' ? 'active' : ''} onClick={() => setTabMode('workbench')}>
+            排序与缝合
+          </button>
+          <button type="button" class={tabMode === 'library' ? 'active' : ''} onClick={() => setTabMode('library')}>
+            全局与书库 ({names.length})
+          </button>
+        </div>
+        <button type="button" class="stn-btn stn-btn-small stm-workbench-import-btn" onClick={() => void openImport()} title="导入世界书、预设或带世界书的角色卡">
+          <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
         </button>
       </div>
       {tabMode === 'workbench' ? (
-        <EmbeddedStitcherView domain="worldbook" />
+        <EmbeddedStitcherView domain="worldbook" targetName={focusBook || undefined} />
       ) : (
         <div class={`stn-page-cols ${org ? 'one' : ''}`}>
           {!org && (
@@ -1014,12 +1056,13 @@ function WorldDetail({ name }: { name: string }) {
     <div class="stn-page stn-card-page">
       <DetailHead title={name} tags={on ? <Tag>全局</Tag> : undefined}
         actions={<>
+          <button type="button" class="stn-btn stn-btn-primary stn-btn-small" onClick={() => openWorldInStarPortWorkbench(name)}>
+            <i class="fa-solid fa-pen-to-square" /> 在星港工作台编辑
+          </button>
           {on
             ? <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void toggle(false)}>取消全局</button>
-            : <button type="button" class="stn-btn stn-btn-primary stn-btn-small" disabled={busy} onClick={() => void toggle(true)}>设为全局世界书</button>}
-          {stitcherAvailable() && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('manage_wb')}><i class="fa-solid fa-up-down-left-right" /> 拖排 Order ↗</button>}
-          {stitcherAvailable() && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('wb')}><i class="fa-solid fa-scissors" /> 双栏缝合 ↗</button>}
-          <button type="button" class="stn-btn stn-btn-small" onClick={() => openWorldInST(name)}>编辑世界书 <i class="fa-solid fa-arrow-up-right-from-square" /></button>
+            : <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void toggle(true)}>设为全局世界书</button>}
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => openWorldInST(name)}>酒馆原生面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button>
         </>}
         note={on ? '全局世界书：所有角色的聊天均会加载它。' : undefined} />
       <NotesSection kind="world" id={name} />

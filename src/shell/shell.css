@@ -1511,11 +1511,206 @@ body.stn-shell #WorldInfo > .flex-container.gap10px:has(> #WI_panel_pin_div) { d
 body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus { align-items: center !important; }
 body.stn-shell #WorldInfo:not(.stn-wi-off) .world_entry:has(> form > .inline-drawer > .inline-drawer-header > .world_entry_thin_controls) .WIEntryTitleAndStatus > * { margin-top: 0 !important; margin-bottom: 0 !important; align-self: center; }
 /* #world_popup 没选世界书时会被酒馆藏起来，所以不改它的 display，间距用子元素的外边距 */
+body.stn-shell #WorldInfo #wi-holder { margin: 0 !important; padding: 4px 2px 16px !important; }
+body.stn-shell #WorldInfo #wiTopBlock {
+  display: flex;
+  flex-direction: row !important;
+  flex-wrap: wrap;
+  align-items: flex-start !important;
+  gap: 12px !important;
+  padding: 12px 14px !important;
+  margin: 0 0 12px !important;
+  border-radius: var(--stnd-r-m, 12px);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent));
+  border: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.08));
+}
+body.stn-shell #WorldInfo #wiTopBlock > .range-block {
+  flex: 1 1 240px !important;
+  min-width: 0 !important;
+  height: auto !important;
+  min-height: 0 !important;
+  align-content: flex-start !important;
+  gap: 4px 8px !important;
+  margin: 0 !important;
+}
+body.stn-shell #WorldInfo #wiTopBlock .range-block-title {
+  width: 100% !important;
+  margin: 0 0 2px !important;
+}
+body.stn-shell #WorldInfo #wiTopBlock > .range-block > .inline-drawer {
+  width: 100% !important;
+  margin: 0 !important;
+}
+@media (max-width: 1000px) {
+  body.stn-shell #WorldInfo #wiTopBlock {
+    flex-direction: column !important;
+    gap: 10px !important;
+    padding: 11px 13px !important;
+  }
+  body.stn-shell #WorldInfo #wiTopBlock > .range-block {
+    flex: 0 0 auto !important;
+    width: 100% !important;
+  }
+}
+body.stn-shell #WorldInfo #wiTopBlock .standoutHeader {
+  min-height: 40px;
+  padding: 8px 12px !important;
+  border-radius: var(--stnd-r-s, 8px) !important;
+}
+
 body.stn-shell #WorldInfo #world_popup > * { margin-top: 0 !important; margin-bottom: 0 !important; }
-body.stn-shell #WorldInfo #world_popup > * + * { margin-top: 12px !important; }
+body.stn-shell #WorldInfo #world_popup > * + * { margin-top: 10px !important; }
 body.stn-shell #WorldInfo #world_popup > hr { display: none; }
 body.stn-shell #WorldInfo #world_popup > .flex-container > * { margin-top: 0 !important; margin-bottom: 0 !important; }
-body.stn-shell #WorldInfo:not(.stn-wi-off) #world_popup_entries_list .world_entry { margin-bottom: 8px; }
+/* 隐藏无意义的「或」连接字，舒展世界书顶部工具区卡片留白 */
+body.stn-shell #WorldInfo #world_popup .world_popup_primary_picker > small,
+body.stn-shell #WorldInfo #world_popup > .flex-container:first-of-type > small { display: none !important; }
+body.stn-shell #WorldInfo #world_popup > .world_popup_toolbar {
+  padding: 10px 12px !important;
+  border-radius: var(--stnd-r-m, 12px);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 5%, transparent));
+  border: 1px solid var(--stnd-hairline, rgba(255, 255, 255, 0.08));
+  gap: 8px 10px !important;
+  flex-wrap: wrap !important;
+}
+body.stn-shell #WorldInfo #world_popup .world_popup_primary_picker {
+  flex: 1 1 280px !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+}
+body.stn-shell #WorldInfo #world_popup .world_popup_primary_select {
+  order: -1;
+  flex: 1 1 200px !important;
+  min-width: 0 !important;
+}
+body.stn-shell #WorldInfo #world_popup .world_popup_action_group {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+}
+body.stn-shell #WorldInfo #world_popup .menu_button {
+  min-height: 36px !important;
+  min-width: 36px !important;
+  padding: 0 11px !important;
+  border-radius: var(--stnd-r-s, 8px) !important;
+  gap: 6px !important;
+  font-size: 13px !important;
+}
+/* 给高频纯图标按钮补上直观文字并突出「+ 新条目」，告别一排难辨认的小方块 */
+body.stn-shell #WorldInfo #world_popup #world_popup_new {
+  background: var(--stnd-accent, #4578f6) !important;
+  color: #fff !important;
+  border-color: transparent !important;
+  font-weight: 600 !important;
+  padding: 0 13px !important;
+}
+body.stn-shell #WorldInfo #world_popup #world_popup_new::after {
+  content: "新条目";
+  font-family: var(--stnd-font, sans-serif);
+  font-size: 13px;
+  font-weight: 600;
+  margin-left: 4px;
+}
+body.stn-shell #WorldInfo #world_popup #world_import_button::after {
+  content: "导入";
+  font-family: var(--stnd-font, sans-serif);
+  font-size: 13px;
+  font-weight: 500;
+  margin-left: 4px;
+}
+body.stn-shell #WorldInfo #world_popup #world_popup_export::after {
+  content: "导出";
+  font-family: var(--stnd-font, sans-serif);
+  font-size: 13px;
+  font-weight: 500;
+  margin-left: 4px;
+}
+body.stn-shell #WorldInfo #world_popup .stm-wi-starport-btn {
+  background: color-mix(in srgb, var(--stnd-accent, #4578f6) 15%, var(--stnd-bg3, transparent)) !important;
+  color: var(--stnd-accent, #6ea0ff) !important;
+  border-color: color-mix(in srgb, var(--stnd-accent, #4578f6) 36%, transparent) !important;
+  font-weight: 600 !important;
+}
+body.stn-shell #WorldInfo #world_popup .stm-wi-starport-btn:hover {
+  background: color-mix(in srgb, var(--stnd-accent, #4578f6) 24%, var(--stnd-bg3, transparent)) !important;
+}
+body.stn-shell #WorldInfo #world_popup .world_popup_entry_actions {
+  width: 100%;
+  justify-content: space-between;
+}
+body.stn-shell #WorldInfo #world_popup #world_info_pagination {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  font-size: 12px;
+  color: var(--stnd-text2, inherit);
+}
+body.stn-shell #WorldInfo #world_popup .stm-wi-tools-toggle.active {
+  background: color-mix(in srgb, var(--stnd-accent, #4578f6) 16%, var(--stnd-bg3, transparent)) !important;
+  color: var(--stnd-accent, #6ea0ff) !important;
+  border-color: color-mix(in srgb, var(--stnd-accent, #4578f6) 38%, transparent) !important;
+}
+/* 默认将 13 项低频工具（改名/复制/删除整书/全展开/全收起/补标题/写回Order/字段显隐/刷新/高级语法/批量选择本页）收纳进「更多工具」，界面清爽不刷屏 */
+body.stn-shell #WorldInfo #world_popup:has(.stm-wi-tools-toggle):not([data-stm-wi-tools="open"]) :is(
+  #world_popup_name_button,
+  #world_duplicate,
+  #world_popup_delete,
+  #OpenAllWIEntries,
+  #CloseAllWIEntries,
+  #world_backfill_memos,
+  #world_apply_current_sorting,
+  #world_entry_display_settings,
+  #world_refresh,
+  #world_info_search_help,
+  .world_popup_filter_group,
+  #world_entry_bulk_toolbar
+) {
+  display: none !important;
+}
+body.stn-shell #WorldInfo #world_popup .world_popup_search_cluster {
+  flex: 1 1 240px !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+}
+body.stn-shell #WorldInfo #world_popup .world_popup_search_group {
+  flex: 1 1 200px !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+body.stn-shell #WorldInfo #world_popup #world_info_search {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  min-height: 38px !important;
+  padding: 0 12px !important;
+}
+body.stn-shell #WorldInfo #world_popup #world_info_sort_order {
+  min-height: 36px !important;
+  padding: 0 10px !important;
+  width: auto !important;
+  min-width: 108px !important;
+}
+body.stn-shell #WorldInfo #world_popup #world_entry_bulk_toolbar {
+  padding: 8px 12px !important;
+  border-radius: var(--stnd-r-m, 12px);
+  background: var(--stnd-bg2, color-mix(in srgb, var(--stnd-text1) 4%, transparent));
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+}
+body.stn-shell #WorldInfo:not(.stn-wi-off) #world_popup_entries_list { margin-top: 14px !important; }
+body.stn-shell #WorldInfo:not(.stn-wi-off) #world_popup_entries_list .world_entry { margin-bottom: 10px; }
 body.stn-shell #left-nav-panel #completion_prompt_manager #completion_prompt_manager_list > li { margin-bottom: 5px; padding-top: 6px; padding-bottom: 6px; }
 @media (max-width: 1000px) {
   body.stn-shell #right-nav-panel .tag { min-height: 32px; align-items: center; }
@@ -1567,6 +1762,8 @@ body.stn-shell #WorldInfo .stn-wi-sum { display: none; }
 
 @media (max-width: 1000px) {
   body.stn-shell #WorldInfo { overflow-x: hidden !important; }
+  body.stn-shell #WorldInfo #wiTopBlock { padding: 10px 12px !important; gap: 8px !important; margin: 0 0 10px !important; }
+  body.stn-shell #WorldInfo #wiTopBlock .standoutHeader { min-height: 36px; padding: 6px 10px !important; }
 
   /* ---- 顶上的工具：先一整行选世界书，下面按钮；搜索占一整行；刷新跟着排序，不单独掉到第三行 ---- */
   body.stn-shell #WorldInfo #world_popup > .flex-container { flex-wrap: wrap; row-gap: 8px; }

@@ -289,3 +289,137 @@ export function cleanRewrittenParagraph(rawReply: string): string {
   s = s.replace(/^(?:好的[，,。！!\s]*)?(?:(?:以下是|为您)?(?:重写|修改)(?:后的(?:目标)?段落|如下|后)?[：:]\s*)/i, '');
   return s.trim();
 }
+
+export interface SelectionBoxRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function rectsOverlapWithPad(a: SelectionBoxRect, b: SelectionBoxRect, pad = 6): boolean {
+  return !(
+    a.right + pad <= b.left ||
+    a.left - pad >= b.right ||
+    a.bottom + pad <= b.top ||
+    a.top - pad >= b.bottom
+  );
+}
+
+/**
+ * 计算划词悬浮胶囊（精修重写 | 划线生图）的无冲突坐标：
+ * 1. 将选区首行正上方（`firstRect.top - 58 .. firstRect.top - 4`）划为手机系统原生菜单保留禁区，避免遮挡系统「复制 / 全选 / 分享」；
+ * 2. 自动避让页面上已挂载的书摘等第三方选区浮条（如 `#be-float-bar`，常位于末行正下方居中），空间足够时与其左右水平并排；
+ * 3. 落点句尾右侧有空白时优先贴在句尾同行右侧，其次贴末行下方靠右或与书摘并排。
+ */
+export function computeSelectionPillPosition(params: {
+  firstRect: SelectionBoxRect;
+  lastRect: SelectionBoxRect;
+  pillWidth: number;
+  pillHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  obstacleRects?: SelectionBoxRect[];
+}): { left: number; top: number } {
+  const {
+    firstRect,
+    lastRect,
+    pillWidth,
+    pillHeight,
+    viewportWidth,
+    viewportHeight,
+    obstacleRects = [],
+  } = params;
+  const margin = 8;
+  const gap = 8;
+  const endHandleGap = 10;
+
+  const clampLeft = (x: number) =>
+    Math.min(Math.max(margin, x), Math.max(margin, viewportWidth - pillWidth - margin));
+  const clampTop = (y: number) =>
+    Math.min(Math.max(margin, y), Math.max(margin, viewportHeight - pillHeight - margin));
+
+  const makeBox = (left: number, top: number): SelectionBoxRect => ({
+    left,
+    top,
+    right: left + pillWidth,
+    bottom: top + pillHeight,
+    width: pillWidth,
+    height: pillHeight,
+  });
+
+  const mobileNativeMenuZone: SelectionBoxRect | null =
+    firstRect.top > 24
+      ? {
+          left: Math.max(0, firstRect.left - 24),
+          top: Math.max(0, firstRect.top - 58),
+          right: Math.min(viewportWidth, Math.max(firstRect.right, lastRect.right) + 24),
+          bottom: firstRect.top - 4,
+          width: Math.max(80, firstRect.width + 48),
+          height: Math.min(54, firstRect.top - 4),
+        }
+      : null;
+
+  const hitsObstacle = (box: SelectionBoxRect): boolean => {
+    if (obstacleRects.some((obs) => rectsOverlapWithPad(box, obs, 6))) return true;
+    if (mobileNativeMenuZone && rectsOverlapWithPad(box, mobileNativeMenuZone, 2)) return true;
+    return false;
+  };
+
+  const inlineEndTop = clampTop(Math.max(lastRect.top, lastRect.top + (lastRect.height - pillHeight) / 2));
+  const belowTop = lastRect.bottom + 8;
+  const rightAlignedLastX = clampLeft(lastRect.right - pillWidth);
+  const leftAlignedLastX = clampLeft(lastRect.left);
+
+  const candidates: Array<{ left: number; top: number }> = [];
+
+  // 1. 末行句尾右侧仍有充足余量时，直接贴在划词结束点右侧
+  if (lastRect.right + endHandleGap + pillWidth <= viewportWidth - margin) {
+    candidates.push({ left: lastRect.right + endHandleGap, top: inlineEndTop });
+  }
+
+  // 2. 若检测到书摘浮条（#be-float-bar 等），优先紧贴其右侧或左侧水平并排
+  for (const obs of obstacleRects) {
+    const obsRight = obs.right + gap;
+    if (obsRight + pillWidth <= viewportWidth - margin) {
+      candidates.push({ left: obsRight, top: clampTop(obs.top + (obs.height - pillHeight) / 2) });
+    }
+    const obsLeft = obs.left - pillWidth - gap;
+    if (obsLeft >= margin) {
+      candidates.push({ left: obsLeft, top: clampTop(obs.top + (obs.height - pillHeight) / 2) });
+    }
+  }
+
+  // 3. 末行正下方靠右或靠左
+  if (belowTop + pillHeight <= viewportHeight - margin) {
+    candidates.push({ left: rightAlignedLastX, top: belowTop });
+    candidates.push({ left: leftAlignedLastX, top: belowTop });
+  }
+
+  // 4. 短选区靠屏幕右侧、左侧有充足空白时，贴在起点左侧
+  if (lastRect.left - endHandleGap - pillWidth >= margin) {
+    candidates.push({ left: lastRect.left - endHandleGap - pillWidth, top: inlineEndTop });
+  }
+
+  // 5. 若第三方浮条较宽占满同行，则落在该浮条正下方靠右
+  for (const obs of obstacleRects) {
+    if (obs.bottom + gap + pillHeight <= viewportHeight - margin) {
+      candidates.push({ left: rightAlignedLastX, top: obs.bottom + gap });
+    }
+  }
+
+  for (const cand of candidates) {
+    const rounded = { left: Math.round(cand.left), top: Math.round(cand.top) };
+    if (!hitsObstacle(makeBox(rounded.left, rounded.top))) {
+      return rounded;
+    }
+  }
+
+  // 兜底：若选区贴近屏幕最底部，放到选区上方更远处（跨过系统菜单禁区）或安全钳位
+  if (belowTop + pillHeight > viewportHeight - margin && firstRect.top > pillHeight + 68) {
+    return { left: Math.round(rightAlignedLastX), top: Math.round(clampTop(firstRect.top - pillHeight - 64)) };
+  }
+  return { left: Math.round(rightAlignedLastX), top: Math.round(clampTop(belowTop)) };
+}

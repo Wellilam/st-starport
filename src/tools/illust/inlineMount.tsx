@@ -35,6 +35,7 @@ import {
   illustErrors,
   illustTick,
   pruneChatIllustrationsByImagePaths,
+  pruneChatTimelineForCurrentFloors,
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
   setIllustrationAsCurrentUserAvatar,
@@ -826,7 +827,12 @@ export function installIllustChatIntegration(): void {
     }
   }
 
-  // 监听酒馆 / 图库投递 (ST-Bai-Discord-Gallery) 删除本地媒体文件事件，0ms 同步移除星港画廊与楼层中的失效记录
+  if (et.MESSAGE_DELETED) {
+    es?.on(et.MESSAGE_DELETED, () => {
+      pruneChatTimelineForCurrentFloors();
+      syncAllChatIllustrationsSoon(30);
+    });
+  }
   const mediaDeletedEvent = et.MEDIA_ATTACHMENT_DELETED || 'media_attachment_deleted';
   es?.on(mediaDeletedEvent, (deletedUrl: unknown) => {
     if (typeof deletedUrl === 'string' && deletedUrl.trim()) {

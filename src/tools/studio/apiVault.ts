@@ -35,6 +35,10 @@ export interface ApiVaultEntry {
   url: string;
   apiKey: string;
   model: string;
+  /** 已同步绑定的酒馆原生 `connectionManager` 连接预设 ID */
+  nativeProfileId?: string;
+  /** 已写入酒馆服务端 `secrets.json` 的密钥 UUID（切换时直接激活避免重复创建） */
+  secretId?: string;
   updatedAt: number;
 }
 
@@ -87,6 +91,8 @@ export function inferApiGroup(source: string, model: string, name: string): stri
   return '通用反代';
 }
 
+let initialSyncTriggered = false;
+
 export async function ensureApiVaultLoaded(): Promise<void> {
   if (apiVaultLoaded.value) return;
   const raw = await idbGet<ApiVaultEntry[]>(VAULT_KEY);
@@ -94,25 +100,79 @@ export async function ensureApiVaultLoaded(): Promise<void> {
     apiVaultEntries.value = raw.filter((x) => x && typeof x.id === 'string');
   }
   apiVaultLoaded.value = true;
+
+  // 若当前酒馆处于「未选用连接预设」状态，但实时生效接口恰好与保险箱内某条记录完全一致（如刚用旧版切过保险箱），自动将其补同步进酒馆连接预设并高亮选中
+  if (!initialSyncTriggered && apiVaultEntries.value.length > 0) {
+    initialSyncTriggered = true;
+    try {
+      const c = ctx();
+      const cm: Any = c?.extensionSettings?.connectionManager;
+      if (cm && Array.isArray(cm.profiles) && !cm.selectedProfile) {
+        const live = getLiveApiState();
+        const hit = apiVaultEntries.value.find((rec) => {
+          if (!rec.url && !rec.model) return false;
+          if (rec.source !== live.source) return false;
+          if (rec.model && rec.model !== live.model) return false;
+          const sameUrl = rec.url
+            ? normalizeOpenAiBaseUrl(rec.url) === normalizeOpenAiBaseUrl(live.url)
+            : !live.url;
+          return sameUrl;
+        });
+        if (hit) {
+          activeVaultId.value = hit.id;
+          void syncVaultEntryToNativeProfile(hit);
+        }
+      }
+    } catch { /* ignore */ }
+  }
 }
 
 export async function saveApiVaultEntry(entry: Omit<ApiVaultEntry, 'id' | 'updatedAt'> & { id?: string }): Promise<ApiVaultEntry> {
   await ensureApiVaultLoaded();
+  const prev = apiVaultEntries.value;
+  const targetId = entry.id || `api_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const existing = prev.find((x) => x.id === targetId);
+  const cleanKey = entry.apiKey.trim();
+  const keyUnchanged = Boolean(existing && existing.apiKey === cleanKey);
   const clean: ApiVaultEntry = {
-    id: entry.id || `api_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    id: targetId,
     name: entry.name.trim() || '未命名接口',
     group: entry.group.trim() || inferApiGroup(entry.source, entry.model, entry.name),
     source: entry.source || 'custom',
     url: entry.url.trim(),
-    apiKey: entry.apiKey.trim(),
+    apiKey: cleanKey,
     model: entry.model.trim(),
+    ...(entry.nativeProfileId || existing?.nativeProfileId
+      ? { nativeProfileId: entry.nativeProfileId || existing?.nativeProfileId }
+      : {}),
+    ...(cleanKey && (entry.secretId || (keyUnchanged ? existing?.secretId : undefined))
+      ? { secretId: entry.secretId || existing?.secretId }
+      : {}),
     updatedAt: Date.now(),
   };
-  const prev = apiVaultEntries.value;
-  const exists = prev.some((x) => x.id === clean.id);
-  const next = exists ? prev.map((x) => (x.id === clean.id ? clean : x)) : [clean, ...prev];
+  const next = existing ? prev.map((x) => (x.id === clean.id ? clean : x)) : [clean, ...prev];
   apiVaultEntries.value = next;
   await idbSet(VAULT_KEY, next);
+
+  // 若该记录已绑定酒馆连接预设且用户仅改了显示名称，顺带同步预设名（不改动其他重名预设）
+  if (clean.nativeProfileId && existing && existing.name !== clean.name) {
+    try {
+      const c = ctx();
+      const cm: Any = c?.extensionSettings?.connectionManager;
+      if (Array.isArray(cm?.profiles)) {
+        const linked = cm.profiles.find((p: Any) => String(p?.id) === clean.nativeProfileId);
+        const conflict = cm.profiles.some((p: Any) => String(p?.id) !== clean.nativeProfileId && String(p?.name) === clean.name);
+        if (linked && !conflict) {
+          linked.name = clean.name;
+          const opt = document.querySelector<HTMLOptionElement>(`#connection_profiles option[value="${CSS.escape(clean.nativeProfileId)}"]`);
+          if (opt) opt.textContent = clean.name;
+          c.saveSettingsDebounced?.();
+          apiLiveTick.value++;
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
   return clean;
 }
 
@@ -157,6 +217,8 @@ export function getNativeConnectionProfiles(): NativeConnProfile[] {
     if (Array.isArray(cm?.profiles)) {
       for (const p of cm.profiles) {
         if (!p?.id) continue;
+        // 过滤向量嵌入 / 重排专用 profile，与酒馆原生连接预设下拉框保持完全一致
+        if (p.mode === 'embed' || p.mode === 'rerank') continue;
         out.push({
           id: String(p.id),
           name: String(p.name || p.id),
@@ -219,7 +281,8 @@ export async function switchNativeProfile(profileId: string): Promise<boolean> {
         : null;
       const profileName = String(profile?.name || profileId);
 
-      activeVaultId.value = '';
+      const linkedVault = apiVaultEntries.value.find((e) => e.nativeProfileId === String(profileId));
+      activeVaultId.value = linkedVault?.id ?? '';
       apiLiveTick.value++;
 
       const waitLoaded = () => new Promise<void>((resolve) => {
@@ -269,33 +332,169 @@ export async function switchNativeProfile(profileId: string): Promise<boolean> {
   });
 }
 
-async function writeSecretKey(secretKey: string, keySel: string, rawKey: string): Promise<void> {
+async function writeSecretKey(
+  secretKey: string,
+  keySel: string,
+  rawKey: string,
+  opts?: { label?: string; existingSecretId?: string },
+): Promise<string> {
   const clean = rawKey.trim();
-  if (!clean) return;
-  let wrote = false;
-  try {
-    const c = ctx();
-    const cmd = c.SlashCommandParser?.commands?.['secret-write'];
-    if (typeof cmd?.callback === 'function') {
-      await cmd.callback({ key: secretKey }, clean);
-      wrote = true;
-    }
-  } catch { /* fallback below */ }
+  if (!clean) return '';
+  let resolvedSecretId = '';
+  const c = ctx();
+
+  // 1) 若已有绑定的 secretId，优先静默旋转激活，避免每次重连在酒馆密钥库里堆出重复条目
+  if (opts?.existingSecretId) {
+    try {
+      const rotateCmd = c.SlashCommandParser?.commands?.['secret-id'];
+      if (typeof rotateCmd?.callback === 'function') {
+        const rotated = await rotateCmd.callback({ quiet: 'true', key: secretKey }, opts.existingSecretId);
+        if (typeof rotated === 'string' && rotated.trim()) {
+          resolvedSecretId = rotated.trim();
+        }
+      }
+    } catch { /* secret may have been deleted manually; fall through to secret-write */ }
+  }
+
+  // 2) 未命中现存 secretId 时，静默写入新密钥并记录返回的 UUID
+  let wrote = Boolean(resolvedSecretId);
+  if (!wrote) {
+    try {
+      const cmd = c.SlashCommandParser?.commands?.['secret-write'];
+      if (typeof cmd?.callback === 'function') {
+        const res = await cmd.callback(
+          {
+            quiet: 'true',
+            key: secretKey,
+            ...(opts?.label ? { label: opts.label } : {}),
+          },
+          clean,
+        );
+        wrote = true;
+        if (typeof res === 'string' && res.trim()) {
+          resolvedSecretId = res.trim();
+        }
+      }
+    } catch { /* fallback below */ }
+  }
 
   dispatchValue(document.querySelector<HTMLElement>(keySel), clean);
 
   if (!wrote) {
     try {
-      const c = ctx();
       const headers = typeof c.getRequestHeaders === 'function'
         ? c.getRequestHeaders()
         : { 'Content-Type': 'application/json' };
-      await fetch('/api/secrets/write', {
+      const resp = await fetch('/api/secrets/write', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ key: secretKey, value: clean }),
+        body: JSON.stringify({ key: secretKey, value: clean, ...(opts?.label ? { label: opts.label } : {}) }),
       });
+      if (resp.ok) {
+        const json: Any = await resp.json().catch(() => null);
+        if (typeof json?.id === 'string') resolvedSecretId = json.id;
+      }
     } catch { /* ignore */ }
+  }
+
+  return resolvedSecretId;
+}
+
+function pickUniqueNativeProfileName(baseName: string, profiles: Any[]): string {
+  const cleanBase = baseName.trim() || '星港连接';
+  const taken = new Set(profiles.map((p) => String(p?.name ?? '').trim()).filter(Boolean));
+  if (!taken.has(cleanBase)) return cleanBase;
+  const starCandidate = `${cleanBase} (星港)`;
+  if (!taken.has(starCandidate)) return starCandidate;
+  let seq = 2;
+  while (taken.has(`${cleanBase} (星港 ${seq})`)) seq++;
+  return `${cleanBase} (星港 ${seq})`;
+}
+
+/**
+ * 将保险箱连接记录同步并选中为酒馆原生 `connectionManager` 连接预设：
+ * - 若已记录 `nativeProfileId` 且仍存在，或存在同名且同 URL 的连接预设，直接选中并调用 `profile-update` 原地更新；
+ * - 若存在同名但不同 URL 的旧预设（如用户在酒馆原有一条同名不同站点的预设），绝不覆盖旧预设，自动以 `名称 (星港)` 新建；
+ * - 同步后顶部「酒馆连接预设」下拉框、酒馆顶栏与星绘「副 API 复用酒馆连接预设」全部实时对齐同一连接！
+ */
+export async function syncVaultEntryToNativeProfile(rec: ApiVaultEntry, newSecretId?: string): Promise<string> {
+  try {
+    const c = ctx();
+    const cm: Any = c?.extensionSettings?.connectionManager;
+    if (!cm || !Array.isArray(cm.profiles)) return '';
+
+    const recUrlNorm = normalizeOpenAiBaseUrl(rec.url);
+    let matched: Any = rec.nativeProfileId
+      ? cm.profiles.find((p: Any) => String(p?.id) === rec.nativeProfileId)
+      : null;
+
+    if (!matched) {
+      matched = cm.profiles.find((p: Any) => {
+        if (!p?.id || p.mode === 'embed' || p.mode === 'rerank') return false;
+        if (String(p.name ?? '').trim() !== rec.name.trim()) return false;
+        const pUrlNorm = normalizeOpenAiBaseUrl(String(p['api-url'] ?? ''));
+        return pUrlNorm === recUrlNorm;
+      });
+    }
+
+    let resolvedProfileId = '';
+    const updateCmd = c.SlashCommandParser?.commands?.['profile-update'];
+    const createCmd = c.SlashCommandParser?.commands?.['profile-create'];
+
+    if (matched?.id) {
+      resolvedProfileId = String(matched.id);
+      cm.selectedProfile = resolvedProfileId;
+      if (typeof updateCmd?.callback === 'function') {
+        await updateCmd.callback({}, '');
+      } else {
+        if (rec.model) matched.model = rec.model;
+        if (rec.url) matched['api-url'] = rec.url;
+        if (newSecretId || rec.secretId) matched['secret-id'] = newSecretId || rec.secretId;
+        c.saveSettingsDebounced?.();
+      }
+      const sel = document.querySelector<HTMLSelectElement>('#connection_profiles');
+      if (sel && sel.value !== resolvedProfileId) {
+        let opt = Array.from(sel.options).find((o) => o.value === resolvedProfileId);
+        if (!opt) {
+          opt = document.createElement('option');
+          opt.value = resolvedProfileId;
+          opt.textContent = String(matched.name || rec.name);
+          sel.append(opt);
+        }
+        sel.value = resolvedProfileId;
+      }
+    } else if (typeof createCmd?.callback === 'function') {
+      const targetName = pickUniqueNativeProfileName(rec.name, cm.profiles);
+      await createCmd.callback({}, targetName);
+      const created = cm.profiles.find(
+        (p: Any) => String(p?.id) === String(cm.selectedProfile) || String(p?.name) === targetName,
+      );
+      if (created?.id) {
+        resolvedProfileId = String(created.id);
+      }
+    }
+
+    const effectiveSecretId = newSecretId || rec.secretId;
+    if (
+      (resolvedProfileId && resolvedProfileId !== rec.nativeProfileId) ||
+      (effectiveSecretId && effectiveSecretId !== rec.secretId)
+    ) {
+      const nextList = apiVaultEntries.value.map((item) =>
+        item.id === rec.id
+          ? {
+              ...item,
+              ...(resolvedProfileId ? { nativeProfileId: resolvedProfileId } : {}),
+              ...(effectiveSecretId ? { secretId: effectiveSecretId } : {}),
+            }
+          : item,
+      );
+      apiVaultEntries.value = nextList;
+      await idbSet(VAULT_KEY, nextList);
+    }
+    apiLiveTick.value++;
+    return resolvedProfileId;
+  } catch {
+    return '';
   }
 }
 
@@ -306,7 +505,7 @@ export async function applyApiVaultEntry(rec: ApiVaultEntry): Promise<boolean> {
     const oai: Any = c.chatCompletionSettings ?? null;
     const meta = getApiSourceMeta(rec.source);
     try {
-      // 切换到保险箱独立连接时先解除酒馆原生连接预设选中态，避免顶栏仍显示旧连接预设为「（当前）」甚至反向串改原预设
+      // 先临时解除旧连接预设选中态，避免下面写入新 URL/模型时误触发事件把旧预设覆盖掉
       detachNativeConnectionProfile();
 
       const mainApiEl = document.querySelector<HTMLSelectElement>('#main_api');
@@ -328,8 +527,13 @@ export async function applyApiVaultEntry(rec: ApiVaultEntry): Promise<boolean> {
         }
       }
 
+      let writtenSecretId = rec.secretId;
       if (rec.apiKey) {
-        await writeSecretKey(meta.secretKey, meta.keySel, rec.apiKey);
+        const sid = await writeSecretKey(meta.secretKey, meta.keySel, rec.apiKey, {
+          label: rec.name,
+          existingSecretId: rec.secretId,
+        });
+        if (sid) writtenSecretId = sid;
       }
 
       if (rec.model) {
@@ -340,13 +544,16 @@ export async function applyApiVaultEntry(rec: ApiVaultEntry): Promise<boolean> {
         if (oai && meta.modelField) oai[meta.modelField] = rec.model;
       }
 
+      // 将当前保险箱连接同步并选中为酒馆原生连接预设，彻底消除「未选用连接预设」割裂态
+      await syncVaultEntryToNativeProfile(rec, writtenSecretId);
+
       c.saveSettingsDebounced?.();
       const connBtn = document.querySelector<HTMLElement>('#api_button_openai');
       if (connBtn) setTimeout(() => { try { connBtn.click(); } catch { /* ignore */ } }, 100);
 
       activeVaultId.value = rec.id;
       apiLiveTick.value++;
-      toast('success', `已切换至 API「${rec.name}」`);
+      toast('success', `已切换至 API「${rec.name}」并同步酒馆连接预设`);
       return true;
     } catch (err) {
       toast('warning', `切换 API 失败：${(err as Error)?.message ?? '未知错误'}`);
@@ -551,6 +758,7 @@ export async function requestChatViaStProxy(opts: {
   maxTokens?: number;
   reasoningEffort?: string;
   stream?: boolean;
+  signal?: AbortSignal;
 }): Promise<string> {
   const base = normalizeOpenAiBaseUrl(opts.rawUrl);
   if (!base) throw new Error('尚未填写 API 地址');
@@ -592,6 +800,7 @@ export async function requestChatViaStProxy(opts: {
       method: 'POST',
       headers: c.getRequestHeaders(),
       body: JSON.stringify(proxyPayload),
+      signal: opts.signal,
     });
     if (resp.status !== 404) {
       if (!resp.ok) {
@@ -624,6 +833,7 @@ export async function requestChatViaStProxy(opts: {
   const res = await fetch(endpoint, {
     method: 'POST',
     headers,
+    signal: opts.signal,
     body: JSON.stringify({
       model,
       temperature: temp,

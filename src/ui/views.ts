@@ -126,6 +126,14 @@ export function resolveView(name: string): { view: ViewId; tab?: GlobalTab } | n
   return LEGACY[name] ?? null;
 }
 
+/** 外部（如酒馆世界书抽屉或世界书详情）指定直达「星航台 › 世界书工作台」并自动选中的世界书名。 */
+export const requestedWorldBook = signal<string>('');
+
+export function openStarPortWorldbook(bookName?: string): void {
+  if (bookName?.trim()) requestedWorldBook.value = bookName.trim();
+  openGlobal('worlds');
+}
+
 export function openGlobal(tab?: GlobalTab): void {
   if (tab) globalTab.value = tab;
   sheetStandaloneIllust.value = false;

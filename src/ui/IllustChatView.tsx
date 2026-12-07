@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
   isStoryChatMessage,
+  listDirectorModeOptions,
   NAI_MODELS,
   OAI_IMAGE_MODELS,
   resolveStylePresetSource,
@@ -16,6 +17,7 @@ import {
 import { charsTick } from '../shell/characters';
 import { askText, ctx, currentCharacter, settings, toast, type Any, type IllustBackendId } from '../st/st';
 import {
+  activateStylePreset,
   activeStylePreset,
   activeUserInfo,
   activeVibeItems,
@@ -28,6 +30,7 @@ import {
   generateIllustrationForMessage,
   generateManualFloorIllustration,
   generatingFloors,
+  getDirectorPresets,
   getIllustConfig,
   hasBaiBaiBookAvailable,
   illustTick,
@@ -35,6 +38,7 @@ import {
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
   saveCurrentAsIllustProfile,
+  setActiveDirectorMode,
   setAllChatIllustrationsCollapsed,
   setIllustrationAsCurrentUserAvatar,
   setVibeStrength,
@@ -77,6 +81,9 @@ export function IllustChatView() {
   const bbi = inspectBaiBaiSnapshot();
   const savedProfiles = allIllustProfiles();
   const hasAnyProfiles = savedProfiles.length > 0;
+  const dp = getDirectorPresets();
+  const directorModes = listDirectorModeOptions(dp);
+  const activeDirectorOpt = directorModes.find((m) => m.id === dp.activeModeId) ?? directorModes[0];
   const allVibes = cfg.backend === 'novelai' ? allVibeItems() : [];
   const activeVibes = cfg.backend === 'novelai' ? activeVibeItems(cfg) : [];
   const activeVibeSet = new Set(activeVibes.map((v) => v.id));
@@ -486,7 +493,7 @@ export function IllustChatView() {
             <select
               class="text_pole stn-select"
               value={style.id}
-              onChange={(e) => updateIllustConfig({ activeStyleId: (e.currentTarget as HTMLSelectElement).value }, { syncCardOverride: true })}
+              onChange={(e) => activateStylePreset((e.currentTarget as HTMLSelectElement).value, { syncCardOverride: true })}
             >
               {isGptMode ? (
                 allStyles.map((s) => (
@@ -532,6 +539,30 @@ export function IllustChatView() {
             </label>
           )}
         </div>
+
+        <label class="stn-field">
+          <span class="stn-field-head">
+            <span class="stn-field-label">导演分镜模式</span>
+            <button
+              type="button"
+              class="stn-linkbtn"
+              title="前往星绘导演设置编辑分镜规范与独立思维链"
+              onClick={() => openStarPaint('director')}
+            >
+              管理分镜 ›
+            </button>
+          </span>
+          <select
+            class="text_pole stn-select"
+            value={dp.activeModeId}
+            title={activeDirectorOpt?.hint || '切换导演分镜模式'}
+            onChange={(e) => setActiveDirectorMode((e.currentTarget as HTMLSelectElement).value, false)}
+          >
+            {directorModes.map((m) => (
+              <option key={m.id} value={m.id}>{m.label}</option>
+            ))}
+          </select>
+        </label>
 
         {cfg.backend === 'novelai' && allVibes.length > 0 && (
           <details class="stm-fold">

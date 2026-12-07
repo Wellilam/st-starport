@@ -232,6 +232,14 @@ export interface AppearanceAnchor {
   updatedAt: string;
 }
 
+export interface StyleBoundRecipe {
+  sampler?: string;
+  steps?: number;
+  cfgScale?: number;
+  directorModeId?: string;
+  vibeGroup?: string;
+}
+
 export interface StylePreset {
   id: string;
   name: string;
@@ -241,6 +249,10 @@ export interface StylePreset {
   suffixTags?: string;
   negativeTags: string;
   previewPath?: string;
+  /** 自由分类标签（如 `厚涂`、`平涂`、`水彩`、`漫画`、`光影`） */
+  tags?: string[];
+  /** 可选绑定专属配方：切到此画风时自动联动切换采样、步数、CFG、导演分镜模式或同名 Vibe 分组 */
+  boundRecipe?: StyleBoundRecipe;
   source?: 'builtin' | 'custom' | 'baibai' | 'chatu8' | 'gpt';
   updatedAt: string;
 }
@@ -313,6 +325,7 @@ export interface IllustPresetProfile {
   extraPositiveTags?: string;
   extraNegativeTags?: string;
   directorCustomPrompt?: string;
+  directorModeId?: string;
   enableJailbreak?: boolean;
   jailbreakPrompt?: string;
   enableNaiSpec?: boolean;
@@ -432,6 +445,8 @@ export interface IllustConfig {
   extraNegativeTags?: string;
   /** 玩家自定义 AI 导演分镜要求与画面风格指令（留空使用内置标准导演规则） */
   directorCustomPrompt?: string;
+  /** 模块化多导演分镜模式与绑定思维链配置（默认叙事 / 漫画分镜 / 张力凝视·通用 / 第一视角·凝视角色 / 第一视角·凝视主控 + 自定义模式） */
+  directorPresets?: import('../core/directorModes').DirectorPresetsConfig;
   /** 是否在导演请求顶部挂载前置破限模块（降低副 API 道德说教与拒答率，默认开启） */
   enableJailbreak?: boolean;
   /** 自定义导演前置破限词（留空使用内置默认 DEFAULT_DIRECTOR_JAILBREAK） */
@@ -444,6 +459,10 @@ export interface IllustConfig {
   enableNaiThinking?: boolean;
   /** 自定义 NAI 思维链文本（支持 {{#nl}}…{{/nl}} 与 {{^nl}}…{{/nl}} 宏，留空使用内置默认） */
   naiThinkingPrompt?: string;
+  /** 点击「划线生图 / 为此段生图」时是否先通过副 API 生成生图词草稿并打开预览微调弹窗（默认 true，0 生图点数消耗） */
+  selectionPreviewMode?: boolean;
+  /** 划线生词专用的副 API 渠道选择（'' / 'auto-sub' 默认自动优先走副 API，可指定具体渠道 ID 或 'st-main'） */
+  selectionChannelId?: string;
   /** 最近一次手动修改全局生图配置的时间戳（ISO 字符串，用于双份存档与本地防抖镜像按最新时间合并） */
   updatedAt?: string;
 }
@@ -512,6 +531,8 @@ export interface StnSettings {
   thinkFold: boolean;
   /** 点按正文段落局部编辑/AI 重写的触发手势：划选触发 (select，默认最稳) / 双击段落 (dblclick) / 三击段落 (triple) / 关闭 (off)。 */
   paraEditTrigger?: 'select' | 'dblclick' | 'triple' | 'off';
+  /** 段落精修（划线局部重写）使用的 LLM 渠道选择（'' / 'auto-sub' 默认优先走副 API，可指定具体副 API 渠道 ID 或 'st-main'） */
+  paraEditChannelId?: string;
   /** 聊天里显示每条回复的花费（信息流 › 在聊天里显示）。没设过 = 开；没有花费数据时开着也什么都不显示。 */
   showCost?: boolean;
   /** 最新一楼底下的星航状态栏那一行（生成进度和写完的结果）。没设过 = 开。 */

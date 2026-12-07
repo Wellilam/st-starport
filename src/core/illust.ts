@@ -7,7 +7,26 @@
  * 5. 纯前端 PKZIP 解包器（兼容中央目录与流式 Data Descriptor，支持 Store 与 Deflate-raw）；
  * 6. ComfyUI 工作流占位符安全注入。
  */
-import type { AppearanceAnchor, IllustBackendId, IllustConfig, NaiUcPresetId, StylePreset } from '../st/st';
+import type { AppearanceAnchor, IllustBackendId, IllustConfig, NaiUcPresetId, StyleBoundRecipe, StylePreset } from '../st/st';
+import {
+  buildComicRandomDirectorNote,
+  buildGazeDirectorNote,
+  directorPresetsDefaults,
+  directorThinkingSupplement,
+  ensureComicPanelPositiveAnchor,
+  isBuiltinDirectorModeId,
+  isGazeModeId,
+  isValidDirectorModeId,
+  normalizeDirectorPresets,
+  normalizeLegacyBuiltinModeId,
+  resolveDirectorModeSpec,
+  resolveDirectorThinkingForMode,
+  stripConflictingNegativeTags,
+  STYLE_MODE_INJECTORS,
+  type DirectorPresetsConfig,
+} from './directorModes';
+export * from './directorModes';
+export * from './comfyWorkflow';
 import {
   composeRosterStaticTags,
   composeRosterSubjectTag,
@@ -35,6 +54,8 @@ export interface DirectorScenePlan {
   interactionTags: string;
   sceneTags: string;
   nlSummary?: string;
+  /** 生成该分镜计划时采用的导演模式 ID（如 default / comic / gaze_duo / gaze_c / gaze_u 或自定义 dm_*） */
+  directorModeId?: string;
   /** 本张画面实际出镜的角色列表（支持多男主/群像/NPC 精准锁脸与各自独立动作服饰） */
   presentCharacters?: SceneCharacterAppearance[];
 }
@@ -425,6 +446,7 @@ export function defaultIllustConfig(): IllustConfig {
     naiSpecPrompt: '',
     enableNaiThinking: true,
     naiThinkingPrompt: '',
+    directorPresets: directorPresetsDefaults(),
     sdMode: 'st-proxy',
     sdApiUrl: 'http://127.0.0.1:7860',
     sdAuth: '',
@@ -443,6 +465,8 @@ export function defaultIllustConfig(): IllustConfig {
     oaiPromptMode: 'auto',
     autoLockCharacters: true,
     oaiSendRefImages: true,
+    selectionPreviewMode: true,
+    selectionChannelId: '',
   };
 }
 
@@ -468,7 +492,20 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
   const rawMode = merged.directorPresetMode;
   const directorPresetMode =
     rawMode === 'current-preset' || rawMode === 'named-preset' ? rawMode : 'independent';
-  return { ...merged, ...range, concurrency, directorPresetMode };
+  const directorPresets = normalizeDirectorPresets(merged.directorPresets);
+  if (!raw?.directorPresets) {
+    if (typeof merged.naiSpecPrompt === 'string' && merged.naiSpecPrompt.trim() && !directorPresets.builtinOverrides.default) {
+      directorPresets.builtinOverrides.default = merged.naiSpecPrompt.trim();
+    }
+    if (
+      typeof merged.naiThinkingPrompt === 'string' &&
+      merged.naiThinkingPrompt.trim() &&
+      !directorPresets.builtinThinkingOverrides.default
+    ) {
+      directorPresets.builtinThinkingOverrides.default = merged.naiThinkingPrompt.trim();
+    }
+  }
+  return { ...merged, ...range, concurrency, directorPresetMode, directorPresets };
 }
 
 export const DISPLAY_SIZE_HEIGHTS: Record<IllustConfig['displaySize'], number | null> = {
@@ -496,9 +533,9 @@ export function resolveGenerationSize(
     : { width: pw, height: ph, orientation: 'portrait' };
 }
 
-/** 画师串/画风预设搜索过滤（匹配名称、画师串与正面提示词，大小写不敏感） */
+/** 画师串/画风预设搜索过滤（匹配名称、分类标签、简介、画师串与正面提示词，大小写不敏感） */
 export function matchStylePreset(
-  preset: Pick<StylePreset, 'name' | 'prefixTags'> & { suffixTags?: string },
+  preset: Pick<StylePreset, 'name' | 'prefixTags'> & { suffixTags?: string; descZh?: string; tags?: string[] },
   query: string,
 ): boolean {
   const q = String(query ?? '').trim().toLowerCase();
@@ -506,8 +543,72 @@ export function matchStylePreset(
   return (
     preset.name.toLowerCase().includes(q) ||
     preset.prefixTags.toLowerCase().includes(q) ||
-    String(preset.suffixTags ?? '').toLowerCase().includes(q)
+    String(preset.suffixTags ?? '').toLowerCase().includes(q) ||
+    String(preset.descZh ?? '').toLowerCase().includes(q) ||
+    (Array.isArray(preset.tags) && preset.tags.some((t) => String(t).toLowerCase().includes(q)))
   );
+}
+
+/** 归一化画风分类标签输入（兼容逗号、顿号、斜杠、竖线分隔与数组，自动去重） */
+export function parseStyleTagsInput(raw: unknown): string[] {
+  const parts = Array.isArray(raw)
+    ? raw.map((x) => String(x ?? '').trim())
+    : typeof raw === 'string'
+      ? raw.split(/[,，、/|；;\r\n]+/).map((x) => x.trim())
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of parts) {
+    const clean = item.replace(/^#+/, '').trim().slice(0, 20);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+/** 归一化画风绑定的专属参数配方（全空时返回 undefined） */
+export function normalizeStyleBoundRecipe(raw: unknown): StyleBoundRecipe | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const sampler = typeof o.sampler === 'string' && o.sampler.trim() ? o.sampler.trim() : undefined;
+  const rawSteps = Number(o.steps);
+  const steps = Number.isFinite(rawSteps) && rawSteps > 0 ? Math.min(100, Math.max(1, Math.round(rawSteps))) : undefined;
+  const rawCfg = Number(o.cfgScale ?? o.scale ?? o.cfg);
+  const cfgScale = Number.isFinite(rawCfg) && rawCfg > 0 ? Math.min(30, Math.max(0.5, Number(rawCfg.toFixed(2)))) : undefined;
+  const directorModeId = typeof o.directorModeId === 'string' && o.directorModeId.trim()
+    ? normalizeLegacyBuiltinModeId(o.directorModeId.trim())
+    : undefined;
+  const vibeGroup = typeof o.vibeGroup === 'string' && o.vibeGroup.trim() ? o.vibeGroup.trim() : undefined;
+  if (!sampler && steps === undefined && cfgScale === undefined && !directorModeId && !vibeGroup) {
+    return undefined;
+  }
+  return {
+    ...(sampler ? { sampler } : {}),
+    ...(steps !== undefined ? { steps } : {}),
+    ...(cfgScale !== undefined ? { cfgScale } : {}),
+    ...(directorModeId ? { directorModeId } : {}),
+    ...(vibeGroup ? { vibeGroup } : {}),
+  };
+}
+
+export function hasStyleBoundRecipe(recipe?: StyleBoundRecipe | null): boolean {
+  return Boolean(normalizeStyleBoundRecipe(recipe));
+}
+
+export function formatStyleBoundRecipeSummary(recipe?: StyleBoundRecipe | null): string {
+  const norm = normalizeStyleBoundRecipe(recipe);
+  if (!norm) return '';
+  const parts: string[] = [];
+  if (norm.sampler) parts.push(norm.sampler);
+  if (norm.steps !== undefined) parts.push(`${norm.steps}步`);
+  if (norm.cfgScale !== undefined) parts.push(`CFG ${norm.cfgScale}`);
+  if (norm.directorModeId) parts.push(`分镜:${norm.directorModeId}`);
+  if (norm.vibeGroup) parts.push(`Vibe组:${norm.vibeGroup}`);
+  return parts.join(' · ');
 }
 
 /**
@@ -677,8 +778,32 @@ function hasExplicitGenderClue(raw: unknown): boolean {
  * - GPT 通道自动结合【角色锁脸库】置顶合成 `[CHARACTER IDENTITY LOCK]` 高权重自然语言五官锚点，并返回匹配的 `refImages`；
  * - 空镜场景强制注入 `no humans, scenery`。
  */
+function isFacelessObserverTags(rawTags: string): boolean {
+  return /\b(?:head\s+out\s+of\s+frame|faceless(?:\s+male|\s+female)?)\b/i.test(rawTags);
+}
+
+function filterFacelessObserverStaticTags(tags: string[], allowHair: boolean): string[] {
+  return tags.filter((tag) => {
+    const low = tag.toLowerCase();
+    // 头部在画外时严禁注入眼睛、瞳色、眼镜与面部五官特征，防止底模强行把观察者的头画回画面内
+    if (
+      /\b(?:eyes?|pupils?|heterochromia|eyelashes|eyebrows|freckles|(?:eye|sun)?glasses|eyepatch|earrings?|mole\s+under\s+eye|hair\s+ornament|hairclip|hairband|ribbon|ahoge|bangs|sidelocks|twintails|ponytail|braids?)\b/.test(
+        low,
+      )
+    ) {
+      return false;
+    }
+    if (!allowHair && /\b(?:hair|bald|buzz\s+cut|pixie\s+cut|hime\s+cut|bob\s+cut)\b/.test(low)) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export function validateAndAssemblePrompts(opts: {
   plan: DirectorScenePlan;
+  /** 本张插图采用的导演模式 ID（漫画模式下温和补齐 comic 锚点并自动剥离反分格负面词） */
+  directorModeId?: string;
   charAnchor?: AppearanceAnchor | null;
   userAnchor?: AppearanceAnchor | null;
   /** 未开启永久锁 User 脸时，仍可传入来自当前人设描述或旧底包的性别提示，避免双人图把女 User 误判成男或反之 */
@@ -754,7 +879,7 @@ export function validateAndAssemblePrompts(opts: {
   });
 
   const refImages = sceneChars
-    .filter((sc) => Boolean(sc.entry.refImage?.trim()))
+    .filter((sc) => Boolean(sc.entry.refImage?.trim()) && !isFacelessObserverTags(sc.dynamicTags))
     .map((sc) => ({ name: sc.entry.name, imageUrl: sc.entry.refImage!.trim() }));
 
   const charBase = charAnchor && charAnchor.enabled !== false
@@ -764,9 +889,14 @@ export function validateAndAssemblePrompts(opts: {
     ? [...cleanSlot(userAnchor.tags), ...cleanSlot(userAnchor.outfitTags ?? '')]
     : [];
 
+  const effectiveModeId = normalizeLegacyBuiltinModeId(opts.directorModeId || plan.directorModeId || '');
   const charDyn = cleanSlot(plan.charDynamicTags);
   const userDyn = cleanSlot(plan.userDynamicTags);
-  const inter = cleanSlot(plan.interactionTags);
+  const rawInterWithModeAnchor =
+    effectiveModeId === 'comic' && plan.cast !== 'scenery' && !/\bcomic\b/i.test(`${plan.interactionTags} ${plan.sceneTags}`)
+      ? ensureComicPanelPositiveAnchor(plan.interactionTags)
+      : plan.interactionTags;
+  const inter = cleanSlot(rawInterWithModeAnchor);
   const scene = cleanSlot(plan.sceneTags);
 
   const charNorm = normalizeRosterKeyName(opts.charName || '');
@@ -824,18 +954,27 @@ export function validateAndAssemblePrompts(opts: {
       ? (userSubj === '1other' ? '1boy' : userSubj)
       : (charSubj === '1other' ? '1girl' : charSubj);
     const subj = composeRosterSubjectTag(sc.entry, fallbackSex);
+    const rawActorDyn = sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : '');
+    const facelessObserver = isFacelessObserverTags(rawActorDyn);
+    const allowObserverHair = /\bhair\b/i.test(rawActorDyn);
     const staticRaw = composeRosterStaticTags(sc.entry);
-    const staticPart = cleanSlot(staticRaw);
-    const outfitPart = cleanSlot(sc.entry.fields.outfit);
+    const rawStaticPart = cleanSlot(staticRaw);
+    const staticPart = facelessObserver
+      ? filterFacelessObserverStaticTags(rawStaticPart, allowObserverHair)
+      : rawStaticPart;
+    // 无脸局部观察者（head out of frame）只保留导演针对入镜部位写出的袖口/下装特征，不塞入全身常驻服装防把鞋袜挤进近景框
+    const outfitPart = facelessObserver ? [] : cleanSlot(sc.entry.fields.outfit);
     // 若角色库条目仅开启了「直接用卡面原图锁脸」尚未填文字特征，回退复用单槽外貌锚点 Tag，避免 NAI/SD 丢失静态发色瞳色
-    const legacyFallback = staticPart.length === 0 && outfitPart.length === 0
+    const rawLegacyFallback = rawStaticPart.length === 0 && cleanSlot(sc.entry.fields.outfit).length === 0
       ? (isUser ? userBase : isMainChar ? charBase : [])
       : [];
-    const lockedHairSource = staticRaw || legacyFallback.join(', ');
-    const dynRaw = stripConflictingLockedHairTags(
-      sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : ''),
-      lockedHairSource,
-    );
+    const legacyFallback = facelessObserver
+      ? filterFacelessObserverStaticTags(rawLegacyFallback, allowObserverHair)
+      : rawLegacyFallback;
+    const lockedHairSource = staticRaw || rawLegacyFallback.join(', ');
+    const dynRaw = facelessObserver
+      ? rawActorDyn
+      : stripConflictingLockedHairTags(rawActorDyn, lockedHairSource);
     const dynPart = cleanSlot(dynRaw);
     return {
       subj,
@@ -909,11 +1048,16 @@ export function validateAndAssemblePrompts(opts: {
         );
         if (isUserPc) {
           if (actors.some((a) => a.isUser)) continue;
-          const combinedDyn = cleanSlot([pc.dynamicTags ?? '', plan.userDynamicTags ?? ''].filter(Boolean).join(', '));
+          const rawCombined = [pc.dynamicTags ?? '', plan.userDynamicTags ?? ''].filter(Boolean).join(', ');
+          const combinedDyn = cleanSlot(rawCombined);
+          const pcFaceless = isFacelessObserverTags(rawCombined);
+          const filteredUserBase = pcFaceless
+            ? filterFacelessObserverStaticTags(userBase, /\bhair\b/i.test(rawCombined))
+            : userBase;
           const pcSubj = hasExplicitGenderClue(pc.dynamicTags)
             ? normalizeSubjectSex(pc.dynamicTags, userSubj === '1other' ? '1boy' : userSubj)
             : userSubj;
-          actors.push({ subj: pcSubj, tags: [...userBase, ...combinedDyn], neg: userNeg, isUser: true });
+          actors.push({ subj: pcSubj, tags: [...filteredUserBase, ...combinedDyn], neg: userNeg, isUser: true });
         } else {
           const pcDyn = cleanSlot(pc.dynamicTags ?? '');
           const pcSubj = normalizeSubjectSex(pc.dynamicTags, '1girl');
@@ -964,6 +1108,20 @@ export function validateAndAssemblePrompts(opts: {
   const nlSentence = String(plan.nlSummary ?? '').trim();
   const baseTagStr = splitCleanTags(baseParts.join(', ')).join(', ');
   const fullTagStr = splitCleanTags(fullParts.join(', ')).join(', ');
+  const positiveCorpus = [baseTagStr, fullTagStr, ...characterPrompts.map((cp) => cp.prompt), nlSentence]
+    .filter(Boolean)
+    .join(', ');
+  const cleanedNegativePrompt = stripConflictingNegativeTags(splitCleanTags(negParts.join(', ')).join(', '), {
+    directorModeId: effectiveModeId,
+    positiveCorpus,
+  });
+  const cleanedCharacterPrompts = characterPrompts.map((cp) => ({
+    ...cp,
+    negativePrompt: stripConflictingNegativeTags(cp.negativePrompt, {
+      directorModeId: effectiveModeId,
+      positiveCorpus: `${positiveCorpus}, ${cp.prompt}`,
+    }),
+  }));
   const appendNl = backend === 'novelai' && Boolean(opts.naiNaturalLanguage) && isNaiV4Family(activeNaiModel) && Boolean(nlSentence);
 
   if (backend === 'openai' && shouldUseNaturalPromptForOpenAi(opts.oaiModel ?? '', opts.oaiPromptMode)) {
@@ -979,15 +1137,19 @@ export function validateAndAssemblePrompts(opts: {
       charName: opts.charName,
       userName: opts.userName,
     });
+    const cleanedExtraNeg = stripConflictingNegativeTags(extraNeg.join(', '), {
+      directorModeId: effectiveModeId,
+      positiveCorpus,
+    });
     const extraClauses = [
       extraPos.length > 0 ? `Additional required elements: ${extraPos.join(', ')}.` : '',
-      extraNeg.length > 0 ? `Strictly avoid: ${extraNeg.join(', ')}.` : '',
+      cleanedExtraNeg ? `Strictly avoid: ${cleanedExtraNeg}.` : '',
     ].filter(Boolean);
     const nlPrompt = extraClauses.length > 0 ? `${baseNlPrompt}\n${extraClauses.join(' ')}` : baseNlPrompt;
     return {
       basePrompt: nlPrompt,
       fullPrompt: nlPrompt,
-      negativePrompt: splitCleanTags(negParts.join(', ')).join(', '),
+      negativePrompt: cleanedNegativePrompt,
       characterPrompts: [],
       warnings,
       ...(refImages.length > 0 ? { refImages } : {}),
@@ -997,8 +1159,8 @@ export function validateAndAssemblePrompts(opts: {
   return {
     basePrompt: appendNl ? `${baseTagStr}. ${nlSentence}` : baseTagStr,
     fullPrompt: appendNl ? `${fullTagStr}. ${nlSentence}` : fullTagStr,
-    negativePrompt: splitCleanTags(negParts.join(', ')).join(', '),
-    characterPrompts,
+    negativePrompt: cleanedNegativePrompt,
+    characterPrompts: cleanedCharacterPrompts,
     warnings,
     ...(refImages.length > 0 ? { refImages } : {}),
   };
@@ -1136,8 +1298,14 @@ export function buildDirectorPrompt(opts: {
   minImages?: number;
   /** 单楼最多生成张数（>= 1） */
   maxImages?: number;
-  /** 玩家框选「🎨 划线生图」时传入的指定原文片段（优先且专门围绕该片段拆解 1 张画面） */
+  /** 玩家框选「🎨 划线生图」时传入的指定原文片段（优先且专门围绕该片段拆解画面） */
   focusPassage?: string;
+  /** 划线生词请求拆解的画面张数（1 ~ 4，默认 1） */
+  selectionCount?: number;
+  /** 划线生词弹窗中玩家填写的具体画面修改或指定要求（最高优先级） */
+  selectionInstruction?: string;
+  /** 划线生词弹窗中已有的草稿列表（供副 API 在此基础上按修改要求定向优化） */
+  existingDraftPlans?: DirectorScenePlan[];
   /** 玩家自定义的导演分镜指令与画面风格偏好（最高优先级补充要求） */
   directorCustomPrompt?: string;
   /** 当前生图后端（NovelAI 下默认挂载 NAI 规范与 NAI 思维链模块） */
@@ -1148,12 +1316,24 @@ export function buildDirectorPrompt(opts: {
   naiSpecPrompt?: string;
   enableNaiThinking?: boolean;
   naiThinkingPrompt?: string;
+  /** 多导演分镜模式与独立绑定思维链配置库 */
+  directorPresets?: DirectorPresetsConfig;
+  /** 本次请求显式指定的导演模式 ID（例如划线生词弹窗临时切到漫画或第一视角） */
+  directorModeId?: string;
+  /** 前两楼已用生图提示词语料（供漫画版式与凝视机位跨楼层自动避重） */
+  recentPromptCorpus?: readonly string[];
+  /** 可选确定性随机数生成器（供单测固定洗牌序列） */
+  rng?: () => number;
 }): { system: string; user: string; messages: DirectorChatMessage[] } {
+  const dp = normalizeDirectorPresets(opts.directorPresets);
+  const requestedModeId = normalizeLegacyBuiltinModeId(opts.directorModeId || dp.activeModeId);
+  const activeModeId = isValidDirectorModeId(dp, requestedModeId) ? requestedModeId : 'default';
   const focus = String(opts.focusPassage ?? '').trim();
+  const clampedSelCount = Math.max(1, Math.min(4, Math.round(opts.selectionCount ?? 1)));
   const range = focus
-    ? { minImages: 1, maxImages: 1 }
+    ? { minImages: clampedSelCount, maxImages: clampedSelCount }
     : normalizeImageCountRange(opts.minImages ?? 1, opts.maxImages ?? 1);
-  const multiMode = !focus && (range.maxImages > 1 || range.minImages === 0);
+  const multiMode = focus ? clampedSelCount > 1 : (range.maxImages > 1 || range.minImages === 0);
   const enableAutoProfile = opts.autoLockCharacters !== false;
 
   const nlLine = opts.wantFullNaturalPrompt
@@ -1173,7 +1353,11 @@ export function buildDirectorPrompt(opts: {
     '  "captionZh": "15字以内的中文画面小标题",',
     '  "charDynamicTags": "主要角色当前的表情、视线、局部动作与当前着装（英文 Danbooru Tag，逗号分隔；若<当前楼层实时状态与穿搭台账>记录了当前衣服，必须按当前最新衣服写 Tag；若无该人物填 \\"\\"）",',
     '  "userDynamicTags": "玩家User当前的表情、动作与当前着装（英文 Danbooru Tag，逗号分隔；若画面无User填 \\"\\"）",',
-    '  "interactionTags": "构图视角与人物互动关系（英文 Danbooru Tag，如 upper body, cowboy shot, from side, looking at viewer, holding hands）",',
+    activeModeId === 'comic'
+      ? '  "interactionTags": "漫画分格版式、跨格景别与人物共担互动（英文 Danbooru Tag，如 comic, multiple panels, asymmetrical layout, medium shot, close-up, holding hands）",'
+      : isGazeModeId(activeModeId)
+        ? '  "interactionTags": "立体机位、近中景别、浅景深与共担互动（英文 Danbooru Tag，如 upper body, from above, depth of field, blurry background, bokeh）",'
+        : '  "interactionTags": "画面景别、机位角度与人物共担互动关系（英文 Danbooru Tag，如 upper body, medium shot, from above, holding hands）",',
     nlLine,
     '  "sceneTags": "具体场景、时间、天气、道具与光影氛围（英文 Danbooru Tag，如 night, rain, window, warm indoor lighting, moonlight）"',
     '}',
@@ -1189,7 +1373,13 @@ export function buildDirectorPrompt(opts: {
     : '';
 
   const countGuide = focus
-    ? '玩家已明确框选了<玩家划线指定生图片段>！请严格围绕该划线片段所描写的动作、神态、构图与氛围拆解 1 个画面（同时结合<最新剧情正文>与穿搭台账确认人物当前服饰与环境），严禁跑去画同楼其他无关段落，输出单个 JSON 对象（不要输出任何额外解释）。'
+    ? clampedSelCount > 1
+      ? [
+          `玩家已明确框选了<玩家划线指定生图片段>，要求严格围绕该片段输出恰好 ${clampedSelCount} 个画面，严格输出 {"scenes": [ ... ]${enableAutoProfile ? ', "newCharacters": [ ... ]' : ''}} JSON 对象（不要输出任何额外解释）：`,
+          `- 这 ${clampedSelCount} 张图同属这段划选情节，必须拆解为不同的瞬间、景别或机位角度（例如全景/中景交代互动 vs 面部眼神特写 vs 局部动作或环境细节），严禁输出构图与角度雷同的重复画面；`,
+          `- 其余未划选的正文段落仅供确认人物当前服饰、环境光影与前后关系，严禁跑去画同楼其他无关段落。`,
+        ].join('\n')
+      : '玩家已明确框选了<玩家划线指定生图片段>！请严格围绕该划线片段所描写的动作、神态、构图与氛围拆解 1 个画面（同时结合<最新剧情正文>与穿搭台账确认人物当前服饰与环境），严禁跑去画同楼其他无关段落，输出单个 JSON 对象（不要输出任何额外解释）。'
     : multiMode
       ? [
           `请阅读<最新剧情正文>，按视觉明确度、剧情重要度、动作完整度与场景差异度挑选最值得绘制的画面，严格输出 {"scenes": [ ... ]${enableAutoProfile ? ', "newCharacters": [ ... ]' : ''}} JSON 对象（不要输出任何额外解释）。`,
@@ -1208,14 +1398,30 @@ export function buildDirectorPrompt(opts: {
   const jailbreakBlock = opts.enableJailbreak !== false
     ? String(opts.jailbreakPrompt ?? '').trim() || DEFAULT_DIRECTOR_JAILBREAK
     : '';
-  const naiSpecBlock = isNaiBackend && opts.enableNaiSpec !== false
-    ? expandNlTemplateSections(String(opts.naiSpecPrompt ?? '').trim() || DEFAULT_NAI_PROMPT_SPEC, wantNl)
+  const legacyExplicitSpec = !opts.directorPresets && !opts.directorModeId
+    ? String(opts.naiSpecPrompt ?? '').trim()
+    : '';
+  const legacyExplicitThinking = !opts.directorPresets && !opts.directorModeId
+    ? String(opts.naiThinkingPrompt ?? '').trim()
+    : '';
+  const resolvedSpecRaw = isNaiBackend
+    ? (legacyExplicitSpec || resolveDirectorModeSpec(dp, activeModeId))
+    : activeModeId !== 'default'
+      ? (isBuiltinDirectorModeId(activeModeId) ? STYLE_MODE_INJECTORS[activeModeId] : resolveDirectorModeSpec(dp, activeModeId))
+      : '';
+  const naiSpecBlock = opts.enableNaiSpec !== false && resolvedSpecRaw
+    ? expandNlTemplateSections(resolvedSpecRaw, wantNl)
     : '';
   const useThinking = opts.enableNaiThinking !== false;
+  const nonNaiThinkingBase =
+    '在输出最终 JSON 之前，请先在 <thinking>...</thinking> 标签内简明核对在场人物、当前服装与取景构图，闭合 </thinking> 后紧接输出唯一合法 JSON 对象（不要使用代码块）。';
   const naiThinkingBlock = useThinking
     ? isNaiBackend
-      ? expandNlTemplateSections(String(opts.naiThinkingPrompt ?? '').trim() || DEFAULT_NAI_THINKING_COT, wantNl)
-      : '在输出最终 JSON 之前，请先在 <thinking>...</thinking> 标签内简明核对在场人物、当前服装与取景构图，闭合 </thinking> 后紧接输出唯一合法 JSON 对象（不要使用代码块）。'
+      ? expandNlTemplateSections(
+          legacyExplicitThinking || resolveDirectorThinkingForMode(dp, DEFAULT_NAI_THINKING_COT, activeModeId),
+          wantNl,
+        )
+      : expandNlTemplateSections(`${nonNaiThinkingBase}${directorThinkingSupplement(activeModeId)}`, wantNl)
     : '';
 
   const contractBlock = [
@@ -1276,6 +1482,39 @@ export function buildDirectorPrompt(opts: {
       ? `请直接输出符合规范的 {"scenes": [...]} JSON 对象（数量范围 ${range.minImages}~${range.maxImages}）：`
       : `请直接输出符合规范的 JSON 对象：`;
 
+  const selInstruction = String(opts.selectionInstruction ?? '').trim();
+  const draftPlansBlock = Array.isArray(opts.existingDraftPlans) && opts.existingDraftPlans.length > 0
+    ? [
+        '<当前生图词草稿（请在此基础上按下方画面调整要求定向优化）>',
+        ...opts.existingDraftPlans.slice(0, 4).map((p, idx) => JSON.stringify({
+          index: idx + 1,
+          captionZh: p.captionZh,
+          cast: p.cast,
+          orientation: p.orientation,
+          presentCharacters: p.presentCharacters ?? [],
+          charDynamicTags: p.charDynamicTags,
+          userDynamicTags: p.userDynamicTags,
+          interactionTags: p.interactionTags,
+          sceneTags: p.sceneTags,
+          ...(p.nlSummary ? { nlSummary: p.nlSummary } : {}),
+        })),
+        '</当前生图词草稿>',
+      ].join('\n')
+    : '';
+
+  const dynamicModeNote =
+    activeModeId === 'comic'
+      ? buildComicRandomDirectorNote(opts.recentPromptCorpus ?? [], opts.rng)
+      : isGazeModeId(activeModeId)
+        ? buildGazeDirectorNote({
+            variant: activeModeId,
+            charName: opts.charName,
+            userName: opts.userName,
+            recentPromptCorpus: opts.recentPromptCorpus,
+            rng: opts.rng,
+          })
+        : '';
+
   // user 消息仅放当楼锁脸库、实时状态与待分析正文（角色卡/人设/世界书全部移入 system 层，避免在 user 层触发中转风控）
   const user = [
     `<可用角色与外貌锁脸库>`,
@@ -1291,7 +1530,12 @@ export function buildDirectorPrompt(opts: {
     cleanStory.slice(0, range.maxImages > 5 ? 10000 : 5200),
     `</最新剧情正文>`,
     cleanFocus
-      ? `<玩家划线指定生图片段（本次必须且仅围绕此片段生成 1 张插图）>\n${cleanFocus.slice(0, 1200)}\n</玩家划线指定生图片段>`
+      ? `<玩家划线指定生图片段（本次必须且仅围绕此片段生成恰好 ${clampedSelCount} 张插图）>\n${cleanFocus.slice(0, 1400)}\n</玩家划线指定生图片段>`
+      : '',
+    dynamicModeNote,
+    draftPlansBlock,
+    selInstruction
+      ? `<玩家本次画面调整与指定要求（最高优先级，必须严格落实到输出的各槽位 Tag 与画面描述中）>\n${selInstruction.slice(0, 800)}\n</玩家本次画面调整与指定要求>`
       : '',
     closingInstruction,
   ].filter(Boolean).join('\n\n');
@@ -1391,6 +1635,7 @@ function normalizeSinglePlanObject(
   }
 
   const nlSummary = String(parsed.nlSummary ?? parsed.nl ?? '').trim();
+  const rawModeId = typeof parsed.directorModeId === 'string' ? normalizeLegacyBuiltinModeId(parsed.directorModeId) : '';
 
   return {
     cast,
@@ -1402,6 +1647,7 @@ function normalizeSinglePlanObject(
     interactionTags: String(parsed.interactionTags ?? parsed.composition_tags ?? (baseTagFromBbi ? '' : 'upper body')).trim(),
     sceneTags: String(parsed.sceneTags ?? parsed.scene_tags ?? (baseTagFromBbi || 'detailed background')).trim(),
     ...(nlSummary ? { nlSummary } : {}),
+    ...(rawModeId ? { directorModeId: rawModeId } : {}),
     ...(presentCharacters.length > 0 ? { presentCharacters } : {}),
   };
 }
@@ -1984,7 +2230,7 @@ export function findBestParagraphIndex(
 
 export function injectComfyWorkflowPlaceholders(
   workflowJson: string,
-  vars: { prompt: string; negative: string; seed: number; width: number; height: number },
+  vars: { prompt: string; negative: string; seed: number; width: number; height: number; steps?: number; cfg?: number },
 ): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -1992,17 +2238,23 @@ export function injectComfyWorkflowPlaceholders(
   } catch (e) {
     throw new Error(`ComfyUI 工作流 JSON 解析失败：${(e as Error).message}`);
   }
+  const effSteps = typeof vars.steps === 'number' && vars.steps > 0 ? vars.steps : 24;
+  const effCfg = typeof vars.cfg === 'number' && vars.cfg > 0 ? vars.cfg : 6.5;
   const walk = (node: unknown): unknown => {
     if (typeof node === 'string') {
       if (node === '%seed%') return vars.seed;
       if (node === '%width%') return vars.width;
       if (node === '%height%') return vars.height;
+      if (node === '%steps%') return effSteps;
+      if (node === '%cfg%') return effCfg;
       return node
         .replaceAll('%prompt%', vars.prompt)
         .replaceAll('%negative%', vars.negative)
         .replaceAll('%seed%', String(vars.seed))
         .replaceAll('%width%', String(vars.width))
-        .replaceAll('%height%', String(vars.height));
+        .replaceAll('%height%', String(vars.height))
+        .replaceAll('%steps%', String(effSteps))
+        .replaceAll('%cfg%', String(effCfg));
     }
     if (Array.isArray(node)) return node.map(walk);
     if (node && typeof node === 'object') {
@@ -2122,6 +2374,167 @@ export function uint8ToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+let crc32Table: Uint32Array | null = null;
+function computeCrc32(bytes: Uint8Array): number {
+  if (!crc32Table) {
+    crc32Table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      crc32Table[i] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = crc32Table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * 纯前端零依赖打包标准 PKZIP（STORE 无损封装 + UTF-8 文件名标志位 0x0800），
+ * 适用于导出画风预设 `.zip` 包（JSON 清单 + WebP/PNG 已压缩样图封面），无需引入任何第三方 ZIP 库。
+ */
+export function buildZipArchive(files: ReadonlyArray<{ path: string; data: Uint8Array }>): Uint8Array {
+  const encoder = new TextEncoder();
+  const prepared = files.map((f) => {
+    const cleanPath = String(f.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const nameBytes = encoder.encode(cleanPath);
+    const data = f.data;
+    const crc = computeCrc32(data);
+    return { nameBytes, data, crc };
+  });
+
+  let localTotal = 0;
+  let cdTotal = 0;
+  for (const item of prepared) {
+    localTotal += 30 + item.nameBytes.byteLength + item.data.byteLength;
+    cdTotal += 46 + item.nameBytes.byteLength;
+  }
+  const totalLen = localTotal + cdTotal + 22;
+  const out = new Uint8Array(totalLen);
+  const view = new DataView(out.buffer);
+
+  let localOffset = 0;
+  const offsets: number[] = [];
+  for (const item of prepared) {
+    offsets.push(localOffset);
+    view.setUint32(localOffset, 0x04034b50, true);
+    view.setUint16(localOffset + 4, 20, true);
+    view.setUint16(localOffset + 6, 0x0800, true); // UTF-8 filename flag
+    view.setUint16(localOffset + 8, 0, true); // STORE
+    view.setUint16(localOffset + 10, 0, true);
+    view.setUint16(localOffset + 12, 0x0021, true);
+    view.setUint32(localOffset + 14, item.crc, true);
+    view.setUint32(localOffset + 18, item.data.byteLength, true);
+    view.setUint32(localOffset + 22, item.data.byteLength, true);
+    view.setUint16(localOffset + 26, item.nameBytes.byteLength, true);
+    view.setUint16(localOffset + 28, 0, true);
+    out.set(item.nameBytes, localOffset + 30);
+    out.set(item.data, localOffset + 30 + item.nameBytes.byteLength);
+    localOffset += 30 + item.nameBytes.byteLength + item.data.byteLength;
+  }
+
+  const cdStart = localOffset;
+  let cdPos = cdStart;
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i];
+    view.setUint32(cdPos, 0x02014b50, true);
+    view.setUint16(cdPos + 4, 20, true);
+    view.setUint16(cdPos + 6, 20, true);
+    view.setUint16(cdPos + 8, 0x0800, true);
+    view.setUint16(cdPos + 10, 0, true);
+    view.setUint16(cdPos + 12, 0, true);
+    view.setUint16(cdPos + 14, 0x0021, true);
+    view.setUint32(cdPos + 16, item.crc, true);
+    view.setUint32(cdPos + 20, item.data.byteLength, true);
+    view.setUint32(cdPos + 24, item.data.byteLength, true);
+    view.setUint16(cdPos + 28, item.nameBytes.byteLength, true);
+    view.setUint16(cdPos + 30, 0, true);
+    view.setUint16(cdPos + 32, 0, true);
+    view.setUint16(cdPos + 34, 0, true);
+    view.setUint16(cdPos + 36, 0, true);
+    view.setUint32(cdPos + 38, 0, true);
+    view.setUint32(cdPos + 42, offsets[i], true);
+    out.set(item.nameBytes, cdPos + 46);
+    cdPos += 46 + item.nameBytes.byteLength;
+  }
+
+  view.setUint32(cdPos, 0x06054b50, true);
+  view.setUint16(cdPos + 4, 0, true);
+  view.setUint16(cdPos + 6, 0, true);
+  view.setUint16(cdPos + 8, prepared.length, true);
+  view.setUint16(cdPos + 10, prepared.length, true);
+  view.setUint32(cdPos + 12, cdPos - cdStart, true);
+  view.setUint32(cdPos + 16, cdStart, true);
+  view.setUint16(cdPos + 20, 0, true);
+
+  return out;
+}
+
+/**
+ * 从标准 PKZIP 二进制流中解包全部文件条目（同时支持 STORE 与 Deflate-raw）。
+ */
+export async function extractAllEntriesFromZip(
+  zipBytes: Uint8Array,
+): Promise<Array<{ path: string; bytes: Uint8Array }>> {
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  if (zipBytes.byteLength < 22 || view.getUint32(0, true) !== 0x04034b50) {
+    throw new Error('所选文件不是有效的 ZIP 压缩包');
+  }
+  const decoder = new TextDecoder('utf-8');
+  let eocdOffset = -1;
+  const minSearch = Math.max(0, zipBytes.byteLength - 65557);
+  for (let i = zipBytes.byteLength - 22; i >= minSearch; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('ZIP 中央目录缺失或已损坏');
+  }
+
+  const cdEntries = view.getUint16(eocdOffset + 10, true);
+  let cdPos = view.getUint32(eocdOffset + 16, true);
+  const entries: Array<{ path: string; bytes: Uint8Array }> = [];
+
+  for (let e = 0; e < cdEntries && cdPos + 46 <= zipBytes.byteLength; e++) {
+    if (view.getUint32(cdPos, true) !== 0x02014b50) break;
+    const method = view.getUint16(cdPos + 10, true);
+    const compSize = view.getUint32(cdPos + 20, true);
+    const fnLen = view.getUint16(cdPos + 28, true);
+    const exLen = view.getUint16(cdPos + 30, true);
+    const cmLen = view.getUint16(cdPos + 32, true);
+    const lOffset = view.getUint32(cdPos + 42, true);
+    const rawName = decoder.decode(zipBytes.subarray(cdPos + 46, cdPos + 46 + fnLen));
+    cdPos += 46 + fnLen + exLen + cmLen;
+
+    const cleanName = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanName || cleanName.endsWith('/')) continue;
+    if (lOffset + 30 > zipBytes.byteLength || view.getUint32(lOffset, true) !== 0x04034b50) continue;
+
+    const localFnLen = view.getUint16(lOffset + 26, true);
+    const localExLen = view.getUint16(lOffset + 28, true);
+    const dataStart = lOffset + 30 + localFnLen + localExLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > zipBytes.byteLength) continue;
+    const slice = zipBytes.subarray(dataStart, dataEnd);
+    let data: Uint8Array;
+    if (method === 0) {
+      data = new Uint8Array(slice);
+    } else if (method === 8) {
+      data = await inflateRawBytes(slice);
+    } else {
+      continue;
+    }
+    entries.push({ path: cleanName, bytes: data });
+  }
+  return entries;
 }
 
 // ------------------------------------------------ 柏宝绘 (ST-BaiBai-Image) 画师串库与配置自动读取 ---
@@ -2589,6 +3002,9 @@ export function extractBaiBaiMigrationData(input: {
     if (sp) illustPatch.naiSpecPrompt = sp;
     if (th) illustPatch.naiThinkingPrompt = th;
   }
+  if (autoTagObj?.directorPresets && typeof autoTagObj.directorPresets === 'object') {
+    illustPatch.directorPresets = normalizeDirectorPresets(autoTagObj.directorPresets);
+  }
 
   // 6) 柏宝绘 Vibe 库元数据提取（供运行时无损同步文件/本地编码缓存）
   const vibes: BaiBaiVibeCandidate[] = [];
@@ -2812,6 +3228,14 @@ export function composeGptIllustrationPrompt(opts: {
     );
     const lockLines = sceneChars.map((sc) => {
       const aliasHint = sc.entry.aliases.length > 0 ? ` (aliases: ${sc.entry.aliases.slice(0, 3).join(', ')})` : '';
+      if (isFacelessObserverTags(sc.dynamicTags)) {
+        const limbMarks = [sc.entry.fields.sex, sc.entry.fields.skin, sc.entry.fields.body, sc.entry.fields.extra]
+          .map((s) => String(s ?? '').trim())
+          .filter(Boolean)
+          .join(', ');
+        const dynClean = stripDanbooruMetaNoise(sc.dynamicTags);
+        return `- ${sc.entry.name}${aliasHint} (partial observer — head and face completely out of frame): ${limbMarks || 'only limbs/torso visible'}.${dynClean ? ` Visible partial action & attire in frame: ${dynClean}.` : ''}`;
+      }
       const faceSpec = synthesizeNaturalFaceLock(sc.entry, { includeDefaultOutfit: true });
       const safeDyn = stripConflictingLockedHairTags(sc.dynamicTags, composeRosterStaticTags(sc.entry));
       const dynClean = stripDanbooruMetaNoise(safeDyn);
@@ -3249,13 +3673,18 @@ export function findDuplicatePersonaAnchorKeys(
   return toRemove;
 }
 
-// ------------------------------------------------ 画师串与画风预设包 JSON 导入 / 导出 ---
+// ------------------------------------------------ 画师串与画风预设包 JSON / ZIP 导入 / 导出 ---
 
-export function buildStylePresetsJsonExport(presets: StylePreset[]): string {
+export interface StyleExportEntry extends StylePreset {
+  /** ZIP 打包导出时记录的包内封面相对路径（如 `previews/style_xxx.webp`） */
+  previewFile?: string;
+}
+
+export function buildStylePresetsJsonExport(presets: StyleExportEntry[]): string {
   return JSON.stringify(
     {
       format: 'starmap-style-presets',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       presets,
     },
@@ -3264,8 +3693,23 @@ export function buildStylePresetsJsonExport(presets: StylePreset[]): string {
   );
 }
 
+function extractRawStyleArrayFromJson(json: unknown): Record<string, unknown>[] {
+  if (!json || typeof json !== 'object') return [];
+  const root = json as Record<string, unknown>;
+  const rawArr: unknown[] = Array.isArray(json)
+    ? json
+    : Array.isArray(root.presets)
+      ? root.presets
+      : Array.isArray(root.artistPresets)
+        ? root.artistPresets
+        : root.nai && typeof root.nai === 'object' && Array.isArray((root.nai as Record<string, unknown>).artistPresets)
+          ? ((root.nai as Record<string, unknown>).artistPresets as unknown[])
+          : [json];
+  return rawArr.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+}
+
 /**
- * 解析导入的画师串 / 画风预设 JSON（兼容星港 `starmap-style-presets`、纯数组与柏宝绘 `artistPresets`）：
+ * 解析导入的画师串 / 画风预设 JSON（兼容星港 `starmap-style-presets` v1/v2、纯数组与柏宝绘 `artistPresets`）：
  */
 export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
   let json: unknown;
@@ -3278,23 +3722,11 @@ export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
     throw new Error('画师串 JSON 内容为空');
   }
 
-  const root = json as Record<string, unknown>;
-  const rawArr: unknown[] = Array.isArray(json)
-    ? json
-    : Array.isArray(root.presets)
-      ? root.presets
-      : Array.isArray(root.artistPresets)
-        ? root.artistPresets
-        : root.nai && typeof root.nai === 'object' && Array.isArray((root.nai as Record<string, unknown>).artistPresets)
-          ? ((root.nai as Record<string, unknown>).artistPresets as unknown[])
-          : [json];
-
+  const rawArr = extractRawStyleArrayFromJson(json);
   const now = new Date().toISOString();
   const out: StylePreset[] = [];
   for (let i = 0; i < rawArr.length; i++) {
-    const item = rawArr[i];
-    if (!item || typeof item !== 'object') continue;
-    const o = item as Record<string, unknown>;
+    const o = rawArr[i];
     const name = String(o.name ?? '').trim();
     const prefixTags = String(o.prefixTags ?? o.prompt ?? '').trim();
     const suffixTags = String(o.suffixTags ?? o.quality ?? '').trim();
@@ -3306,6 +3738,17 @@ export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
       : `style_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
     const rawSrc = String(o.source ?? '');
     const source: StylePreset['source'] = rawSrc === 'gpt' ? 'gpt' : 'custom';
+    const tags = parseStyleTagsInput(o.tags ?? o.categories ?? o.category);
+    const boundRecipe = normalizeStyleBoundRecipe(o.boundRecipe ?? o.recipe);
+    const rawPreview = typeof o.previewPath === 'string' ? o.previewPath.trim() : '';
+    const isUsablePreview = Boolean(
+      rawPreview &&
+        (rawPreview.startsWith('data:image/') ||
+          rawPreview.startsWith('http://') ||
+          rawPreview.startsWith('https://') ||
+          rawPreview.startsWith('/user/') ||
+          rawPreview.startsWith('user/')),
+    );
     out.push({
       id,
       name: name || `导入画风 #${i + 1}`,
@@ -3313,10 +3756,118 @@ export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
       prefixTags,
       suffixTags,
       negativeTags,
-      ...(typeof o.previewPath === 'string' && o.previewPath.trim() ? { previewPath: o.previewPath.trim() } : {}),
+      ...(isUsablePreview ? { previewPath: rawPreview } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(boundRecipe ? { boundRecipe } : {}),
       source,
       updatedAt: now,
     });
   }
   return out;
+}
+
+/**
+ * 解析解压后的画师串 `.zip` 包条目（同时兼容星绘 `presets.json + previews/*` 与柏宝绘 R3 画师串带图包）：
+ * 返回解析出的预设数组，以及按 `preset.id` 映射的封面二进制数据。
+ */
+export function parseStylePresetsZipEntries(
+  entries: ReadonlyArray<{ path: string; bytes: Uint8Array }>,
+): {
+  presets: StylePreset[];
+  coverFiles: Map<string, { bytes: Uint8Array; mime: string; ext: string }>;
+} {
+  const jsonEntry =
+    entries.find((e) => /(?:^|\/)(?:presets|artists|style-presets|manifest)\.json$/i.test(e.path)) ??
+    entries.find((e) => /\.json$/i.test(e.path));
+  if (!jsonEntry) {
+    throw new Error('ZIP 包内未找到画师串 JSON 清单文件');
+  }
+  const decoder = new TextDecoder('utf-8');
+  const jsonText = decoder.decode(jsonEntry.bytes);
+  const parsedJson = JSON.parse(jsonText) as unknown;
+  const rawObjects = extractRawStyleArrayFromJson(parsedJson);
+  const presets = parseStylePresetsJsonImport(jsonText);
+
+  const mimeAndExt = (p: string): { mime: string; ext: string } | null => {
+    const low = p.toLowerCase();
+    if (low.endsWith('.webp')) return { mime: 'image/webp', ext: 'webp' };
+    if (low.endsWith('.png')) return { mime: 'image/png', ext: 'png' };
+    if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return { mime: 'image/jpeg', ext: 'jpg' };
+    if (low.endsWith('.gif')) return { mime: 'image/gif', ext: 'gif' };
+    return null;
+  };
+
+  interface ImgItem {
+    fullLower: string;
+    baseLower: string;
+    stemLower: string;
+    bytes: Uint8Array;
+    mime: string;
+    ext: string;
+  }
+  const images: ImgItem[] = [];
+  for (const e of entries) {
+    const info = mimeAndExt(e.path);
+    if (!info) continue;
+    const norm = e.path.replace(/\\/g, '/').replace(/^\/+/, '');
+    const base = norm.split('/').pop() ?? norm;
+    const stem = base.replace(/\.[^.]+$/, '');
+    images.push({
+      fullLower: norm.toLowerCase(),
+      baseLower: base.toLowerCase(),
+      stemLower: stem.toLowerCase(),
+      bytes: e.bytes,
+      mime: info.mime,
+      ext: info.ext,
+    });
+  }
+
+  // 对齐过滤后的 presets 与对应的 rawObjects
+  const matchedRaws: Record<string, unknown>[] = [];
+  for (const o of rawObjects) {
+    const name = String(o.name ?? '').trim();
+    const prefixTags = String(o.prefixTags ?? o.prompt ?? '').trim();
+    if (!name && !prefixTags) continue;
+    matchedRaws.push(o);
+  }
+
+  const coverFiles = new Map<string, { bytes: Uint8Array; mime: string; ext: string }>();
+  for (let i = 0; i < presets.length; i++) {
+    const p = presets[i];
+    const raw = matchedRaws[i] ?? {};
+    const fileHints = [
+      raw.previewFile,
+      raw.coverFile,
+      raw.imageFile,
+      raw.previewZipEntry,
+      raw.preview,
+      raw.previewPath,
+    ]
+      .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+      .map((v) => v.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase());
+
+    let hit: ImgItem | undefined;
+    for (const hint of fileHints) {
+      const hintBase = hint.split('/').pop() ?? hint;
+      hit = images.find((im) => im.fullLower === hint || im.baseLower === hintBase);
+      if (hit) break;
+    }
+    if (!hit) {
+      const rawId = String(raw.id ?? p.id).trim().toLowerCase();
+      const bareId = rawId.replace(/^bb_/, '');
+      const nameLow = p.name.trim().toLowerCase();
+      hit = images.find(
+        (im) =>
+          im.stemLower === p.id.toLowerCase() ||
+          (rawId && im.stemLower === rawId) ||
+          (bareId && im.stemLower === bareId) ||
+          (nameLow && im.stemLower === nameLow),
+      );
+    }
+    if (hit) {
+      coverFiles.set(p.id, { bytes: hit.bytes, mime: hit.mime, ext: hit.ext });
+    }
+  }
+
+  return { presets, coverFiles };
 }

@@ -6,18 +6,23 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { APP_NAME, confirmText, toast } from '../st/st';
-import { generateIllustrationForMessage, getIllustConfig } from '../tools/illust/engine';
+import { apiLiveTick } from '../tools/studio/apiVault';
+import { generateIllustrationForMessage, getIllustConfig, illustTick, listSubApiChannelOptions } from '../tools/illust/engine';
 import {
   closeParaEditor,
   commitParagraphEdit,
+  getParaEditChannelId,
   getParaEditTrigger,
+  openSelectionIllust,
   paraEditorState,
   rewriteParagraphWithAI,
+  setParaEditChannelId,
   setParaEditTrigger,
   triggerNativeFullMessageEdit,
   type ParaEditTrigger,
 } from '../tools/paraEdit';
 import { TitleBar } from './TitleBar';
+import { openStarPaint } from './views';
 
 const QUICK_DIRECTIONS: { label: string; prompt: string }[] = [
   { label: '换种写法', prompt: '保持本段核心情节与动作不变，换一种更自然生动、贴合语境的表达方式。' },
@@ -27,6 +32,8 @@ const QUICK_DIRECTIONS: { label: string; prompt: string }[] = [
 ];
 
 export function ParagraphEditorDialog() {
+  void illustTick.value;
+  void apiLiveTick.value;
   const st = paraEditorState.value;
   const [versions, setVersions] = useState<string[]>([]);
   const [verIdx, setVerIdx] = useState(0);
@@ -34,25 +41,38 @@ export function ParagraphEditorDialog() {
   const [rewriting, setRewriting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [triggerMode, setTriggerMode] = useState<ParaEditTrigger>(() => getParaEditTrigger());
+  const [channelId, setChannelId] = useState<string>(() => getParaEditChannelId());
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const origSlice = st.located?.rawSlice ?? '';
   const draft = versions[verIdx] ?? origSlice;
+  const channelOptions = st.open ? listSubApiChannelOptions() : [];
+  const activeChannelOpt = channelOptions.find((o) => o.id === channelId) ?? channelOptions[0];
 
   useEffect(() => {
-    if (!st.open) return;
+    if (!st.open) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      return;
+    }
     setVersions([st.located?.rawSlice ?? '']);
     setVerIdx(0);
     setInstruction('');
     setRewriting(false);
     setSaving(false);
     setTriggerMode(getParaEditTrigger());
+    setChannelId(getParaEditChannelId());
     const t = setTimeout(() => {
       if (taRef.current && (window.innerWidth || 1024) > 768) {
         taRef.current.focus();
       }
     }, 40);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, [st.open, st.mesId, origSlice]);
 
   useEffect(() => {
@@ -106,9 +126,17 @@ export function ParagraphEditorDialog() {
     }
   };
 
+  const cancelRewrite = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRewriting(false);
+  };
+
   const runRewrite = async (customPrompt?: string) => {
     if (!st.located || rewriting || saving) return;
     const promptToUse = (customPrompt ?? instruction).trim();
+    const ac = new AbortController();
+    abortRef.current = ac;
     setRewriting(true);
     try {
       const nextText = await rewriteParagraphWithAI({
@@ -116,6 +144,8 @@ export function ParagraphEditorDialog() {
         located: st.located,
         currentDraft: draft,
         instruction: promptToUse,
+        channelChoiceId: activeChannelOpt?.id || 'auto-sub',
+        signal: ac.signal,
       });
       setVersions((prev) => {
         const base = prev.length ? [...prev] : [origSlice];
@@ -124,8 +154,10 @@ export function ParagraphEditorDialog() {
         return base;
       });
     } catch (err) {
+      if (ac.signal.aborted || (err as { name?: string })?.name === 'AbortError') return;
       toast('error', `AI 局部重写失败：${(err as Error).message}`);
     } finally {
+      if (abortRef.current === ac) abortRef.current = null;
       setRewriting(false);
     }
   };
@@ -172,10 +204,19 @@ export function ParagraphEditorDialog() {
                 const targetText = (draft || st.renderedPreview).trim();
                 const anchor = (st.renderedPreview || targetText).trim();
                 const mesId = st.mesId;
+                const charName = st.charName;
                 closeParaEditor();
-                if (targetText) {
+                if (!targetText) return;
+                const cfg = getIllustConfig();
+                if (cfg.selectionPreviewMode !== false) {
+                  openSelectionIllust({ mesId, charName, selectedText: targetText, anchorText: anchor });
+                } else {
                   toast('info', '正在为此段生成插图…', APP_NAME, { timeOut: 3200 });
-                  void generateIllustrationForMessage(mesId, { focusPassage: targetText, anchorOverride: anchor });
+                  void generateIllustrationForMessage(mesId, {
+                    focusPassage: targetText,
+                    anchorOverride: anchor,
+                    channelChoiceId: cfg.selectionChannelId || 'auto-sub',
+                  });
                 }
               }}
             >
@@ -248,7 +289,41 @@ export function ParagraphEditorDialog() {
 
               <div class="stm-para-ai-box">
                 <div class="stm-para-ai-head">
-                  <span><i class="fa-solid fa-wand-magic-sparkles" /> AI 局部重写此段（免全文重 roll）</span>
+                  <span><i class="fa-solid fa-wand-magic-sparkles" /> AI 局部重写此段</span>
+                  <div class="stm-subapi-bar">
+                    <span class={`stm-subapi-badge ${activeChannelOpt?.isSubApi ? 'is-sub' : 'is-main'}`}>
+                      {activeChannelOpt?.isSubApi ? '副 API' : '主 API'}
+                    </span>
+                    <select
+                      class="text_pole stm-subapi-select"
+                      value={activeChannelOpt?.id || 'auto-sub'}
+                      disabled={rewriting || saving}
+                      title="选择用于本段改写的模型渠道（默认优先走副 API，不占用主聊天接口与大预设）"
+                      onChange={(e) => {
+                        const next = (e.currentTarget as HTMLSelectElement).value;
+                        setChannelId(next);
+                        setParaEditChannelId(next);
+                      }}
+                    >
+                      {channelOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>{opt.label}</option>
+                      ))}
+                    </select>
+                    {!activeChannelOpt?.isSubApi && (
+                      <button
+                        type="button"
+                        class="stm-subapi-cfg-btn"
+                        disabled={rewriting || saving}
+                        title="前往「星绘 › 接口连接」配置独立副 API"
+                        onClick={() => {
+                          closeParaEditor();
+                          openStarPaint('conn');
+                        }}
+                      >
+                        配副 API
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div class="stm-para-chips">
                   {QUICK_DIRECTIONS.map((d) => (
@@ -282,15 +357,26 @@ export function ParagraphEditorDialog() {
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    class="stn-btn stn-btn-primary stm-para-ai-btn"
-                    disabled={rewriting || saving}
-                    onClick={() => { void runRewrite(); }}
-                  >
-                    <i class={`fa-solid ${rewriting ? 'fa-spinner fa-spin' : 'fa-sparkles'}`} />
-                    <span>{rewriting ? '重写中…' : 'AI 重写'}</span>
-                  </button>
+                  {rewriting ? (
+                    <button
+                      type="button"
+                      class="stn-btn stn-btn-danger stm-para-ai-btn"
+                      onClick={cancelRewrite}
+                    >
+                      <i class="fa-solid fa-stop" />
+                      <span>停止</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      class="stn-btn stn-btn-primary stm-para-ai-btn"
+                      disabled={saving}
+                      onClick={() => { void runRewrite(); }}
+                    >
+                      <i class="fa-solid fa-sparkles" />
+                      <span>AI 重写</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

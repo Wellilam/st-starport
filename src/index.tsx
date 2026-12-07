@@ -56,13 +56,17 @@ import {
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
 } from './tools/illust/engine';
+import {
+  installStarPortIllustPublicApi,
+  registerStarPortIllustSlashCommands,
+} from './tools/illust/publicApi';
 import { registerPrivateGalleryAddon } from './privateSlot';
 import { startPrivateEdition } from './privateEntry';
 import { installBundledCompanionsIdleBoot } from './tools/ecosystem';
 import { installChatPersonaMismatchGuard } from './st/personas';
 import { IllustLightbox, installIllustChatIntegration, lightboxIllust } from './tools/illust/inlineMount';
 import { closeNaiInspector, naiInspectorOpen, naiInspectorState, openNaiInspector } from './tools/illust/naiInspect';
-import { closeParaEditor, getParaEditTrigger, installParagraphQuickEdit, paraEditorOpen, paraEditorState, setParaEditTrigger, type ParaEditTrigger } from './tools/paraEdit';
+import { closeParaEditor, closeSelectionIllust, getParaEditTrigger, installParagraphQuickEdit, paraEditorOpen, paraEditorState, selectionIllustOpen, selectionIllustState, setParaEditTrigger, type ParaEditTrigger } from './tools/paraEdit';
 import { useLazyComponent } from './ui/LazyMount';
 import { dismissBlockingHostOverlays } from './ui/hostCompat';
 import { Panel, openPanel, panelOpen } from './ui/Panel';
@@ -77,6 +81,7 @@ import { closeFloorCatalog, exitPureReading, floorCatalogOpen, installReadingExp
 const loadImportDialog = () => import('./ui/ImportDialog');
 const loadNaiInspector = () => import('./ui/NaiInspectorDialog');
 const loadParagraphEditor = () => import('./ui/ParagraphEditorDialog');
+const loadSelectionIllust = () => import('./ui/SelectionIllustDialog');
 const loadGachaDialog = () => import('./ui/GachaDialog');
 const loadCharFolderModal = () => import('./ui/CharFolderModal');
 
@@ -107,6 +112,12 @@ function LazyNaiInspectorHost() {
 function LazyParagraphEditorHost() {
   const open = paraEditorState.value.open;
   const Comp = useLazyComponent(open, loadParagraphEditor);
+  return open && Comp ? <Comp /> : null;
+}
+
+function LazySelectionIllustHost() {
+  const open = selectionIllustState.value.open;
+  const Comp = useLazyComponent(open, loadSelectionIllust);
   return open && Comp ? <Comp /> : null;
 }
 
@@ -289,6 +300,7 @@ function ensureEntryPoints(): boolean {
   const settingsOk = addSettingsDrawer();
   if (!slashRegistered) {
     addSlashCommand();
+    registerStarPortIllustSlashCommands();
     slashRegistered = true;
   }
   if (!backBridgeInstalled) {
@@ -362,6 +374,7 @@ function installTauriTavernBackBridge(): void {
     if (floorCatalogOpen.value) { closeFloorCatalog(); return true; }
     if (lightboxIllust.value) { lightboxIllust.value = null; return true; }
     if (personaPopoverOpen()) { closePersonaPopover(); return true; }
+    if (selectionIllustOpen()) { closeSelectionIllust(); return true; }
     if (paraEditorOpen()) { closeParaEditor(); return true; }
     if (naiInspectorOpen()) { closeNaiInspector(); return true; }
     if (importOpen()) { closeImport(); return true; }
@@ -452,7 +465,7 @@ async function init(): Promise<void> {
   const shellRoot = document.createElement('div');
   shellRoot.id = 'stn-shell-root';
   document.body.appendChild(shellRoot);
-  render(<><Shell /><SheetHost /><PersonaQuickPopover /><LazyGachaHost /><LazyCharFolderHost /><LazyImportHost /><LazyNaiInspectorHost /><LazyParagraphEditorHost /><IllustLightbox /><PureReadingHost /></>, shellRoot);
+  render(<><Shell /><SheetHost /><PersonaQuickPopover /><LazyGachaHost /><LazyCharFolderHost /><LazyImportHost /><LazyNaiInspectorHost /><LazyParagraphEditorHost /><LazySelectionIllustHost /><IllustLightbox /><PureReadingHost /></>, shellRoot);
 
   // Debug handle & public gallery compatibility bridge (e.g. ST-Bai-Discord-Gallery & private edition slot)
   const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openFloorCatalog, setShellEnabled, reloadChatSafe };
@@ -470,6 +483,7 @@ async function init(): Promise<void> {
   (window as unknown as { StarNavTools: unknown; StarMapTools: unknown; STStarMap: unknown }).StarNavTools = debugApi;
   (window as unknown as { StarMapTools: unknown }).StarMapTools = debugApi;
   (window as unknown as { STStarMap: unknown }).STStarMap = starMapBridge;
+  safeInstall('starPortIllustPublicApi', () => { installStarPortIllustPublicApi(); });
 
   // 尽早挂载菜单与设置入口，并在宿主异步渲染完模板后自愈补挂
   if (!ensureEntryPoints()) {

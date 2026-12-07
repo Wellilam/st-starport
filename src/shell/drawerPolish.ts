@@ -10,7 +10,7 @@ import { matchSearch } from '../core/text';
 import { ctx } from '../st/st';
 import { currentPresetName } from '../tools/cards/cards';
 import { activeConnection } from '../tools/model';
-import { openGlobal, type GlobalTab } from '../ui/views';
+import { openGlobal, openStarPortWorldbook, type GlobalTab } from '../ui/views';
 import { drawerByKey, openDrawers, sheetNoteElement, type DrawerKey } from './drawers';
 
 interface JumpSpec {
@@ -41,9 +41,9 @@ const DRAWER_JUMPS: Partial<Record<DrawerKey, JumpSpec>> = {
   },
   worldinfo: {
     tab: 'worlds',
-    label: '缝合与书库',
-    icon: 'fa-scissors',
-    title: '打开星航台「世界书排序缝合与书库」',
+    label: '星港世界书台',
+    icon: 'fa-book-atlas',
+    title: '在星港内置世界书工作台中打开（支持自由拖拽排序、新条目、备份与双栏缝合）',
   },
   extensions: {
     tab: 'regex',
@@ -79,6 +79,12 @@ function injectJumpButtons(): void {
     btn.innerHTML = `<i class="fa-solid ${spec.icon} fa-fw" aria-hidden="true"></i><span>${spec.label}</span><i class="fa-solid fa-arrow-up-right-from-square stm-drawer-jump-arr" aria-hidden="true"></i>`;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (key === 'worldinfo') {
+        const sel = document.querySelector<HTMLSelectElement>('#WorldInfo #world_editor_select');
+        const picked = sel && sel.value !== '' ? sel.selectedOptions[0]?.textContent?.trim() : '';
+        openStarPortWorldbook(picked);
+        return;
+      }
       openGlobal(spec.tab);
     });
 
@@ -227,6 +233,50 @@ function installExtensionsSearch(): void {
   applyFilter();
 }
 
+function installWorldInfoToolbarPolish(): void {
+  const popup = document.querySelector<HTMLElement>('#WorldInfo #world_popup');
+  const primaryToolbar = popup?.querySelector<HTMLElement>(':scope > .world_popup_primary_toolbar');
+  if (!popup || !primaryToolbar || primaryToolbar.querySelector('.stm-wi-tools-toggle')) return;
+
+  const actionsHost = primaryToolbar.querySelector<HTMLElement>('.world_popup_primary_actions') ?? primaryToolbar;
+
+  const spBtn = document.createElement('button');
+  spBtn.type = 'button';
+  spBtn.className = 'menu_button stm-wi-starport-btn';
+  spBtn.title = '在星港内置世界书工作台中打开当前选中的世界书，享受清爽卡片排序与缝合界面';
+  spBtn.innerHTML = '<i class="fa-solid fa-compass" aria-hidden="true"></i><span>星港编辑</span>';
+  spBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const sel = document.querySelector<HTMLSelectElement>('#WorldInfo #world_editor_select');
+    const picked = sel && sel.value !== '' ? sel.selectedOptions[0]?.textContent?.trim() : '';
+    openStarPortWorldbook(picked);
+  });
+  actionsHost.prepend(spBtn);
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'menu_button stm-wi-tools-toggle';
+  const syncLabel = () => {
+    const expanded = popup.getAttribute('data-stm-wi-tools') === 'open';
+    toggleBtn.classList.toggle('active', expanded);
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
+    toggleBtn.title = expanded ? '收起低频管理与批量操作按钮' : '展开改名、复制、删除、批量选择与高级搜索语法';
+    toggleBtn.innerHTML = expanded
+      ? '<i class="fa-solid fa-sliders" aria-hidden="true"></i><span>收起工具</span>'
+      : '<i class="fa-solid fa-sliders" aria-hidden="true"></i><span>更多工具</span>';
+  };
+  syncLabel();
+  toggleBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const next = popup.getAttribute('data-stm-wi-tools') === 'open' ? 'closed' : 'open';
+    popup.setAttribute('data-stm-wi-tools', next);
+    syncLabel();
+  });
+  actionsHost.appendChild(toggleBtn);
+}
+
 let installed = false;
 
 export function installDrawerPolish(): void {
@@ -236,6 +286,7 @@ export function installDrawerPolish(): void {
   const setup = () => {
     injectJumpButtons();
     installExtensionsSearch();
+    installWorldInfoToolbarPolish();
     syncApiDrawerHeader();
     syncPresetDrawerHeader();
   };
@@ -247,6 +298,7 @@ export function installDrawerPolish(): void {
     injectJumpButtons();
     if (open.includes('api')) syncApiDrawerHeader();
     if (open.includes('preset')) syncPresetDrawerHeader();
+    if (open.includes('worldinfo')) installWorldInfoToolbarPolish();
     const extNow = open.includes('extensions');
     if (extNow) {
       installExtensionsSearch();

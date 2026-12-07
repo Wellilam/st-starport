@@ -119,37 +119,72 @@ export function ApiVaultSection() {
     toast('success', '已存入本地 API 连接库');
   };
 
+  const isEntryActive = (rec: ApiVaultEntry): boolean => {
+    const sameUrl = rec.url
+      ? normalizeOpenAiBaseUrl(live.url) === normalizeOpenAiBaseUrl(rec.url)
+      : !live.url;
+    const matchesLive =
+      Boolean(rec.model || rec.url) &&
+      live.source === rec.source &&
+      (!rec.model || live.model === rec.model) &&
+      sameUrl;
+    const linkedActive = Boolean(activeNative && rec.nativeProfileId && activeNative.id === rec.nativeProfileId);
+    const otherNativeSelected = Boolean(activeNative && rec.nativeProfileId && activeNative.id !== rec.nativeProfileId);
+    return linkedActive || (!otherNativeSelected && (matchesLive || (!activeNative && curId === rec.id)));
+  };
+
+  const activeVaultEntry = entries.find(isEntryActive);
+  const activeBannerLabel = activeNative?.name || activeVaultEntry?.name || '';
+
   return (
     <Section
-      title="API 连接保险箱（一键快切）"
-      hint="密钥与反代地址仅保存在你当前浏览器的本地数据库中，绝不上传云端。点击即可整套切换渠道、地址、Key 与模型。"
+      title="API 连接保险箱"
+      hint="点击即可整套切换渠道、地址、Key 与模型，并自动同步至「酒馆连接预设」（密钥存入酒馆加密库，跨页与星绘副 API 均可直接复用）。"
       actions={
         <>
           <button type="button" class="stm-ghost-pill" onClick={openFromCurrent}>
-            <i class="fa-solid fa-camera" aria-hidden="true" /> 存当前连接
+            <i class="fa-solid fa-camera" aria-hidden="true" /> 存当前
           </button>
           <button type="button" class="stm-ghost-pill primary" onClick={openBlank}>
-            <i class="fa-solid fa-plus" aria-hidden="true" /> 新建连接
+            <i class="fa-solid fa-plus" aria-hidden="true" /> 新建
           </button>
         </>
       }
     >
       <div class="stm-api-live-banner">
         <span>
-          <i class="fa-solid fa-bolt" aria-hidden="true" /> 当前生效：<b>{live.meta.short}</b>
+          <i class="fa-solid fa-bolt" aria-hidden="true" /> 当前生效：
+          {activeBannerLabel ? <><b>{activeBannerLabel}</b> · <span>{live.meta.short}</span></> : <b>{live.meta.short}</b>}
           {live.model && <> · <code>{live.model}</code></>}
-          {live.url && <small class="stn-muted"> ({live.url.replace(/^https?:\/\//, '').slice(0, 32)})</small>}
+          {live.url && <small class="stn-muted"> ({live.url.replace(/^https?:\/\//, '').slice(0, 36)})</small>}
         </span>
       </div>
 
       {nativeProfiles.length > 0 && (
         <div class="stm-api-native-strip">
-          <div class="stn-form-row" style={{ alignItems: 'center', gap: '6px' }}>
-            <small class="stn-muted" style={{ whiteSpace: 'nowrap' }}>
-              <i class="fa-solid fa-plug" aria-hidden="true" /> 酒馆连接预设 ({nativeProfiles.length})：
-            </small>
+          <div class="stn-field">
+            <span class="stn-field-head">
+              <span class="stn-field-label">
+                <i class="fa-solid fa-plug" aria-hidden="true" /> 酒馆连接预设 ({nativeProfiles.length})
+              </span>
+              {activeNative && (
+                <button
+                  type="button"
+                  class="stm-ghost-pill"
+                  disabled={switchingNative}
+                  title={`重新应用连接预设「${activeNative.name}」的接口地址与模型`}
+                  onClick={() => {
+                    setSwitchingNative(true);
+                    void switchNativeProfile(activeNative.id).finally(() => setSwitchingNative(false));
+                  }}
+                >
+                  <i class={`fa-solid ${switchingNative ? 'fa-spinner fa-spin' : 'fa-rotate-right'}`} aria-hidden="true" />
+                  {switchingNative ? '切换中' : '重连'}
+                </button>
+              )}
+            </span>
             <select
-              class="text_pole stn-select"
+              class="text_pole stn-select stm-api-native-select"
               disabled={switchingNative}
               value={activeNative?.id ?? ''}
               onChange={(e) => {
@@ -166,22 +201,6 @@ export function ApiVaultSection() {
                 </option>
               ))}
             </select>
-            {activeNative && (
-              <button
-                type="button"
-                class="stm-ghost-pill"
-                style={{ flexShrink: 0 }}
-                disabled={switchingNative}
-                title={`重新应用连接预设「${activeNative.name}」的接口地址与模型`}
-                onClick={() => {
-                  setSwitchingNative(true);
-                  void switchNativeProfile(activeNative.id).finally(() => setSwitchingNative(false));
-                }}
-              >
-                <i class={`fa-solid ${switchingNative ? 'fa-spinner fa-spin' : 'fa-rotate-right'}`} aria-hidden="true" />
-                {switchingNative ? '切换中' : '重连'}
-              </button>
-            )}
           </div>
           {nativeProfiles.length <= 5 ? (
             <div class="stm-folder-pills" style={{ marginTop: '6px' }}>
@@ -374,49 +393,57 @@ export function ApiVaultSection() {
         <div class="stm-api-vault-grid">
           {visibleVault.map((rec) => {
             const meta = getApiSourceMeta(rec.source);
-            const sameUrl = !rec.url || normalizeOpenAiBaseUrl(live.url) === normalizeOpenAiBaseUrl(rec.url);
-            const matchesLive = live.source === rec.source && live.model === rec.model && sameUrl;
-            const isAct = (!activeNative && curId === rec.id && (!rec.model || live.model === rec.model)) || matchesLive;
+            const isAct = isEntryActive(rec);
             return (
               <div key={rec.id} class={`stm-api-card ${isAct ? 'is-active' : ''}`}>
-                <div class="stm-api-card-main">
+                <div class="stm-api-card-top">
                   <div class="stm-greet-title-row">
-                    <b>{rec.name}</b>
+                    <b class="stm-greet-title">{rec.name}</b>
                     <span class="stm-greet-grp">{rec.group || meta.short}</span>
-                    {rec.apiKey && <span class="stm-greet-idx" title="已保存密钥"><i class="fa-solid fa-key" /></span>}
+                    {isAct && <span class="stm-greet-now">当前使用</span>}
+                    {rec.nativeProfileId && (
+                      <span class="stm-greet-idx" title="已同步绑定酒馆连接预设">
+                        <i class="fa-solid fa-plug" />
+                      </span>
+                    )}
+                    {rec.apiKey && (
+                      <span class="stm-greet-idx" title="已保存密钥">
+                        <i class="fa-solid fa-key" />
+                      </span>
+                    )}
                   </div>
-                  <div class="stm-api-card-sub">
-                    {rec.model ? <code>{rec.model}</code> : <span>未指定模型</span>}
-                    {rec.url && <span> · {rec.url.replace(/^https?:\/\//, '')}</span>}
+                  <div class="stm-greet-acts">
+                    <button
+                      type="button"
+                      class={`stm-ghost-pill ${isAct ? '' : 'primary'}`}
+                      disabled={applying !== null}
+                      onClick={async () => {
+                        setApplying(rec.id);
+                        try { await applyApiVaultEntry(rec); } finally { setApplying(null); }
+                      }}
+                    >
+                      {applying === rec.id ? '切换中…' : isAct ? '重连' : '切换'}
+                    </button>
+                    <button type="button" class="stm-ghost-pill" title="编辑" onClick={() => { setModels([]); setEditing(rec); }}>
+                      <i class="fa-solid fa-pen" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      class="stm-ghost-pill danger"
+                      title="删除"
+                      onClick={async () => {
+                        if (await confirmText(`删除连接「${rec.name}」？`, '仅删除星港本地记录，不影响酒馆当前已填配置。', '删除')) {
+                          await deleteApiVaultEntry(rec.id);
+                        }
+                      }}
+                    >
+                      <i class="fa-regular fa-trash-can" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
-                <div class="stm-greet-acts">
-                  <button
-                    type="button"
-                    class={`stm-ghost-pill ${isAct ? '' : 'primary'}`}
-                    disabled={applying !== null}
-                    onClick={async () => {
-                      setApplying(rec.id);
-                      try { await applyApiVaultEntry(rec); } finally { setApplying(null); }
-                    }}
-                  >
-                    {applying === rec.id ? '切换中…' : isAct ? '重连' : '切换'}
-                  </button>
-                  <button type="button" class="stm-ghost-pill" title="编辑" onClick={() => { setModels([]); setEditing(rec); }}>
-                    <i class="fa-solid fa-pen" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    class="stm-ghost-pill danger"
-                    title="删除"
-                    onClick={async () => {
-                      if (await confirmText(`删除连接「${rec.name}」？`, '仅删除星港本地记录，不影响酒馆当前已填配置。', '删除')) {
-                        await deleteApiVaultEntry(rec.id);
-                      }
-                    }}
-                  >
-                    <i class="fa-regular fa-trash-can" aria-hidden="true" />
-                  </button>
+                <div class="stm-api-card-sub">
+                  {rec.model ? <code>{rec.model}</code> : <span>未指定模型</span>}
+                  {rec.url && <span> · {rec.url.replace(/^https?:\/\//, '')}</span>}
                 </div>
               </div>
             );

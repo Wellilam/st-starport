@@ -1,0 +1,725 @@
+/**
+ * 划线生词预览与副 API 即时微调工作台（按需懒加载，0 生图点数消耗）：
+ * 1. 划选正文点「🎨 划线生图」或精修窗点「为此段生图」后打开，默认调用独立副 API 拆解出 1~4 张分镜草稿；
+ * 2. 支持用自然语言让副 API 即时改写镜头/光影/视角，也支持手动微调在场人物、动作神态与环境标签；
+ * 3. 可随时展开查看带画师串与锁脸词的最终合成提示词，满意后一键复制或直接传入引擎出图（免二次请求导演模型）。
+ */
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { listDirectorModeOptions, type CastKind, type DirectorScenePlan } from '../core/illust';
+import { APP_NAME, toast } from '../st/st';
+import { apiLiveTick } from '../tools/studio/apiVault';
+import {
+  generateIllustrationForMessage,
+  generateSelectionPlanDrafts,
+  getDirectorPresets,
+  getEffectiveChatRosterState,
+  getIllustConfig,
+  illustTick,
+  listSubApiChannelOptions,
+  previewAssembledPromptForPlan,
+  updateIllustConfig,
+} from '../tools/illust/engine';
+import { closeSelectionIllust, selectionIllustState } from '../tools/paraEdit';
+import { TitleBar } from './TitleBar';
+import { openStarPaint } from './views';
+
+const QUICK_SCENE_DIRECTIONS: { label: string; prompt: string }[] = [
+  { label: '特写神态', prompt: '改为近景或面部特写镜头，重点刻画人物眼神、微表情与呼吸张力。' },
+  { label: '第一人称视角', prompt: '改为玩家主控的第一人称主观视角（POV），让画面角色与镜头产生视线或动作互动。' },
+  { label: '强化光影景深', prompt: '强化戏剧化冷暖光影对比、空气微尘与前景虚化景深，营造电影镜头质感。' },
+  { label: '突出双人互动', prompt: '突出双人同框时的肢体距离、眼神交汇与动作呼应，明确施受关系。' },
+  { label: '拉远全景构图', prompt: '拉远为中远景或宽幅环境构图，展现人物所处的完整空间与场景氛围。' },
+];
+
+function createEmptyPlan(anchorText: string, charName: string): DirectorScenePlan {
+  return {
+    cast: 'char',
+    anchorText,
+    captionZh: '手动编写分镜',
+    charDynamicTags: 'looking at viewer, subtle expression',
+    userDynamicTags: '',
+    interactionTags: 'cowboy shot, depth of field',
+    sceneTags: 'detailed background, cinematic lighting',
+    nlSummary: '',
+    presentCharacters: charName ? [{ name: charName, dynamicTags: 'looking at viewer, subtle expression' }] : [],
+  };
+}
+
+export function SelectionIllustDialog() {
+  void illustTick.value;
+  void apiLiveTick.value;
+  const st = selectionIllustState.value;
+  const cfg = getIllustConfig();
+
+  const [drafts, setDrafts] = useState<DirectorScenePlan[]>([]);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [shotCount, setShotCount] = useState(1);
+  const dp = getDirectorPresets();
+  const modeOptions = listDirectorModeOptions(dp);
+  const [selectedModeId, setSelectedModeId] = useState<string>(() => dp.activeModeId);
+  const [instruction, setInstruction] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+
+  const channelOptions = st.open ? listSubApiChannelOptions() : [];
+  const savedChannelId = cfg.selectionChannelId || 'auto-sub';
+  const activeChannelOpt = channelOptions.find((o) => o.id === savedChannelId) ?? channelOptions[0];
+  const rosterEntries = useMemo(
+    () => (st.open ? getEffectiveChatRosterState({ targetFloor: st.mesId >= 0 ? st.mesId : undefined }).entries : []),
+    [st.open, st.mesId, illustTick.value],
+  );
+
+  const cancelRequest = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+  };
+
+  const handleClose = () => {
+    cancelRequest();
+    closeSelectionIllust();
+  };
+
+  const runDraftGen = async (opts?: {
+    nextCount?: number;
+    customInstruction?: string;
+    keepExistingForRefine?: boolean;
+    overrideChannelId?: string;
+    overrideModeId?: string;
+  }) => {
+    if (!st.open || st.mesId < 0) return;
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+
+    const targetCount = opts?.nextCount ?? shotCount;
+    const promptToUse = (opts?.customInstruction ?? instruction).trim();
+    const channelChoiceId = opts?.overrideChannelId ?? (activeChannelOpt?.id || 'auto-sub');
+    const targetModeId = opts?.overrideModeId ?? selectedModeId;
+
+    setLoading(true);
+    setErrMsg('');
+    try {
+      const plans = await generateSelectionPlanDrafts({
+        messageId: st.mesId,
+        selectedText: st.selectedText,
+        anchorText: st.anchorText || st.selectedText,
+        count: targetCount,
+        instruction: promptToUse || undefined,
+        existingDrafts: opts?.keepExistingForRefine && drafts.length > 0 ? drafts : undefined,
+        channelChoiceId,
+        directorModeId: targetModeId,
+        signal: ac.signal,
+      });
+      if (ac.signal.aborted) return;
+      if (!plans.length) {
+        setErrMsg('模型未返回有效分镜，可点「重试拆词」或直接手动填写标签。');
+        return;
+      }
+      setDrafts(plans);
+      setActiveIdx((prev) => Math.min(prev, plans.length - 1));
+    } catch (err) {
+      if (ac.signal.aborted || (err as { name?: string })?.name === 'AbortError') return;
+      setErrMsg((err as Error)?.message || String(err));
+    } finally {
+      if (abortRef.current === ac) abortRef.current = null;
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!st.open) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      return;
+    }
+    const initMode = getDirectorPresets().activeModeId;
+    setDrafts([]);
+    setActiveIdx(0);
+    setShotCount(1);
+    setSelectedModeId(initMode);
+    setInstruction('');
+    setErrMsg('');
+    void runDraftGen({ nextCount: 1, customInstruction: '', keepExistingForRefine: false, overrideModeId: initMode });
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [st.open, st.mesId, st.selectedText]);
+
+  useEffect(() => {
+    if (!st.open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        e.preventDefault();
+        handleClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [st.open, loading]);
+
+  if (!st.open) return null;
+
+  const activePlan: DirectorScenePlan | undefined = drafts[activeIdx] ?? drafts[0];
+
+  const patchActivePlan = (patch: Partial<DirectorScenePlan>) => {
+    setDrafts((prev) => prev.map((item, idx) => (idx === activeIdx ? { ...item, ...patch } : item)));
+  };
+
+  const assembledPreview = useMemo(() => {
+    if (!activePlan || st.mesId < 0) return null;
+    try {
+      return previewAssembledPromptForPlan(st.mesId, activePlan, st.anchorText || st.selectedText, selectedModeId);
+    } catch {
+      return null;
+    }
+  }, [activePlan, st.mesId, st.anchorText, st.selectedText, selectedModeId, illustTick.value]);
+
+  const copyActivePrompt = async () => {
+    const text = assembledPreview?.fullPrompt || activePlan?.sceneTags || '';
+    if (!text.trim()) {
+      toast('warning', '当前还没有可复制的生图词');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('success', drafts.length > 1 ? `已复制「画面 ${activeIdx + 1}」的完整正向生图词` : '已复制完整正向生图词');
+    } catch {
+      toast('error', '复制失败，请展开下方预览框手动复制');
+    }
+  };
+
+  const handleConfirmGenerate = () => {
+    if (!drafts.length) return;
+    const mesId = st.mesId;
+    const anchorOverride = st.anchorText || st.selectedText;
+    const finalPlans = drafts.map((p) => ({
+      ...p,
+      directorModeId: p.directorModeId || selectedModeId,
+      anchorText: p.anchorText?.trim() || anchorOverride,
+    }));
+    handleClose();
+    toast('info', `已提交 ${finalPlans.length} 张分镜，正在请求生图接口…`, APP_NAME, { timeOut: 3000 });
+    void generateIllustrationForMessage(mesId, {
+      overridePlans: finalPlans,
+      anchorOverride,
+      directorModeId: selectedModeId,
+    });
+  };
+
+  const presentList = activePlan?.presentCharacters ?? [];
+  const presentNamesLower = new Set(presentList.map((c) => c.name.trim().toLowerCase()).filter(Boolean));
+  const quickAddRoster = rosterEntries.filter((r) => !presentNamesLower.has(r.name.trim().toLowerCase())).slice(0, 6);
+
+  return (
+    <>
+      <div class="stm-para-backdrop" onMouseDown={() => { if (!loading) handleClose(); }} />
+      <section class="stm-para-sheet stm-sel-illust-sheet stn-scope" role="dialog" aria-label="划线生词微调">
+        <TitleBar
+          icon="fa-palette"
+          title={`划线生词微调 · #${st.mesId + 1} ${st.charName || ''}`}
+          onClose={handleClose}
+        />
+
+        <div class="stm-sel-illust-toolbar" role="toolbar" aria-label="拆词渠道与张数设置">
+          <div class="stm-subapi-bar">
+            <span class={`stm-subapi-badge ${activeChannelOpt?.isSubApi ? 'is-sub' : 'is-main'}`}>
+              {activeChannelOpt?.isSubApi ? '副 API' : '主 API'}
+            </span>
+            <select
+              class="text_pole stm-subapi-select"
+              value={activeChannelOpt?.id || 'auto-sub'}
+              disabled={loading}
+              title="选择用于划线生词与改词的模型渠道（默认优先走副 API，不消耗酒馆主聊天预设 Token）"
+              onChange={(e) => {
+                const next = (e.currentTarget as HTMLSelectElement).value;
+                updateIllustConfig({ selectionChannelId: next });
+              }}
+            >
+              {channelOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>{opt.label}</option>
+              ))}
+            </select>
+            {!activeChannelOpt?.isSubApi && (
+              <button
+                type="button"
+                class="stm-subapi-cfg-btn"
+                disabled={loading}
+                title="前往「星绘 › 接口连接」配置独立副 API"
+                onClick={() => {
+                  handleClose();
+                  openStarPaint('conn');
+                }}
+              >
+                配副 API
+              </button>
+            )}
+          </div>
+
+          <div class="stm-sel-illust-toolbar-right">
+            <label class="stm-para-trig" title="切换本次划线生图的导演分镜构图风格（切换后自动按新模式重新拆词）">
+              <span>分镜</span>
+              <select
+                value={selectedModeId}
+                disabled={loading}
+                onChange={(e) => {
+                  const nextMode = (e.currentTarget as HTMLSelectElement).value;
+                  setSelectedModeId(nextMode);
+                  void runDraftGen({ overrideModeId: nextMode, keepExistingForRefine: false });
+                }}
+              >
+                {modeOptions.map((m) => (
+                  <option key={m.id} value={m.id}>{m.shortLabel}</option>
+                ))}
+              </select>
+            </label>
+
+            <label class="stm-para-trig" title="将所选文字拆解为几张不同机位的画面">
+              <span>张数</span>
+              <select
+                value={String(shotCount)}
+                disabled={loading}
+                onChange={(e) => {
+                  const n = Math.max(1, Math.min(4, Number((e.currentTarget as HTMLSelectElement).value) || 1));
+                  setShotCount(n);
+                  void runDraftGen({ nextCount: n, keepExistingForRefine: false });
+                }}
+              >
+                <option value="1">1 张画面</option>
+                <option value="2">2 张连贯分镜</option>
+                <option value="3">3 张多机位</option>
+                <option value="4">4 张分镜组图</option>
+              </select>
+            </label>
+
+            <label class="stm-sel-illust-pref" title="取消勾选后，下次点「划线生图」将跳过此预览窗直接出图（可在星绘顶栏随时重开）">
+              <input
+                type="checkbox"
+                checked={cfg.selectionPreviewMode !== false}
+                onChange={(e) => {
+                  const on = (e.currentTarget as HTMLInputElement).checked;
+                  updateIllustConfig({ selectionPreviewMode: on });
+                  if (!on) {
+                    toast('info', '已切换为划线直接生图；后续可在「星绘」顶栏随时恢复「划线先预览生词」。');
+                  }
+                }}
+              />
+              <span>先预览生词</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="stm-para-body stm-sel-illust-body">
+          <div class="stm-sel-illust-quote" title={st.selectedText}>
+            <span class="stm-sel-illust-quote-k">选中片段</span>
+            <p>{st.selectedText}</p>
+          </div>
+
+          <div class="stm-para-ai-box">
+            <div class="stm-para-ai-head">
+              <span><i class="fa-solid fa-wand-magic-sparkles" /> 让副 API 调整镜头与画面词（不耗生图点数）</span>
+              {drafts.length > 0 && !loading && (
+                <button
+                  type="button"
+                  class="stm-subapi-cfg-btn"
+                  title="不带旧草稿，围绕选中片段重新拆解一版全新的画面"
+                  onClick={() => { void runDraftGen({ keepExistingForRefine: false }); }}
+                >
+                  <i class="fa-solid fa-rotate" /> 重新拆词
+                </button>
+              )}
+            </div>
+            <div class="stm-para-chips">
+              {QUICK_SCENE_DIRECTIONS.map((d) => (
+                <button
+                  key={d.label}
+                  type="button"
+                  class="stm-para-chip"
+                  disabled={loading}
+                  title={d.prompt}
+                  onClick={() => {
+                    setInstruction(d.prompt);
+                    void runDraftGen({ customInstruction: d.prompt, keepExistingForRefine: drafts.length > 0 });
+                  }}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+            <div class="stm-para-ai-row">
+              <input
+                type="text"
+                class="text_pole stn-input"
+                placeholder="输入修改想法（如：改成仰视镜头、加上夜雨霓虹反光），留空直接换一版…"
+                value={instruction}
+                disabled={loading}
+                onInput={(e) => setInstruction((e.currentTarget as HTMLInputElement).value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void runDraftGen({ keepExistingForRefine: drafts.length > 0 });
+                  }
+                }}
+              />
+              {loading ? (
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-danger stm-para-ai-btn"
+                  onClick={cancelRequest}
+                >
+                  <i class="fa-solid fa-stop" />
+                  <span>停止</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-primary stm-para-ai-btn"
+                  onClick={() => { void runDraftGen({ keepExistingForRefine: drafts.length > 0 }); }}
+                >
+                  <i class="fa-solid fa-sparkles" />
+                  <span>{drafts.length > 0 ? '副 API 改词' : '生成生图词'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {loading && drafts.length === 0 && (
+            <div class="stm-sel-illust-status">
+              <i class="fa-solid fa-spinner fa-spin" />
+              <span>正在通过 <b>{activeChannelOpt?.shortLabel || '副 API'}</b> 拆解画面提示词…</span>
+            </div>
+          )}
+
+          {errMsg && (
+            <div class="stm-sel-illust-err">
+              <span><i class="fa-solid fa-circle-exclamation" /> {errMsg}</span>
+              <div class="stm-sel-illust-err-acts">
+                <button type="button" class="stn-btn stn-btn-small" onClick={() => { void runDraftGen({ keepExistingForRefine: false }); }}>
+                  重试拆词
+                </button>
+                {drafts.length === 0 && (
+                  <button
+                    type="button"
+                    class="stn-btn stn-btn-small stn-btn-quiet"
+                    onClick={() => {
+                      setErrMsg('');
+                      setDrafts([createEmptyPlan(st.anchorText || st.selectedText, st.charName)]);
+                      setActiveIdx(0);
+                    }}
+                  >
+                    手动填写标签
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activePlan && (
+            <div class="stm-sel-illust-editor">
+              <div class="stm-sel-illust-tabs">
+                <div class="stm-sel-illust-tab-list" role="tablist">
+                  {drafts.map((d, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      role="tab"
+                      aria-selected={idx === activeIdx}
+                      class={`stm-sel-illust-tab ${idx === activeIdx ? 'active' : ''}`}
+                      onClick={() => setActiveIdx(idx)}
+                    >
+                      <span>画面 {idx + 1}</span>
+                      {d.captionZh && <small>{d.captionZh.slice(0, 10)}</small>}
+                    </button>
+                  ))}
+                </div>
+                <div class="stm-sel-illust-tab-acts">
+                  {drafts.length < 4 && (
+                    <button
+                      type="button"
+                      class="stm-subapi-cfg-btn"
+                      title="复制当前画面并新增一个分镜槽位（最多 4 张）"
+                      onClick={() => {
+                        const clone: DirectorScenePlan = {
+                          ...activePlan,
+                          captionZh: `${activePlan.captionZh || '分镜'}（机位 ${drafts.length + 1}）`,
+                          presentCharacters: activePlan.presentCharacters?.map((c) => ({ ...c })),
+                        };
+                        const next = [...drafts, clone];
+                        setDrafts(next);
+                        setActiveIdx(next.length - 1);
+                        setShotCount(next.length);
+                      }}
+                    >
+                      + 新增机位
+                    </button>
+                  )}
+                  {drafts.length > 1 && (
+                    <button
+                      type="button"
+                      class="stm-subapi-cfg-btn is-danger"
+                      title="移除当前这张分镜"
+                      onClick={() => {
+                        const next = drafts.filter((_, idx) => idx !== activeIdx);
+                        setDrafts(next);
+                        setActiveIdx((prev) => Math.max(0, Math.min(prev, next.length - 1)));
+                        setShotCount(next.length);
+                      }}
+                    >
+                      移除此张
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div class="stm-sel-illust-grid">
+                <label class="stm-sel-field">
+                  <span>画面简述（中文备忘）</span>
+                  <input
+                    type="text"
+                    class="text_pole stn-input"
+                    value={activePlan.captionZh || ''}
+                    placeholder="如：窗边逆光侧影"
+                    onInput={(e) => patchActivePlan({ captionZh: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                </label>
+
+                <label class="stm-sel-field">
+                  <span>画幅方向</span>
+                  <select
+                    class="text_pole stn-select"
+                    value={activePlan.orientation || ''}
+                    onChange={(e) => {
+                      const v = (e.currentTarget as HTMLSelectElement).value;
+                      patchActivePlan({ orientation: v === 'portrait' || v === 'landscape' ? v : undefined });
+                    }}
+                  >
+                    <option value="">跟随星绘全局方向</option>
+                    <option value="portrait">竖图（人物特写 / 半身）</option>
+                    <option value="landscape">横图（双人互动 / 宽景）</option>
+                  </select>
+                </label>
+
+                <label class="stm-sel-field">
+                  <span>出镜构成</span>
+                  <select
+                    class="text_pole stn-select"
+                    value={activePlan.cast}
+                    onChange={(e) => patchActivePlan({ cast: (e.currentTarget as HTMLSelectElement).value as CastKind })}
+                  >
+                    <option value="char">单人 / 角色主场</option>
+                    <option value="both">双人或多人同框</option>
+                    <option value="user">玩家主控单人</option>
+                    <option value="scenery">纯风景 / 物品空镜</option>
+                  </select>
+                </label>
+              </div>
+
+              {activePlan.cast !== 'scenery' && (
+                <div class="stm-sel-chars-box">
+                  <div class="stm-sel-chars-head">
+                    <span>出场人物与神态动作（自动匹配角色库锁脸）</span>
+                    <button
+                      type="button"
+                      class="stm-subapi-cfg-btn"
+                      onClick={() => {
+                        const nextChars = [...presentList, { name: '', dynamicTags: 'looking at viewer' }];
+                        patchActivePlan({ presentCharacters: nextChars });
+                      }}
+                    >
+                      + 添加人物
+                    </button>
+                  </div>
+
+                  {quickAddRoster.length > 0 && (
+                    <div class="stm-sel-roster-picks">
+                      <small>点选加入在场角色：</small>
+                      {quickAddRoster.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          class="stm-para-chip"
+                          onClick={() => {
+                            const nextChars = [...presentList, { name: r.name, dynamicTags: 'looking at viewer' }];
+                            patchActivePlan({
+                              presentCharacters: nextChars,
+                              cast: nextChars.length >= 2 ? 'both' : activePlan.cast,
+                            });
+                          }}
+                        >
+                          + {r.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {presentList.length > 0 ? (
+                    <div class="stm-sel-char-rows">
+                      {presentList.map((ch, idx) => (
+                        <div key={idx} class="stm-sel-char-row">
+                          <input
+                            type="text"
+                            class="text_pole stn-input stm-sel-char-name"
+                            placeholder="角色真名"
+                            value={ch.name}
+                            onInput={(e) => {
+                              const val = (e.currentTarget as HTMLInputElement).value;
+                              const next = presentList.map((item, i) => (i === idx ? { ...item, name: val } : item));
+                              patchActivePlan({ presentCharacters: next });
+                            }}
+                          />
+                          <input
+                            type="text"
+                            class="text_pole stn-input stm-sel-char-tags"
+                            placeholder="本幕神态、动作、临时着装（英文 Tag，逗号分隔）"
+                            value={ch.dynamicTags || ''}
+                            onInput={(e) => {
+                              const val = (e.currentTarget as HTMLInputElement).value;
+                              const next = presentList.map((item, i) => (i === idx ? { ...item, dynamicTags: val } : item));
+                              patchActivePlan({ presentCharacters: next });
+                            }}
+                          />
+                          <button
+                            type="button"
+                            class="stm-sel-char-del"
+                            title="从本张画面移除此人物"
+                            onClick={() => {
+                              const next = presentList.filter((_, i) => i !== idx);
+                              patchActivePlan({ presentCharacters: next });
+                            }}
+                          >
+                            <i class="fa-solid fa-xmark" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div class="stm-sel-illust-grid two-col">
+                      <label class="stm-sel-field">
+                        <span>角色动态神态与动作词</span>
+                        <input
+                          type="text"
+                          class="text_pole stn-input"
+                          value={activePlan.charDynamicTags || ''}
+                          placeholder="如：smiling, leaning forward, holding umbrella"
+                          onInput={(e) => patchActivePlan({ charDynamicTags: (e.currentTarget as HTMLInputElement).value })}
+                        />
+                      </label>
+                      {(activePlan.cast === 'both' || activePlan.cast === 'user') && (
+                        <label class="stm-sel-field">
+                          <span>玩家主控动态动作词</span>
+                          <input
+                            type="text"
+                            class="text_pole stn-input"
+                            value={activePlan.userDynamicTags || ''}
+                            placeholder="如：from behind, reaching out"
+                            onInput={(e) => patchActivePlan({ userDynamicTags: (e.currentTarget as HTMLInputElement).value })}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div class="stm-sel-illust-grid two-col">
+                <label class="stm-sel-field">
+                  <span>构图机位与互动标签（英文 Tag）</span>
+                  <textarea
+                    class="text_pole stm-sel-textarea"
+                    rows={2}
+                    value={activePlan.interactionTags || ''}
+                    placeholder="如：cowboy shot, dutch angle, eye contact, depth of field"
+                    onInput={(e) => patchActivePlan({ interactionTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                  />
+                </label>
+
+                <label class="stm-sel-field">
+                  <span>环境背景与光影氛围（英文 Tag）</span>
+                  <textarea
+                    class="text_pole stm-sel-textarea"
+                    rows={2}
+                    value={activePlan.sceneTags || ''}
+                    placeholder="如：rainy night, neon lights, window reflection, cinematic lighting"
+                    onInput={(e) => patchActivePlan({ sceneTags: (e.currentTarget as HTMLTextAreaElement).value })}
+                  />
+                </label>
+              </div>
+
+              <label class="stm-sel-field">
+                <span>英文自然语言画面补充（NAI V4 / 对话式生图增强，选填）</span>
+                <input
+                  type="text"
+                  class="text_pole stn-input"
+                  value={activePlan.nlSummary || ''}
+                  placeholder="可留空；填写时将融合进最终自然语言画面描述中"
+                  onInput={(e) => patchActivePlan({ nlSummary: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </label>
+
+              {assembledPreview && (
+                <details class="stm-sel-illust-preview">
+                  <summary>
+                    <span>查看最终合成提示词（已自动拼入当前画师串与角色库锁脸词）</span>
+                    <button
+                      type="button"
+                      class="stm-subapi-cfg-btn"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void copyActivePrompt();
+                      }}
+                    >
+                      <i class="fa-regular fa-copy" /> 复制正向词
+                    </button>
+                  </summary>
+                  <div class="stm-sel-preview-box">
+                    <code>{assembledPreview.fullPrompt}</code>
+                    {assembledPreview.characterPrompts.length > 0 && (
+                      <div class="stm-sel-preview-parts">
+                        {assembledPreview.characterPrompts.map((cp, idx) => (
+                          <div key={idx}><b>角色分区 {idx + 1}：</b><code>{cp.prompt}</code></div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </details>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div class="stm-para-foot">
+          <button
+            type="button"
+            class="stn-btn stn-btn-small stn-btn-quiet"
+            disabled={!activePlan}
+            onClick={() => { void copyActivePrompt(); }}
+          >
+            <i class="fa-regular fa-copy" /> 仅复制生图词
+          </button>
+          <div class="stm-para-foot-right">
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              onClick={handleClose}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="stn-btn stn-btn-primary"
+              disabled={loading || drafts.length === 0}
+              onClick={handleConfirmGenerate}
+            >
+              <i class="fa-solid fa-palette" /> 确认生图（{drafts.length || 1} 张）
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+export default SelectionIllustDialog;

@@ -233,7 +233,17 @@
 }
 .st-ps-window .fa-folder {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/%3E%3C/svg%3E");
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2Z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'/%3E%3C/svg%3E");
+}
+.st-ps-window .fa-file-import,
+.st-ps-async-dialog .fa-file-import {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/%3E%3Cpolyline points='17 8 12 3 7 8'/%3E%3Cline x1='12' x2='12' y1='3' y2='15'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/%3E%3Cpolyline points='17 8 12 3 7 8'/%3E%3Cline x1='12' x2='12' y1='3' y2='15'/%3E%3C/svg%3E");
+}
+.st-ps-window .fa-trash-can,
+.st-ps-async-dialog .fa-trash-can {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6'/%3E%3Cpath d='M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'/%3E%3Cline x1='10' x2='10' y1='11' y2='17'/%3E%3Cline x1='14' x2='14' y1='11' y2='17'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6'/%3E%3Cpath d='M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'/%3E%3Cline x1='10' x2='10' y1='11' y2='17'/%3E%3Cline x1='14' x2='14' y1='11' y2='17'/%3E%3C/svg%3E");
 }
 
 /* 按钮体系：深灰次级按钮 + Vercel 纯白高对比主按钮 */
@@ -1848,6 +1858,19 @@ select.st-ps-select {
   font-weight: 600;
 }
 
+.st-ps-beam-btn.is-danger {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.36);
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.st-ps-beam-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(239, 68, 68, 0.56);
+  color: #ffffff;
+}
+
 /* 展开预览与行内编辑 */
 .st-ps-detail-box,
 .st-ps-inline-editor {
@@ -2001,6 +2024,24 @@ select.st-ps-select {
   font-size: 12.8px;
   line-height: 1.5;
   color: #c8cdd6;
+}
+
+.st-ps-dialog-input {
+  width: 100% !important;
+  height: 36px !important;
+  padding: 0 11px !important;
+  margin: 4px 0 0 !important;
+  border-radius: 8px !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  background: var(--ps-bg-input, #090a0d) !important;
+  color: var(--ps-text-main, #f4f6f9) !important;
+  font-size: 13px !important;
+  box-sizing: border-box;
+}
+
+.st-ps-dialog-input:focus {
+  border-color: var(--ps-ice, #38bdf8) !important;
+  outline: none !important;
 }
 
 .st-ps-dialog-actions {
@@ -2183,15 +2224,16 @@ select.st-ps-select {
 
   .st-ps-manage-top-acts {
     margin-left: auto;
+    flex-wrap: wrap;
   }
 
-  .st-ps-manage-picker-slot {
+  .st-ps-modal-root:not(.stm-embedded-stitcher) .st-ps-manage-picker-slot {
     order: 3;
     flex: 1 1 100%;
     min-width: 100%;
   }
 
-  .st-ps-manage-picker-slot .st-ps-picker-trigger {
+  .st-ps-modal-root:not(.stm-embedded-stitcher) .st-ps-manage-picker-slot .st-ps-picker-trigger {
     width: 100%;
     flex: 1 1 100%;
   }

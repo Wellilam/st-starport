@@ -408,6 +408,124 @@ function confirmUserAction(title, messageHtml, { okText = '确认', cancelText =
   });
 }
 
+function promptUserInput(
+  title,
+  bodyHtml,
+  initialValue = '',
+  { okText = '保存', cancelText = '取消', placeholder = '' } = {}
+) {
+  return new Promise((resolve) => {
+    const existing = document.getElementById('stm_ps_confirm_dialog');
+    if (existing) existing.remove();
+
+    const dialog = document.createElement('dialog');
+    dialog.id = 'stm_ps_confirm_dialog';
+    dialog.className = 'st-ps-async-dialog';
+    dialog.innerHTML = `
+      <div class="st-ps-dialog-card">
+        <div class="st-ps-dialog-title">${escapeHtml(title)}</div>
+        ${bodyHtml ? `<div class="st-ps-dialog-body">${bodyHtml}</div>` : ''}
+        <input type="text" class="text_pole st-ps-dialog-input" value="${escapeAttr(initialValue)}" placeholder="${escapeAttr(placeholder)}" />
+        <div class="st-ps-dialog-actions">
+          <button type="button" class="menu_button interactable" data-dialog-action="cancel">${escapeHtml(cancelText)}</button>
+          <button type="button" class="menu_button interactable st-ps-btn-accent" data-dialog-action="ok">${escapeHtml(okText)}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(dialog);
+    const inputEl = dialog.querySelector('.st-ps-dialog-input');
+
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (dialog.open) dialog.close();
+      } catch (_e) {}
+      dialog.remove();
+      resolve(val);
+    };
+
+    dialog.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      finish(null);
+    });
+    inputEl?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(String(inputEl.value ?? ''));
+      }
+    });
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target === dialog) {
+        finish(null);
+        return;
+      }
+      const btn = ev.target.closest('[data-dialog-action]');
+      if (!btn) return;
+      if (btn.getAttribute('data-dialog-action') === 'ok') {
+        finish(String(inputEl?.value ?? ''));
+      } else {
+        finish(null);
+      }
+    });
+
+    try {
+      dialog.showModal();
+    } catch (_e) {
+      dialog.setAttribute('open', 'open');
+    }
+    setTimeout(() => {
+      inputEl?.focus();
+      inputEl?.select?.();
+    }, 10);
+  });
+}
+
+function notifyHostResourcesMutated() {
+  try {
+    globalThis.dispatchEvent?.(new CustomEvent('stm:resources-mutated'));
+  } catch (_e) {}
+}
+
+function encodeUtf8ToBase64(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ''));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+async function uploadAutoBackupBeforeDelete(kind, name, dataObj) {
+  if (!dataObj) return '';
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\..+$/, '')
+    .replace('T', '-');
+  const file = `stn-deleted-${kind}-${stamp}.json`;
+  const payloadText = JSON.stringify(
+    {
+      stnDeleted: kind,
+      at: new Date().toISOString(),
+      items: [{ name, data: dataObj }],
+    },
+    null,
+    2
+  );
+  try {
+    const resp = await fetch('/api/files/upload', {
+      method: 'POST',
+      headers: getRequestHeadersJson(),
+      body: JSON.stringify({ name: file, data: encodeUtf8ToBase64(payloadText) }),
+    });
+    if (resp.ok) return file;
+  } catch (_e) {}
+  downloadJsonFile(`${sanitizeFileStem(name, kind)}_删除前自动备份.json`, dataObj);
+  return '本地下载备份';
+}
+
 function downloadJsonFile(fileName, dataObj) {
   const safeName = String(fileName || 'export.json').endsWith('.json')
     ? String(fileName)
@@ -1020,6 +1138,7 @@ async function saveHostOpenAiPreset(
           cleanName;
       state.loadedHostPresets.set(resolvedSavedName, deepClone(payload));
       syncActiveHostPresetExtensions(resolvedSavedName);
+      notifyHostResourcesMutated();
       return resolvedSavedName;
     }
 
@@ -1046,6 +1165,7 @@ async function saveHostOpenAiPreset(
       } catch (_e) {}
     }
     syncActiveHostPresetExtensions(resolvedSavedName);
+    notifyHostResourcesMutated();
     return resolvedSavedName;
   }
 
@@ -1067,6 +1187,7 @@ async function saveHostOpenAiPreset(
   state.loadedHostPresets.set(savedName, deepClone(payload));
   refreshHostPresetNames();
   syncActiveHostPresetExtensions(savedName);
+  notifyHostResourcesMutated();
   return savedName;
 }
 
@@ -1346,7 +1467,119 @@ async function saveHostWorldbook(targetName, worldData) {
   if (!state.hostWorldbookNames.includes(cleanName)) {
     state.hostWorldbookNames.push(cleanName);
   }
+  if (Array.isArray(state.apiFetchedWorldbookNames) && !state.apiFetchedWorldbookNames.includes(cleanName)) {
+    state.apiFetchedWorldbookNames.push(cleanName);
+  }
+  notifyHostResourcesMutated();
   return cleanName;
+}
+
+async function deleteHostOpenAiPreset(targetName, { fallbackPreset = '' } = {}) {
+  const cleanName = String(targetName || '').trim();
+  if (!cleanName) return false;
+  const pm = getOpenAiPresetManager();
+  const activeName = getActiveOpenAiPresetName();
+  if (
+    fallbackPreset &&
+    activeName &&
+    activeName.toLowerCase() === cleanName.toLowerCase() &&
+    pm &&
+    typeof pm.selectPreset === 'function'
+  ) {
+    const optVal = pm.findPreset?.(fallbackPreset);
+    if (optVal !== undefined && optVal !== null && optVal !== '') {
+      const settle = waitForOaiPresetChangeSettle(350);
+      await pm.selectPreset(optVal);
+      await settle;
+    }
+  }
+
+  let deleted = false;
+  if (pm && typeof pm.deletePreset === 'function') {
+    deleted = (await pm.deletePreset(cleanName)) !== false;
+  } else {
+    const resp = await fetch('/api/presets/delete', {
+      method: 'POST',
+      headers: getRequestHeadersJson(),
+      body: JSON.stringify({ name: cleanName, apiId: 'openai' }),
+    });
+    deleted = resp.ok;
+  }
+  if (!deleted) return false;
+
+  state.loadedHostPresets.delete(cleanName);
+  for (const k of [...state.loadedHostPresets.keys()]) {
+    if (k.toLowerCase() === cleanName.toLowerCase()) state.loadedHostPresets.delete(k);
+  }
+  refreshHostPresetNames();
+  state.hostPresetNames = state.hostPresetNames.filter(
+    (n) => n.toLowerCase() !== cleanName.toLowerCase()
+  );
+  notifyHostResourcesMutated();
+  return true;
+}
+
+async function deleteHostWorldbook(targetName) {
+  const cleanName = String(targetName || '')
+    .trim()
+    .replace(/\.json$/i, '');
+  if (!cleanName || cleanName === '__NEW_BLANK__') return false;
+
+  await probeHostModules();
+  const ctx = getContext();
+  let deleted = false;
+
+  if (typeof state.hostWorldInfoModule?.deleteWorldInfo === 'function') {
+    deleted = Boolean(await state.hostWorldInfoModule.deleteWorldInfo(cleanName));
+  } else if (typeof ctx?.deleteWorldInfo === 'function') {
+    deleted = Boolean(await ctx.deleteWorldInfo(cleanName));
+  } else {
+    const resp = await fetch('/api/worldinfo/delete', {
+      method: 'POST',
+      headers: getRequestHeadersJson(),
+      body: JSON.stringify({ name: cleanName }),
+    });
+    deleted = resp.ok;
+    if (deleted) {
+      try {
+        await (ctx?.updateWorldInfoList?.() ?? state.hostWorldInfoModule?.updateWorldInfoList?.());
+      } catch (_e) {}
+    }
+  }
+  if (!deleted) return false;
+
+  state.loadedHostWorldbooks.delete(cleanName);
+  state.hostWorldInfoModule?.worldInfoCache?.delete?.(cleanName);
+  if (Array.isArray(state.apiFetchedWorldbookNames)) {
+    state.apiFetchedWorldbookNames = state.apiFetchedWorldbookNames.filter(
+      (n) => n.toLowerCase() !== cleanName.toLowerCase()
+    );
+  }
+  refreshHostWorldbookNames();
+  state.hostWorldbookNames = state.hostWorldbookNames.filter(
+    (n) => n.toLowerCase() !== cleanName.toLowerCase()
+  );
+  notifyHostResourcesMutated();
+  return true;
+}
+
+function retargetWorldbookReferencesAfterRename(oldName, newName) {
+  try {
+    const ctx = getContext();
+    const selList = state.hostWorldInfoModule?.selected_world_info;
+    if (Array.isArray(selList)) {
+      const idx = selList.indexOf(oldName);
+      if (idx >= 0 && !selList.includes(newName)) selList[idx] = newName;
+    }
+    if (ctx?.powerUserSettings?.persona_description_lorebook === oldName) {
+      ctx.powerUserSettings.persona_description_lorebook = newName;
+    }
+    if (ctx?.chatMetadata?.world_info === oldName) {
+      ctx.chatMetadata.world_info = newName;
+      ctx.saveMetadataDebounced?.();
+    }
+    ctx?.saveSettingsDebounced?.();
+  } catch (_e) {}
 }
 
 /* ============================================================================
@@ -3515,6 +3748,96 @@ function togglePresetDraftEntryEnabled(itemId) {
   state.presetDraft.dirty = true;
 }
 
+function addNewPresetDraftEntry() {
+  if (!state.presetDraft) resetPresetDraftFromHost(true);
+  if (!state.presetDraft) return null;
+  const draftData = state.presetDraft.data;
+  if (!Array.isArray(draftData.prompts)) draftData.prompts = [];
+
+  const existingIds = new Set(draftData.prompts.map((p) => String(p?.identifier || '')));
+  let newId = `custom_prompt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  while (existingIds.has(newId)) {
+    newId = `custom_prompt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  draftData.prompts.push({
+    identifier: newId,
+    name: '新建提示词条目',
+    system_prompt: false,
+    marker: false,
+    role: 'system',
+    content: '',
+    injection_position: 0,
+    injection_depth: 4,
+    injection_order: 100,
+    forbid_overrides: false,
+  });
+
+  for (const bucket of draftData.prompt_order || []) {
+    if (Array.isArray(bucket?.order)) {
+      bucket.order.unshift({ identifier: newId, enabled: true });
+    }
+  }
+
+  state.presetDraft.dirty = true;
+  state.expandedTargetPresetIds.add(newId);
+  state.justInsertedPresetIds.clear();
+  state.justInsertedPresetIds.add(newId);
+  return newId;
+}
+
+function batchDeletePresetDraftEntries(itemIds) {
+  if (!state.presetDraft || !Array.isArray(itemIds) || itemIds.length === 0) {
+    return { deletedCount: 0, skippedCount: 0 };
+  }
+  const draftData = state.presetDraft.data;
+  const promptById = new Map(
+    (draftData.prompts || []).map((p) => [String(p?.identifier || ''), p])
+  );
+  const deletableSet = new Set();
+  let skippedCount = 0;
+
+  for (const rawId of itemIds) {
+    const id = String(rawId || '');
+    if (!id) continue;
+    const p = promptById.get(id);
+    if (!p || isBuiltinSystemPrompt(p)) {
+      skippedCount += 1;
+      continue;
+    }
+    deletableSet.add(id);
+  }
+
+  if (deletableSet.size === 0) {
+    return { deletedCount: 0, skippedCount };
+  }
+
+  draftData.prompts = (draftData.prompts || []).filter(
+    (p) => !deletableSet.has(String(p?.identifier || ''))
+  );
+  for (const bucket of draftData.prompt_order || []) {
+    if (Array.isArray(bucket?.order)) {
+      bucket.order = bucket.order.filter(
+        (o) => !deletableSet.has(String(o?.identifier || ''))
+      );
+    }
+  }
+  pruneOrphanBaibaiPromptGroups(draftData, deletableSet);
+
+  for (const id of deletableSet) {
+    state.presetDraft.stagedMeta.delete(id);
+    state.expandedTargetPresetIds.delete(id);
+    state.justInsertedPresetIds.delete(id);
+    state.manageSelectedPresetIds.delete(id);
+  }
+  if (deletableSet.has(state.presetAnchorTargetId)) {
+    state.presetAnchorTargetId = 'chatHistory';
+    state.presetAnchorPos = 'before';
+  }
+  state.presetDraft.dirty = true;
+  return { deletedCount: deletableSet.size, skippedCount };
+}
+
 function deletePresetDraftEntry(itemId) {
   if (!state.presetDraft || !itemId) return;
   const draftData = state.presetDraft.data;
@@ -4640,6 +4963,63 @@ function stepMoveWbDraftEntry(uid, direction) {
   state.wbDraft.dirty = true;
 }
 
+function addNewWbDraftEntry() {
+  if (!state.wbDraft) resetWbDraftFromHost(true);
+  if (!state.wbDraft) return null;
+  const entriesObj = state.wbDraft.data.entries || (state.wbDraft.data.entries = {});
+  const maxUid = Object.keys(entriesObj).reduce((acc, k) => {
+    const n = Number(k);
+    const eu = Number(entriesObj[k]?.uid);
+    return Math.max(acc, Number.isFinite(n) ? n : -1, Number.isFinite(eu) ? eu : -1);
+  }, -1);
+  const newUid = maxUid + 1;
+  const fresh = normalizeSingleWorldbookEntry(
+    {
+      uid: newUid,
+      comment: '新建设定条目',
+      key: [],
+      content: '',
+      constant: false,
+      disable: false,
+      position: 0,
+      depth: 4,
+    },
+    newUid,
+  );
+  entriesObj[String(newUid)] = fresh;
+  state.wbDraft.uidOrder.unshift(newUid);
+  syncWbDraftOrdersFromUidOrder();
+  state.wbDraft.dirty = true;
+  state.expandedTargetWbUids.add(newUid);
+  state.justInsertedWbUids.add(newUid);
+  return newUid;
+}
+
+function batchDeleteWbDraftEntries(uids) {
+  if (!state.wbDraft || !Array.isArray(uids) || uids.length === 0) return 0;
+  const uidSet = new Set(
+    uids
+      .map((u) => Number(u))
+      .filter((n) => Number.isInteger(n) && Object.hasOwn(state.wbDraft.data?.entries || {}, String(n)))
+  );
+  if (uidSet.size === 0) return 0;
+
+  for (const u of uidSet) {
+    delete state.wbDraft.data.entries[String(u)];
+    state.wbDraft.stagedMeta.delete(u);
+    state.expandedTargetWbUids.delete(u);
+    state.justInsertedWbUids.delete(u);
+    state.manageSelectedWbUids.delete(u);
+  }
+  state.wbDraft.uidOrder = state.wbDraft.uidOrder.filter((x) => !uidSet.has(x));
+  if (uidSet.has(Number(state.wbAnchorTargetUid))) {
+    state.wbAnchorTargetUid = state.wbDraft.uidOrder[0] ?? '__BOTTOM__';
+  }
+  syncWbDraftOrdersFromUidOrder();
+  state.wbDraft.dirty = true;
+  return uidSet.size;
+}
+
 function deleteWbDraftEntry(uid) {
   if (!state.wbDraft) return;
   const u = Number(uid);
@@ -4869,7 +5249,7 @@ function parseExternalJsonPayload(fileName, rawText) {
 
   const baseTitle =
     String(fileName || '外部文件.json')
-      .replace(/\.(json|png)$/i, '')
+      .replace(/\.(json|lorebook|settings|png)$/i, '')
       .trim() || '外部文件';
 
   // 1) Chat Completion 预设 JSON
@@ -5971,16 +6351,19 @@ function renderResourcePickerPopoverHtml() {
           ${rowsHtml}
         </div>
 
-        ${
-          isSource
-            ? `<div class="st-ps-picker-foot">
-                <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="${activeTab === 'worldbook' ? 'worldbook' : 'preset'}">
+        <div class="st-ps-picker-foot">
+          ${
+            isSource
+              ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="open-external-json" data-expect="${activeTab === 'worldbook' ? 'worldbook' : 'preset'}">
                   <i class="fa-solid fa-folder-open"></i>
                   <span>+ 免导入打开本地 JSON / 角色卡 PNG</span>
-                </button>
-              </div>`
-            : ''
-        }
+                </button>`
+              : `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="import-host-resource" data-expect="${activeTab === 'worldbook' ? 'worldbook' : 'preset'}">
+                  <i class="fa-solid fa-file-import"></i>
+                  <span>+ 导入本地预设 / 世界书到酒馆</span>
+                </button>`
+          }
+        </div>
       </div>
     </div>
   `;
@@ -8121,6 +8504,7 @@ function renderStandaloneManagePaneHtml() {
             <button type="button" class="st-ps-beam-btn" data-action="execute-manage-batch-enable" data-enable="0">全停用</button>
             <button type="button" class="st-ps-beam-btn" data-action="assign-manage-baibai-group" title="将已选条目归入或新建柏宝箱兼容分组（与 ST-BaiBai-Tools 同步）">建组/归组</button>
             <button type="button" class="st-ps-beam-btn" data-action="detach-manage-baibai-group" title="将已选条目移出所属柏宝箱分组">移出分组</button>
+            <button type="button" class="st-ps-beam-btn is-danger" data-action="execute-manage-batch-delete" title="批量删除已选自定义条目（系统内置槽自动保留）">删除已选</button>
             <button type="button" class="st-ps-text-act" data-action="clear-manage-selection">取消</button>
           </div>`
         : '';
@@ -8306,6 +8690,7 @@ function renderStandaloneManagePaneHtml() {
                     <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-regex" data-dir="up" data-regex-id="${escapeAttr(rx.id)}"><i class="fa-solid fa-arrow-up"></i></button>
                     <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-regex" data-dir="down" data-regex-id="${escapeAttr(rx.id)}"><i class="fa-solid fa-arrow-down"></i></button>
                     <button type="button" class="st-ps-icon-act" data-action="toggle-target-regex-expand" data-regex-id="${escapeAttr(rx.id)}"><i class="fa-solid ${isRxExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>
+                    ${savedRxBatch ? '' : `<button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-preset-regex" data-regex-id="${escapeAttr(rx.id)}" title="删除此预设正则"><i class="fa-solid fa-xmark"></i></button>`}
                   </div>
                 </div>
                 ${
@@ -8348,6 +8733,7 @@ function renderStandaloneManagePaneHtml() {
                     <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-script" data-dir="up" data-script-id="${escapeAttr(sc.id)}"><i class="fa-solid fa-arrow-up"></i></button>
                     <button type="button" class="st-ps-icon-act" data-action="move-draft-preset-script" data-dir="down" data-script-id="${escapeAttr(sc.id)}"><i class="fa-solid fa-arrow-down"></i></button>
                     <button type="button" class="st-ps-icon-act" data-action="toggle-target-script-expand" data-script-id="${escapeAttr(sc.id)}"><i class="fa-solid ${isScExpanded ? 'fa-chevron-up' : 'fa-pen-to-square'}"></i></button>
+                    ${savedScBatch ? '' : `<button type="button" class="st-ps-icon-act is-del" data-action="delete-draft-preset-script" data-script-id="${escapeAttr(sc.id)}" title="删除此预设脚本"><i class="fa-solid fa-xmark"></i></button>`}
                   </div>
                 </div>
                 ${
@@ -8380,6 +8766,14 @@ function renderStandaloneManagePaneHtml() {
               ${renderPickerTriggerHtml('target')}
             </div>
             <div class="st-ps-manage-top-acts">
+              <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="add-draft-preset-item" title="在当前预设顶部新建一条自定义提示词并展开编辑">
+                <i class="fa-solid fa-plus"></i>
+                <span>新条目</span>
+              </button>
+              <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="import-host-resource" data-expect="preset" title="将本地预设 JSON 导入酒馆并直接切换打开">
+                <i class="fa-solid fa-file-import"></i>
+                <span>导入</span>
+              </button>
               ${
                 totalUnsewBadgeCount > 0
                   ? `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.presetShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-preset-history-drawer">
@@ -8393,7 +8787,13 @@ function renderStandaloneManagePaneHtml() {
                   ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="reset-preset-draft">重置</button>`
                   : ''
               }
-              <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-preset">备份</button>
+              ${
+                state.presetTargetName
+                  ? `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="rename-host-preset" title="重命名当前预设">改名</button>
+                     <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-preset" title="导出当前预设未修改前的原始备份 JSON">备份</button>
+                     <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="delete-host-preset" title="删除当前预设（删除前自动备份）">删除</button>`
+                  : ''
+              }
             </div>
           </div>
 
@@ -8516,6 +8916,7 @@ function renderStandaloneManagePaneHtml() {
           <button type="button" class="st-ps-beam-btn" data-action="execute-manage-batch-edge" data-edge="bottom">置底</button>
           <button type="button" class="st-ps-beam-btn" data-action="execute-manage-batch-enable" data-enable="1">全启用</button>
           <button type="button" class="st-ps-beam-btn" data-action="execute-manage-batch-enable" data-enable="0">全停用</button>
+          <button type="button" class="st-ps-beam-btn is-danger" data-action="execute-manage-batch-delete" title="批量移除当前勾选的世界书条目">删除已选</button>
           <button type="button" class="st-ps-text-act" data-action="clear-manage-selection">取消</button>
         </div>`
       : '';
@@ -8639,6 +9040,14 @@ function renderStandaloneManagePaneHtml() {
             ${renderPickerTriggerHtml('target')}
           </div>
           <div class="st-ps-manage-top-acts">
+            <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="add-draft-wb-item" title="在当前世界书顶部新建一条设定并展开编辑">
+              <i class="fa-solid fa-plus"></i>
+              <span>新条目</span>
+            </button>
+            <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="import-host-resource" data-expect="worldbook" title="将本地世界书 JSON / Lorebook / 带世界书的角色卡 PNG 导入酒馆并直接切换打开">
+              <i class="fa-solid fa-file-import"></i>
+              <span>导入</span>
+            </button>
             ${
               totalUnsewBadgeCount > 0
                 ? `<button type="button" class="menu_button interactable st-ps-compact-btn ${state.wbShowHistoryDrawer ? 'is-active' : ''}" data-action="toggle-wb-history-drawer">
@@ -8655,7 +9064,9 @@ function renderStandaloneManagePaneHtml() {
             ${
               isBlankBase
                 ? ''
-                : `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-wb">备份</button>`
+                : `<button type="button" class="menu_button interactable st-ps-compact-btn" data-action="rename-host-wb" title="重命名当前世界书（同步更新全局启用与角色绑定）">改名</button>
+                   <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="backup-base-wb" title="导出当前世界书未修改前的原始备份 JSON">备份</button>
+                   <button type="button" class="menu_button interactable st-ps-compact-btn st-ps-btn-danger" data-action="delete-host-wb" title="从酒馆删除整本世界书（删除前自动备份）">删除</button>`
             }
           </div>
         </div>
@@ -8710,9 +9121,27 @@ function renderStandaloneManagePaneHtml() {
   `;
 }
 
+function resolveEffectiveScrollContainer(el) {
+  let cur = el;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const st = window.getComputedStyle(cur);
+    if (/(auto|scroll)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 2) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return el?.closest?.('.st-ps-list') || el;
+}
+
 function renderWorkbenchModal() {
   const modal = document.getElementById('stm_ps_workbench_modal');
   if (!modal) return;
+
+  const outerScrollHost = modal.classList.contains('stm-embedded-stitcher')
+    ? resolveEffectiveScrollContainer(modal.parentElement)
+    : null;
+  const savedOuterScrollTop =
+    outerScrollHost && outerScrollHost !== modal ? outerScrollHost.scrollTop : null;
 
   const savedScrolls = new Map();
   modal.querySelectorAll('[data-scroll-id]').forEach((el) => {
@@ -8839,7 +9268,8 @@ function renderWorkbenchModal() {
         ${renderResourcePickerPopoverHtml()}
         ${renderInsertPositionPickerPopoverHtml()}
 
-        <input id="stm_ps_hidden_file_input" type="file" accept=".json,.png,application/json,image/png" multiple hidden />
+        <input id="stm_ps_hidden_file_input" type="file" accept=".json,.lorebook,.settings,.png,application/json,image/png" multiple hidden />
+        <input id="stm_ps_host_import_input" type="file" accept=".json,.lorebook,.settings,.png,application/json,image/png" multiple hidden />
       </div>
     </div>
   `;
@@ -8850,6 +9280,9 @@ function renderWorkbenchModal() {
       el.scrollTop = savedScrolls.get(key);
     }
   });
+  if (outerScrollHost && savedOuterScrollTop !== null) {
+    outerScrollHost.scrollTop = savedOuterScrollTop;
+  }
 
   if (state.pendingScrollToInserted) {
     state.pendingScrollToInserted = false;
@@ -8860,14 +9293,15 @@ function renderWorkbenchModal() {
         : '[data-scroll-id="right-wb"]';
     const rightList = modal.querySelector(listSelector);
     const firstInsertedRow = rightList?.querySelector('.is-just-inserted');
-    if (rightList && firstInsertedRow) {
-      const listRect = rightList.getBoundingClientRect();
+    const scrollBox = rightList ? resolveEffectiveScrollContainer(rightList) : null;
+    if (scrollBox && firstInsertedRow) {
+      const boxRect = scrollBox.getBoundingClientRect();
       const rowRect = firstInsertedRow.getBoundingClientRect();
       const deltaTop =
         rowRect.top -
-        listRect.top -
-        Math.max(24, (listRect.height - rowRect.height) / 2);
-      rightList.scrollTop = Math.max(0, rightList.scrollTop + deltaTop);
+        boxRect.top -
+        Math.max(24, (boxRect.height - rowRect.height) / 2);
+      scrollBox.scrollTop = Math.max(0, scrollBox.scrollTop + deltaTop);
     }
   }
 }
@@ -8999,6 +9433,326 @@ async function handleExternalJsonFilesSelected(fileList, expectedKind) {
 
   await ensureActiveResourcesHydrated();
   renderWorkbenchModal();
+}
+
+async function handleDirectHostImportFilesSelected(fileList, expectedDomain = 'preset') {
+  if (!fileList || fileList.length === 0) return;
+  refreshHostPresetNames();
+  await fetchHostWorldbookListFromApi({ force: false });
+
+  let lastImportedPreset = '';
+  let lastImportedWb = '';
+  let importedPresetCount = 0;
+  let importedWbCount = 0;
+
+  for (const file of Array.from(fileList)) {
+    try {
+      const isPng =
+        String(file.name || '').toLowerCase().endsWith('.png') ||
+        String(file.type || '').toLowerCase() === 'image/png';
+      const text = isPng
+        ? extractJsonTextFromPngBuffer(await file.arrayBuffer())
+        : await file.text();
+      const info = parseExternalJsonPayload(file.name, text);
+
+      if (info.kind === 'worldbook') {
+        const cleanName = sanitizeFileStem(
+          info.subKind === 'character_book'
+            ? info.sourceTitle.replace(/\s*\(卡内世界书\)\s*$/, '')
+            : info.sourceTitle || file.name,
+          '导入世界书'
+        );
+        const existingHit = state.hostWorldbookNames.find(
+          (n) => n.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (existingHit) {
+          const ok = await confirmUserAction(
+            '覆盖同名世界书？',
+            `酒馆里已存在同名世界书「<b>${escapeHtml(existingHit)}</b>」。<br>确认将继续覆盖导入；点取消则跳过此文件。`,
+            { okText: '覆盖导入', danger: true }
+          );
+          if (!ok) continue;
+        }
+        const savedName = await saveHostWorldbook(existingHit || cleanName, info.worldData);
+        lastImportedWb = savedName;
+        importedWbCount += 1;
+      } else if (info.kind === 'preset') {
+        if (info.subKind !== 'openai_preset') {
+          const extId = `ext_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          state.externalFiles.set(extId, { id: extId, fileName: file.name, ...info });
+          state.workspaceView = 'stitch';
+          state.presetSourceType = 'external';
+          state.presetSourceKey = extId;
+          applySourceTargetDomainPair('preset', 'preset');
+          notifyToast(
+            'info',
+            `「${file.name}」是独立正则/脚本包，已为您打开双栏缝合，可直接勾选缝入目标预设`
+          );
+          continue;
+        }
+
+        const cleanName = sanitizeFileStem(info.sourceTitle || file.name, '导入预设');
+        const existingHit = state.hostPresetNames.find(
+          (n) => n.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (existingHit) {
+          const ok = await confirmUserAction(
+            '覆盖同名预设？',
+            `酒馆里已存在同名预设「<b>${escapeHtml(existingHit)}</b>」。<br>确认将继续覆盖导入；点取消则跳过此文件。`,
+            { okText: '覆盖导入', danger: true }
+          );
+          if (!ok) continue;
+        }
+        const savedName = await saveHostOpenAiPreset(
+          existingHit || cleanName,
+          info.presetData,
+          { switchActive: false }
+        );
+        lastImportedPreset = savedName;
+        importedPresetCount += 1;
+      }
+    } catch (err) {
+      notifyToast('error', `导入「${file.name}」失败：${err?.message || err}`);
+    }
+  }
+
+  state.pickerOpenFor = '';
+  state.pickerShowAll = false;
+
+  if (lastImportedPreset && (expectedDomain === 'preset' || !lastImportedWb)) {
+    state.presetTargetName = lastImportedPreset;
+    state.presetNewNameDirty = false;
+    state.manageDomain = 'preset';
+    state.manageSelectedPresetIds.clear();
+    applySourceTargetDomainPair(isUsingPresetSource() ? 'preset' : 'worldbook', 'preset');
+    await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: false });
+    resetPresetDraftFromHost(true);
+    const entryCount = (state.presetDraft?.data?.prompts || []).length;
+    notifyToast(
+      'success',
+      importedPresetCount > 1
+        ? `已导入 ${importedPresetCount} 套预设，当前打开「${lastImportedPreset}」`
+        : `已导入预设「${lastImportedPreset}」（共 ${entryCount} 项）`
+    );
+  } else if (lastImportedWb) {
+    state.wbTargetName = lastImportedWb;
+    state.wbUserExplicitlyPickedBlank = false;
+    state.wbNewNameDirty = false;
+    state.manageDomain = 'worldbook';
+    state.manageSelectedWbUids.clear();
+    state.wbShowAllManageRows = false;
+    applySourceTargetDomainPair(isUsingPresetSource() ? 'preset' : 'worldbook', 'worldbook');
+    await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: true });
+    resetWbDraftFromHost(true);
+    const entryCount = Object.keys(state.wbDraft?.data?.entries || {}).length;
+    notifyToast(
+      'success',
+      importedWbCount > 1
+        ? `已导入 ${importedWbCount} 本世界书，当前打开「${lastImportedWb}」`
+        : `已导入世界书「${lastImportedWb}」（共 ${entryCount} 条）`
+    );
+  }
+
+  renderWorkbenchModal();
+}
+
+async function handleRenameCurrentHostPreset() {
+  const oldName = String(state.presetTargetName || '').trim();
+  if (!oldName) return;
+  const rawInput = await promptUserInput(
+    '重命名预设',
+    `为预设「<b>${escapeHtml(oldName)}</b>」输入新名称：`,
+    oldName,
+    { okText: '确认改名', placeholder: '输入新预设名称…' }
+  );
+  if (rawInput === null) return;
+  const newName = sanitizeFileStem(rawInput, '');
+  if (!newName || newName === oldName) return;
+
+  refreshHostPresetNames();
+  if (
+    newName.toLowerCase() !== oldName.toLowerCase() &&
+    state.hostPresetNames.some((n) => n.toLowerCase() === newName.toLowerCase())
+  ) {
+    notifyToast('warning', `酒馆里已有同名预设「${newName}」，请换一个名称`);
+    return;
+  }
+
+  try {
+    resetPresetDraftFromHost(false);
+    const liveBase =
+      (await resolveFreshBasePresetBeforeSave(oldName, state.presetDraft)) ||
+      readHostOpenAiPreset(oldName) ||
+      state.presetDraft?.data;
+    if (!liveBase) throw new Error('未能读取原预设数据');
+    const payload = state.presetDraft?.dirty
+      ? mergeStitchedDraftOntoLatestBase(liveBase, state.presetDraft)
+      : ensureValidOpenAiPresetStructure(deepClone(liveBase));
+
+    const wasActive = getActiveOpenAiPresetName().toLowerCase() === oldName.toLowerCase();
+    const savedName = await saveHostOpenAiPreset(newName, payload, { switchActive: wasActive });
+    if (savedName.toLowerCase() !== oldName.toLowerCase()) {
+      await deleteHostOpenAiPreset(oldName, { fallbackPreset: wasActive ? savedName : '' });
+    }
+    if (state.presetSourceType === 'host' && state.presetSourceKey === oldName) {
+      state.presetSourceKey = savedName;
+    }
+    state.presetTargetName = savedName;
+    state.presetNewNameDirty = false;
+    resetPresetDraftFromHost(true);
+    notifyToast('success', `已将预设重命名为「${savedName}」`);
+    renderWorkbenchModal();
+  } catch (err) {
+    notifyToast('error', `重命名预设失败：${err?.message || err}`);
+  }
+}
+
+async function handleRenameCurrentHostWb() {
+  const oldName = String(state.wbTargetName || '').trim();
+  if (!oldName || oldName === '__NEW_BLANK__') return;
+  const rawInput = await promptUserInput(
+    '重命名世界书',
+    `为世界书「<b>${escapeHtml(oldName)}</b>」输入新名称（全局启用与当前存档绑定将自动同步）：`,
+    oldName,
+    { okText: '确认改名', placeholder: '输入新世界书名称…' }
+  );
+  if (rawInput === null) return;
+  const newName = sanitizeFileStem(rawInput, '');
+  if (!newName || newName === oldName) return;
+
+  await fetchHostWorldbookListFromApi({ force: false });
+  if (
+    newName.toLowerCase() !== oldName.toLowerCase() &&
+    state.hostWorldbookNames.some((n) => n.toLowerCase() === newName.toLowerCase())
+  ) {
+    notifyToast('warning', `酒馆里已有同名世界书「${newName}」，请换一个名称`);
+    return;
+  }
+
+  try {
+    resetWbDraftFromHost(false);
+    let payload;
+    if (state.wbDraft?.dirty) {
+      syncWbDraftDisplayIndexFromUidOrder();
+      payload = ensureValidWorldbookObject(deepClone(state.wbDraft.data));
+    } else {
+      payload = await readHostWorldbook(oldName, { forceRefresh: true });
+    }
+    const savedName = await saveHostWorldbook(newName, payload);
+    retargetWorldbookReferencesAfterRename(oldName, savedName);
+    if (savedName.toLowerCase() !== oldName.toLowerCase()) {
+      await deleteHostWorldbook(oldName);
+    }
+    if (state.wbSourceType === 'host' && state.wbSourceKey === oldName) {
+      state.wbSourceKey = savedName;
+    }
+    state.wbTargetName = savedName;
+    state.wbNewNameDirty = false;
+    resetWbDraftFromHost(true);
+    notifyToast('success', `已将世界书重命名为「${savedName}」`);
+    renderWorkbenchModal();
+  } catch (err) {
+    notifyToast('error', `重命名世界书失败：${err?.message || err}`);
+  }
+}
+
+async function handleDeleteCurrentHostPreset() {
+  const target = String(state.presetTargetName || '').trim();
+  if (!target) return;
+  refreshHostPresetNames();
+  if (state.hostPresetNames.length <= 1) {
+    notifyToast('warning', '这是酒馆中唯一剩下的预设，无法删除');
+    return;
+  }
+
+  const activeName = getActiveOpenAiPresetName();
+  const isAct = Boolean(activeName && activeName.toLowerCase() === target.toLowerCase());
+  const fallback = state.hostPresetNames.find((n) => n.toLowerCase() !== target.toLowerCase()) || '';
+
+  const ok = await confirmUserAction(
+    `删除预设「${target}」？`,
+    isAct
+      ? `「<b>${escapeHtml(target)}</b>」是当前正在使用的预设。<br>确认删除将自动备份该预设、切到「<b>${escapeHtml(fallback)}</b>」并从酒馆移除它。`
+      : `将自动备份「<b>${escapeHtml(target)}</b>」并从酒馆预设列表中删除。确定继续吗？`,
+    { okText: '确认删除', danger: true }
+  );
+  if (!ok) return;
+
+  try {
+    const rawData =
+      (await hydrateHostOpenAiPresetIfNeeded(target)) ||
+      readHostOpenAiPreset(target) ||
+      state.presetDraft?.data;
+    if (rawData) {
+      await uploadAutoBackupBeforeDelete('preset', target, rawData);
+    }
+    const deleted = await deleteHostOpenAiPreset(target, {
+      fallbackPreset: isAct ? fallback : '',
+    });
+    if (!deleted) {
+      notifyToast('error', `没能删除预设「${target}」，请刷新后重试`);
+      return;
+    }
+
+    const nextTarget =
+      getActiveOpenAiPresetName() ||
+      state.hostPresetNames[0] ||
+      fallback ||
+      '';
+    if (state.presetSourceType === 'host' && state.presetSourceKey === target) {
+      state.presetSourceKey = nextTarget;
+    }
+    state.presetTargetName = nextTarget;
+    state.presetNewNameDirty = false;
+    state.manageSelectedPresetIds.clear();
+    await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: false });
+    resetPresetDraftFromHost(true);
+    notifyToast('success', `已删除预设「${target}」（已自动保存备份）`);
+    renderWorkbenchModal();
+  } catch (err) {
+    notifyToast('error', `删除预设失败：${err?.message || err}`);
+  }
+}
+
+async function handleDeleteCurrentHostWb() {
+  const target = String(state.wbTargetName || '').trim();
+  if (!target || target === '__NEW_BLANK__') return;
+
+  const ok = await confirmUserAction(
+    `删除世界书「${target}」？`,
+    `将自动备份「<b>${escapeHtml(target)}</b>」并从酒馆世界书库中删除。确定继续吗？`,
+    { okText: '确认删除', danger: true }
+  );
+  if (!ok) return;
+
+  try {
+    const rawData =
+      (await readHostWorldbook(target).catch(() => null)) ||
+      state.wbDraft?.data;
+    if (rawData) {
+      await uploadAutoBackupBeforeDelete('world', target, rawData);
+    }
+    const deleted = await deleteHostWorldbook(target);
+    if (!deleted) {
+      notifyToast('error', `没能删除世界书「${target}」，请刷新后重试`);
+      return;
+    }
+
+    const nextTarget = state.hostWorldbookNames[0] || '__NEW_BLANK__';
+    if (state.wbSourceType === 'host' && state.wbSourceKey === target) {
+      state.wbSourceKey = state.hostWorldbookNames[0] || '';
+    }
+    state.wbTargetName = nextTarget;
+    state.wbUserExplicitlyPickedBlank = nextTarget === '__NEW_BLANK__';
+    state.wbNewNameDirty = false;
+    state.manageSelectedWbUids.clear();
+    await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: false });
+    resetWbDraftFromHost(true);
+    notifyToast('success', `已删除世界书「${target}」（已自动保存备份）`);
+    renderWorkbenchModal();
+  } catch (err) {
+    notifyToast('error', `删除世界书失败：${err?.message || err}`);
+  }
 }
 
 function preparePresetModulesWithMacroMode(rawModules, srcData, targetData, macroMode = 'unwrap') {
@@ -10073,7 +10827,7 @@ function bindUniversalPointerDragEvents(modal) {
     const hitEl = document.elementFromPoint(clientX, clientY);
     if (!hitEl) return;
     const candRow = hitEl.closest(`[data-drag-kind="${pd.kind}"]`);
-    if (!candRow || (pd.scrollEl && !pd.scrollEl.contains(candRow))) return;
+    if (!candRow || (pd.listEl && !pd.listEl.contains(candRow))) return;
 
     const candId =
       pd.kind === 'preset'
@@ -10089,22 +10843,17 @@ function bindUniversalPointerDragEvents(modal) {
     pd.dropPos = isAfter ? 'after' : 'before';
   };
 
-  modal.addEventListener('pointerdown', (ev) => {
-    const handle = ev.target.closest('.st-ps-drag-handle');
-    if (!handle) return;
-    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  let pendingMouseDrag = null;
+  let suppressClickUntil = 0;
 
-    const row = handle.closest('[data-drag-kind]');
-    if (!row) return;
+  const startPointerDragForRow = (row, captureEl, ev) => {
     const kind = row.getAttribute('data-drag-kind');
     const primaryId =
       kind === 'preset'
         ? row.getAttribute('data-target-preset-id')
         : Number(row.getAttribute('data-target-wb-uid'));
-    if (primaryId === null || primaryId === '' || Number.isNaN(primaryId)) return;
+    if (primaryId === null || primaryId === '' || Number.isNaN(primaryId)) return false;
 
-    ev.preventDefault();
-    ev.stopPropagation();
     cleanupPointerDragState();
 
     let movingIds = [primaryId];
@@ -10132,7 +10881,8 @@ function bindUniversalPointerDragEvents(modal) {
     }
 
     const movingSet = new Set(movingIds);
-    const scrollEl = row.closest('.st-ps-list');
+    const listEl = row.closest('.st-ps-list');
+    const scrollEl = resolveEffectiveScrollContainer(listEl || row);
     const titleText =
       row.querySelector('.st-ps-row-title')?.textContent?.trim() || String(primaryId);
 
@@ -10154,13 +10904,14 @@ function bindUniversalPointerDragEvents(modal) {
     });
 
     try {
-      handle.setPointerCapture(ev.pointerId);
+      captureEl?.setPointerCapture?.(ev.pointerId);
     } catch (_e) {}
 
     const pd = {
       kind,
       movingIds,
       movingSet,
+      listEl,
       scrollEl,
       ghostEl,
       pointerId: ev.pointerId,
@@ -10190,9 +10941,60 @@ function bindUniversalPointerDragEvents(modal) {
       pd.rafId = requestAnimationFrame(autoScrollStep);
     };
     pd.rafId = requestAnimationFrame(autoScrollStep);
+    return true;
+  };
+
+  modal.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    const handle = ev.target.closest('.st-ps-drag-handle');
+    if (handle) {
+      const row = handle.closest('[data-drag-kind]');
+      if (!row) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      pendingMouseDrag = null;
+      startPointerDragForRow(row, handle, ev);
+      return;
+    }
+
+    // 鼠标操作下允许直接按住整条卡片空白/标题处拖动排序（移动满 6px 启动拖拽，轻点仍正常选中）
+    if (ev.pointerType === 'mouse') {
+      const rowHead = ev.target.closest('.st-ps-row-head');
+      const row = rowHead?.closest('[data-drag-kind]');
+      if (
+        row &&
+        rowHead &&
+        !ev.target.closest('button, input, select, textarea, label, a, .st-ps-lamp')
+      ) {
+        pendingMouseDrag = {
+          row,
+          rowHead,
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          startY: ev.clientY,
+        };
+      }
+    }
   });
 
   modal.addEventListener('pointermove', (ev) => {
+    if (pendingMouseDrag && ev.pointerId === pendingMouseDrag.pointerId && !state.pointerDrag) {
+      if (
+        Math.hypot(
+          ev.clientX - pendingMouseDrag.startX,
+          ev.clientY - pendingMouseDrag.startY
+        ) >= 6
+      ) {
+        const { row, rowHead } = pendingMouseDrag;
+        pendingMouseDrag = null;
+        if (startPointerDragForRow(row, rowHead, ev)) {
+          suppressClickUntil = Date.now() + 320;
+          try {
+            window.getSelection?.()?.removeAllRanges?.();
+          } catch (_e) {}
+        }
+      }
+    }
     const pd = state.pointerDrag;
     if (!pd || ev.pointerId !== pd.pointerId) return;
     ev.preventDefault();
@@ -10202,8 +11004,12 @@ function bindUniversalPointerDragEvents(modal) {
   });
 
   const finishPointerDrag = (ev, commitDrop) => {
+    if (pendingMouseDrag && ev.pointerId === pendingMouseDrag.pointerId) {
+      pendingMouseDrag = null;
+    }
     const pd = state.pointerDrag;
     if (!pd || ev.pointerId !== pd.pointerId) return;
+    suppressClickUntil = Date.now() + 260;
     const { kind, movingIds, dropTargetId, dropPos } = pd;
     cleanupPointerDragState();
     clearVisualDropClasses();
@@ -10228,6 +11034,17 @@ function bindUniversalPointerDragEvents(modal) {
 
   modal.addEventListener('pointerup', (ev) => finishPointerDrag(ev, true));
   modal.addEventListener('pointercancel', (ev) => finishPointerDrag(ev, false));
+  modal.addEventListener(
+    'click',
+    (ev) => {
+      if (Date.now() < suppressClickUntil) {
+        suppressClickUntil = 0;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    },
+    true
+  );
 }
 
 function bindModalDelegatedEvents(modal) {
@@ -10492,6 +11309,57 @@ function bindModalDelegatedEvents(modal) {
           notifyToast('success', `已批量${enable ? '启用' : '停用'} ${n} 条世界书`);
           renderWorkbenchModal();
         }
+      }
+      return;
+    }
+    if (action === 'execute-manage-batch-delete') {
+      ev.stopPropagation();
+      if (state.manageDomain === 'preset') {
+        resetPresetDraftFromHost(false);
+        const ids = [...state.manageSelectedPresetIds];
+        if (!state.presetDraft || ids.length === 0) return;
+        const promptById = new Map(
+          (state.presetDraft.data?.prompts || []).map((p) => [String(p?.identifier || ''), p])
+        );
+        const deletableIds = ids.filter((id) => {
+          const p = promptById.get(String(id || ''));
+          return Boolean(p && !isBuiltinSystemPrompt(p));
+        });
+        const skippedCount = ids.length - deletableIds.length;
+        if (deletableIds.length === 0) {
+          notifyToast('warning', '所选条目均为酒馆内置系统槽位，无法删除（可点击「全停用」关闭）');
+          return;
+        }
+        const ok = await confirmUserAction(
+          '批量删除预设条目？',
+          `将从当前预设草稿中移除已选的 <b>${deletableIds.length}</b> 条自定义条目${skippedCount > 0 ? `（自动保留 ${skippedCount} 个系统内置槽）` : ''}。<br><span style="opacity:.78;font-size:12px;">误删可点顶部「重置」恢复；点底部「保存预设」后正式写入酒馆。</span>`,
+          { okText: `移除 ${deletableIds.length} 条`, danger: true }
+        );
+        if (!ok) return;
+        const res = batchDeletePresetDraftEntries(ids);
+        state.manageSelectedPresetIds.clear();
+        notifyToast(
+          'success',
+          `已从草稿移除 ${res.deletedCount} 条预设条目（记得点底部「保存预设」落盘）`
+        );
+        renderWorkbenchModal();
+      } else {
+        resetWbDraftFromHost(false);
+        const uids = [...state.manageSelectedWbUids];
+        if (!state.wbDraft || uids.length === 0) return;
+        const ok = await confirmUserAction(
+          '批量删除世界书条目？',
+          `将从当前世界书草稿中移除已选的 <b>${uids.length}</b> 条设定。<br><span style="opacity:.78;font-size:12px;">误删可点顶部「重置」恢复；点底部「保存世界书」后正式写入酒馆。</span>`,
+          { okText: `移除 ${uids.length} 条`, danger: true }
+        );
+        if (!ok) return;
+        const removed = batchDeleteWbDraftEntries(uids);
+        state.manageSelectedWbUids.clear();
+        notifyToast(
+          'success',
+          `已从草稿移除 ${removed} 条世界书设定（记得点底部「保存世界书」落盘）`
+        );
+        renderWorkbenchModal();
       }
       return;
     }
@@ -11604,6 +12472,59 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+    if (action === 'add-draft-preset-item') {
+      ev.stopPropagation();
+      if (state.managePresetFilter === 'enabled_only') {
+        state.managePresetFilter = 'all_ordered';
+      }
+      const createdId = addNewPresetDraftEntry();
+      state.pendingScrollToInserted = Boolean(createdId);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'import-host-resource') {
+      ev.stopPropagation();
+      const expect =
+        actionEl.getAttribute('data-expect') ||
+        (state.manageDomain === 'worldbook' ? 'worldbook' : 'preset');
+      const fileInput = modal.querySelector('#stm_ps_host_import_input');
+      if (fileInput) {
+        fileInput.setAttribute('data-expect', expect);
+        fileInput.value = '';
+        fileInput.click();
+      }
+      return;
+    }
+    if (action === 'rename-host-preset') {
+      ev.stopPropagation();
+      await handleRenameCurrentHostPreset();
+      return;
+    }
+    if (action === 'rename-host-wb') {
+      ev.stopPropagation();
+      await handleRenameCurrentHostWb();
+      return;
+    }
+    if (action === 'delete-host-preset') {
+      ev.stopPropagation();
+      await handleDeleteCurrentHostPreset();
+      return;
+    }
+    if (action === 'delete-host-wb') {
+      ev.stopPropagation();
+      await handleDeleteCurrentHostWb();
+      return;
+    }
+    if (action === 'add-draft-wb-item') {
+      ev.stopPropagation();
+      const createdUid = addNewWbDraftEntry();
+      renderWorkbenchModal();
+      if (createdUid !== null) {
+        const listEl = document.querySelector('#stm_ps_workbench_modal [data-scroll-id="manage-list"]');
+        if (listEl) listEl.scrollTop = 0;
+      }
+      return;
+    }
     if (action === 'delete-draft-wb-item') {
       ev.stopPropagation();
       const uid = Number(actionEl.getAttribute('data-uid'));
@@ -11747,6 +12668,11 @@ function bindModalDelegatedEvents(modal) {
     if (target.id === 'stm_ps_hidden_file_input') {
       const expect = target.getAttribute('data-expect') || 'preset';
       await handleExternalJsonFilesSelected(target.files, expect);
+      return;
+    }
+    if (target.id === 'stm_ps_host_import_input') {
+      const expect = target.getAttribute('data-expect') || 'preset';
+      await handleDirectHostImportFilesSelected(target.files, expect);
       return;
     }
     if (target.hasAttribute?.('data-row-jump-kind')) {
@@ -12387,7 +13313,7 @@ export async function ensureBundledStitcherInitialized() {
   }
 }
 
-export async function mountInlineStitcher(hostEl, initialMode = 'manage_preset') {
+export async function mountInlineStitcher(hostEl, initialMode = 'manage_preset', targetName = '') {
   await ensureBundledStitcherInitialized();
   let modal = document.getElementById('stm_ps_workbench_modal');
   if (!modal) {
@@ -12401,6 +13327,16 @@ export async function mountInlineStitcher(hostEl, initialMode = 'manage_preset')
   if (modal.parentElement !== hostEl) {
     hostEl.innerHTML = '';
     hostEl.appendChild(modal);
+  }
+  const cleanTarget = String(targetName || '').trim();
+  if (cleanTarget) {
+    if (initialMode === 'manage_wb' || initialMode === 'worldbook') {
+      state.wbTargetName = cleanTarget;
+      state.wbDraft = null;
+    } else if (initialMode === 'manage_preset' || initialMode === 'preset') {
+      state.presetTargetName = cleanTarget;
+      state.presetDraft = null;
+    }
   }
   await openWorkbenchModal(initialMode);
 }

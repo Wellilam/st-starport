@@ -9,11 +9,13 @@ import { signal } from '@preact/signals';
 import {
   buildParagraphRewritePrompt,
   cleanRewrittenParagraph,
+  computeSelectionPillPosition,
   locateParagraphInRawMessage,
   locateUnprotectedSubstring,
   normalizeProseForMatch,
   spliceParagraphEdit,
   type LocatedParagraph,
+  type SelectionBoxRect,
 } from '../core/paraEdit';
 import { APP_NAME, chatBusy, ctx, saveSettings, settings, toast } from '../st/st';
 import { callDirectorModel, generateIllustrationForMessage, getIllustConfig } from './illust/engine';
@@ -60,6 +62,46 @@ export function setParaEditTrigger(mode: ParaEditTrigger): void {
   saveSettings();
 }
 
+export function getParaEditChannelId(): string {
+  return settings().paraEditChannelId || 'auto-sub';
+}
+
+export function setParaEditChannelId(id: string): void {
+  settings().paraEditChannelId = id || 'auto-sub';
+  saveSettings();
+}
+
+export interface SelectionIllustState {
+  open: boolean;
+  mesId: number;
+  charName: string;
+  selectedText: string;
+  anchorText: string;
+}
+
+const INITIAL_SEL_ILLUST_STATE: SelectionIllustState = {
+  open: false,
+  mesId: -1,
+  charName: '',
+  selectedText: '',
+  anchorText: '',
+};
+
+export const selectionIllustState = signal<SelectionIllustState>({ ...INITIAL_SEL_ILLUST_STATE });
+
+export function selectionIllustOpen(): boolean {
+  return selectionIllustState.value.open;
+}
+
+export function openSelectionIllust(payload: Omit<SelectionIllustState, 'open'>): void {
+  selectionIllustState.value = { ...payload, open: true };
+}
+
+export function closeSelectionIllust(): void {
+  document.querySelectorAll('.stm-para-active').forEach((el) => el.classList.remove('stm-para-active'));
+  selectionIllustState.value = { ...INITIAL_SEL_ILLUST_STATE };
+}
+
 const IGNORE_SELECTOR = [
   'a', 'button', 'input', 'textarea', 'select', 'label',
   'summary', 'details', 'code', 'pre', 'img', 'svg', 'canvas', 'audio', 'video', 'iframe',
@@ -85,7 +127,7 @@ function openForTextOrBlock(mesEl: HTMLElement, mesText: HTMLElement, blockEl: H
   if (!Number.isFinite(mesId) || mesId < 0) return;
   const c = ctx();
   const mes = c.chat?.[mesId];
-  if (!mes || mes.is_system) return;
+  if (!mes || (mes.is_system && (mes.extra?.isSmallSys || mes.extra?.type))) return;
 
   const renderedText = (explicitText?.trim()) || (blockEl ? (blockEl.innerText || blockEl.textContent || '').trim() : '');
   if (!renderedText) return;
@@ -193,6 +235,8 @@ export async function rewriteParagraphWithAI(opts: {
   located: LocatedParagraph;
   currentDraft: string;
   instruction: string;
+  channelChoiceId?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   const c = ctx();
   const mes = c.chat?.[opts.mesId];
@@ -206,7 +250,11 @@ export async function rewriteParagraphWithAI(opts: {
     nextContext: opts.located.nextContext,
     instruction: opts.instruction,
   });
-  const rawReply = await callDirectorModel(system, user);
+  const rawReply = await callDirectorModel(system, user, undefined, {
+    bypassPreset: true,
+    channelChoiceId: opts.channelChoiceId ?? getParaEditChannelId(),
+    signal: opts.signal,
+  });
   const cleaned = cleanRewrittenParagraph(rawReply);
   if (!cleaned) throw new Error('模型返回为空，请重试或换一句微调要求');
   return cleaned;
@@ -233,12 +281,50 @@ export function installParagraphQuickEdit(): void {
   let pendingSelection: SelectionSnap | null = null;
   let recentSelection: (SelectionSnap & { expiresAt: number }) | null = null;
   let selTimer: ReturnType<typeof setTimeout> | undefined;
+  let followObstacleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const toBoxRect = (r: DOMRect): SelectionBoxRect => ({
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+  });
+
+  const collectThirdPartySelectionObstacles = (selfEl: HTMLElement | null): SelectionBoxRect[] => {
+    const out: SelectionBoxRect[] = [];
+    const nodes = document.querySelectorAll<HTMLElement>(
+      '#be-float-bar, .be-float-bar, [id*="excerpt"][id*="bar"], [class*="excerpt"][class*="float"]',
+    );
+    for (const node of nodes) {
+      if (node === selfEl || node.hidden) continue;
+      const st = getComputedStyle(node);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push(toBoxRect(r));
+    }
+    return out;
+  };
 
   const triggerSelectionIllust = (snap: SelectionSnap) => {
     const mesId = Number(snap.mesEl.getAttribute('mesid'));
     if (!Number.isFinite(mesId) || mesId < 0) return;
     const blockText = (snap.blockEl ? (snap.blockEl.innerText || snap.blockEl.textContent || '') : snap.text).trim();
+    const charName = String(ctx().chat?.[mesId]?.name ?? '');
     try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+    const cfg = getIllustConfig();
+    if (cfg.selectionPreviewMode !== false) {
+      document.querySelectorAll('.stm-para-active').forEach((el) => el.classList.remove('stm-para-active'));
+      if (snap.blockEl) snap.blockEl.classList.add('stm-para-active');
+      openSelectionIllust({
+        mesId,
+        charName,
+        selectedText: snap.text,
+        anchorText: blockText || snap.text,
+      });
+      return;
+    }
     if (snap.blockEl) {
       snap.blockEl.classList.add('stm-para-active');
       setTimeout(() => snap.blockEl?.classList.remove('stm-para-active'), 1400);
@@ -247,6 +333,7 @@ export function installParagraphQuickEdit(): void {
     void generateIllustrationForMessage(mesId, {
       focusPassage: snap.text,
       anchorOverride: blockText || snap.text,
+      channelChoiceId: cfg.selectionChannelId || 'auto-sub',
     });
   };
 
@@ -266,6 +353,7 @@ export function installParagraphQuickEdit(): void {
   };
 
   const hidePill = (preserveRecentMs = 750) => {
+    clearTimeout(followObstacleTimer);
     if (pendingSelection && preserveRecentMs > 0) {
       recentSelection = { ...pendingSelection, expiresAt: performance.now() + preserveRecentMs };
     }
@@ -324,10 +412,32 @@ export function installParagraphQuickEdit(): void {
     return pillEl;
   };
 
+  const applyPillLayout = (pill: HTMLDivElement, range: Range, estW: number) => {
+    const clientRects = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+    const bounding = range.getBoundingClientRect();
+    const firstDomRect = clientRects[0] ?? bounding;
+    const lastDomRect = clientRects[clientRects.length - 1] ?? bounding;
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 800;
+    const pillW = pill.offsetWidth || estW;
+    const pillH = pill.offsetHeight || 34;
+    const pos = computeSelectionPillPosition({
+      firstRect: toBoxRect(firstDomRect),
+      lastRect: toBoxRect(lastDomRect),
+      pillWidth: pillW,
+      pillHeight: pillH,
+      viewportWidth: vw,
+      viewportHeight: vh,
+      obstacleRects: collectThirdPartySelectionObstacles(pill),
+    });
+    pill.style.left = `${pos.left}px`;
+    pill.style.top = `${pos.top}px`;
+  };
+
   const updateSelectionPill = () => {
     const canEdit = getParaEditTrigger() !== 'off';
     const canIllust = getIllustConfig().enabled !== false;
-    if ((!canEdit && !canIllust) || paraEditorOpen() || chatBusy()) {
+    if ((!canEdit && !canIllust) || paraEditorOpen() || selectionIllustOpen() || chatBusy()) {
       hidePill(0);
       return;
     }
@@ -341,7 +451,8 @@ export function installParagraphQuickEdit(): void {
       hidePill(750);
       return;
     }
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
     if (!rect.width && !rect.height) {
       hidePill(750);
       return;
@@ -356,15 +467,19 @@ export function installParagraphQuickEdit(): void {
     if (sepEl) sepEl.hidden = !(canEdit && canIllust);
 
     const estW = canEdit && canIllust ? 196 : 112;
-    const vw = window.innerWidth || 390;
-    const vh = window.innerHeight || 800;
-    const left = Math.max(10, Math.min(vw - estW - 10, rect.left + rect.width / 2 - estW / 2));
-    // 手机上系统自带复制菜单通常在选区上方，胶囊优先放选区正下方避免重叠
-    const preferBelow = rect.bottom + 46 < vh - 20;
-    const top = preferBelow ? rect.bottom + 8 : Math.max(12, rect.top - 42);
-    pill.style.left = `${Math.round(left)}px`;
-    pill.style.top = `${Math.round(top)}px`;
     pill.hidden = false;
+    applyPillLayout(pill, range, estW);
+
+    // 兼容第三方划线书摘条（如 #be-float-bar）在 selectionchange 后延迟挂载，85ms 二次对齐实现并排避让
+    clearTimeout(followObstacleTimer);
+    followObstacleTimer = setTimeout(() => {
+      if (!pill.hidden && pendingSelection) {
+        const liveSel = window.getSelection();
+        if (liveSel && !liveSel.isCollapsed && liveSel.rangeCount > 0) {
+          applyPillLayout(pill, liveSel.getRangeAt(0), estW);
+        }
+      }
+    }, 85);
   };
 
   document.addEventListener('selectionchange', () => {
@@ -398,7 +513,7 @@ export function installParagraphQuickEdit(): void {
     const mode = getParaEditTrigger();
     if (mode === 'off') return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if (paraEditorOpen() || chatBusy()) return;
+    if (paraEditorOpen() || selectionIllustOpen() || chatBusy()) return;
 
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14) {
       tapStreak = 0;

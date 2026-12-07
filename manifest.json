@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.1.5.js",
-  "css": "dist/style-3.1.5.css",
+  "js": "dist/entry-3.1.6.js",
+  "css": "dist/style-3.1.6.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.1.5",
+  "version": "3.1.6",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复左栏版本号间距与大头模式更多菜单裁剪及上下滑动跳位，并全面舒展预设与世界书管理界面留白。"
+  "stn_whats_new": "升级星绘多导演分镜与划线生词台、画师串带图包与 ComfyUI 智能打标、角色按楼层穿搭回溯及外部生图接口，补齐世界书与预设全套管理并打通 API 保险箱同步。"
 }

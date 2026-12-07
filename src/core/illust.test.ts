@@ -1184,4 +1184,34 @@ describe('GPT / Image-2 image generation protocol & prompt assembly', () => {
     expect(resolveIllustConfig({ directorPresetMode: 'named-preset', directorPresetName: '破限预设A' }).directorPresetMode).toBe('named-preset');
     expect(resolveIllustConfig({}).directorPresetMode).toBe('independent');
   });
+
+  it('supports multi-shot selection draft prompts and iterative Sub-API refinement instructions', () => {
+    const existingDraft = {
+      cast: 'char' as const,
+      anchorText: '她在路灯下停住脚步，雪花落在长睫毛上。',
+      captionZh: '路灯落雪特写',
+      charDynamicTags: 'looking at viewer, snowflakes on eyelashes',
+      userDynamicTags: '',
+      interactionTags: 'close-up, depth of field',
+      sceneTags: 'snowy night, streetlamp',
+    };
+    const refined = buildDirectorPrompt({
+      messageText: '寒风吹过街角。\n\n她在路灯下停住脚步，雪花落在长睫毛上。',
+      charName: '林雾',
+      userName: '你',
+      focusPassage: '她在路灯下停住脚步，雪花落在长睫毛上。',
+      selectionCount: 2,
+      selectionInstruction: '第一张给眼部微距特写，第二张拉远成风雪街角背影。',
+      existingDraftPlans: [existingDraft],
+    });
+
+    expect(refined.system).toContain('输出恰好 2 个画面');
+    expect(refined.system).toContain('拆解为不同的瞬间、景别或机位角度');
+    expect(refined.user).toContain('<当前生图词草稿');
+    expect(refined.user).toContain('<玩家本次画面调整与指定要求');
+    expect(refined.user).toContain('第一张给眼部微距特写');
+    expect(refined.user).toContain('snowflakes on eyelashes');
+    expect(resolveIllustConfig({}).selectionPreviewMode).toBe(true);
+    expect(resolveIllustConfig({ selectionPreviewMode: false }).selectionPreviewMode).toBe(false);
+  });
 });

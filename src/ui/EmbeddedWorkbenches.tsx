@@ -6,6 +6,8 @@
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { activeStandaloneCompanionExts, ecosystemTick, takeoverStandaloneCompanions } from '../tools/ecosystem';
+import { archiveVersion } from '../tools/cards/cards';
+import { refreshEnv } from '../tools/env/env';
 
 export function CompanionTakeoverBanner() {
   void ecosystemTick.value;
@@ -28,6 +30,15 @@ export function CompanionTakeoverBanner() {
 export function EmbeddedWardrobeView() {
   const hostRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const onMutated = () => {
+      archiveVersion.value++;
+      refreshEnv();
+    };
+    window.addEventListener('stm:resources-mutated', onMutated);
+    return () => window.removeEventListener('stm:resources-mutated', onMutated);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -56,9 +67,18 @@ export function EmbeddedWardrobeView() {
   );
 }
 
-export function EmbeddedStitcherView({ domain }: { domain: 'preset' | 'worldbook' }) {
+export function EmbeddedStitcherView({ domain, targetName }: { domain: 'preset' | 'worldbook'; targetName?: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const onMutated = () => {
+      archiveVersion.value++;
+      refreshEnv();
+    };
+    window.addEventListener('stm:resources-mutated', onMutated);
+    return () => window.removeEventListener('stm:resources-mutated', onMutated);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -68,7 +88,7 @@ export function EmbeddedStitcherView({ domain }: { domain: 'preset' | 'worldbook
     void import('../bundled/stitcher').then(async (m) => {
       if (!alive || !hostRef.current) return;
       unmountFn = m.unmountInlineStitcher;
-      await m.mountInlineStitcher(hostRef.current, mode);
+      await m.mountInlineStitcher(hostRef.current, mode, targetName);
       if (alive) setLoading(false);
     }).catch((err) => {
       console.error('[StarNav] failed to mount inline stitcher', err);
@@ -78,7 +98,7 @@ export function EmbeddedStitcherView({ domain }: { domain: 'preset' | 'worldbook
       alive = false;
       try { unmountFn?.(); } catch { /* ignore */ }
     };
-  }, [domain]);
+  }, [domain, targetName]);
 
   return (
     <div class="stm-embedded-host">
