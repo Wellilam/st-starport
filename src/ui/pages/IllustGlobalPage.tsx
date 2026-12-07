@@ -589,7 +589,7 @@ export function IllustGlobalPage() {
           ))}
         </div>
 
-        {/* 星航仪统一生图方案快切栏 */}
+        {/* 星港统一生图方案快切栏 */}
         {(() => {
           const activeOwnProfile = savedProfiles.find(
             (prof) => cfg.activeProfileId === prof.id && cfg.backend === prof.backend && cfg.activeStyleId === prof.activeStyleId,

@@ -274,7 +274,7 @@ export type IllustOrientationMode = 'auto' | 'portrait' | 'landscape';
 export type IllustDisplaySize = 'small' | 'medium' | 'large' | 'full';
 export type NaiUcPresetId = 'heavy' | 'light' | 'human_focus' | 'none';
 
-/** 玩家在星航仪内自建保存的整套生图方案（一键切换通道、模型、采样、尺寸、画风与 Vibe） */
+/** 玩家在星港内自建保存的整套生图方案（一键切换通道、模型、采样、尺寸、画风与 Vibe） */
 export interface IllustPresetProfile {
   id: string;
   name: string;
@@ -397,7 +397,7 @@ export interface IllustConfig {
   autoLockCharacters?: boolean;
   /** 对话式生图接口（`/chat/completions` 等多模态模型）下是否自动附带出镜角色的锁脸参考图（不支持时自动回退纯文本锁脸） */
   oaiSendRefImages?: boolean;
-  /** 当前选中的星航仪自建整套生图方案 ID */
+  /** 当前选中的星港自建整套生图方案 ID */
   activeProfileId?: string;
   /** NovelAI 官方质量词自动附加开关（默认开启，对齐官网 Add Quality Tags） */
   naiQualityToggle?: boolean;
@@ -454,7 +454,7 @@ export interface StnSettings {
   globalModel?: ModelChoice;
   /** 角色档案: hand-filled info per card avatar. */
   cards: Record<string, CardRecord>;
-  /** 星航仪角色分类文件夹的自定义名称与排序列表 */
+  /** 星港角色分类文件夹的自定义名称与排序列表 */
   charFolders?: string[];
   /** 角色档案: which extension / card / preset a global regex script belongs to, by script id. */
   regexOwners: Record<string, RegexOwner>;
@@ -515,9 +515,9 @@ export interface StnSettings {
   cardLockPrefs: Record<string, CardFaceLockPrefs>;
   /** 画师串与画风预设库（键：preset id） */
   stylePresets: Record<string, StylePreset>;
-  /** 星航仪自建整套生图方案库（键：profile id） */
+  /** 星港自建整套生图方案库（键：profile id） */
   illustProfiles: Record<string, IllustPresetProfile>;
-  /** 星航仪自建美化方案库（键：profile id） */
+  /** 星港自建美化方案库（键：profile id） */
   lookProfiles: Record<string, LookProfile>;
   /** 当前选中的星航美化方案（仅用于方案栏高亮） */
   activeLookProfileId?: string;

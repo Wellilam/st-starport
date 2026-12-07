@@ -1,9 +1,9 @@
 {
   "name": "st-starport",
-  "version": "3.1.2",
+  "version": "3.1.3",
   "private": true,
   "type": "module",
-  "description": "星港：SillyTavern 综合工作台（角色配套管理 + 星航台 + 人设衣柜 + 预设/世界书缝合排序 + 星绘剧情生图 + 局部段落精修）。",
+  "description": "Personal UI & workflow utility bundle.",
   "scripts": {
     "build": "tsc --noEmit && vite build --outDir dist-new && node scripts/swap-dist.mjs",
     "watch": "vite build --watch",

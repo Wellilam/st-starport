@@ -1,5 +1,5 @@
 /**
- * 星航仪 · 双层角色锁脸库（本聊天库 + 全局库）与硬性五官锚定纯逻辑（零 DOM 依赖，可独立单测）：
+ * 星港 · 双层角色锁脸库（本聊天库 + 全局库）与硬性五官锚定纯逻辑（零 DOM 依赖，可独立单测）：
  * 1. 对齐柏宝绘 8 维分项外貌字段（同人标识 / 性别 / 头发 / 眼睛 / 肤色 / 体型 / 标志物 / 常驻着装）+ GPT 自然语言锁脸句 + 别名触发词 + 参考立绘图；
  * 2. 无损只读解析柏宝绘（全局库 + 本聊天库 + 楼层自动建档 `bbiCharChanges`）与智绘姬（`bananaCharacterPresets` 触发词 + 描述 + 参考图）；
  * 3. 本聊天优先覆盖全局库，全局锁定角色免疫 AI 自动覆写，同时无缝兼容现有单卡 `charAnchor` 与 `userAnchor`；
@@ -1191,7 +1191,7 @@ export function buildRosterJsonExport(entries: RosterCharacterEntry[], scope = '
 
 /**
  * 解析外部导入的角色库 JSON 文件，同时无损兼容：
- * 1. 星航仪标准角色包 `{ format: 'starmap-char-roster', characters: [...] }`；
+ * 1. 星港标准角色包 `{ format: 'starmap-char-roster', characters: [...] }`；
  * 2. 柏宝绘 (`ST-BaiBai-Image`) 导出的角色数组 `[...]` 或 `{ entries: [...] }`；
  * 3. 智绘姬 (`st-chatu8`) 的 `{ bananaCharacterPresets: {...} }` 或预设字典。
  */

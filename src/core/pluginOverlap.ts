@@ -413,7 +413,7 @@ export function scanOverlappingPlugins(
     ignoredIds?: Iterable<string>;
   } = {},
 ): PluginOverlapFinding[] {
-  const selfClean = String(opts.selfId || 'st-starmap-tools').replace(/^third-party\//, '').toLowerCase();
+  const selfClean = String(opts.selfId || 'st-starport').replace(/^third-party\//, '').toLowerCase();
   const ignored = new Set(Array.from(opts.ignoredIds ?? [], (x) => String(x).toLowerCase()));
 
   interface Candidate {

@@ -321,7 +321,7 @@ function activeChatLockScopeKey(): string {
   return `${who}::${cid}`;
 }
 
-/** 玩家在当前打开的聊天里通过星航仪手选/切换了某个人设时调用，本轮会话内不再把该选择当成误抢切回退。 */
+/** 玩家在当前打开的聊天里通过星港手选/切换了某个人设时调用，本轮会话内不再把该选择当成误抢切回退。 */
 export function markManualChatPersonaChoice(id: string): void {
   const clean = String(id ?? '').trim();
   if (!clean) return;

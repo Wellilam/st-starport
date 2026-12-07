@@ -506,7 +506,7 @@ export function matchStylePreset(
 
 /**
  * 确定性识别每条画师串/画风预设的真实来源（同时自动修正早期导入为 `'custom'` 的 `chatu8_*` 与 `bb_*` 历史条目），
- * 确保自建串、柏宝绘同步串、智绘姬同步串与星航仪内置项严格分区、互不混杂。
+ * 确保自建串、柏宝绘同步串、智绘姬同步串与星港内置项严格分区、互不混杂。
  */
 export function resolveStylePresetSource(
   preset: Pick<StylePreset, 'id' | 'source'>,
@@ -3179,7 +3179,7 @@ export function buildStylePresetsJsonExport(presets: StylePreset[]): string {
 }
 
 /**
- * 解析导入的画师串 / 画风预设 JSON（兼容星航仪 `starmap-style-presets`、纯数组与柏宝绘 `artistPresets`）：
+ * 解析导入的画师串 / 画风预设 JSON（兼容星港 `starmap-style-presets`、纯数组与柏宝绘 `artistPresets`）：
  */
 export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
   let json: unknown;

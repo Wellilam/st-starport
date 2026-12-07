@@ -1962,7 +1962,7 @@ body.stn-shell.stn-compact #Backgrounds :is(#bg_thumb_zoom_in, #bg_thumb_zoom_ou
 /* 手机顶栏的人设头像：和图标按钮一样大，圆形 */
 .stn-nav-persona img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; display: block; }
 
-/* ============================================================ 星航仪 · 苹果午夜侧栏与角色书架架构 === */
+/* ============================================================ 星港 · 苹果午夜侧栏与角色书架架构 === */
 
 .stm-left-head {
   padding: 0 10px 0 14px;

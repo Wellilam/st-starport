@@ -48,7 +48,7 @@ export function DuplicatePluginScanner() {
     void ignoredTick;
     void probeVer;
     return scanOverlappingPlugins(collectInstalledPluginEvidence(), {
-      selfId: installedId() || 'st-starmap-tools',
+      selfId: installedId() || 'st-starport',
       isPrivateEdition: IS_PRIVATE_EDITION,
       ignoredIds: ignoredList,
     });

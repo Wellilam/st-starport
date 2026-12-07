@@ -14,7 +14,7 @@ export interface CardRecord {
   links: CardLink[];
   notes: string;
   extensions: RequiredExt[];
-  /** 星航仪专属角色分类文件夹（可归入多个分类，独立于酒馆杂乱原卡 tag） */
+  /** 星港专属角色分类文件夹（可归入多个分类，独立于酒馆杂乱原卡 tag） */
   folders?: string[];
   updatedAt: string;
 }

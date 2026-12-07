@@ -28,3 +28,24 @@ export function registerPrivateGalleryAddon(addon: PrivateGalleryAddon | null): 
   if (!IS_PRIVATE_EDITION) return;
   privateGalleryAddon.value = addon;
 }
+
+export interface PrivateGeneratedNotice {
+  role?: string;
+  chatId?: string;
+  srcs: string[];
+}
+
+type PrivateGeneratedHandler = (notice: PrivateGeneratedNotice) => void;
+let privateGeneratedHandler: PrivateGeneratedHandler | null = null;
+
+export function registerPrivateGeneratedHandler(handler: PrivateGeneratedHandler | null): void {
+  if (!IS_PRIVATE_EDITION) return;
+  privateGeneratedHandler = handler;
+}
+
+export function notifyPrivateGeneratedImages(notice: PrivateGeneratedNotice): void {
+  if (!IS_PRIVATE_EDITION || !privateGeneratedHandler || notice.srcs.length === 0) return;
+  try {
+    privateGeneratedHandler(notice);
+  } catch { /* ignore private listener errors */ }
+}

@@ -3,7 +3,7 @@
  * 1. 同时检查 GitHub 公开 manifest 与酒馆原生 `/api/extensions/version`（走宿主已配置的 SSH 部署密钥或 PAT 链接执行 `git ls-remote`）；
  * 2. 只要远端有新版本或新提交：
  *    - 左栏品牌旁版本号自动亮起红点胶囊「有更新 🔴」；
- *    - 右下角主动弹出「星航仪有更新 · 点击一键更新」提示（按远端版本/提交 SHA 去重，同天多次发版也能每次准时提醒，同一提交不重复打扰）；
+ *    - 右下角主动弹出「星港有更新 · 点击一键更新」提示（按远端版本/提交 SHA 去重，同天多次发版也能每次准时提醒，同一提交不重复打扰）；
  *    - 点一下直接调用酒馆更新接口拉取最新代码，完成后询问是否立即刷新页面。
  */
 import { signal } from '@preact/signals';
@@ -11,7 +11,7 @@ import { resolveRemoteUpdate, shouldPopUpdateToast, type GitRemoteCandidate, typ
 import { readCompatWhatsNew } from '../core/legacyCompat';
 import { APP_NAME, confirmText, ctx, loaded, stModule, toast } from '../st/st';
 
-const DEFAULT_REMOTE = 'https://raw.githubusercontent.com/Wellilam/st-starmap-tools/main/manifest.json';
+const DEFAULT_REMOTE = 'https://raw.githubusercontent.com/Wellilam/st-starport/main/manifest.json';
 const NOTIFIED_REF_KEY = 'stm-update-notified-ref';
 const SKIP_KEY = 'stm-update-skip';
 

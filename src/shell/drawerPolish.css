@@ -1,9 +1,9 @@
 /* ============================================================================
-   酒馆原生 7 大顶栏抽屉（预设 / 扩展 / API / 人设 / 世界书 / 设置 / 背景）深度星航仪化重排样式
+   酒馆原生 7 大顶栏抽屉（预设 / 扩展 / API / 人设 / 世界书 / 设置 / 背景）深度星港化重排样式
    ----------------------------------------------------------------------------
    设计铁律：
    1. 统一挂在 `body.stn-shell #top-settings-holder` 下，不论开着「内置适配美化」还是第三方酒馆主题，
-      都自动走星航仪自适应表面色阶（--stm-surface-* / --stnd-*），彻底消灭简陋原版酒馆观感。
+      都自动走星港自适应表面色阶（--stm-surface-* / --stnd-*），彻底消灭简陋原版酒馆观感。
    2. 严守非破坏式 DOM 显隐边界：绝不对受酒馆 jQuery `.toggle()` / `data-source` 控制的容器强写 `display: ... !important`，
       确保所有切换渠道、展开折叠块、第三方插件注入条（如柏宝箱、小白X、API 切换器）100% 原生可用。
    ============================================================================ */
@@ -61,7 +61,7 @@ body.stn-ink-dark #top-settings-holder .drawer-content { --stn-ink: 29, 29, 31; 
 body.stn-ink-light #top-settings-holder .drawer-content { --stn-ink: 236, 236, 241; }
 
 /* ============================================================================
-   0. 所有酒馆原生抽屉共享的星航仪表面令牌与排版底座
+   0. 所有酒馆原生抽屉共享的星港表面令牌与排版底座
    ============================================================================ */
 body.stn-shell #top-settings-holder .drawer-content {
   --stm-dw-bg: var(--stm-surface-1, var(--stnd-bg1, #0b0f17));
@@ -145,7 +145,7 @@ body.stn-shell #top-settings-holder .drawer-content > .stn-sheet-head .stn-sheet
   flex: 1 1 auto;
 }
 
-/* 顶栏右侧跳往星航仪增强工作台的轻量胶囊（带 :not(#stn-g) 防御第三方美化对抽屉内 button 的通配覆盖） */
+/* 顶栏右侧跳往星港增强工作台的轻量胶囊（带 :not(#stn-g) 防御第三方美化对抽屉内 button 的通配覆盖） */
 body.stn-shell #top-settings-holder .drawer-content:not(#stn-g) > .stn-sheet-head .stm-drawer-jump {
   flex: none;
   display: inline-flex;
@@ -294,7 +294,7 @@ body.stn-shell #top-settings-holder #AdvancedFormatting > .flex-container:first-
 }
 
 /* ============================================================================
-   1. 全原生抽屉通用星航仪控件语言（输入框、下拉、按钮、勾选、滑块、提示框）
+   1. 全原生抽屉通用星港控件语言（输入框、下拉、按钮、勾选、滑块、提示框）
    ============================================================================ */
 body.stn-shell #top-settings-holder .drawer-content :is(
   input.text_pole,
@@ -532,7 +532,7 @@ body.stn-shell #top-settings-holder .drawer-content a:not(.menu_button):hover {
   text-decoration: underline;
 }
 
-/* 原版刺眼的黄红警告大字块收成克制的星航仪提示条 */
+/* 原版刺眼的黄红警告大字块收成克制的星港提示条 */
 body.stn-shell #top-settings-holder .drawer-content :is(.reverse_proxy_warning, .reverse_proxy_conflict_warning, .neutral_warning) {
   padding: 9px 12px !important;
   margin: 8px 0 !important;

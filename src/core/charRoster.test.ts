@@ -672,7 +672,7 @@ describe('charRoster — card-shared face-lock library, cover direct lock, on-de
     expect(matchRosterEntrySearch(charA, 'golden')).toBe(true);
     expect(matchRosterEntrySearch(charA, 'pink hair')).toBe(false);
 
-    // 导出并重新导入星航仪标准 JSON
+    // 导出并重新导入星港标准 JSON
     const exported = buildRosterJsonExport([charA], 'global');
     const reimported = parseRosterJsonImport(exported);
     expect(reimported).toHaveLength(1);

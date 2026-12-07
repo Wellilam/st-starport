@@ -21,7 +21,7 @@ export default defineConfig({
         charset: 'utf8',
         format: 'esm',
         target: 'es2022',
-        sourcemap: true,
+        sourcemap: !isPublicEdition,
         legalComments: 'none',
       }),
     },
@@ -35,7 +35,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
-    sourcemap: true,
+    sourcemap: !isPublicEdition,
     minify: true,
     lib: {
       entry: 'src/index.tsx',

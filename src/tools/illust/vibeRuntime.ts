@@ -610,7 +610,7 @@ async function readBaiBaiForeignVibeData(cand: BaiBaiVibeCandidate): Promise<Nai
   }
 }
 
-/** 从柏宝绘无损拷贝 Vibe 编码缓存到星航仪独立存储（免花 Anlas 重编码，且与柏宝绘解耦互不影响） */
+/** 从柏宝绘无损拷贝 Vibe 编码缓存到星港独立存储（免花 Anlas 重编码，且与柏宝绘解耦互不影响） */
 export async function syncBaiBaiVibesToStore(
   candidates: BaiBaiVibeCandidate[],
   opts: { overwrite?: boolean; onTick?: () => void } = {},

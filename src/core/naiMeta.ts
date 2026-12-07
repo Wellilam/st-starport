@@ -48,7 +48,7 @@ export interface ParsedAiImageMeta {
   carrier: MetadataCarrier;
   software?: string;
   source?: string;
-  /** 推断对应的星航仪 NAI 模型 ID（如 nai-diffusion-4-5-full） */
+  /** 推断对应的星港 NAI 模型 ID（如 nai-diffusion-4-5-full） */
   inferredNaiModel?: string;
   /** 基础正向词（V4+ 为 base_caption，V3/SD 为完整 prompt） */
   basePrompt: string;

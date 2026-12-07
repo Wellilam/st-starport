@@ -1,5 +1,5 @@
 /**
- * 星航仪 — SillyTavern extension entry.
+ * 星港 — SillyTavern extension entry.
  *
  * Views (see ui/views.ts): 信息流 / 变量 live in the right-side dock; 这张卡 / 全局 / 维护 open as
  * large overlays when the three-column shell is active, and as dock tabs otherwise.
@@ -233,7 +233,7 @@ function addSettingsDrawer(): boolean {
         <div class="stn-set-foot">
           <span>版本 <span id="stn_version"></span></span>
           <button type="button" class="stn-set-link" id="stn_check_update">检查更新</button>
-          <a class="stn-set-link" id="stn_readme_link" href="https://github.com/Wellilam/st-starmap-tools#readme" target="_blank" rel="noopener">使用说明 ↗</a>
+          <a class="stn-set-link" id="stn_readme_link" href="https://github.com/Wellilam/st-starport#readme" target="_blank" rel="noopener">使用说明 ↗</a>
         </div>
       </div>
     </div>`;

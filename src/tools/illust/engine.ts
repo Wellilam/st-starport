@@ -60,6 +60,7 @@ import {
   type UserAnchorSource,
 } from '../../core/illust';
 import { cardFromPng } from '../../core/cardFile';
+import { notifyPrivateGeneratedImages } from '../../privateSlot';
 import {
   anchorToRosterEntry,
   buildRosterAutoExtractPrompt,
@@ -417,7 +418,7 @@ export function importStylePresetsFromJsonText(rawText: string): number {
   return list.length;
 }
 
-// ------------------------------------------------ 星航仪原生整套生图方案库 (`illustProfiles`) ---
+// ------------------------------------------------ 星港原生整套生图方案库 (`illustProfiles`) ---
 
 export function allIllustProfiles(): IllustPresetProfile[] {
   return Object.values(settings().illustProfiles ?? {}).sort((a, b) =>
@@ -591,7 +592,7 @@ export function clearStylePresetsBySource(targetSource: 'chatu8' | 'baibai'): nu
   return toRemove.length;
 }
 
-/** 某个外部插件来源（柏宝绘 / 智绘姬）当前在星航仪里留下的导入数据统计 */
+/** 某个外部插件来源（柏宝绘 / 智绘姬）当前在星港里留下的导入数据统计 */
 export function countImportedBySource(source: 'baibai' | 'chatu8'): { styles: number; roster: number; vibes: number } {
   const s = settings();
   const styles = Object.values(s.stylePresets ?? {}).filter((p) => p && resolveStylePresetSource(p) === source).length;
@@ -601,7 +602,7 @@ export function countImportedBySource(source: 'baibai' | 'chatu8'): { styles: nu
 }
 
 /**
- * 一键清空某个外部插件来源导入到星航仪的全部数据（画师串 + 全局角色库 + Vibe），全部写入删除墓碑：
+ * 一键清空某个外部插件来源导入到星港的全部数据（画师串 + 全局角色库 + Vibe），全部写入删除墓碑：
  * 之后自动同步不会再把它们导回来；只有手动点「从柏宝绘 / 智绘姬重新同步」才会重新导入。
  * 柏宝绘、智绘姬插件自身的原数据完全不受影响。清空柏宝绘时同时关闭「自动跟随柏宝绘」。
  */
@@ -1770,7 +1771,7 @@ export function exportRosterToJsonFile(scope: 'global' | 'card' | 'all' = 'all')
   toast('success', `已导出 ${list.length} 位角色档案`);
 }
 
-/** 从 JSON 文本导入角色条目（兼容星航仪角色包、柏宝绘角色数组与智绘姬角色预设） */
+/** 从 JSON 文本导入角色条目（兼容星港角色包、柏宝绘角色数组与智绘姬角色预设） */
 export function importRosterFromJsonText(rawText: string, targetScope: 'global' | 'card'): number {
   const parsed = parseRosterJsonImport(rawText);
   if (!parsed.length) {
@@ -1897,7 +1898,7 @@ let lastFullReconcileAt = 0;
 
 /**
  * 静默核对当前聊天引用的本地 `/user/images/...` 文件是否仍在服务端磁盘上：
- * - 仅在明确返回 HTTP `404` 时判定原图已被删除，自动从星航仪画廊与楼层记录中一并移除；
+ * - 仅在明确返回 HTTP `404` 时判定原图已被删除，自动从星港画廊与楼层记录中一并移除；
  * - 网络超时、`5xx`、`data:` 或外链图片一律保留不动，绝不误删。
  */
 export async function reconcileMissingChatIllustrations(onlyUrls?: string[]): Promise<number> {
@@ -2420,7 +2421,7 @@ export function upsertDirectorChannel(draft: {
   return channel;
 }
 
-/** 一键将柏宝绘已配置的副 API 渠道批量导入星航仪导演渠道库（同名按 URL+名称更新，不丢星航仪自建渠道） */
+/** 一键将柏宝绘已配置的副 API 渠道批量导入星港导演渠道库（同名按 URL+名称更新，不丢星港自建渠道） */
 export function importBaiBaiChannelsToDirector(): { count: number; first?: DirectorChannel } {
   const bbi = inspectBaiBaiSnapshot();
   if (!bbi.apiChannels.length) return { count: 0 };
@@ -3170,19 +3171,12 @@ export async function generateIllustrationForMessage(
       }),
     );
 
-    if (generatedLocalSrcs.length > 0 && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-      try {
-        window.dispatchEvent(new CustomEvent('universal-gallery:generated', {
-          detail: {
-            version: 1,
-            sourceId: 'starmap-illust',
-            sourceLabel: '星港 · 星绘',
-            ...(charName ? { role: charName } : {}),
-            ...(c.chatId ? { chatId: String(c.chatId) } : {}),
-            images: generatedLocalSrcs.map((src) => ({ kind: 'generated-output', src })),
-          },
-        }));
-      } catch { /* ignore external listener errors */ }
+    if (generatedLocalSrcs.length > 0) {
+      notifyPrivateGeneratedImages({
+        role: charName || undefined,
+        chatId: c.chatId ? String(c.chatId) : undefined,
+        srcs: generatedLocalSrcs,
+      });
     }
 
     if (completedCount === 0 && firstError) {
@@ -3393,7 +3387,7 @@ export function inspectBaiBaiSnapshot(): BaiBaiMigrationBundle {
 /**
  * 从酒馆 `extensionSettings.baibai_image`（及共享副 API / 全局角色库）自动读取画师串库、生图参数与外貌底包。
  * - 首次启动时（`!baibaiImportedAt`）自动完整读取画师串、激活方案配置与角色外貌；
- * - 后续启动做无损增量合并（只补新增画师串与空缺外貌锚点，不覆盖你在星航仪里手动改过的设置）；
+ * - 后续启动做无损增量合并（只补新增画师串与空缺外貌锚点，不覆盖你在星港里手动改过的设置）；
  * - 手动点「重新同步」时传 `overwriteConfig: true` 可强制按柏宝绘最新状态刷新。
  */
 export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: boolean } = {}): BaiBaiMigrationBundle {
@@ -3473,7 +3467,7 @@ export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: 
     }
   }
 
-  // 无损同步柏宝绘全局角色固定外貌库 (`baibai_image_char_global`) 到星航仪全局角色锁脸库
+  // 无损同步柏宝绘全局角色固定外貌库 (`baibai_image_char_global`) 到星港全局角色锁脸库
   const bbiGlobalRoster = extractBaiBaiRosterEntries(ctx().extensionSettings?.baibai_image_char_global);
   const deletedRoster = s.deleted?.charRoster ?? {};
   for (const item of bbiGlobalRoster) {
@@ -3512,7 +3506,7 @@ export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: 
   return bundle;
 }
 
-/** 一键在星航仪内套用柏宝绘已存的某套 NAI 出图方案（联动切换接入点、Key、模型、画师串、Vibe、横竖比与采样参数） */
+/** 一键在星港内套用柏宝绘已存的某套 NAI 出图方案（联动切换接入点、Key、模型、画师串、Vibe、横竖比与采样参数） */
 export function applyBaiBaiPlan(plan: BaiBaiPlanOption, quiet = false, opts: UpdateIllustOptions = {}): void {
   const cleanUrl = plan.endpointUrl.replace(/\/+$/, '');
   const isOfficial = cleanUrl === 'https://image.novelai.net';
@@ -3552,7 +3546,7 @@ export function applyBaiBaiPlan(plan: BaiBaiPlanOption, quiet = false, opts: Upd
   if (!quiet) toast('success', `已套用方案「${plan.name}」（${plan.endpointName} · ${plan.model}）`);
 }
 
-/** 读取当前正在生效的生图目标编码（支持星航仪原生 `profile:<id>`、柏宝绘 `plan:<id>`、GPT `gpt:<styleId>` 与画师串 `style:<id>`） */
+/** 读取当前正在生效的生图目标编码（支持星港原生 `profile:<id>`、柏宝绘 `plan:<id>`、GPT `gpt:<styleId>` 与画师串 `style:<id>`） */
 export function currentLiveIllustTarget(): string {
   const cfg = getIllustConfig();
   if (cfg.activeProfileId && settings().illustProfiles?.[cfg.activeProfileId]) {
@@ -3638,7 +3632,7 @@ export function illustTargetLabel(rawTarget: string | undefined): string {
   return cfg.backend === 'openai' ? `GPT · ${cur.name}` : cur.name;
 }
 
-/** 一键选用共享副 API 渠道作为星航仪 AI 导演模型 */
+/** 一键选用共享副 API 渠道作为星港 AI 导演模型 */
 export function applyBaiBaiApiChannel(ch: BaiBaiApiChannelOption): void {
   updateIllustConfig({
     directorSource: 'custom',
@@ -3683,7 +3677,7 @@ export function syncPromptsFromBaiBaiImage(): number {
   return count;
 }
 
-/** 一键读取柏宝绘最新配置并停用原柏宝绘插件，由星航仪单独接管生图（若当前在用 GPT 则绝不覆盖当前后端） */
+/** 一键读取柏宝绘最新配置并停用原柏宝绘插件，由星港单独接管生图（若当前在用 GPT 则绝不覆盖当前后端） */
 export async function takeoverFromBaiBaiImage(): Promise<void> {
   const keepNonNai = getIllustConfig().backend !== 'novelai';
   syncFromBaiBaiImage({ overwriteConfig: !keepNonNai, silent: true });

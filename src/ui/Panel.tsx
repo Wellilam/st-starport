@@ -58,7 +58,7 @@ export function openPanel(tab?: TabId): void {
   panelOpen.value = true;
 }
 
-/** 「星航仪 / 当前对话 [头像]」：清晰具备星航仪辨识度，同时一眼看出针对当前聊天。 */
+/** 「星港 / 当前对话 [头像]」：清晰具备星港辨识度，同时一眼看出针对当前聊天。 */
 function ToolboxTitle({ sub }: { sub?: string }) {
   void charsTick.value;
   const c = ctx();

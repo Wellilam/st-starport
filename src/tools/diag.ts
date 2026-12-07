@@ -2,7 +2,7 @@
  * 导出诊断数据：把最近捕获的提示词归因、变量楼层、换卡体检结果存成一个 JSON 文件，
  * 写进酒馆的 data/<用户>/user/files/，方便排查问题（也方便把文件发给别人看）。
  */
-import { APP_NAME, ctx, currentCharacter, settings, toast } from '../st/st';
+import { APP_NAME, confirmText, ctx, currentCharacter, settings, toast } from '../st/st';
 import { planFor } from './env/autoapply';
 import { installedVersion } from './update';
 import { buildEnvReport } from './env/env';
@@ -43,10 +43,9 @@ function firstRequest(path: string): PerformanceResourceTiming | undefined {
 
 const SLOW_KEY = 'stm-slow-load-noticed';
 const SLOW_MB = 10;
-const SLOW_HELP = 'https://github.com/Wellilam/st-starmap-tools#手机上打开酒馆很慢';
 
 /**
- * 手机上打开页面时下载的角色卡（解开后）超过 10 MB，提醒一次怎么让酒馆只在打开卡时才下载（每台设备只提醒一次）。
+ * 手机上打开页面时下载的角色卡（解开后）超过 10 MB，提醒一次怎么让宿主只在打开卡时才下载（每台设备只提醒一次）。
  * 开了「懒加载角色」时角色卡列表只有几 KB，不会提醒。
  */
 export function installSlowLoadNotice(): void {
@@ -58,8 +57,15 @@ export function installSlowLoadNotice(): void {
       if (localStorage.getItem(SLOW_KEY)) return;
       localStorage.setItem(SLOW_KEY, '1');
     } catch { return; /* 记不住就不提醒，免得每次都弹 */ }
-    toast('info', `打开酒馆要先下载 ${mb} MB 的角色卡，所以手机上打开可能会卡顿。点这里看怎么改。`, APP_NAME, {
-      onclick: () => window.open(SLOW_HELP, '_blank', 'noopener'),
+    toast('info', `打开页面要先下载 ${mb} MB 的角色卡，所以手机上打开可能会卡顿。点这里看怎么改。`, APP_NAME, {
+      onclick: () => {
+        void confirmText(
+          '手机打开缓慢怎么优化',
+          `当前首屏一次性下载了约 ${mb} MB 的全部角色卡数据。\n\n优化方法：打开后端根目录的 config.yaml，将 performance 下的 lazyLoadCharacters 改为 true 并重启服务，即可改为点开哪张卡才按需加载（首屏流量立降到几 KB）。`,
+          '知道了',
+          '关闭',
+        );
+      },
       timeOut: 15000,
     });
   });

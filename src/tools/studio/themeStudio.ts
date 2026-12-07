@@ -859,7 +859,7 @@ export async function exportModifiedStTheme(themeName: string): Promise<void> {
   for (const [sel, val] of Object.entries(mod.texts ?? {})) {
     textExtras.push(`${sel} { content: "${escapeCssString(val)}" !important; }`);
   }
-  if (textExtras.length) css = `${css}\n\n/* 星航仪装饰文案改写 */\n${textExtras.join('\n')}`;
+  if (textExtras.length) css = `${css}\n\n/* 星港装饰文案改写 */\n${textExtras.join('\n')}`;
   exported.custom_css = css;
 
   const blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' });
