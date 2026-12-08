@@ -1,6 +1,12 @@
 import { normalizeMaterialLabConfig, type MaterialLabConfig } from './materialLab';
 import { normalizeBigAvatarConfig, type BigAvatarConfig, type HarmonyPalette, type TypographyConfig } from './themeCssScan';
 
+export interface LookProfileCoverBinding {
+  mode: 'st-bg' | 'follow-st-bg';
+  stBgPath?: string;
+  stBgLabel?: string;
+}
+
 export interface LookProfileThemeMod {
   palette?: Partial<HarmonyPalette> & {
     lockSidebarNeutral?: boolean;
@@ -10,6 +16,8 @@ export interface LookProfileThemeMod {
   texts?: Record<string, string>;
   /** 原图 URL 引用；替换图片内容仍由主题改装库保存在本机。 */
   coverRefs?: string[];
+  /** 轻量级酒馆背景绑定（指定酒馆背景路径或跟随酒馆当前背景，可随方案 JSON 跨端导入导出）。 */
+  coverBindings?: Record<string, LookProfileCoverBinding>;
 }
 
 export interface LookProfileCloudFont {
@@ -64,8 +72,22 @@ export function snapshotLookThemeMods(
     const next: LookProfileThemeMod = {};
     if (mod.palette) next.palette = { ...mod.palette };
     if (mod.texts) next.texts = { ...mod.texts };
-    if (mod.covers) next.coverRefs = Object.keys(mod.covers);
-    if (next.palette || next.texts || next.coverRefs?.length) out[themeName] = next;
+    if (mod.covers) {
+      next.coverRefs = Object.keys(mod.covers);
+      const bindings: Record<string, LookProfileCoverBinding> = {};
+      for (const [origUrl, rawSlot] of Object.entries(mod.covers)) {
+        const slot = rawSlot as Partial<LookProfileCoverBinding> | null | undefined;
+        if (slot && (slot.mode === 'st-bg' || slot.mode === 'follow-st-bg')) {
+          bindings[origUrl] = {
+            mode: slot.mode,
+            ...(slot.stBgPath ? { stBgPath: slot.stBgPath } : {}),
+            ...(slot.stBgLabel ? { stBgLabel: slot.stBgLabel } : {}),
+          };
+        }
+      }
+      if (Object.keys(bindings).length) next.coverBindings = bindings;
+    }
+    if (next.palette || next.texts || next.coverRefs?.length || next.coverBindings) out[themeName] = next;
   }
   return out;
 }
@@ -89,10 +111,23 @@ export function mergeLookThemeMods(
     }
     if (next?.palette) mod.palette = { ...next.palette };
     if (next?.texts) mod.texts = { ...next.texts };
+    const restoredCovers: Record<string, unknown> = {};
     if (next?.coverRefs?.length && Object.keys(blobPool).length) {
       const refs = new Set(next.coverRefs);
-      const covers = Object.fromEntries(Object.entries(blobPool).filter(([url]) => refs.has(url)));
-      if (Object.keys(covers).length) mod.covers = covers;
+      for (const [url, slot] of Object.entries(blobPool)) {
+        if (refs.has(url)) restoredCovers[url] = slot;
+      }
+    }
+    if (next?.coverBindings) {
+      for (const [url, binding] of Object.entries(next.coverBindings)) {
+        if (binding && (binding.mode === 'st-bg' || binding.mode === 'follow-st-bg')) {
+          restoredCovers[url] = { ...binding };
+        }
+      }
+    }
+    if (Object.keys(restoredCovers).length) {
+      mod.covers = restoredCovers;
+      mod.vaultCovers = { ...(mod.vaultCovers ?? {}), ...restoredCovers };
     }
     if (mod.palette || mod.texts || mod.covers || mod.vaultCovers) out[themeName] = mod;
   }
@@ -124,6 +159,7 @@ export function packLookProfile(name: string, source: LookProfileSource, id: str
       ...(v.palette ? { palette: { ...v.palette } } : {}),
       ...(v.texts ? { texts: { ...v.texts } } : {}),
       ...(v.coverRefs ? { coverRefs: [...v.coverRefs] } : {}),
+      ...(v.coverBindings ? { coverBindings: Object.fromEntries(Object.entries(v.coverBindings).map(([u, b]) => [u, { ...b }])) } : {}),
     }])),
     compressCoversDefault: source.compressCoversDefault,
     ...(source.chatBgFile ? { chatBgFile: source.chatBgFile } : {}),
@@ -153,6 +189,7 @@ export function applyLookProfile(profile: LookProfile): LookProfileApply {
       ...(v.palette ? { palette: { ...v.palette } } : {}),
       ...(v.texts ? { texts: { ...v.texts } } : {}),
       ...(v.coverRefs ? { coverRefs: [...v.coverRefs] } : {}),
+      ...(v.coverBindings ? { coverBindings: Object.fromEntries(Object.entries(v.coverBindings).map(([u, b]) => [u, { ...b }])) } : {}),
     }])),
     compressCoversDefault: profile.compressCoversDefault,
   };
