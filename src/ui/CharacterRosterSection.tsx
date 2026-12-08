@@ -44,6 +44,7 @@ import {
   getChatRosterEntries,
   getGlobalRosterEntries,
   getIllustConfig,
+  activeMemoryBookNames,
   hasBaiBaiBookAvailable,
   illustTick,
   importRosterFromJsonText,
@@ -627,7 +628,7 @@ function CharacterEditorModal({
             {refImage ? (
               <img class="stm-roster-ref-preview" src={resolveImgSrc(refImage)} alt="参考图" />
             ) : (
-              <div class="stm-roster-ref-empty"><i class="fa-regular fa-image" /></div>
+              <div class="stm-roster-ref-empty"><i class="fa-solid fa-image" /></div>
             )}
             <div class="stm-roster-ref-info">
               <b>角色参考图（可选 · 支持直接 Ctrl+V 粘贴图片）</b>
@@ -1120,12 +1121,14 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
     ...(bookOnline
       ? [{
           icon: 'fa-book-open-reader',
-          text: syncingBook ? '正在从柏宝书同步人物…' : '从柏宝书导入登场人物',
+          text: syncingBook
+            ? `正在从${activeMemoryBookNames().join(' / ') || '记忆台账'}同步人物…`
+            : `从${activeMemoryBookNames().join(' / ') || '记忆台账'}导入登场人物`,
           onClick: () => { void handleSyncBaiBaiBook(); },
         }]
       : []),
     {
-      icon: 'fa-magnifying-glass-sparkles',
+      icon: 'fa-wand-magic-sparkles',
       text: '从本地 NAI 原图解析角色外貌',
       onClick: () => { void openNaiInspector({ preferredTab: 'char' }); },
     },
@@ -1171,10 +1174,10 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
               class="stn-btn stn-btn-small stn-btn-quiet"
               disabled={syncingBook}
               onClick={() => { void handleSyncBaiBaiBook(); }}
-              title="直接把柏宝书实时台账里的主角与登场 NPC（含称呼别名与服饰）同步进本卡角色库"
+              title="直接把柏宝书或龙血玄黄·数据库实时台账里的主角与登场 NPC（含称呼别名与服饰）同步进本卡角色库"
             >
               <i class={`fa-solid ${syncingBook ? 'fa-spinner fa-spin' : 'fa-book-open-reader'}`} />
-              {syncingBook ? '同步中…' : '同步柏宝书'}
+              {syncingBook ? '同步中…' : `同步${activeMemoryBookNames()[0] || '台账'}`}
             </button>
           )}
           {scope === 'card' && hasCard && (

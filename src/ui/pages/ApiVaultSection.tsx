@@ -437,7 +437,7 @@ export function ApiVaultSection() {
                         }
                       }}
                     >
-                      <i class="fa-regular fa-trash-can" aria-hidden="true" />
+                      <i class="fa-solid fa-trash-can" aria-hidden="true" />
                     </button>
                   </div>
                 </div>

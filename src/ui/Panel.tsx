@@ -129,7 +129,7 @@ export function Panel() {
       <div class="stn-resize-handle" title="拖动调整宽度" onPointerDown={onResizeStart} />
       <TitleBar class="stn-dock-titlebar" icon={shellActive.value ? 'fa-toolbox' : 'fa-compass'} title={<ToolboxTitle sub={shellActive.value ? '当前对话' : undefined} />} onClose={() => { panelOpen.value = false; }}>
         <button type="button" class="stn-titlebar-btn" title="打开当前聊天楼层剧情目录与书签" aria-label="打开楼层目录" onClick={openFloorCatalog}><i class="fa-solid fa-book-bookmark" /></button>
-        <button type="button" class="stn-titlebar-btn" title={`打开${ILLUSTRATION_NAME}插图画廊（单张/批量删图、全角色历史相册）`} aria-label="打开插图画廊" onClick={() => openStarPaint('gallery')}><i class="fa-regular fa-images" /></button>
+        <button type="button" class="stn-titlebar-btn" title={`打开${ILLUSTRATION_NAME}插图画廊（单张/批量删图、全角色历史相册）`} aria-label="打开插图画廊" onClick={() => openStarPaint('gallery')}><i class="fa-solid fa-images" /></button>
         <button type="button" class="stn-titlebar-btn" title={`独立打开${ILLUSTRATION_NAME}生图工坊`} aria-label={`打开${ILLUSTRATION_NAME}`} onClick={() => openStarPaint()}><i class="fa-solid fa-wand-magic-sparkles" /></button>
         <button type="button" class="stn-titlebar-btn" title="导出诊断文件，用来排查问题" aria-label="导出诊断文件" onClick={() => { void exportDiagnostics(); }}><i class="fa-solid fa-file-arrow-down" /></button>
       </TitleBar>

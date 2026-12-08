@@ -431,7 +431,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           title="一键打开星绘插图画廊（浏览当前对话插图、全角色历史相册与批量删图）"
           onClick={() => { openStarPaint('gallery'); onAction?.(); }}
         >
-          <i class="fa-regular fa-images fa-fw" aria-hidden="true" />
+          <i class="fa-solid fa-images fa-fw" aria-hidden="true" />
           <span>画廊</span>
         </button>
         {thirdPartyExts.map((x) => {

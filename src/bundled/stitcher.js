@@ -1,4 +1,6 @@
 import './stitcher.css';
+import { detectDynamicMemoryWorldEntry } from '../core/ecosystem';
+import { matchHybridQuery } from '../core/hybridSearch';
 /**
  * st-prompt-stitcher — 预设与世界书缝合管理
  * Copyright (C) 2026 Wellilam
@@ -4470,11 +4472,14 @@ function ensureValidWorldbookObject(rawObj) {
 }
 
 function mapWorldEntryToInspectItem(entry) {
+  const title = String(entry.comment || entry.key?.[0] || `条目 #${entry.uid}`);
+  const comment = String(entry.comment || '');
   return {
     uid: entry.uid,
     displayIndex: Number(entry.displayIndex ?? entry.extensions?.display_index ?? entry.uid),
-    title: String(entry.comment || entry.key?.[0] || `条目 #${entry.uid}`),
-    comment: String(entry.comment || ''),
+    title,
+    comment,
+    dynamicMemory: detectDynamicMemoryWorldEntry(comment || title),
     keys: Array.isArray(entry.key) ? entry.key : [],
     secondaryKeys: Array.isArray(entry.keysecondary) ? entry.keysecondary : [],
     content: String(entry.content || ''),
@@ -8144,6 +8149,7 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
               </div>
               <div class="st-ps-row-meta-line">
                 <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+                ${item.dynamicMemory ? `<span class="st-ps-meta-tag" style="color:#f0b860;border-color:rgba(240,184,96,0.38);" title="${escapeAttr(item.dynamicMemory.tip)}">${escapeHtml(item.dynamicMemory.badge)}</span>` : ''}
                 <label class="st-ps-order-chip" title="酒馆世界书 Order 顺序权重（默认越小越先发给 AI，直接输入数字回车即生效）">
                   <span>Order</span>
                   <input type="number" class="st-ps-order-input" value="${item.order}" data-order-uid="${item.uid}" />
@@ -8331,17 +8337,15 @@ function renderWorldbookTargetPaneHtml({ fromPresetConvert = false } = {}) {
 
 function getFilteredManagePresetItems(orderedItems) {
   const qRaw = state.manageSearch.trim();
-  const q = qRaw.toLowerCase();
   const numMatch = qRaw.match(/^#?(\d+)$/);
   const exactRowIdx = numMatch ? Number(numMatch[1]) - 1 : -1;
 
   return orderedItems.filter((item, idx) => {
     if (state.managePresetFilter === 'custom_only' && item.isBuiltin) return false;
     if (state.managePresetFilter === 'enabled_only' && !item.enabled) return false;
-    if (q) {
+    if (qRaw) {
       if (exactRowIdx >= 0 && idx === exactRowIdx) return true;
-      const hay = `${item.slotLabel || ''}\n${item.name}\n${item.identifier}\n${item.content}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!matchHybridQuery(qRaw, item.slotLabel || '', item.name, item.identifier, item.content)) return false;
     }
     return true;
   });
@@ -8349,7 +8353,6 @@ function getFilteredManagePresetItems(orderedItems) {
 
 function getFilteredManageWbItems(orderedItems) {
   const qRaw = state.manageSearch.trim();
-  const q = qRaw.toLowerCase();
   const numMatch = qRaw.match(/^#?(\d+)$/);
   const exactRowIdx = numMatch ? Number(numMatch[1]) - 1 : -1;
 
@@ -8357,10 +8360,9 @@ function getFilteredManageWbItems(orderedItems) {
     if (state.manageWbFilter === 'constant' && !item.constant) return false;
     if (state.manageWbFilter === 'keyword' && item.constant) return false;
     if (state.manageWbFilter === 'enabled' && !item.enabled) return false;
-    if (q) {
+    if (qRaw) {
       if (exactRowIdx >= 0 && idx === exactRowIdx) return true;
-      const hay = `${item.title}\n${item.keys.join(' ')}\n${item.content}\norder:${item.order}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!matchHybridQuery(qRaw, item.title, item.keys.join(' '), item.content, `order:${item.order}`)) return false;
     }
     return true;
   });
@@ -8964,6 +8966,7 @@ function renderStandaloneManagePaneHtml() {
                     </div>
                     <div class="st-ps-row-meta-line">
                       <span class="st-ps-meta-tag">${escapeHtml(posText)}</span>
+                      ${item.dynamicMemory ? `<span class="st-ps-meta-tag" style="color:#f0b860;border-color:rgba(240,184,96,0.38);" title="${escapeAttr(item.dynamicMemory.tip)}">${escapeHtml(item.dynamicMemory.badge)}</span>` : ''}
                       <label class="st-ps-order-chip" title="酒馆原生 Order 权重数字（默认越小越先发给 AI，直接输入回车自动归位）">
                         <span>Order</span>
                         <input type="number" class="st-ps-order-input" value="${item.order}" data-order-uid="${item.uid}" />
@@ -12529,6 +12532,11 @@ function bindModalDelegatedEvents(modal) {
       ev.stopPropagation();
       const uid = Number(actionEl.getAttribute('data-uid'));
       const wasStaged = state.wbDraft?.stagedMeta?.get(uid);
+      const rawEntry = state.wbDraft?.data?.entries?.[String(uid)];
+      const dynInfo = !wasStaged && rawEntry ? detectDynamicMemoryWorldEntry(rawEntry.comment || rawEntry.key?.[0] || '') : null;
+      if (dynInfo && typeof window !== 'undefined' && !window.confirm(`条目「${rawEntry?.comment || `#${uid}`}」是 ${dynInfo.badge} 自动维护的实时记忆快照，确定要手动移除它吗？`)) {
+        return;
+      }
       deleteWbDraftEntry(uid);
       state.justInsertedWbUids.delete(uid);
       if (wasStaged) {

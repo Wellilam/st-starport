@@ -9,7 +9,15 @@ import { describeNpcAffinity } from '../core/ecosystem';
 import { matchSearch } from '../core/text';
 import { flattenVars, formatValue, type Leaf, type VarChange } from '../core/vars';
 import { ctx } from '../st/st';
-import { readBaiBaiBookFullLedger, subscribeBaiBaiBook, type BaiBaiBookViewData } from '../tools/ecosystem';
+import {
+  openAcuVisualizer,
+  readAcuFullLedger,
+  readBaiBaiBookFullLedger,
+  subscribeAcuDatabase,
+  subscribeBaiBaiBook,
+  type AcuParsedLedger,
+  type BaiBaiBookViewData,
+} from '../tools/ecosystem';
 import {
   chatLocalVars,
   collectFloors,
@@ -155,7 +163,7 @@ function BaiBaiLedgerSection({ book, q }: { book: BaiBaiBookViewData; q: string 
           <h4 class="stn-vgroup-title"><i class="fa-solid fa-compass" /> 柏宝书 · 时空与主角状态</h4>
           {(book.time || book.location) && (
             <div class="stm-ledger-meta">
-              {book.time && <span><i class="fa-regular fa-clock" /> {book.time}</span>}
+              {book.time && <span><i class="fa-solid fa-clock" /> {book.time}</span>}
               {book.location && <span><i class="fa-solid fa-location-dot" /> {book.location}</span>}
             </div>
           )}
@@ -257,11 +265,176 @@ function BaiBaiLedgerSection({ book, q }: { book: BaiBaiBookViewData; q: string 
   );
 }
 
+function AcuLedgerSection({ acu, q }: { acu: AcuParsedLedger; q: string }) {
+  const [openNpc, setOpenNpc] = useState<string | null>(null);
+  const [openSheet, setOpenSheet] = useState<string | null>(null);
+
+  const npcs = useMemo(() => {
+    if (!q.trim()) return acu.npcs;
+    return acu.npcs.filter((n) =>
+      matchSearch(q, n.name, n.identity, n.relation, n.outfit, n.condition, n.attitude, n.location, n.appearance),
+    );
+  }, [acu.npcs, q]);
+
+  const items = useMemo(() => {
+    if (!q.trim()) return acu.items;
+    return acu.items.filter((it) => matchSearch(q, it.name, it.desc, it.status));
+  }, [acu.items, q]);
+
+  const sheets = useMemo(() => {
+    const nonEmpty = acu.sheets.filter((s) => s.rows.length > 0);
+    if (!q.trim()) return nonEmpty;
+    return nonEmpty.filter(
+      (s) =>
+        matchSearch(q, s.name, ...s.headers) ||
+        s.rows.some((r) => matchSearch(q, ...r)),
+    );
+  }, [acu.sheets, q]);
+
+  const p = acu.protagonist;
+  const showScene =
+    !q.trim() ||
+    matchSearch(q, acu.time, acu.location, acu.weather, p?.name, p?.identity, p?.outfit, p?.condition, p?.appearance);
+
+  return (
+    <div class="stm-ledger">
+      <section class="stn-vgroup stm-ledger-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          <h4 class="stn-vgroup-title" style={{ margin: 0 }}>
+            <i class="fa-solid fa-database" /> 龙血玄黄·数据库 ({acu.sheets.filter((s) => s.rows.length > 0).length} 张活跃表)
+          </h4>
+          <button
+            type="button"
+            class="stn-btn stn-btn-small stn-btn-ghost"
+            onClick={() => { openAcuVisualizer(); }}
+            title="打开龙血玄黄·数据库完整可视化表格面板"
+          >
+            打开龙血面板 <i class="fa-solid fa-arrow-up-right-from-square" />
+          </button>
+        </div>
+        {showScene && (acu.time || acu.location || acu.weather) && (
+          <div class="stm-ledger-meta" style={{ marginTop: '6px' }}>
+            {acu.time && <span><i class="fa-solid fa-clock" /> {acu.time}</span>}
+            {acu.location && <span><i class="fa-solid fa-location-dot" /> {acu.location}</span>}
+            {acu.weather && <span><i class="fa-solid fa-cloud-sun" /> {acu.weather}</span>}
+          </div>
+        )}
+        {showScene && p && (
+          <div class="stm-ledger-protag" style={{ marginTop: '6px' }}>
+            {(p.name || p.identity || p.gender) && (
+              <div class="stm-ledger-kv">
+                <span>主角</span>
+                <b>{[p.name, p.identity, p.gender].filter(Boolean).join(' · ')}</b>
+              </div>
+            )}
+            {p.outfit && <div class="stm-ledger-kv"><span>当前穿着</span><b>{p.outfit}</b></div>}
+            {p.condition && <div class="stm-ledger-kv"><span>身体/状态</span><b>{p.condition}</b></div>}
+            {p.appearance && <div class="stm-ledger-kv"><span>外貌特征</span><b class="stn-clamp2">{p.appearance}</b></div>}
+          </div>
+        )}
+      </section>
+
+      {npcs.length > 0 && (
+        <section class="stn-vgroup">
+          <h4 class="stn-vgroup-title"><i class="fa-solid fa-users" /> 龙血人物关系与状态 ({npcs.length})</h4>
+          <div class="stm-npc-list">
+            {npcs.map((n) => {
+              const expanded = openNpc === n.id;
+              return (
+                <div key={n.id} class={`stm-npc-card ${expanded ? 'open' : ''}`} onClick={() => setOpenNpc(expanded ? null : n.id)}>
+                  <div class="stm-npc-head">
+                    <span class="stm-npc-name">
+                      <b>{n.name}</b>
+                      {n.relation && <span class="stm-npc-rel">{n.relation}</span>}
+                      {n.identity && <small class="stn-muted">{n.identity}</small>}
+                    </span>
+                    {n.attitude && (
+                      <span class="stm-npc-aff">
+                        <Tag tone="accent">{n.attitude}</Tag>
+                      </span>
+                    )}
+                  </div>
+                  {(n.outfit || n.condition || n.location) && (
+                    <div class="stm-npc-sub">
+                      {n.location && <span>📍 {n.location}</span>}
+                      {n.outfit && <span>👔 {n.outfit}</span>}
+                      {n.condition && <span>💫 {n.condition}</span>}
+                    </div>
+                  )}
+                  {expanded && n.appearance && <div class="stm-npc-desc">{n.appearance}</div>}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {items.length > 0 && (
+        <section class="stn-vgroup">
+          <h4 class="stn-vgroup-title"><i class="fa-solid fa-toolbox" /> 龙血物品与行囊 ({items.length})</h4>
+          <div class="stm-item-grid">
+            {items.map((it) => (
+              <div key={it.id} class="stm-item-chip" title={[it.desc, it.status].filter(Boolean).join('\n')}>
+                <span class="stm-item-name">
+                  <i class="fa-solid fa-bag-shopping" />
+                  <b>{it.name}</b>
+                  {it.qty && it.qty !== '1' && <span class="stm-item-qty">×{it.qty}</span>}
+                </span>
+                {(it.desc || it.status) && <small class="stn-muted stn-clamp2">{[it.status, it.desc].filter(Boolean).join(' · ')}</small>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {sheets.length > 0 && (
+        <section class="stn-vgroup">
+          <h4 class="stn-vgroup-title"><i class="fa-solid fa-table" /> 全部数据表速览 ({sheets.length})</h4>
+          <div class="stn-vgroup-body">
+            {sheets.map((s) => {
+              const isOpen = openSheet === s.key;
+              return (
+                <div key={s.key} class="stn-vrow">
+                  <div
+                    class="stn-vrow-main"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setOpenSheet(isOpen ? null : s.key)}
+                  >
+                    <i class={`fa-solid fa-chevron-${isOpen ? 'down' : 'right'}`} style={{ fontSize: '10px', opacity: 0.7 }} />
+                    <span class="stn-vrow-name"><b>{s.name}</b></span>
+                    <span class="stn-vrow-value">{s.rows.length} 行 · {s.headers.slice(0, 4).join(' / ')}{s.headers.length > 4 ? '…' : ''}</span>
+                  </div>
+                  {isOpen && (
+                    <div style={{ padding: '6px 8px 8px 18px', display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
+                      {s.rows.slice(0, 12).map((r, rIdx) => (
+                        <div key={rIdx} style={{ padding: '4px 6px', borderRadius: '6px', background: 'rgba(128,138,160,0.08)', lineHeight: 1.45 }}>
+                          {s.headers
+                            .map((h, cIdx) => (r[cIdx] ? `${h}: ${r[cIdx]}` : ''))
+                            .filter(Boolean)
+                            .join(' ｜ ')}
+                        </div>
+                      ))}
+                      {s.rows.length > 12 && (
+                        <small class="stn-muted">仅速览前 12 行，点右上角「打开龙血面板」可查看与编辑完整表格。</small>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function VarsView() {
   const tick = varsTick.value; // re-render when chat variables change
   const chatId = currentChat.value;
   const [bookTick, setBookTick] = useState(0);
   useEffect(() => subscribeBaiBaiBook(() => setBookTick((v) => v + 1)), []);
+  useEffect(() => subscribeAcuDatabase(() => setBookTick((v) => v + 1)), []);
 
   // 只在变量变了、换了聊天时重算；搜索框打字、切换楼层不重算（长聊天每楼都要比一遍）
   const floors = useMemo(() => collectFloors(), [tick, chatId]);
@@ -294,18 +467,20 @@ export function VarsView() {
       Object.keys(book.vars).length > 0
     ),
   );
+  const acu = useMemo(() => readAcuFullLedger(), [tick, chatId, bookTick]);
+  const hasAcu = Boolean(acu && acu.sheets.some((s) => s.rows.length > 0));
 
   const leaves = useMemo(() => (current ? [...flattenVars(current.floor.statData ?? current.floor.vars).values()] : []), [current]);
   const changes = current?.prev ? current.changes : [];
   const groups = useMemo(() => buildGroups(leaves, changes), [leaves, changes]);
   const shown = filterGroups(groups, q);
 
-  if (!current && !hasBook) {
+  if (!current && !hasBook && !hasAcu) {
     return (
       <div class="stn-vars">
         <Empty>
           这个聊天还没有变量或剧情台账。<br />
-          用 MVU 的角色卡或开启「柏宝书」记忆提取后，这里会实时展示故事时空、人物好感、行囊物品与每一轮的变量变化。
+          用 MVU 的角色卡，或开启「柏宝书」/「龙血玄黄·数据库」后，这里会实时展示故事时空、人物关系、行囊物品与每一轮的变量变化。
         </Empty>
         <LocalVars data={local} />
       </div>
@@ -336,7 +511,7 @@ export function VarsView() {
                 ))}
               </select>
             </>
-          ) : (
+          ) : hasBook ? (
             <>
               <span class="stn-vhead-count">柏宝书实时台账 · 人物 <b>{book!.npcs.length}</b> · 物品 <b>{book!.items.length}</b></span>
               {chatLen > 0 && (
@@ -352,6 +527,10 @@ export function VarsView() {
                 </select>
               )}
             </>
+          ) : (
+            <span class="stn-vhead-count">
+              龙血实时数据库 · 活跃表 <b>{acu!.sheets.filter((s) => s.rows.length > 0).length}</b> · 人物 <b>{acu!.npcs.length}</b>
+            </span>
           )}
         </div>
         {!latest && <small class="stn-muted">正在看第 {activeFloor} 楼当时的状态。<button type="button" class="stn-linkbtn" onClick={() => setSelected(null)}>回到最新</button></small>}
@@ -372,8 +551,9 @@ export function VarsView() {
       </div>
 
       {hasBook && book && (!onlyChanged || !current) && <BaiBaiLedgerSection book={book} q={q} />}
+      {hasAcu && acu && (!onlyChanged || !current) && <AcuLedgerSection acu={acu} q={q} />}
       {current && shown.map((g) => <GroupBlock key={g.key || '_'} g={g} sources={sources} onlyChanged={onlyChanged} />)}
-      {current && !shown.length && !hasBook && <Empty>没有符合的变量。</Empty>}
+      {current && !shown.length && !hasBook && !hasAcu && <Empty>没有符合的变量。</Empty>}
       <LocalVars data={local} />
     </div>
   );

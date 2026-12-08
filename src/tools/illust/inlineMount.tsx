@@ -330,7 +330,7 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     { icon: 'fa-user-check', text: busyAvatar ? '正在设为头像…' : '设为当前 User 头像', onClick: () => { void onUseAvatar(); } },
     { icon: 'fa-images', text: '加入当前 User 头像轮换池', onClick: () => { void addIllustrationToUserRotation(item.imageUrl, item.plan.captionZh); } },
     { icon: 'fa-user-plus', text: '用此图新建 User 人设', onClick: () => { void createNewUserPersonaFromIllustration(item.imageUrl); } },
-    { icon: 'fa-magnifying-glass-sparkles', text: '解析此图画师串与参数', onClick: () => { void onInspectImage(); } },
+    { icon: 'fa-wand-magic-sparkles', text: '解析此图画师串与参数', onClick: () => { void onInspectImage(); } },
     { icon: 'fa-eye-slash', text: '隐藏收起插图', onClick: () => toggleCollapse(true) },
     { icon: 'fa-download', text: '下载保存原图', onClick: () => downloadImage(item.imageUrl, item.plan.captionZh || 'illust') },
     { icon: 'fa-trash-can', text: '从本楼移除并清理原图', danger: true, onClick: () => { void removeIllustrationAndFile(messageId, item.id, { deleteDiskFile: true }); } },
@@ -350,7 +350,7 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
       {item.bonusMeta && (
         <div class="stm-bonus-frame-ribbon">
           <span>
-            <i class="fa-solid fa-sparkles fa-wand-magic-sparkles" /> 番外特典 · {item.bonusMeta.categoryLabel}
+            <i class="fa-solid fa-wand-magic-sparkles" /> 番外特典 · {item.bonusMeta.categoryLabel}
           </span>
           <b>{item.bonusMeta.themeName}</b>
         </div>
@@ -888,7 +888,7 @@ export function IllustLightbox() {
                 openStarPaint('gallery');
               }}
             >
-              <i class="fa-regular fa-images" /> 打开画廊
+              <i class="fa-solid fa-images" /> 打开画廊
             </button>
             <button type="button" class="stn-btn stn-btn-small" onClick={() => { void setIllustrationAsCurrentUserAvatar(liveItem.imageUrl); }}>
               <i class="fa-solid fa-user-check" /> 设为当前 User 头像

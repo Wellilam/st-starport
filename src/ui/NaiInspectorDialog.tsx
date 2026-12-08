@@ -403,7 +403,7 @@ export function NaiInspectorDialog() {
       <section class="stn-sheet stn-scope stm-nai-sheet" role="dialog" aria-modal="true" aria-label="解析 NovelAI 原图" {...dropHandlers}>
         <TitleBar
           class="stn-sheet-bar"
-          icon="fa-magnifying-glass-sparkles"
+          icon="fa-wand-magic-sparkles"
           title="NovelAI 原图解析台"
           onClose={closeNaiInspector}
         />

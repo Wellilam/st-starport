@@ -32,6 +32,7 @@ import {
   generatingIllusts,
   getDirectorPresets,
   getIllustConfig,
+  activeMemoryBookNames,
   hasBaiBaiBookAvailable,
   illustTick,
   inspectBaiBaiSnapshot,
@@ -186,7 +187,7 @@ export function IllustChatView() {
           class={chatSubTab === 'gallery' ? 'active' : ''}
           onClick={() => setChatSubTab('gallery')}
         >
-          <i class="fa-regular fa-images" aria-hidden="true" /> 画廊 ({gallery.length})
+          <i class="fa-solid fa-images" aria-hidden="true" /> 画廊 ({gallery.length})
         </button>
       </div>
 
@@ -205,7 +206,7 @@ export function IllustChatView() {
               title="查看当前对话插图或全角色历史生图相册"
               onClick={() => openStarPaint('gallery')}
             >
-              <i class="fa-regular fa-images" /> 大屏画廊{gallery.length > 0 ? ` (${gallery.length})` : ''}
+              <i class="fa-solid fa-images" /> 大屏画廊{gallery.length > 0 ? ` (${gallery.length})` : ''}
             </button>
             <button type="button" class="stn-btn stn-btn-small" onClick={() => openStarPaint()}>
               全局{ILLUSTRATION_NAME}设置 <i class="fa-solid fa-chevron-right" />
@@ -324,7 +325,9 @@ export function IllustChatView() {
                 : '酒馆当前预设'}
             </Tag>
           )}
-          {bookOnline && cfg.useBaiBaiBook !== false && <Tag tone="ok">柏宝书穿搭已联动</Tag>}
+          {bookOnline && cfg.useBaiBaiBook !== false && (
+            <Tag tone="ok">{(activeMemoryBookNames().join('+') || '记忆台账')}穿搭已联动</Tag>
+          )}
           {cfg.backend === 'novelai' && (
             <>
               <button
@@ -612,7 +615,7 @@ export function IllustChatView() {
                   return (
                     <div key={v.id} class={`stm-chat-vibe-row ${on ? 'on' : ''}`}>
                       <button type="button" class="stm-chat-vibe-pick" onClick={() => toggleVibeActive(v.id)}>
-                        <i class={`fa-solid ${on ? 'fa-square-check' : 'fa-regular fa-square'}`} />
+                        {on ? <i class="fa-solid fa-square-check" /> : <span class="stm-hollow-sq" aria-hidden="true" />}
                         <span>{v.name}</span>
                         {v.group && <small>({v.group})</small>}
                       </button>

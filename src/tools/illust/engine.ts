@@ -137,7 +137,12 @@ import {
   type CharacterFloorSnapshot,
   type RosterCharacterEntry,
 } from '../../core/charRoster';
-import { readBaiBaiBookFullLedger } from '../ecosystem';
+import {
+  hasAcuDatabaseAvailable,
+  readAcuFullLedger,
+  readAcuLiveDirectorContext,
+  readBaiBaiBookFullLedger,
+} from '../ecosystem';
 import {
   apiVaultEntries,
   ensureApiVaultLoaded,
@@ -2255,7 +2260,7 @@ export async function autoBuildChatRosterWithAI(): Promise<RosterCharacterEntry[
     : '';
   const worldInfoText = await collectCardWorldInfoForRoster();
   const lastFloor = Array.isArray(c.chat) && c.chat.length > 0 ? c.chat.length - 1 : 0;
-  const bookMemoryText = readBaiBaiBookLiveContext(lastFloor, cardName || '角色', user.name);
+  const bookMemoryText = readLiveMemoryBookContext(lastFloor, cardName || '角色', user.name);
   const extraThinkTags = settings().thinkTags;
   const recentChatText = Array.isArray(c.chat)
     ? (c.chat as Any[])
@@ -2325,34 +2330,63 @@ export async function autoBuildChatRosterWithAI(): Promise<RosterCharacterEntry[
   return nextList;
 }
 
-/** 从柏宝书 (`ST-BaiBai-Book`) 当前实时剧情台账一键导入登场 NPC 与主角进入本卡角色库 */
+/** 从柏宝书 (`ST-BaiBai-Book`) 或龙血玄黄·数据库 (`shujuku`) 当前实时台账一键导入登场 NPC 与主角进入本卡角色库 */
 export async function syncBaiBaiBookCharactersToRoster(): Promise<number> {
   const ledger = readBaiBaiBookFullLedger();
-  if (!ledger || !ledger.available) {
-    throw new Error('未检测到在线的「柏宝书 (ST-BaiBai-Book)」实时剧情台账');
+  const acu = readAcuFullLedger();
+  if ((!ledger || !ledger.available) && (!acu || !acu.available)) {
+    throw new Error('未检测到在线的「柏宝书」或「龙血玄黄·数据库」实时剧情台账');
   }
   const user = activeUserInfo();
   const rawCands: Array<{ name: string; aliases: string[]; gender: string; desc: string; outfit: string }> = [];
-  for (const npc of ledger.npcs) {
-    const cleanName = npc.name.trim();
-    if (!cleanName || looksLikeBookOrCardTitle(cleanName)) continue;
-    const aliases = npc.title ? npc.title.split(/[\/|、，,]+/).map((s) => s.trim()).filter(Boolean) : [];
-    rawCands.push({
-      name: cleanName,
-      aliases,
-      gender: npc.gender,
-      desc: [npc.desc, npc.relation ? `身份/关系: ${npc.relation}` : ''].filter(Boolean).join('；'),
-      outfit: npc.outfit,
-    });
-  }
-  if (ledger.protagonist && (ledger.protagonist.appearance || ledger.protagonist.outfit) && user.name.trim()) {
-    const p = ledger.protagonist;
-    if (!rawCands.some((c) => normalizeRosterKeyName(c.name) === normalizeRosterKeyName(user.name))) {
-      rawCands.push({ name: user.name.trim(), aliases: [], gender: p.gender, desc: p.appearance, outfit: p.outfit });
+  const seenKeys = new Set<string>();
+  const pushCand = (cand: { name: string; aliases: string[]; gender: string; desc: string; outfit: string }) => {
+    const cleanName = cand.name.trim();
+    if (!cleanName || looksLikeBookOrCardTitle(cleanName)) return;
+    const k = normalizeRosterKeyName(cleanName);
+    if (!k || seenKeys.has(k)) return;
+    seenKeys.add(k);
+    rawCands.push({ ...cand, name: cleanName });
+  };
+
+  if (ledger?.available) {
+    for (const npc of ledger.npcs) {
+      const aliases = npc.title ? npc.title.split(/[\/|、，,]+/).map((s) => s.trim()).filter(Boolean) : [];
+      pushCand({
+        name: npc.name,
+        aliases,
+        gender: npc.gender,
+        desc: [npc.desc, npc.relation ? `身份/关系: ${npc.relation}` : ''].filter(Boolean).join('；'),
+        outfit: npc.outfit,
+      });
+    }
+    if (ledger.protagonist && (ledger.protagonist.appearance || ledger.protagonist.outfit) && user.name.trim()) {
+      const p = ledger.protagonist;
+      pushCand({ name: user.name.trim(), aliases: [], gender: p.gender, desc: p.appearance, outfit: p.outfit });
     }
   }
+
+  if (acu?.available) {
+    for (const npc of acu.npcs) {
+      pushCand({
+        name: npc.name,
+        aliases: [],
+        gender: npc.gender,
+        desc: [npc.appearance, npc.identity ? `身份: ${npc.identity}` : '', npc.relation ? `关系: ${npc.relation}` : ''].filter(Boolean).join('；'),
+        outfit: npc.outfit,
+      });
+    }
+    if (acu.protagonist && (acu.protagonist.appearance || acu.protagonist.outfit)) {
+      const p = acu.protagonist;
+      const pName = (p.name || user.name).trim();
+      if (pName) {
+        pushCand({ name: pName, aliases: [], gender: p.gender, desc: p.appearance, outfit: p.outfit });
+      }
+    }
+  }
+
   if (!rawCands.length) {
-    toast('info', '柏宝书当前楼层尚未记录具名人物条目');
+    toast('info', '当前实时记忆台账尚未记录具名人物条目');
     return 0;
   }
 
@@ -4299,9 +4333,24 @@ export function switchIllustrationVersion(messageId: number, illustId: string, s
   writeMessageIllustrations(messageId, next);
 }
 
-/** 检测柏宝书公开记忆接口是否在线 */
+/** 检测柏宝书或龙血玄黄·数据库公开记忆接口是否在线 */
 export function hasBaiBaiBookAvailable(): boolean {
-  return Boolean((window as Any).STBaiBaiBook?.getSnapshot);
+  return Boolean((window as Any).STBaiBaiBook?.getSnapshot) || hasAcuDatabaseAvailable();
+}
+
+/** 返回当前在线的记忆台账引擎名称列表（例如 `['柏宝书']`、`['龙血数据库']`） */
+export function activeMemoryBookNames(): string[] {
+  const out: string[] = [];
+  if ((window as Any).STBaiBaiBook?.getSnapshot) out.push('柏宝书');
+  if (hasAcuDatabaseAvailable()) out.push('龙血数据库');
+  return out;
+}
+
+/** 联合读取柏宝书与龙血玄黄·数据库的实时时空、人物穿着与伤势状态 */
+export function readLiveMemoryBookContext(messageId: number, charName: string, userName: string): string {
+  const bbi = readBaiBaiBookLiveContext(messageId, charName, userName);
+  const acu = readAcuLiveDirectorContext(charName, userName);
+  return [bbi, acu].filter(Boolean).join('\n');
 }
 
 /** 从柏宝书读取目标楼层的实时时间、地点与人物最新穿着/状态，避免画回初始旧服装 */
@@ -4397,7 +4446,7 @@ export async function generateSelectionPlanDrafts(opts: {
     .join('\n');
 
   const liveMemoryContext = cfg.useBaiBaiBook !== false
-    ? readBaiBaiBookLiveContext(opts.messageId, charName, user.name)
+    ? readLiveMemoryBookContext(opts.messageId, charName, user.name)
     : '';
   const cardDesc = readCurrentCardDescForDirector();
   const worldInfoContext = await readFloorActivatedWorldInfo(opts.messageId);
@@ -4696,7 +4745,7 @@ export async function generateIllustrationForMessage(
       const skipRedundantPresetContext = usingStPreset && hasThPresetEngine;
 
       const liveMemoryContext = cfg.useBaiBaiBook !== false
-        ? readBaiBaiBookLiveContext(messageId, charName, user.name)
+        ? readLiveMemoryBookContext(messageId, charName, user.name)
         : '';
       const cardDesc = skipRedundantPresetContext ? '' : readCurrentCardDescForDirector();
       const worldInfoContext = skipRedundantPresetContext ? '' : await readFloorActivatedWorldInfo(messageId);

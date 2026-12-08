@@ -734,7 +734,7 @@ export function IllustGlobalPage() {
           <i class="fa-solid fa-address-card" aria-hidden="true" /> ④ 角色库
         </button>
         <button type="button" role="tab" aria-selected={illustTab === 'gallery'} class={illustTab === 'gallery' ? 'active' : ''} onClick={() => setIllustTab('gallery')}>
-          <i class="fa-regular fa-images" aria-hidden="true" /> ⑤ 插图画廊
+          <i class="fa-solid fa-images" aria-hidden="true" /> ⑤ 插图画廊
         </button>
         {privAddon?.Component && (
           <button type="button" role="tab" aria-selected={illustTab === 'delivery'} class={illustTab === 'delivery' ? 'active' : ''} onClick={() => setIllustTab('delivery')}>
@@ -810,7 +810,7 @@ export function IllustGlobalPage() {
                 onClick={() => setShowHowTo((v) => !v)}
                 title="查看聊天里的三种生图方式"
               >
-                <i class="fa-regular fa-circle-question" /> 使用说明
+                <i class="fa-solid fa-circle-question" /> 使用说明
               </button>
             </div>
           </div>
@@ -917,7 +917,7 @@ export function IllustGlobalPage() {
         {showHowTo && (
           <div class="stm-howto-card">
             <div class="stm-howto-head">
-              <b><i class="fa-regular fa-compass" /> 聊天里的三种生图方式</b>
+              <b><i class="fa-solid fa-compass" /> 聊天里的三种生图方式</b>
               <button type="button" class="stn-linkbtn" onClick={() => setShowHowTo(false)}>收起</button>
             </div>
             <div class="stm-howto-grid">
@@ -1861,9 +1861,9 @@ export function IllustGlobalPage() {
                 type="button"
                 class={`stm-quick-pill ${cfg.useBaiBaiBook !== false ? 'on' : ''}`}
                 onClick={() => updateIllustConfig({ useBaiBaiBook: cfg.useBaiBaiBook === false })}
-                title="同步读取柏宝书记录的当前楼层服装与场景状态"
+                title="自动同步读取柏宝书或龙血玄黄·数据库记录的当前楼层人物穿着、伤势与场景状态，防生图穿帮"
               >
-                <i class="fa-solid fa-shirt" /> 同步柏宝书服装状态
+                <i class="fa-solid fa-shirt" /> 同步柏宝书 / 龙血服装状态
               </button>
               <button
                 type="button"
@@ -3764,7 +3764,7 @@ export function IllustGlobalPage() {
                       title="拖入或粘贴 NovelAI 原图，一键提取画师串、隐写水印与参数"
                       onClick={() => { void openNaiInspector({ preferredTab: 'style' }); }}
                     >
-                      <i class="fa-solid fa-magnifying-glass-sparkles" /> 解析 NAI 图
+                      <i class="fa-solid fa-wand-magic-sparkles" /> 解析 NAI 图
                     </button>
                     <button
                       type="button"
@@ -4456,7 +4456,7 @@ export function IllustGlobalPage() {
                               toast('success', `已复制副本「${copyName}」`);
                             }}
                           >
-                            <i class="fa-regular fa-copy" /> 复制副本
+                            <i class="fa-solid fa-copy" /> 复制副本
                           </button>
                         </div>
                         <div class="stm-sec-act-group">

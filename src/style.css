@@ -313,6 +313,14 @@ body.clawd-mobile-layout .stn-panel {
 .stn-btn:hover { background: color-mix(in srgb, var(--stn-fg) 14%, transparent); }
 .stn-btn-small { padding: 1px 8px; font-size: 11px; }
 .stn-btn-primary { background: rgba(61, 139, 253, 0.3); border-color: rgba(61, 139, 253, 0.6); }
+.stn-btn-ghost {
+  background: transparent;
+  border-color: var(--hair, var(--stn-border, rgba(160, 176, 210, 0.18)));
+}
+.stn-btn-ghost:hover {
+  background: color-mix(in srgb, var(--t1, var(--stn-fg, #e6ebf5)) 10%, transparent);
+}
+.stn-btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* 开关：比勾选框好点（36×20），整行都能点的地方把它放在右边 */
 .stn-switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; cursor: pointer; }
@@ -1226,7 +1234,8 @@ input.stn-cb.stn-cb[type='checkbox']:focus-visible { outline: 2px solid var(--st
   .stn-panel .stn-btn-small, .stn-scope .stn-btn-small { min-height: 32px; }
   .stn-panel .stn-linkbtn, .stn-scope .stn-linkbtn, .stn-imp .stn-linkbtn { min-height: 32px; display: inline-flex; align-items: center; }
   .stn-header-tabs .stn-tabs button, .stn-vseg button { min-height: 32px; }
-  .stn-panel input:not([type=checkbox]):not([type=radio]), .stn-scope input:not([type=checkbox]):not([type=radio]) { min-height: 36px; }
+  .stn-panel input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=hidden]),
+  .stn-scope input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=hidden]) { min-height: 36px; }
 }
 
 
@@ -1356,14 +1365,16 @@ input.stn-cb.stn-cb[type='checkbox']:focus-visible { outline: 2px solid var(--st
 /* 思考中：前面一个小圈在转，后面浅色的字数在涨。
    圈只转（transform），浏览器不用每一帧重算样式。以前试过让光扫过字（动 background-position），
    每一帧都要重算整页样式，消息长的卡在生成时会更卡 */
-:is(.mes_text, .TH-streaming) .custom-stn-think-spin {
+:is(.mes_text, .TH-streaming) .custom-stn-think-spin,
+.stn-think-spin {
   display: inline-block; box-sizing: border-box; width: 0.9em; height: 0.9em; flex: none;
   border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%;
   animation: stn-think-spin 0.9s linear infinite;
 }
 @keyframes stn-think-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  :is(.mes_text, .TH-streaming) .custom-stn-think-spin { animation-duration: 3s; }
+  :is(.mes_text, .TH-streaming) .custom-stn-think-spin,
+  .stn-think-spin { animation-duration: 3s; }
 }
 :is(.mes_text, .TH-streaming) .custom-stn-think-count { font-size: 0.85em; opacity: 0.45; font-variant-numeric: tabular-nums; }
 :is(.mes_text, .TH-streaming) .custom-stn-think-body {
@@ -5846,49 +5857,79 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E") !important;
 }
 
-/* 统一原生范围滑块轨道，避免浅色/暖色主题回退到黑色 UA 轨道。 */
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) :is(.stn-frow input[type="range"], .stm-slider-item input[type="range"]) {
-  --stm-range-track: var(--stnd-bg3, rgba(60, 66, 87, 0.16));
-  --stm-range-thumb: var(--accent, var(--stnd-accent, #3b6de8));
+/* 统一星港所有表面（暗色 / 浅色 / 护眼 / 移动端）的范围滑块：
+   酒馆默认 style.css 给 input[type="range"] 本体涂了整块灰底 + 黑色圆点，一旦在移动端或容器里撑高就会变成巨大的灰胶囊。
+   这里保留 28px 舒适触控热区，input 本体透明，由细轨道 + 高对比圆点伪元素绘制。 */
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"] {
+  --stm-range-track: color-mix(in srgb, var(--t1, var(--stn-fg, #dce3f0)) 18%, rgba(128, 142, 172, 0.18));
+  --stm-range-thumb: var(--accent, var(--stnd-accent, #5b8def));
+  --stm-range-ring: var(--g2, var(--stnd-bg2, #1b2130));
   accent-color: var(--stm-range-thumb);
-  /* 酒馆主题常直接给 input 本体设深色粗条背景，光改轨道伪元素盖不住 */
   -webkit-appearance: none !important;
   appearance: none !important;
-  height: 6px !important;
-  min-height: 6px !important;
+  width: 100%;
+  height: 28px !important;
+  min-height: 28px !important;
+  margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
   border-radius: 999px !important;
-  background: var(--stm-range-track) !important;
+  background: transparent !important;
   box-shadow: none !important;
+  filter: none !important;
+  cursor: pointer;
 }
 
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) :is(.stn-frow input[type="range"], .stm-slider-item input[type="range"])::-webkit-slider-runnable-track {
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) :is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"] {
+  --stm-range-track: var(--stnd-bg3, rgba(60, 66, 87, 0.16));
+  --stm-range-thumb: var(--accent, var(--stnd-accent, #3b6de8));
+  --stm-range-ring: var(--g2, #ffffff);
+}
+
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--stm-range-thumb) 65%, transparent) !important;
+  outline-offset: 2px;
+}
+
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  background: var(--stm-range-track) !important;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+}
+
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--stm-range-thumb) !important;
+  border: 2.5px solid var(--stm-range-ring) !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 1px color-mix(in srgb, var(--stm-range-thumb) 65%, transparent) !important;
+  transition: transform 0.12s ease;
+}
+
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"]::-moz-range-track {
   height: 6px;
   background: var(--stm-range-track);
+  border: 0;
   border-radius: 999px;
 }
 
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) :is(.stn-frow input[type="range"], .stm-slider-item input[type="range"])::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
-  margin-top: -5px;
+:is(.stn-panel, .stn-scope, .stn-sheet, .stm-modal-backdrop, .stm-style-editor-backdrop, .stm-nai-backdrop) input[type="range"]::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--stm-range-thumb);
-  border: 2px solid var(--g2, #ffffff);
-  box-shadow: 0 0 0 1px var(--stm-range-thumb);
-}
-
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) :is(.stn-frow input[type="range"], .stm-slider-item input[type="range"])::-moz-range-track {
-  background: var(--stm-range-track);
-  border-radius: 999px;
-}
-
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) :is(.stn-frow input[type="range"], .stm-slider-item input[type="range"])::-moz-range-thumb {
-  background: var(--stm-range-thumb);
-  border: 2px solid var(--g2, #ffffff);
-  box-shadow: 0 0 0 1px var(--stm-range-thumb);
+  border: 2.5px solid var(--stm-range-ring);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 1px color-mix(in srgb, var(--stm-range-thumb) 65%, transparent);
 }
 
 :is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_pw_wardrobe_modal.stm-embedded-wardrobe .st-pw-view-seg-btn.active,
@@ -7145,13 +7186,13 @@ html.stm-slider-peeking .stn-panel {
 }
 
 .stm-slider-head > b {
-  color: var(--acc, #5b8def);
+  color: var(--accent, var(--stnd-accent, #5b8def));
   font-variant-numeric: tabular-nums;
 }
 
 .stm-slider-item input[type="range"] {
   width: 100%;
-  accent-color: var(--acc, #5b8def);
+  accent-color: var(--accent, var(--stnd-accent, #5b8def));
   cursor: ew-resize;
 }
 

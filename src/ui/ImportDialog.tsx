@@ -282,7 +282,7 @@ function Item({ it, onChange, cardName, nested, children }: {
                 void openNaiInspector({ blob: targetFile, fileName: targetFile.name });
               }}
             >
-              <i class="fa-solid fa-magnifying-glass-sparkles" /> 打开 NAI 原图解析台（提取画师串 / 人物外貌 / 参数）
+              <i class="fa-solid fa-wand-magic-sparkles" /> 打开 NAI 原图解析台（提取画师串 / 人物外貌 / 参数）
             </button>
           )}
           {bindWorld && <CheckRow label={`绑到「${cardName}」上`} detail={it.note || undefined} checked={!!it.toCard} onChange={(v) => onChange({ toCard: v })} />}

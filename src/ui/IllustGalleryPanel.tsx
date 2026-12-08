@@ -239,7 +239,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
             class={sourceTab === 'chat' ? 'active' : ''}
             onClick={() => setSourceTab('chat')}
           >
-            <i class="fa-regular fa-comments" /> 当前对话 ({chatItems.length})
+            <i class="fa-solid fa-comments" /> 当前对话 ({chatItems.length})
           </button>
           <button
             type="button"
@@ -248,7 +248,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
             class={sourceTab === 'album' ? 'active' : ''}
             onClick={() => setSourceTab('album')}
           >
-            <i class="fa-regular fa-folder-open" /> 全角色相册
+            <i class="fa-solid fa-folder-open" /> 全角色相册
           </button>
         </div>
 
@@ -272,7 +272,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                 setPickedKeys(new Set());
               }}
             >
-              <i class="fa-regular fa-square-check" /> 批量删图
+              <i class="fa-solid fa-square-check" /> 批量删图
             </button>
           )}
           {selecting && (
@@ -377,7 +377,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                           aria-label="选择此图"
                           onClick={() => togglePick(pickKey)}
                         >
-                          <i class={`fa-solid ${isPicked ? 'fa-square-check' : 'fa-regular fa-square'}`} />
+                          {isPicked ? <i class="fa-solid fa-square-check" /> : <span class="stm-hollow-sq" aria-hidden="true" />}
                         </button>
                       ) : (
                         <button
@@ -491,7 +491,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                           aria-label="选择此图"
                           onClick={() => togglePick(item.relPath)}
                         >
-                          <i class={`fa-solid ${isPicked ? 'fa-square-check' : 'fa-regular fa-square'}`} />
+                          {isPicked ? <i class="fa-solid fa-square-check" /> : <span class="stm-hollow-sq" aria-hidden="true" />}
                         </button>
                       ) : (
                         <button
@@ -577,7 +577,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                   class="stn-btn stn-btn-small"
                   onClick={() => { void onInspectUrl(previewAlbumUrl.url, previewAlbumUrl.fileName); }}
                 >
-                  <i class="fa-solid fa-magnifying-glass-sparkles" /> 解析参数
+                  <i class="fa-solid fa-wand-magic-sparkles" /> 解析参数
                 </button>
                 <button
                   type="button"

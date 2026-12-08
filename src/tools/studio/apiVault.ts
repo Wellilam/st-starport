@@ -4,6 +4,10 @@ import {
   unpackDirectorToolCallArguments,
   type DirectorToolCallConfig,
 } from '../../core/illust';
+import {
+  rewriteToolCallJsonPayload,
+  unwrapPresetToolCallResponse,
+} from '../../core/presetToolUnwrap';
 import { ctx, toast, type Any } from '../../st/st';
 import { withoutModelGuard } from '../model';
 import { idbGet, idbSet } from './idb';
@@ -691,8 +695,10 @@ function extractToolCallsPayload(msg: Any, toolCallConfig?: DirectorToolCallConf
 }
 
 function extractChatPayloadText(data: Any, toolCallConfig?: DirectorToolCallConfig): string {
-  const choice = data?.choices?.[0];
-  const msg = choice?.message ?? choice?.delta ?? data;
+  const unwrapped = !toolCallConfig ? rewriteToolCallJsonPayload(data) : null;
+  const effective: Any = unwrapped ?? data;
+  const choice = effective?.choices?.[0];
+  const msg = choice?.message ?? choice?.delta ?? effective;
   const fromTool = extractToolCallsPayload(msg, toolCallConfig);
   const reasoning = textOfChoiceField(msg?.reasoning_content) || textOfChoiceField(msg?.reasoning) || textOfChoiceField(msg?.thinking);
   if (fromTool) {
@@ -701,7 +707,17 @@ function extractChatPayloadText(data: Any, toolCallConfig?: DirectorToolCallConf
     }
     return fromTool;
   }
-  const content = textOfChoiceField(msg?.content) || textOfChoiceField(choice?.text) || textOfChoiceField(data?.content);
+  const geminiParts = Array.isArray(effective?.candidates?.[0]?.content?.parts)
+    ? (effective.candidates[0].content.parts as Any[])
+        .filter((p) => !p?.thought && typeof p?.text === 'string')
+        .map((p) => String(p.text))
+        .join('')
+    : '';
+  const content =
+    textOfChoiceField(msg?.content) ||
+    textOfChoiceField(choice?.text) ||
+    textOfChoiceField(effective?.content) ||
+    geminiParts;
   if (content.trim()) return content;
   return reasoning;
 }
@@ -1072,6 +1088,67 @@ function readPresetEffortFallback(th: TavernHelperPresetBridge, presetName: stri
 const PRESET_DIRECTOR_REMINDER =
   '[Format Reminder] Follow the illustration director protocol placed in the chatHistory slot above: do NOT continue novel prose or output status bars; output `<thinking>...</thinking>` immediately followed by the single valid JSON object (no markdown fences).';
 
+// 仅在星绘发起「酒馆预设模式」后台导演请求的活跃生命周期内启用响应解包；
+// 平时计数为 0 直接原样透传，主聊天与其他扩展 100% 零干扰。
+const activePresetDirectorFingerprints = new Set<string[]>();
+let presetUnwrapShimInstalled = false;
+
+function extractFetchUrlString(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (typeof URL !== 'undefined' && input instanceof URL) return input.href;
+  if (input && typeof input === 'object' && 'url' in input && typeof input.url === 'string') {
+    return input.url;
+  }
+  return '';
+}
+
+function ensureScopedPresetFetchUnwrapperInstalled(): void {
+  if (presetUnwrapShimInstalled || typeof globalThis.fetch !== 'function') return;
+  presetUnwrapShimInstalled = true;
+  const baseFetch = globalThis.fetch;
+  const wrappedFetch: typeof fetch = async function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    if (activePresetDirectorFingerprints.size === 0) {
+      return baseFetch.call(globalThis, input, init);
+    }
+    const url = extractFetchUrlString(input);
+    const body = typeof init?.body === 'string' ? init.body : '';
+    let matchedOwnDirectorRequest = false;
+    if (url.includes('/api/backends/chat-completions/generate') && body) {
+      if (body.includes('Follow the illustration director protocol')) {
+        matchedOwnDirectorRequest = true;
+      } else {
+        for (const probes of activePresetDirectorFingerprints) {
+          if (probes.length > 0 && probes.every((p) => body.includes(p))) {
+            matchedOwnDirectorRequest = true;
+            break;
+          }
+        }
+      }
+    }
+    const resp = await baseFetch.call(globalThis, input, init);
+    if (!matchedOwnDirectorRequest) return resp;
+    return unwrapPresetToolCallResponse(resp);
+  };
+  globalThis.fetch = wrappedFetch;
+}
+
+function acquireScopedPresetDirectorUnwrap(
+  messages: Array<{ role: string; content: string }>,
+): () => void {
+  ensureScopedPresetFetchUnwrapperInstalled();
+  const probes = messages
+    .map((m) => JSON.stringify(m.content.trim().slice(0, 48)).slice(1, -1))
+    .filter((s) => s.length >= 10)
+    .slice(0, 2);
+  activePresetDirectorFingerprints.add(probes);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activePresetDirectorFingerprints.delete(probes);
+  };
+}
+
 function spliceDirectorIntoPresetChat(
   eventData: unknown,
   reqMarker: string,
@@ -1280,6 +1357,7 @@ export async function requestChatViaStPreset(opts: {
       c,
       '为上方已完结的剧情正文提取插画分镜并输出 <thinking>...</thinking> 与唯一合法 JSON 对象（不要续写小说正文）。',
     );
+    const releaseToolUnwrap = acquireScopedPresetDirectorUnwrap(tailMessages);
     const restoreGuards = () => {
       releaseExtShield?.();
       releaseExtShield = null;
@@ -1352,6 +1430,7 @@ export async function requestChatViaStPreset(opts: {
       if (!out) throw new Error('酒馆预设模式下导演模型返回内容为空');
       return out;
     } finally {
+      releaseToolUnwrap();
       restoreGuards();
       const unbind = es?.off ? es.off.bind(es) : es?.removeListener?.bind(es);
       unbind?.(promptReadyEvt, onPromptReady);

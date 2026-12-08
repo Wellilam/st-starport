@@ -279,7 +279,7 @@ export function WishPoolPage() {
         >
           <div class="stm-wish-drop-head">
             <span>
-              <i class="fa-regular fa-images" /> 附带截图（{images.length} / {MAX_WISH_IMAGES}）
+              <i class="fa-solid fa-images" /> 附带截图（{images.length} / {MAX_WISH_IMAGES}）
               <small class="stn-muted"> · 支持直接 Ctrl+V 粘贴、拖拽或点右侧选图，自动压缩瘦身</small>
             </span>
             <button
@@ -424,7 +424,7 @@ export function WishPoolPage() {
                     <b>{h.title}</b>
                     {h.imageCount > 0 && (
                       <small class="stm-wish-hist-imgs">
-                        <i class="fa-regular fa-image" /> {h.imageCount}
+                        <i class="fa-solid fa-image" /> {h.imageCount}
                       </small>
                     )}
                   </div>

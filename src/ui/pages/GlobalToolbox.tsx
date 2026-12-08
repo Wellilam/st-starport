@@ -794,7 +794,7 @@ function PersonaDetail({ id }: { id: string }) {
         actions={<>
           {!isDef && <button type="button" class="stn-btn stn-btn-primary stn-btn-small" disabled={busy} onClick={() => void run(() => setGlobalPersona(id))}>设为全局人设</button>}
           {hasWardrobe && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPersonaWardrobe()}><i class="fa-solid fa-shirt" aria-hidden="true" /> 在衣柜打开 ↗</button>}
-          <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void copy()}><i class="fa-regular fa-copy" aria-hidden="true" /> 复制一份</button>
+          <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void copy()}><i class="fa-solid fa-copy" aria-hidden="true" /> 复制一份</button>
           <button type="button" class="stn-btn stn-btn-small" onClick={() => void advanced()}>高级设置 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true" /></button>
         </>} />
       {wm && (wm.presets.length > 0 || wm.groups.length > 0 || wm.note) && (
@@ -1444,7 +1444,7 @@ function LooksPage() {
             <i class="fa-solid fa-droplet" aria-hidden="true" /> 调色重映射
           </button>
           <button type="button" role="tab" aria-selected={subMode === 'assets'} class={subMode === 'assets' ? 'active' : ''} onClick={() => setSubMode('assets')}>
-            <i class="fa-regular fa-images" aria-hidden="true" /> 换图与文案
+            <i class="fa-solid fa-images" aria-hidden="true" /> 换图与文案
           </button>
         </div>
       )}
@@ -1627,7 +1627,7 @@ function PreviewSection({ name }: { name: string }) {
   if (!cur) {
     return (
       <div class="stm-slim-action-row">
-        <span class="stm-slim-label"><i class="fa-regular fa-image" aria-hidden="true" /> 主题界面截图 <small>未上传</small></span>
+        <span class="stm-slim-label"><i class="fa-solid fa-image" aria-hidden="true" /> 主题界面截图 <small>未上传</small></span>
         <button type="button" class="stm-ghost-pill" disabled={busy} onClick={() => void upload()}>
           <i class="fa-solid fa-upload" aria-hidden="true" /> {busy ? '上传中…' : '上传预览图'}
         </button>

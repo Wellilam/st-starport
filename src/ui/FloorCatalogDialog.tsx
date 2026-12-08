@@ -236,6 +236,9 @@ body.stn-pure-reading:not(.stn-compact) .stn-left {
   font-size: 11.5px !important;
   color: currentColor !important;
 }
+.stm-catalog-star:not(.on) i.fa-star {
+  opacity: 0.38;
+}
 .stm-catalog-star:hover {
   opacity: 1;
   background: rgba(245, 185, 66, 0.14);
@@ -497,7 +500,7 @@ function FloorCatalogModal() {
           <input
             type="search"
             class="text_pole"
-            placeholder="搜索楼层号 (#12)、场景头或台词关键词…"
+            placeholder="搜索楼层号 (#12)、多关键词（如 钟楼 怀表）或全文台词…"
             value={query}
             onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
           />
@@ -519,7 +522,7 @@ function FloorCatalogModal() {
                 title="一键把当前最新一楼加入书签并填写备注"
                 onClick={bookmarkLatestFloor}
               >
-                <i class={latestBookmarked ? 'fa-solid fa-star' : 'fa-regular fa-star'} aria-hidden="true" /> {latestBookmarked ? `最新 #${latestAiFloor} 已藏` : `收藏最新 #${latestAiFloor} 楼`}
+                <i class="fa-solid fa-star" style={latestBookmarked ? { color: '#f5b942' } : { opacity: 0.42 }} aria-hidden="true" /> {latestBookmarked ? `最新 #${latestAiFloor} 已藏` : `收藏最新 #${latestAiFloor} 楼`}
               </button>
             )}
           </div>
@@ -539,6 +542,11 @@ function FloorCatalogModal() {
                   {it.hasHeading && <span class="stm-catalog-heading-badge">章节/场景</span>}
                 </div>
                 <div class="stm-catalog-text">{it.displayTitle}</div>
+                {it.matchSnippet && (
+                  <small class="stn-muted" style={{ display: 'block', marginTop: '2px', fontSize: '11.5px', lineHeight: 1.38 }}>
+                    ↳ {it.matchSnippet}
+                  </small>
+                )}
               </button>
 
               <div class="stm-catalog-acts">
@@ -563,7 +571,7 @@ function FloorCatalogModal() {
                   title={it.bookmarked ? '取消书签' : '加入书签'}
                   onClick={(e) => { e.stopPropagation(); toggleStar(it.mesId); }}
                 >
-                  <i class={it.bookmarked ? 'fa-solid fa-star' : 'fa-regular fa-star'} />
+                  <i class="fa-solid fa-star" />
                   <span>{it.bookmarked ? '已藏' : '书签'}</span>
                 </button>
               </div>

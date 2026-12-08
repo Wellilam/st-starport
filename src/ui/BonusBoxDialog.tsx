@@ -502,7 +502,7 @@ export default function BonusBoxDialog() {
               class={tab === 'library' ? 'active' : ''}
               onClick={() => setTab('library')}
             >
-              <i class="fa-solid fa-book-sparkles fa-swatchbook" /> 特典词库管理 ({resolvedThemes.length})
+              <i class="fa-solid fa-swatchbook" /> 特典词库管理 ({resolvedThemes.length})
             </button>
           </div>
 
@@ -526,7 +526,7 @@ export default function BonusBoxDialog() {
                   </button>
                 </div>
                 <div class="stm-bonus-row-2col">
-                  <label class="stm-field">
+                  <label class="stn-field">
                     <span>挂载到聊天楼层</span>
                     <select
                       class="text_pole stn-select"
@@ -544,7 +544,7 @@ export default function BonusBoxDialog() {
                       )}
                     </select>
                   </label>
-                  <label class="stm-field">
+                  <label class="stn-field">
                     <span>盲盒外盒款式</span>
                     <select
                       class="text_pole stn-select"
@@ -567,7 +567,7 @@ export default function BonusBoxDialog() {
                 {showAutoConfig && (
                   <div class="stm-bonus-auto-drawer">
                     <div class="stm-bonus-row-2col">
-                      <label class="stm-field">
+                      <label class="stn-field">
                         <span>收到 AI 新回复时自动掉落特典盲盒</span>
                         <select
                           class="text_pole stn-select"
@@ -584,7 +584,7 @@ export default function BonusBoxDialog() {
                         </select>
                       </label>
                       {bonus.triggerMode === 'random' && (
-                        <label class="stm-field">
+                        <label class="stn-field">
                           <span>每楼惊喜掉落概率：{bonus.dropChance}%</span>
                           <input
                             type="range"
@@ -687,7 +687,7 @@ export default function BonusBoxDialog() {
                   })}
                   {guestCast.map((g, idx) => (
                     <span key={`${g.name}_${idx}`} class="stm-cast-chip is-on is-guest">
-                      <i class="fa-solid fa-sparkles" /> {g.name}
+                      <i class="fa-solid fa-wand-magic-sparkles" /> {g.name}
                       <button
                         type="button"
                         title="移除临时客串"
@@ -749,7 +749,7 @@ export default function BonusBoxDialog() {
 
                 {pickMode === 'random' ? (
                   <div class="stm-bonus-row-2col">
-                    <label class="stm-field">
+                    <label class="stn-field">
                       <span>限定盲盒系列范围</span>
                       <select
                         class="text_pole stn-select"
@@ -764,7 +764,7 @@ export default function BonusBoxDialog() {
                         ))}
                       </select>
                     </label>
-                    <label class="stm-field">
+                    <label class="stn-field">
                       <span>一次连抽盒数</span>
                       <div class="stm-style-view-seg">
                         {[1, 2, 3].map((n) => (
@@ -805,7 +805,7 @@ export default function BonusBoxDialog() {
                   </div>
                 )}
 
-                <label class="stm-field" style={{ marginTop: '8px' }}>
+                <label class="stn-field" style={{ marginTop: '8px' }}>
                   <span>附加小心愿（可选，交给导演融入本次番外）</span>
                   <input
                     type="text"
@@ -964,7 +964,7 @@ export default function BonusBoxDialog() {
                     </div>
                   </div>
                   <div class="stm-bonus-row-2col">
-                    <label class="stm-field">
+                    <label class="stn-field">
                       <span>特典主题名称</span>
                       <input
                         type="text"
@@ -976,7 +976,7 @@ export default function BonusBoxDialog() {
                         }
                       />
                     </label>
-                    <label class="stm-field">
+                    <label class="stn-field">
                       <span>所属分类</span>
                       <select
                         class="text_pole stn-select"
@@ -994,7 +994,7 @@ export default function BonusBoxDialog() {
                     </label>
                   </div>
                   <div class="stm-bonus-row-2col">
-                    <label class="stm-field">
+                    <label class="stn-field">
                       <span>穿搭策略</span>
                       <select
                         class="text_pole stn-select"
@@ -1010,7 +1010,7 @@ export default function BonusBoxDialog() {
                         <option value="keep">保留当楼剧情衣服，仅重构媒介与镜头光影</option>
                       </select>
                     </label>
-                    <label class="stm-field">
+                    <label class="stn-field">
                       <span>推荐画幅方向</span>
                       <select
                         class="text_pole stn-select"
@@ -1028,7 +1028,7 @@ export default function BonusBoxDialog() {
                       </select>
                     </label>
                   </div>
-                  <label class="stm-field">
+                  <label class="stn-field">
                     <span>视觉构图、材质、光影与企划指引（中英文或 NAI Tag 均可，交给副 API 导演融合）</span>
                     <textarea
                       rows={3}

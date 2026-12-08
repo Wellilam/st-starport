@@ -378,7 +378,7 @@ export function SelectionIllustDialog() {
                   class="stn-btn stn-btn-primary stm-para-ai-btn"
                   onClick={() => { void runDraftGen({ keepExistingForRefine: drafts.length > 0 }); }}
                 >
-                  <i class="fa-solid fa-sparkles" />
+                  <i class="fa-solid fa-wand-magic-sparkles" />
                   <span>{drafts.length > 0 ? '副 API 改词' : '生成生图词'}</span>
                 </button>
               )}
@@ -671,7 +671,7 @@ export function SelectionIllustDialog() {
                         void copyActivePrompt();
                       }}
                     >
-                      <i class="fa-regular fa-copy" /> 复制正向词
+                      <i class="fa-solid fa-copy" /> 复制正向词
                     </button>
                   </summary>
                   <div class="stm-sel-preview-box">
@@ -697,7 +697,7 @@ export function SelectionIllustDialog() {
             disabled={!activePlan}
             onClick={() => { void copyActivePrompt(); }}
           >
-            <i class="fa-regular fa-copy" /> 仅复制生图词
+            <i class="fa-solid fa-copy" /> 仅复制生图词
           </button>
           <div class="stm-para-foot-right">
             <button

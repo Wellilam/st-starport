@@ -650,6 +650,10 @@ export interface EnvProfile {
   illustTarget?: string;
   /** 本卡专用人设衣柜状态快照（`<avatarId>::<presetId>`） */
   wardrobeSnap?: string;
+  /** 本卡专用「龙血玄黄·数据库」表格模板预设名（仅注入当前聊天，不污染全局） */
+  acuTemplate?: string;
+  /** 本卡专用「龙血玄黄·数据库」剧情推进预设名（仅注入当前聊天，不污染全局） */
+  acuPlot?: string;
   /** 卡的美化：和这张卡聊天时整个界面换成这套酒馆主题（见 look/cardLook.ts）。 */
   theme?: string;
   /** 全局世界书在这张卡和默认不一样时：停用（false）/ 启用（true），按书名。只给这张卡用的书挂成附加世界书，不记在这里。 */

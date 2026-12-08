@@ -121,7 +121,7 @@ export function BigAvatarStudioCard() {
               onClick={() => updateStudioBigAvatar({ hiResExternal: !cfg.hiResExternal })}
               title="无需改服务器 config.yaml，自动将聊天中的 96×144 压缩缩略图替换为无损角色原图"
             >
-              <i class="fa-regular fa-image" aria-hidden="true" /> 高清原图防糊：{cfg.hiResExternal ? '开' : '关'}
+              <i class="fa-solid fa-image" aria-hidden="true" /> 高清原图防糊：{cfg.hiResExternal ? '开' : '关'}
             </button>
             <button
               type="button"
@@ -352,7 +352,12 @@ export function BigAvatarStudioCard() {
                 onClick={() => updateStudioBigAvatar({ cardFrame: !cfg.cardFrame })}
                 title="为每条消息加上微光高光圆角卡片边框与底面，让立绘与底层暗纹收束在精致卡片内"
               >
-                <i class="fa-regular fa-square" aria-hidden="true" /> 精致消息卡片框：{cfg.cardFrame ? '开' : '关'}
+                {cfg.cardFrame ? (
+                  <i class="fa-solid fa-square-check" aria-hidden="true" />
+                ) : (
+                  <span class="stm-hollow-sq" aria-hidden="true" />
+                )}{' '}
+                精致消息卡片框：{cfg.cardFrame ? '开' : '关'}
               </button>
               {!isPoster && cfg.mode !== 'polaroid' && (
                 <>
@@ -747,7 +752,7 @@ export function FontsTypoPanel() {
                     </button>
                   )}
                   <button type="button" class="stm-ghost-pill danger" onClick={() => void deleteStudioFont(f.id)}>
-                    <i class="fa-regular fa-trash-can" aria-hidden="true" />
+                    <i class="fa-solid fa-trash-can" aria-hidden="true" />
                   </button>
                 </div>
               </div>

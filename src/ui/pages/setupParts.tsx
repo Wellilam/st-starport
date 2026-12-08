@@ -43,7 +43,7 @@ const PILL_TEXT: Record<PillKind, string> = { global: '全局', card: '本卡专
 
 /** 谁在用这一项：灰色「全局」，其余蓝色带图标。 */
 export function Pill({ kind, img }: { kind: PillKind; img?: string }) {
-  const icon = kind === 'chat' ? <i class="fa-regular fa-message" aria-hidden="true" />
+  const icon = kind === 'chat' ? <i class="fa-solid fa-message" aria-hidden="true" />
     : kind === 'preset' ? <i class="fa-solid fa-sliders" aria-hidden="true" />
       : (kind === 'card' || kind === 'persona') && img ? <img class="stn-pill-av" src={img} alt="" /> : null;
   return <span class={`stn-pill ${kind === 'global' ? 'stn-pill-g' : 'stn-pill-c'}`}>{icon}{PILL_TEXT[kind]}</span>;

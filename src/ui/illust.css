@@ -4920,6 +4920,35 @@
    通用单层滚动 + 分类吸顶容器 · 勾选式词库备份弹窗 · 星绘番外特典盲盒系统
    ========================================================================== */
 
+.stm-style-editor-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  width: 100dvw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 2147483641;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  box-sizing: border-box;
+  background: rgba(6, 9, 16, 0.72);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.stm-hollow-sq {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1.6px solid currentColor;
+  opacity: 0.72;
+  vertical-align: -1.5px;
+  box-sizing: border-box;
+}
+
 .stm-lib-backup-modal,
 .stm-bonus-modal {
   width: min(760px, calc(100vw - 20px));
@@ -4931,7 +4960,7 @@
   gap: 8px;
   padding: 14px 16px;
   border-radius: 16px;
-  background: var(--stn-surface, #1a1f2e);
+  background: var(--stnd-bg1, var(--stn-surface, #1a1f2e));
   border: 1px solid var(--hair, rgba(160, 176, 210, 0.2));
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.56);
   color: var(--t1, #eceff4);
@@ -5232,6 +5261,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 6px;
+}
+
+.stm-bonus-manual-picker {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
 }
 
