@@ -8,9 +8,24 @@
 import { signal } from '@preact/signals';
 import {
   applyComfyAiPlaceholderMapping,
+  applyDirectorPresetsSelectiveImport,
+  applyBonusLibrarySelectiveImport,
+  applyStylePresetsImportPlan,
   applySwipeIllustrationsToMessage,
+  buildBonusDirectorInstruction,
   buildComfyAiLocatorPrompt,
   BUILTIN_STYLE_PRESETS,
+  drawRandomBonusThemes,
+  getBonusCategoryLabel,
+  normalizeBonusSettings,
+  pickBonusBoxStyle,
+  type BonusBoxThemePref,
+  type BonusGuestCharacter,
+  type BonusIllustrationMeta,
+  type BonusSettings,
+  type BonusThemePreset,
+  type LibraryDuplicateStrategy,
+  type LibraryImportMode,
   type ComfyAutoLocateResult,
   computeNaiGenerationSpend,
   parseNaiSubscriptionResponse,
@@ -217,7 +232,7 @@ const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'oaiResponseFormat', 'oaiPromptMode', 'autoLockCharacters', 'oaiSendRefImages',
   'activeProfileId', 'extraPositiveTags', 'extraNegativeTags', 'directorCustomPrompt',
   'enableJailbreak', 'jailbreakPrompt', 'enableNaiSpec', 'naiSpecPrompt', 'enableNaiThinking', 'naiThinkingPrompt',
-  'directorPresets', 'selectionPreviewMode', 'selectionChannelId',
+  'directorPresets', 'selectionPillEnabled', 'selectionPreviewMode', 'selectionChannelId', 'bonus',
   'updatedAt',
 ];
 
@@ -788,14 +803,15 @@ async function uploadImportedStyleCover(bytes: Uint8Array, mime: string, ext: st
 }
 
 /**
- * 导出自建与导入的画师串预设库：
+ * 导出已勾选（或不传时导出全部自建/导入）的画师串预设库：
  * - 若包含任何样图封面，自动打包为带封面的 `.zip` 画风包（`presets.json` + `previews/*`）；
  * - 若均无封面图，则导出轻量 `.json` 文件。
  */
-export async function exportCustomStylePresetsToFile(): Promise<void> {
-  const list = Object.values(settings().stylePresets ?? {});
+export async function exportSelectedStylePresetsToFile(selectedIds?: ReadonlySet<string>): Promise<void> {
+  const allCustom = Object.values(settings().stylePresets ?? {});
+  const list = selectedIds ? allCustom.filter((p) => selectedIds.has(p.id)) : allCustom;
   if (!list.length) {
-    toast('info', '当前还没有自建或导入的画师串预设可导出');
+    toast('info', '当前没有可导出的画师串预设');
     return;
   }
 
@@ -849,6 +865,86 @@ export async function exportCustomStylePresetsToFile(): Promise<void> {
   toast('success', `已导出 ${list.length} 条画师串预设`);
 }
 
+export async function exportCustomStylePresetsToFile(): Promise<void> {
+  await exportSelectedStylePresetsToFile();
+}
+
+export async function inspectStylePresetsBackupFile(file: File): Promise<{
+  presets: StylePreset[];
+  coverFiles: Map<string, { bytes: Uint8Array; mime: string; ext: string }>;
+}> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const isZip =
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04;
+
+  if (!isZip) {
+    const rawText = new TextDecoder('utf-8').decode(bytes);
+    const presets = parseStylePresetsJsonImport(rawText);
+    if (!presets.length) throw new Error('未在文件中识别到有效的画师串预设');
+    return { presets, coverFiles: new Map() };
+  }
+
+  const entries = await extractAllEntriesFromZip(bytes);
+  const { presets, coverFiles } = parseStylePresetsZipEntries(entries);
+  if (!presets.length) {
+    throw new Error('未在 ZIP 包内识别到有效的画师串预设');
+  }
+  return { presets, coverFiles };
+}
+
+export async function commitSelectiveStylePresetsImport(
+  presets: readonly StylePreset[],
+  coverFiles: ReadonlyMap<string, { bytes: Uint8Array; mime: string; ext: string }>,
+  opts?: {
+    selectedIds?: ReadonlySet<string>;
+    mode?: LibraryImportMode;
+    dupStrategy?: LibraryDuplicateStrategy;
+  },
+): Promise<{ added: number; overwritten: number; skipped: number; coverCount: number }> {
+  const s = settings();
+  const plan = applyStylePresetsImportPlan(s.stylePresets ?? {}, presets, opts);
+  let coverCount = 0;
+
+  for (const inc of presets) {
+    const finalId = plan.idRemap.get(inc.id);
+    if (!finalId) continue;
+    const cover = coverFiles.get(inc.id);
+    if (cover && cover.bytes.byteLength > 0 && plan.nextMap[finalId]) {
+      const savedPath = await uploadImportedStyleCover(cover.bytes, cover.mime, cover.ext);
+      if (savedPath) {
+        plan.nextMap[finalId].previewPath = savedPath;
+        coverCount++;
+      }
+    }
+  }
+
+  if (opts?.mode === 'replace') {
+    for (const oldId of Object.keys(s.stylePresets ?? {})) {
+      if (!plan.nextMap[oldId]) {
+        s.deleted ??= {};
+        s.deleted.stylePresets ??= {};
+        s.deleted.stylePresets[oldId] = new Date().toISOString();
+      }
+    }
+  }
+  s.stylePresets = plan.nextMap;
+  for (const newId of Object.keys(plan.nextMap)) {
+    delete s.deleted?.stylePresets?.[newId];
+  }
+  saveSettings();
+  illustTick.value++;
+  return {
+    added: plan.added,
+    overwritten: plan.overwritten,
+    skipped: plan.skipped,
+    coverCount,
+  };
+}
+
 export function importStylePresetsFromJsonText(rawText: string): number {
   const list = parseStylePresetsJsonImport(rawText);
   if (!list.length) {
@@ -865,46 +961,15 @@ export function importStylePresetsFromJsonText(rawText: string): number {
 }
 
 /**
- * 从 `.zip`（带封面样图包，兼容星绘与柏宝绘 R3）或 `.json` 文件导入画师串/画风预设。
+ * 从 `.zip`（带封面样图包，兼容星绘与柏宝绘 R3）或 `.json` 文件一键导入画师串/画风预设。
  */
 export async function importStylePresetsFromFile(file: File): Promise<{ count: number; coverCount: number }> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const isZip =
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    bytes[2] === 0x03 &&
-    bytes[3] === 0x04;
-
-  if (!isZip) {
-    const rawText = new TextDecoder('utf-8').decode(bytes);
-    const count = importStylePresetsFromJsonText(rawText);
-    return { count, coverCount: 0 };
-  }
-
-  const entries = await extractAllEntriesFromZip(bytes);
-  const { presets, coverFiles } = parseStylePresetsZipEntries(entries);
-  if (!presets.length) {
-    throw new Error('未在 ZIP 包内识别到有效的画师串预设');
-  }
-
-  let coverCount = 0;
-  const s = settings();
-  for (const p of presets) {
-    const cover = coverFiles.get(p.id);
-    if (cover && cover.bytes.byteLength > 0) {
-      const savedPath = await uploadImportedStyleCover(cover.bytes, cover.mime, cover.ext);
-      if (savedPath) {
-        p.previewPath = savedPath;
-        coverCount++;
-      }
-    }
-    s.stylePresets[p.id] = p;
-    delete s.deleted?.stylePresets?.[p.id];
-  }
-  saveSettings();
-  illustTick.value++;
-  return { count: presets.length, coverCount };
+  const { presets, coverFiles } = await inspectStylePresetsBackupFile(file);
+  const res = await commitSelectiveStylePresetsImport(presets, coverFiles, {
+    mode: 'merge',
+    dupStrategy: 'overwrite',
+  });
+  return { count: res.added + res.overwritten, coverCount: res.coverCount };
 }
 
 // ------------------------------------------------ 星港原生整套生图方案库 (`illustProfiles`) ---
@@ -4486,6 +4551,16 @@ export async function generateIllustrationForMessage(
     directorModeId?: string;
     /** 一键重新生成时强制使用新随机种子（防止配置了固定 Seed 时重画出完全相同的图） */
     forceRandomSeed?: boolean;
+    /** 星绘 · 番外特典盲盒抽取请求（复用完整锁脸与多后端生图管线，不污染正文穿搭时间线） */
+    bonusDraw?: {
+      themes: BonusThemePreset[];
+      selectedCastNames?: string[];
+      guestCast?: BonusGuestCharacter[];
+      explicitEmptyCast?: boolean;
+      customNote?: string;
+      boxTheme?: BonusBoxThemePref;
+      startSealed?: boolean;
+    };
   } = {},
 ): Promise<MessageIllustration | null> {
   const c = ctx();
@@ -4577,20 +4652,30 @@ export async function generateIllustrationForMessage(
     const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || dp.activeModeId);
     const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
     const focusPassage = String(opts.focusPassage ?? '').trim();
+    const bonusThemes = opts.bonusDraw?.themes ?? [];
+    const isBonusDraw = bonusThemes.length > 0;
     const rawRange = normalizeImageCountRange(cfg.minImages, cfg.maxImages);
-    const effectiveRange = focusPassage || opts.replaceIllustId
-      ? { minImages: 1, maxImages: 1 }
-      : {
-          minImages: opts.isAutoTrigger ? rawRange.minImages : Math.max(1, rawRange.minImages),
-          maxImages: rawRange.maxImages,
-        };
+    const effectiveRange = isBonusDraw
+      ? { minImages: bonusThemes.length, maxImages: bonusThemes.length }
+      : focusPassage || opts.replaceIllustId
+        ? { minImages: 1, maxImages: 1 }
+        : {
+            minImages: opts.isAutoTrigger ? rawRange.minImages : Math.max(1, rawRange.minImages),
+            maxImages: rawRange.maxImages,
+          };
 
     if (Array.isArray(opts.overridePlans) && opts.overridePlans.length > 0) {
       plans = opts.overridePlans;
     } else if (opts.overridePlan) {
       plans = [opts.overridePlan];
     } else {
-      setStatus(focusPassage ? '正在解析框选段落画面…' : '导演拆解画面中…');
+      setStatus(
+        isBonusDraw
+          ? `🎁 正在构思番外特典企划（${bonusThemes.map((t) => t.name).join(' / ')}）…`
+          : focusPassage
+            ? '正在解析框选段落画面…'
+            : '导演拆解画面中…',
+      );
       const extraThinkTags = settings().thinkTags;
       const prevMsgs = (c.chat as Any[])
         .slice(Math.max(0, messageId - 2), messageId)
@@ -4619,6 +4704,20 @@ export async function generateIllustrationForMessage(
       const renderedStory = readRenderedStoryTextForFloor(messageId);
       const effectiveStoryText = renderedStory || message.mes;
 
+      const bonusInstruction = isBonusDraw
+        ? buildBonusDirectorInstruction({
+            themes: bonusThemes,
+            cfg: cfg.bonus,
+            selectedCastNames: opts.bonusDraw?.selectedCastNames,
+            guestCast: opts.bonusDraw?.guestCast,
+            explicitEmptyCast: opts.bonusDraw?.explicitEmptyCast,
+            customNote: opts.bonusDraw?.customNote,
+          })
+        : '';
+      const combinedCustomPrompt = [cfg.directorCustomPrompt?.trim(), bonusInstruction]
+        .filter(Boolean)
+        .join('\n\n') || undefined;
+
       const recentPromptCorpus = collectRecentFloorPromptCorpus(messageId);
       const { system, user: userPrompt, messages: directorMessages } = buildDirectorPrompt({
         messageText: effectiveStoryText,
@@ -4641,7 +4740,7 @@ export async function generateIllustrationForMessage(
         minImages: effectiveRange.minImages,
         maxImages: effectiveRange.maxImages,
         focusPassage: focusPassage || undefined,
-        directorCustomPrompt: cfg.directorCustomPrompt || undefined,
+        directorCustomPrompt: combinedCustomPrompt,
         backend: cfg.backend,
         enableJailbreak: usingStPreset ? false : cfg.enableJailbreak !== false,
         jailbreakPrompt: cfg.jailbreakPrompt || undefined,
@@ -4688,17 +4787,24 @@ export async function generateIllustrationForMessage(
         minImages: effectiveRange.minImages,
         maxImages: effectiveRange.maxImages,
         extraThinkTags,
-        focusAnchor: (opts.anchorOverride || focusPassage || '').trim() || undefined,
-      }).map((p) => ({
-        ...p,
-        directorModeId: p.directorModeId || effectiveDirectorModeId,
-      }));
+        focusAnchor: isBonusDraw ? undefined : ((opts.anchorOverride || focusPassage || '').trim() || undefined),
+      }).map((p, idx) => {
+        const bTheme = isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null;
+        return {
+          ...p,
+          ...(isBonusDraw ? { anchorText: '' } : {}),
+          ...(bTheme && bTheme.orientation !== 'auto' ? { orientation: bTheme.orientation } : {}),
+          directorModeId: p.directorModeId || effectiveDirectorModeId,
+        };
+      });
 
-      // 自动记录本楼发生的人物穿搭演进增量快照（重绘早期楼层时自动回溯到 `<= targetFloor` 的旧衣服，防新装穿越）
-      const floorDeltas = extractDirectorFloorSnapshots(rawDirector, plans, rosterState.entries, messageId);
-      if (floorDeltas.length > 0) {
-        recordChatFloorSnapshots(floorDeltas);
-        rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
+      // 自动记录本楼发生的人物穿搭演进增量快照（特典盲盒平行企划换装不污染主线穿搭时间线！）
+      if (!isBonusDraw) {
+        const floorDeltas = extractDirectorFloorSnapshots(rawDirector, plans, rosterState.entries, messageId);
+        if (floorDeltas.length > 0) {
+          recordChatFloorSnapshots(floorDeltas);
+          rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
+        }
       }
     }
 
@@ -4892,11 +4998,24 @@ export async function generateIllustrationForMessage(
         });
         writeMessageIllustrations(messageId, next);
       } else {
+        const bTheme = isBonusDraw ? bonusThemes[Math.min(i, bonusThemes.length - 1)] : null;
+        const bonusMeta: BonusIllustrationMeta | undefined = bTheme
+          ? {
+              themeId: bTheme.id,
+              themeName: bTheme.name,
+              categoryId: bTheme.category,
+              categoryLabel: getBonusCategoryLabel(cfg.bonus, bTheme.category),
+              boxStyle: pickBonusBoxStyle(opts.bonusDraw?.boxTheme ?? cfg.bonus?.boxTheme ?? 'random'),
+              unwrapped: !(opts.bonusDraw?.startSealed ?? (cfg.bonus?.defaultSealed !== false)),
+              restyleOutfit: bTheme.restyleOutfit,
+            }
+          : undefined;
         const created: MessageIllustration = {
           id: `ill_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
           ...versionSnap,
           versions: [versionSnap],
           activeVersionIndex: 0,
+          ...(bonusMeta ? { bonusMeta } : {}),
         };
         lastRecord = created;
         writeMessageIllustrations(messageId, [...existing, created]);
@@ -5864,4 +5983,182 @@ export async function takeoverFromChatu8(): Promise<void> {
   } catch (e) {
     toast('error', `自动停用智绘姬失败，请在「扩展 › 管理扩展程序」取消勾选 st-chatu8 后刷新。（${(e as Error).message}）`);
   }
+}
+
+/* ============================================================================
+ * 星绘 · 番外特典盲盒运行时调度与选择性词库备份状态
+ * ========================================================================== */
+
+export interface BonusBoxDialogState {
+  open: boolean;
+  messageId: number;
+  initialTab: 'draw' | 'library';
+}
+
+export const bonusBoxDialogState = signal<BonusBoxDialogState>({
+  open: false,
+  messageId: -1,
+  initialTab: 'draw',
+});
+
+export function getBonusSettings(): BonusSettings {
+  return normalizeBonusSettings(getIllustConfig().bonus);
+}
+
+export function updateBonusSettings(patch: Partial<BonusSettings>): BonusSettings {
+  const cur = getBonusSettings();
+  const next = normalizeBonusSettings({ ...cur, ...patch });
+  updateIllustConfig({ bonus: next });
+  return next;
+}
+
+export function findLatestAiFloorId(): number {
+  try {
+    const chat = ctx()?.chat;
+    if (!Array.isArray(chat)) return -1;
+    for (let i = chat.length - 1; i >= 0; i--) {
+      if (isStoryChatMessage(chat[i]) && !chat[i].is_user) return i;
+    }
+    for (let i = chat.length - 1; i >= 0; i--) {
+      if (isStoryChatMessage(chat[i])) return i;
+    }
+  } catch { /* ignore */ }
+  return -1;
+}
+
+export function openBonusBoxDialog(messageId?: number, initialTab: 'draw' | 'library' = 'draw'): void {
+  const targetId = typeof messageId === 'number' && messageId >= 0 ? messageId : findLatestAiFloorId();
+  bonusBoxDialogState.value = {
+    open: true,
+    messageId: targetId,
+    initialTab,
+  };
+}
+
+export function closeBonusBoxDialog(): void {
+  bonusBoxDialogState.value = {
+    ...bonusBoxDialogState.value,
+    open: false,
+  };
+}
+
+export async function generateBonusBlindBoxForMessage(
+  messageId: number,
+  opts?: {
+    themes?: BonusThemePreset[];
+    count?: number;
+    categoryFilter?: string;
+    includeNsfwOverride?: boolean;
+    selectedCastNames?: string[];
+    guestCast?: BonusGuestCharacter[];
+    explicitEmptyCast?: boolean;
+    customNote?: string;
+    boxTheme?: BonusBoxThemePref;
+    startSealed?: boolean;
+    isAutoBonus?: boolean;
+  },
+): Promise<MessageIllustration | null> {
+  const cfg = getIllustConfig();
+  if (!cfg.enabled) {
+    if (!opts?.isAutoBonus) toast('warning', '请先开启星绘生图总开关后再抽番外盲盒');
+    return null;
+  }
+  const bonusCfg = normalizeBonusSettings(cfg.bonus);
+  const chosenThemes =
+    opts?.themes && opts.themes.length > 0
+      ? opts.themes.slice(0, 3)
+      : drawRandomBonusThemes(bonusCfg, {
+          count: opts?.count ?? bonusCfg.drawCount,
+          categoryFilter: opts?.categoryFilter,
+          includeNsfwOverride: opts?.includeNsfwOverride,
+        });
+
+  if (chosenThemes.length === 0) {
+    if (!opts?.isAutoBonus) {
+      toast('warning', '当前盲盒池没有可用特典主题，请检查分类开关或在词库中启用至少 1 条主题');
+    }
+    return null;
+  }
+
+  // 记录最近抽中主题冷却队列，防止连抽撞车
+  const nextRecent = [...bonusCfg.recentThemeIds, ...chosenThemes.map((t) => t.id)].slice(-10);
+  updateBonusSettings({ recentThemeIds: nextRecent });
+
+  if (!opts?.isAutoBonus) {
+    toast(
+      'info',
+      `🎁 已抽中特典企划「${chosenThemes.map((t) => t.name).join(' · ')}」，正在绘制番外盲盒…`,
+      undefined,
+      { timeOut: 3600 },
+    );
+  }
+
+  return generateIllustrationForMessage(messageId, {
+    isAutoTrigger: opts?.isAutoBonus,
+    bonusDraw: {
+      themes: chosenThemes,
+      selectedCastNames: opts?.selectedCastNames,
+      guestCast: opts?.guestCast,
+      explicitEmptyCast: opts?.explicitEmptyCast,
+      customNote: opts?.customNote,
+      boxTheme: opts?.boxTheme ?? bonusCfg.boxTheme,
+      startSealed: opts?.startSealed ?? bonusCfg.defaultSealed,
+    },
+  });
+}
+
+export function unwrapMessageBonusIllustration(messageId: number, illustId: string): boolean {
+  const c = ctx();
+  const msg = c.chat?.[messageId];
+  if (!msg) return false;
+  const list = readMessageIllustrations(msg);
+  let changed = false;
+  const next = list.map((it) => {
+    if (it.id !== illustId || !it.bonusMeta || it.bonusMeta.unwrapped) return it;
+    changed = true;
+    return {
+      ...it,
+      bonusMeta: {
+        ...it.bonusMeta,
+        unwrapped: true,
+      },
+    };
+  });
+  if (changed) {
+    writeMessageIllustrations(messageId, next);
+  }
+  return changed;
+}
+
+export function applySelectiveDirectorPresetsImport(
+  incoming: DirectorPresetsConfig,
+  opts?: {
+    selectedKeys?: ReadonlySet<string>;
+    mode?: LibraryImportMode;
+    dupStrategy?: LibraryDuplicateStrategy;
+  },
+): { added: number; overwritten: number; skipped: number } {
+  const cur = getDirectorPresets();
+  const res = applyDirectorPresetsSelectiveImport(cur, incoming, opts);
+  updateIllustConfig({ directorPresets: res.next });
+  return { added: res.added, overwritten: res.overwritten, skipped: res.skipped };
+}
+
+export function applySelectiveBonusLibraryImport(
+  incoming: import('../../core/illustBonus').ParsedBonusLibraryBackup,
+  opts?: {
+    selectedKeys?: ReadonlySet<string>;
+    mode?: LibraryImportMode;
+    dupStrategy?: LibraryDuplicateStrategy;
+  },
+): { added: number; overwritten: number; skipped: number; createdCategories: number } {
+  const cur = getBonusSettings();
+  const res = applyBonusLibrarySelectiveImport(cur, incoming, opts);
+  updateBonusSettings(res.next);
+  return {
+    added: res.added,
+    overwritten: res.overwritten,
+    skipped: res.skipped,
+    createdCategories: res.createdCategories,
+  };
 }

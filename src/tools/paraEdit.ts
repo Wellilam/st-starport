@@ -10,6 +10,7 @@ import {
   buildParagraphRewritePrompt,
   cleanRewrittenParagraph,
   computeSelectionPillPosition,
+  isFloatingSelectionObstacleCandidate,
   locateParagraphInRawMessage,
   locateUnprotectedSubstring,
   normalizeProseForMatch,
@@ -284,7 +285,12 @@ export function installParagraphQuickEdit(): void {
   let pendingSelection: SelectionSnap | null = null;
   let recentSelection: (SelectionSnap & { expiresAt: number }) | null = null;
   let selTimer: ReturnType<typeof setTimeout> | undefined;
-  let followObstacleTimer: ReturnType<typeof setTimeout> | undefined;
+  let followObstacleTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+  const clearFollowTimers = () => {
+    for (const t of followObstacleTimers) clearTimeout(t);
+    followObstacleTimers = [];
+  };
 
   const toBoxRect = (r: DOMRect): SelectionBoxRect => ({
     left: r.left,
@@ -295,17 +301,126 @@ export function installParagraphQuickEdit(): void {
     height: r.height,
   });
 
-  const collectThirdPartySelectionObstacles = (selfEl: HTMLElement | null): SelectionBoxRect[] => {
+  const KNOWN_SELECTION_BAR_SELECTOR = [
+    '#be-float-bar',
+    '.be-float-bar',
+    '#bbi-select-draw-bar',
+    '.bbi-select-draw-bar',
+    '[id*="excerpt"][id*="bar"]',
+    '[class*="excerpt"][class*="float"]',
+    '[id*="bbi"][class*="float"]',
+    '[class*="bbi-"][class*="sel"]',
+    '[class*="baibai"][class*="sel"]',
+    '[class*="selection"][class*="float"]',
+    '[class*="selection"][class*="bar"]',
+    '[class*="selection"][class*="btn"]',
+    '[class*="selection"][class*="pop"]',
+    '[class*="selection"][class*="pill"]',
+  ].join(', ');
+
+  const SKIP_CHROME_SELECTOR = [
+    '#top-bar',
+    '#top-settings-holder',
+    '#form_sheld',
+    '#send_form',
+    '#left-nav-panel',
+    '#right-nav-panel',
+    '#movingDivs',
+    '#extensionsMenu',
+    '#options',
+    '#toast-container',
+    '.toast',
+    '.stn-scope',
+    '.stn-shell-left',
+    '.stn-shell-right',
+    '.stn-shell-top',
+    '.mes_buttons',
+    '.extraMesButtons',
+    '.mes_edit_buttons',
+    '.stm-illust-mount',
+  ].join(', ');
+
+  const collectThirdPartySelectionObstacles = (
+    selfEl: HTMLElement | null,
+    firstRect: SelectionBoxRect,
+    lastRect: SelectionBoxRect,
+    vw: number,
+    vh: number,
+  ): SelectionBoxRect[] => {
     const out: SelectionBoxRect[] = [];
-    const nodes = document.querySelectorAll<HTMLElement>(
-      '#be-float-bar, .be-float-bar, [id*="excerpt"][id*="bar"], [class*="excerpt"][class*="float"]',
-    );
-    for (const node of nodes) {
-      if (node === selfEl || node.hidden) continue;
+    const acceptedEls = new Set<Element>();
+
+    const tryAccept = (node: Element, knownMatch: boolean): boolean => {
+      if (!(node instanceof HTMLElement)) return false;
+      if (node === selfEl || (selfEl && selfEl.contains(node)) || node.hidden) return false;
+      for (const acc of acceptedEls) {
+        if (acc.contains(node)) return true;
+      }
+      if (!knownMatch && node.closest(SKIP_CHROME_SELECTOR)) return false;
+      // 排除聊天正文内部常规排版块（仅放行真正脱离文档流的 fixed/absolute 悬浮工具按钮）
+      if (!knownMatch && node.closest('#chat .mes .mes_text')) return false;
+
       const st = getComputedStyle(node);
-      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) <= 0.05) return false;
       const r = node.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) out.push(toBoxRect(r));
+      if (r.width <= 0 || r.height <= 0) return false;
+      const box = toBoxRect(r);
+
+      if (
+        isFloatingSelectionObstacleCandidate({
+          rect: box,
+          firstRect,
+          lastRect,
+          viewportWidth: vw,
+          viewportHeight: vh,
+          position: st.position,
+          pointerEvents: st.pointerEvents,
+          knownMatch,
+        })
+      ) {
+        acceptedEls.add(node);
+        out.push(box);
+        return true;
+      }
+      return false;
+    };
+
+    // 1. 已知第三方划词浮条选择器优先精确采集
+    for (const node of Array.from(document.querySelectorAll<HTMLElement>(KNOWN_SELECTION_BAR_SELECTOR))) {
+      tryAccept(node, true);
+    }
+
+    // 2. 通用扫描 body / #sheld / #chat 浅层挂载的第三方悬浮胶囊，以及开放 Shadow DOM（如 #bbi-app-host 等）内的悬浮按钮
+    const scanTree = (root: ParentNode, maxDepth: number, depth = 0) => {
+      if (depth > maxDepth) return;
+      const children = root instanceof ShadowRoot || root instanceof Document || root instanceof HTMLElement
+        ? Array.from(root.children)
+        : [];
+      for (const child of children) {
+        const tag = child.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'SVG') continue;
+        if (child === selfEl) continue;
+        if (child instanceof HTMLElement && child.id === 'chat' && depth === 0) {
+          // #chat 只检查非 .mes 直接挂载的悬浮子节点，不遍历成百上千条历史消息正文
+          for (const chatChild of Array.from(child.children)) {
+            if (!chatChild.classList.contains('mes')) scanTree(chatChild, 2, 1);
+          }
+          continue;
+        }
+        if (child instanceof HTMLElement && child.matches?.(SKIP_CHROME_SELECTOR)) continue;
+
+        const accepted = tryAccept(child, false);
+        if (!accepted) {
+          scanTree(child, maxDepth, depth + 1);
+        }
+        if (child instanceof HTMLElement && child.shadowRoot) {
+          scanTree(child.shadowRoot, 4, 0);
+        }
+      }
+    };
+
+    if (document.body) {
+      scanTree(document.body, 3, 0);
     }
     return out;
   };
@@ -356,7 +471,7 @@ export function installParagraphQuickEdit(): void {
   };
 
   const hidePill = (preserveRecentMs = 750) => {
-    clearTimeout(followObstacleTimer);
+    clearFollowTimers();
     if (pendingSelection && preserveRecentMs > 0) {
       recentSelection = { ...pendingSelection, expiresAt: performance.now() + preserveRecentMs };
     }
@@ -454,26 +569,45 @@ export function installParagraphQuickEdit(): void {
     const bounding = range.getBoundingClientRect();
     const firstDomRect = clientRects[0] ?? bounding;
     const lastDomRect = clientRects[clientRects.length - 1] ?? bounding;
+    const firstBox = toBoxRect(firstDomRect);
+    const lastBox = toBoxRect(lastDomRect);
     const vw = window.innerWidth || 390;
     const vh = window.innerHeight || 800;
     const pillW = pill.offsetWidth || estW;
     const pillH = pill.offsetHeight || 34;
     const pos = computeSelectionPillPosition({
-      firstRect: toBoxRect(firstDomRect),
-      lastRect: toBoxRect(lastDomRect),
+      firstRect: firstBox,
+      lastRect: lastBox,
       pillWidth: pillW,
       pillHeight: pillH,
       viewportWidth: vw,
       viewportHeight: vh,
-      obstacleRects: collectThirdPartySelectionObstacles(pill),
+      obstacleRects: collectThirdPartySelectionObstacles(pill, firstBox, lastBox, vw, vh),
     });
     pill.style.left = `${pos.left}px`;
     pill.style.top = `${pos.top}px`;
   };
 
+  const scheduleObstacleFollowUps = (delays: readonly number[], estW: number) => {
+    clearFollowTimers();
+    for (const ms of delays) {
+      followObstacleTimers.push(
+        setTimeout(() => {
+          if (pillEl && !pillEl.hidden && pendingSelection) {
+            const liveSel = window.getSelection();
+            if (liveSel && !liveSel.isCollapsed && liveSel.rangeCount > 0) {
+              applyPillLayout(pillEl, liveSel.getRangeAt(0), estW);
+            }
+          }
+        }, ms),
+      );
+    }
+  };
+
   const updateSelectionPill = () => {
     const canEdit = getParaEditTrigger() !== 'off';
-    const canIllust = getIllustConfig().enabled !== false;
+    const illustCfg = getIllustConfig();
+    const canIllust = illustCfg.enabled !== false && illustCfg.selectionPillEnabled !== false;
     if (paraEditorOpen() || selectionIllustOpen() || chatBusy()) {
       hidePill(0);
       return;
@@ -510,22 +644,26 @@ export function installParagraphQuickEdit(): void {
     pill.hidden = false;
     applyPillLayout(pill, range, estW);
 
-    // 兼容第三方划线书摘条（如 #be-float-bar）在 selectionchange 后延迟挂载，85ms 二次对齐实现并排避让
-    clearTimeout(followObstacleTimer);
-    followObstacleTimer = setTimeout(() => {
-      if (!pill.hidden && pendingSelection) {
-        const liveSel = window.getSelection();
-        if (liveSel && !liveSel.isCollapsed && liveSel.rangeCount > 0) {
-          applyPillLayout(pill, liveSel.getRangeAt(0), estW);
-        }
-      }
-    }, 85);
+    // 兼容第三方划线按钮（柏宝绘、#be-float-bar 等）延迟挂载，在 85ms / 240ms 自动二次对齐避让
+    scheduleObstacleFollowUps([85, 240], estW);
   };
 
   document.addEventListener('selectionchange', () => {
     clearTimeout(selTimer);
     selTimer = setTimeout(updateSelectionPill, 120);
   });
+  // 许多插件在松手（mouseup / touchend / pointerup）时才弹出划词按钮，松手后立即补跑两次对齐实现零遮挡
+  const recheckAfterPointerRelease = () => {
+    if (!captureLiveSelection()) return;
+    if (!pillEl || pillEl.hidden) {
+      clearTimeout(selTimer);
+      selTimer = setTimeout(updateSelectionPill, 40);
+      return;
+    }
+    scheduleObstacleFollowUps([35, 160], pillEl.offsetWidth || 180);
+  };
+  document.addEventListener('pointerup', recheckAfterPointerRelease, { passive: true });
+  document.addEventListener('touchend', recheckAfterPointerRelease, { passive: true });
   window.addEventListener('scroll', () => hidePill(0), true);
 
   // 2. 连点触发：

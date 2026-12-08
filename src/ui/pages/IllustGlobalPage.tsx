@@ -103,6 +103,7 @@ import {
   importStylePresetsFromFile,
   inspectBaiBaiSnapshot,
   inspectChatu8Snapshot,
+  openBonusBoxDialog,
   resetDirectorTransportToDefault,
   saveCurrentAsIllustProfile,
   saveIllustSettingsNow,
@@ -125,6 +126,7 @@ import { openIllustrationLightbox } from '../../tools/illust/inlineMount';
 import { createStyleThumbnail, openNaiInspector } from '../../tools/illust/naiInspect';
 import { privateGalleryAddon } from '../../privateSlot';
 import { illustStudioTab, type IllustStudioTab } from '../views';
+import { LibraryBackupModal, type LibraryBackupModalRequest } from '../LibraryBackupModal';
 import {
   apiVaultEntries,
   ensureApiVaultLoaded,
@@ -280,6 +282,7 @@ export function IllustGlobalPage() {
   const [fetchingComfyModels, setFetchingComfyModels] = useState(false);
   const [locatingComfyAi, setLocatingComfyAi] = useState(false);
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
+  const [libBackupReq, setLibBackupReq] = useState<LibraryBackupModalRequest | null>(null);
   const rawIllustTab = illustStudioTab.value;
   const setIllustTab = (next: IllustStudioTab) => { illustStudioTab.value = next; };
   const [promptModTab, setPromptModTab] = useState<'naiSpec' | 'naiThinking' | 'jailbreak' | 'toolTransport'>('naiSpec');
@@ -777,6 +780,22 @@ export function IllustGlobalPage() {
                   <i class="fa-solid fa-stop" /> 停止生图
                 </button>
               )}
+              <button
+                type="button"
+                class="stm-quick-pill on"
+                onClick={() => openBonusBoxDialog(undefined, 'draw')}
+                title="打开番外特典盲盒工坊：抽取画报封面/拍立得/平行企划 AU 变装小卡，或管理 24+ 套特典盲盒词库"
+              >
+                <i class="fa-solid fa-gift" /> 番外盲盒
+              </button>
+              <button
+                type="button"
+                class={`stm-quick-pill ${cfg.selectionPillEnabled !== false ? 'on' : ''}`}
+                onClick={() => updateIllustConfig({ selectionPillEnabled: cfg.selectionPillEnabled === false })}
+                title="控制框选聊天正文时，悬浮胶囊里是否显示「🎨 生图」快捷按钮（会自动避让柏宝绘/书摘等第三方划线按钮；若只用其他插件划线也可关掉）"
+              >
+                <i class={`fa-solid ${cfg.selectionPillEnabled !== false ? 'fa-highlighter' : 'fa-eye-slash'}`} /> 划词生图按钮
+              </button>
               <button
                 type="button"
                 class={`stm-quick-pill ${cfg.selectionPreviewMode !== false ? 'on' : ''}`}
@@ -2467,18 +2486,18 @@ export function IllustGlobalPage() {
                   <button
                     type="button"
                     class="stn-linkbtn"
-                    onClick={() => exportDirectorPresetsToJsonFile()}
-                    title="将当前全部导演模式微调与独立思维链导出为 JSON 备份"
+                    onClick={() => setLibBackupReq({ kind: 'director', action: 'export' })}
+                    title="逐条勾选导出导演模式微调与独立思维链纯词库 JSON（不覆盖他人本地开关）"
                   >
-                    导出 JSON
+                    勾选导出
                   </button>
                   <button
                     type="button"
                     class="stn-linkbtn"
-                    onClick={() => directorJsonInputRef.current?.click()}
-                    title="导入导演分镜模式与思维链 JSON 备份（兼容星港与柏宝绘备份格式）"
+                    onClick={() => setLibBackupReq({ kind: 'director', action: 'import' })}
+                    title="逐条勾选导入导演分镜模式与思维链 JSON 备份（支持增量合并/同名策略，兼容星港与柏宝绘冬雪版）"
                   >
-                    导入 JSON
+                    勾选导入
                   </button>
                   {bbi.found && (
                     <button
@@ -3750,23 +3769,18 @@ export function IllustGlobalPage() {
                     <button
                       type="button"
                       class="stn-btn stn-btn-small stn-btn-quiet"
-                      title="导入画师串预设（支持带封面图的 .zip 画风包与 .json，兼容星绘与柏宝绘格式）"
-                      onClick={() => {
-                        if (styleJsonInputRef.current) {
-                          styleJsonInputRef.current.value = '';
-                          styleJsonInputRef.current.click();
-                        }
-                      }}
+                      title="勾选导入画师串预设（支持带封面图的 .zip 画风包与 .json、同名策略与联动配方，兼容星绘与柏宝绘冬雪版格式）"
+                      onClick={() => setLibBackupReq({ kind: 'styles', action: 'import' })}
                     >
-                      导入
+                      勾选导入
                     </button>
                     <button
                       type="button"
                       class="stn-btn stn-btn-small stn-btn-quiet"
-                      title="导出自建与导入的画师串预设（含封面图时自动打包为带图 .zip 包）"
-                      onClick={() => { void exportCustomStylePresetsToFile(); }}
+                      title="勾选导出自建与导入的画师串预设（含封面图时自动打包为带图 .zip 包）"
+                      onClick={() => setLibBackupReq({ kind: 'styles', action: 'export' })}
                     >
-                      导出
+                      勾选导出
                     </button>
                   </>
                 )}
@@ -4579,6 +4593,9 @@ export function IllustGlobalPage() {
           </>
         )}
       </div>
+      {libBackupReq && (
+        <LibraryBackupModal request={libBackupReq} onClose={() => setLibBackupReq(null)} />
+      )}
     </div>
   );
 }

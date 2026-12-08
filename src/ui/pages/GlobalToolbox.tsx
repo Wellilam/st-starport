@@ -55,6 +55,7 @@ import { apiLiveTick } from '../../tools/studio/apiVault';
 import { RegexHubSection } from './RegexHubSection';
 import { BigAvatarStudioCard, CoversAndTextsPanel, FontsTypoPanel, MaterialLabPanel, PaletteRemapPanel } from './ThemeStudioView';
 import { perfEngineOn, perfFloorWindowOn, setPerfEngineEnabled, setPerfFloorWindowEnabled } from '../../tools/perfEngine';
+import { lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from '../../tools/deleteScrollGuard';
 import { openFloorCatalog, tapPureReadingOn, setTapPureReadingEnabled } from '../FloorCatalogDialog';
 import { chatVisionOn, chatVisionQuickBtnOn, setChatVisionEnabled, setChatVisionQuickBtnEnabled } from '../../tools/chatVision';
 import { DuplicatePluginScanner } from '../DuplicatePluginScanner';
@@ -1522,6 +1523,12 @@ function LooksPage() {
                 detail="在聊天正文空白或普通段落处轻点一下即可平滑收起顶栏与输入栏，再点或按 Esc 恢复"
                 checked={tapPureReadingOn.value}
                 onChange={setTapPureReadingEnabled}
+              />
+              <CheckRow
+                label="删楼防跳回顶部（锁定最新楼层）"
+                detail="删除单条或多条消息后自动稳在最新楼层底部，修复 TT iOS 等移动端删楼意外跳回第 1 楼的问题"
+                checked={lockLatestOnDeleteOn.value}
+                onChange={setLockLatestOnDeleteEnabled}
               />
               <CheckRow
                 label="发图与表情包自动压图防 413 及识图守护"

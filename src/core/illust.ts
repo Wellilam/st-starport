@@ -29,6 +29,8 @@ export * from './directorModes';
 export * from './directorTransport';
 export * from './comfyWorkflow';
 export * from './naiQuota';
+export * from './illustBonus';
+import { defaultBonusSettings, normalizeBonusSettings } from './illustBonus';
 import { createDefaultDirectorTransport, normalizeDirectorTransport } from './directorTransport';
 import type { NaiGenerationSpend } from './naiQuota';
 import {
@@ -94,6 +96,17 @@ export interface IllustrationVersion {
   naiSpend?: NaiGenerationSpend;
 }
 
+export interface BonusIllustrationMeta {
+  themeId: string;
+  themeName: string;
+  categoryId: string;
+  categoryLabel: string;
+  boxStyle: 'starlight' | 'capsule' | 'envelope';
+  /** 是否已在楼层内点击拆封揭晓（未拆封时渲染为 3D 动态盲盒，点击播放拆盒动效揭晓典藏画框） */
+  unwrapped: boolean;
+  restyleOutfit?: boolean;
+}
+
 export interface MessageIllustration {
   id: string;
   createdAt: string;
@@ -116,6 +129,8 @@ export interface MessageIllustration {
   activeVersionIndex?: number;
   /** 玩家手动点击「隐藏」收起该插图的状态（跨刷新与切档持久保留） */
   collapsed?: boolean;
+  /** 若为「番外特典盲盒」生成的特典卡，记录主题、盲盒款式与拆封状态 */
+  bonusMeta?: BonusIllustrationMeta;
 }
 
 export const DEFAULT_COMFY_WORKFLOW = JSON.stringify({
@@ -478,8 +493,10 @@ export function defaultIllustConfig(): IllustConfig {
     oaiPromptMode: 'auto',
     autoLockCharacters: true,
     oaiSendRefImages: true,
+    selectionPillEnabled: true,
     selectionPreviewMode: true,
     selectionChannelId: '',
+    bonus: defaultBonusSettings(),
   };
 }
 
@@ -527,6 +544,7 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
     directorPresetMode,
     directorPresets,
     directorTransport,
+    bonus: normalizeBonusSettings(merged.bonus),
   };
 }
 
@@ -2882,6 +2900,9 @@ export function extractBaiBaiMigrationData(input: {
   // 1) 画师串库（用户自建库 + 柏宝绘内置 bi_default）
   const naiRaw = bbi.nai && typeof bbi.nai === 'object' ? (bbi.nai as Record<string, unknown>) : {};
   const rawArtists = Array.isArray(naiRaw.artistPresets) ? naiRaw.artistPresets : [];
+  const rawQuickVibeGroups = Array.isArray(naiRaw.quickVibeGroups)
+    ? naiRaw.quickVibeGroups.filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+    : [];
   const stylePresets: StylePreset[] = [];
   let userArtistCount = 0;
 
@@ -2895,6 +2916,8 @@ export function extractBaiBaiMigrationData(input: {
     const negative = String(a.negative ?? '').trim();
     const previewPath = typeof a.previewPath === 'string' && a.previewPath.trim() ? a.previewPath.trim() : undefined;
     if (!rawId || (!name && !prompt)) continue;
+    const tags = parseStyleTagsInput(a.tags);
+    const boundRecipe = extractBoundRecipeFromRawStyleObject(a, rawQuickVibeGroups);
     stylePresets.push({
       id: toBaiBaiStyleId(rawId),
       name: name || '柏宝绘画师串',
@@ -2902,6 +2925,8 @@ export function extractBaiBaiMigrationData(input: {
       suffixTags: quality,
       negativeTags: negative,
       previewPath,
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(boundRecipe ? { boundRecipe } : {}),
       source: 'baibai',
       updatedAt: nowIso,
     });
@@ -3832,6 +3857,29 @@ export function buildStylePresetsJsonExport(presets: StyleExportEntry[]): string
   );
 }
 
+function extractBoundRecipeFromRawStyleObject(
+  o: Record<string, unknown>,
+  quickVibeGroups?: ReadonlyArray<Record<string, unknown>>,
+): StyleBoundRecipe | undefined {
+  const direct = normalizeStyleBoundRecipe(o.boundRecipe ?? o.recipe);
+  const bp = o.boundParams && typeof o.boundParams === 'object' ? (o.boundParams as Record<string, unknown>) : null;
+  const rawGroupObj =
+    o.boundQuickVibeGroup && typeof o.boundQuickVibeGroup === 'object'
+      ? (o.boundQuickVibeGroup as Record<string, unknown>)
+      : null;
+  let vibeGroupName = typeof rawGroupObj?.name === 'string' ? rawGroupObj.name.trim() : '';
+  if (!vibeGroupName && typeof o.boundQuickVibeGroupId === 'string' && quickVibeGroups?.length) {
+    const hitGrp = quickVibeGroups.find((g) => String(g.id ?? '').trim() === o.boundQuickVibeGroupId);
+    if (hitGrp && typeof hitGrp.name === 'string') vibeGroupName = hitGrp.name.trim();
+  }
+  return normalizeStyleBoundRecipe({
+    ...(bp ?? {}),
+    ...(typeof o.boundDirectorMode === 'string' ? { directorModeId: o.boundDirectorMode } : {}),
+    ...(vibeGroupName ? { vibeGroup: vibeGroupName } : {}),
+    ...(direct ?? {}),
+  });
+}
+
 function extractRawStyleArrayFromJson(json: unknown): Record<string, unknown>[] {
   if (!json || typeof json !== 'object') return [];
   const root = json as Record<string, unknown>;
@@ -3839,16 +3887,18 @@ function extractRawStyleArrayFromJson(json: unknown): Record<string, unknown>[] 
     ? json
     : Array.isArray(root.presets)
       ? root.presets
-      : Array.isArray(root.artistPresets)
-        ? root.artistPresets
-        : root.nai && typeof root.nai === 'object' && Array.isArray((root.nai as Record<string, unknown>).artistPresets)
-          ? ((root.nai as Record<string, unknown>).artistPresets as unknown[])
-          : [json];
+      : Array.isArray(root.artists)
+        ? root.artists
+        : Array.isArray(root.artistPresets)
+          ? root.artistPresets
+          : root.nai && typeof root.nai === 'object' && Array.isArray((root.nai as Record<string, unknown>).artistPresets)
+            ? ((root.nai as Record<string, unknown>).artistPresets as unknown[])
+            : [json];
   return rawArr.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
 }
 
 /**
- * 解析导入的画师串 / 画风预设 JSON（兼容星港 `starmap-style-presets` v1/v2、纯数组与柏宝绘 `artistPresets`）：
+ * 解析导入的画师串 / 画风预设 JSON（兼容星港 `starmap-style-presets` v1/v2、纯数组与柏宝绘 / 冬雪版 `artists` / `artistPresets`）：
  */
 export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
   let json: unknown;
@@ -3878,7 +3928,7 @@ export function parseStylePresetsJsonImport(rawText: string): StylePreset[] {
     const rawSrc = String(o.source ?? '');
     const source: StylePreset['source'] = rawSrc === 'gpt' ? 'gpt' : 'custom';
     const tags = parseStyleTagsInput(o.tags ?? o.categories ?? o.category);
-    const boundRecipe = normalizeStyleBoundRecipe(o.boundRecipe ?? o.recipe);
+    const boundRecipe = extractBoundRecipeFromRawStyleObject(o);
     const rawPreview = typeof o.previewPath === 'string' ? o.previewPath.trim() : '';
     const isUsablePreview = Boolean(
       rawPreview &&
@@ -4009,4 +4059,137 @@ export function parseStylePresetsZipEntries(
   }
 
   return { presets, coverFiles };
+}
+
+export type StyleImportMode = 'merge' | 'replace';
+export type StyleDuplicateStrategy = 'skip' | 'overwrite' | 'copy';
+
+/**
+ * 按玩家勾选清单、导入模式（增量合并 / 全量替换）与同名策略（跳过 / 覆盖 / 另存副本）合并画师串库：
+ * - 返回合并后的 `nextMap`、每条输入 `incoming.id -> 实际落地 target.id` 的映射表（供 ZIP 样图按最终 ID 挂载），以及统计摘要。
+ */
+export function applyStylePresetsImportPlan(
+  existingMap: Readonly<Record<string, StylePreset>>,
+  incomingList: readonly StylePreset[],
+  opts?: {
+    selectedIds?: ReadonlySet<string>;
+    mode?: StyleImportMode;
+    dupStrategy?: StyleDuplicateStrategy;
+  },
+): {
+  nextMap: Record<string, StylePreset>;
+  idRemap: Map<string, string>;
+  added: number;
+  overwritten: number;
+  skipped: number;
+} {
+  const mode = opts?.mode ?? 'merge';
+  const dupStrategy = opts?.dupStrategy ?? 'overwrite';
+  const selected = opts?.selectedIds;
+  const now = new Date().toISOString();
+
+  const nextMap: Record<string, StylePreset> = {};
+  if (mode === 'merge') {
+    for (const [k, v] of Object.entries(existingMap ?? {})) {
+      if (v) nextMap[k] = { ...v };
+    }
+  } else {
+    // 全量替换仅替换自建/文件导入串（保留柏宝绘/智绘姬实时镜像条目以免同步冲突）
+    for (const [k, v] of Object.entries(existingMap ?? {})) {
+      if (!v) continue;
+      const src = resolveStylePresetSource(v);
+      if (src === 'baibai' || src === 'chatu8') nextMap[k] = { ...v };
+    }
+  }
+
+  const usedIds = new Set<string>([
+    ...BUILTIN_STYLE_PRESETS.map((b) => b.id),
+    ...Object.keys(nextMap),
+  ]);
+  const findByName = (cleanName: string): StylePreset | undefined => {
+    const low = cleanName.toLowerCase();
+    return Object.values(nextMap).find(
+      (p) => resolveStylePresetSource(p) === 'custom' && p.name.trim().toLowerCase() === low,
+    );
+  };
+  const ensureUniqueCopyName = (rawName: string): string => {
+    const base = `${rawName} 副本`;
+    if (!findByName(base)) return base;
+    let n = 2;
+    while (findByName(`${base} ${n}`)) n++;
+    return `${base} ${n}`;
+  };
+  const allocStyleId = (preferred: string, idx: number): string => {
+    if (preferred && !usedIds.has(preferred)) {
+      usedIds.add(preferred);
+      return preferred;
+    }
+    let id = `style_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    while (usedIds.has(id)) {
+      id = `style_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    usedIds.add(id);
+    return id;
+  };
+
+  const idRemap = new Map<string, string>();
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+
+  for (let i = 0; i < incomingList.length; i++) {
+    const inc = incomingList[i];
+    if (selected && !selected.has(inc.id)) continue;
+    const cleanName = inc.name.trim() || `导入画风 #${i + 1}`;
+    const existing = mode === 'merge' ? findByName(cleanName) : undefined;
+
+    if (existing) {
+      if (dupStrategy === 'skip') {
+        skipped++;
+        continue;
+      }
+      if (dupStrategy === 'overwrite') {
+        nextMap[existing.id] = {
+          ...existing,
+          name: cleanName,
+          ...(inc.descZh ? { descZh: inc.descZh } : {}),
+          prefixTags: inc.prefixTags,
+          suffixTags: inc.suffixTags,
+          negativeTags: inc.negativeTags,
+          ...(inc.previewPath ? { previewPath: inc.previewPath } : {}),
+          tags: inc.tags,
+          boundRecipe: inc.boundRecipe,
+          updatedAt: now,
+        };
+        idRemap.set(inc.id, existing.id);
+        overwritten++;
+        continue;
+      }
+      const copyId = allocStyleId('', i);
+      const copyName = ensureUniqueCopyName(cleanName);
+      nextMap[copyId] = {
+        ...inc,
+        id: copyId,
+        name: copyName,
+        source: inc.source === 'gpt' ? 'gpt' : 'custom',
+        updatedAt: now,
+      };
+      idRemap.set(inc.id, copyId);
+      added++;
+      continue;
+    }
+
+    const nextId = allocStyleId(inc.id, i);
+    nextMap[nextId] = {
+      ...inc,
+      id: nextId,
+      name: cleanName,
+      source: inc.source === 'gpt' ? 'gpt' : 'custom',
+      updatedAt: now,
+    };
+    idRemap.set(inc.id, nextId);
+    added++;
+  }
+
+  return { nextMap, idRemap, added, overwritten, skipped };
 }

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.3.js",
-  "css": "dist/style-3.2.3.css",
+  "js": "dist/entry-3.2.4.js",
+  "css": "dist/style-3.2.4.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.3",
+  "version": "3.2.4",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增 USER / CHAR 独立头像轮换（按楼层持久化）；魔棒菜单新增星航台入口；画师串编辑改为居中弹窗修复长列表像点不动的问题；优化移动端 Vibe 滑杆与分支安装更新识别。"
+  "stn_whats_new": "星绘新增番外特典盲盒工坊与三大词库勾选式导入导出；新增删楼防跳回顶部（锁定最新楼层）并升级划词悬浮条通用避让。"
 }

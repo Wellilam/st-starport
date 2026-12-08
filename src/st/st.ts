@@ -476,10 +476,14 @@ export interface IllustConfig {
   enableNaiThinking?: boolean;
   /** 自定义 NAI 思维链文本（支持 {{#nl}}…{{/nl}} 与 {{^nl}}…{{/nl}} 宏，留空使用内置默认） */
   naiThinkingPrompt?: string;
+  /** 是否在聊天正文划词悬浮胶囊中显示「🎨 生图」快捷按钮（默认 true；双装其他生图插件时可按需单独关闭） */
+  selectionPillEnabled?: boolean;
   /** 点击「划线生图 / 为此段生图」时是否先通过副 API 生成生图词草稿并打开预览微调弹窗（默认 true，0 生图点数消耗） */
   selectionPreviewMode?: boolean;
   /** 划线生词专用的副 API 渠道选择（'' / 'auto-sub' 默认自动优先走副 API，可指定具体渠道 ID 或 'st-main'） */
   selectionChannelId?: string;
+  /** 星绘 · 番外特典盲盒系统配置与自建特典主题词库 */
+  bonus?: Partial<import('../core/illustBonus').BonusSettings>;
   /** 最近一次手动修改全局生图配置的时间戳（ISO 字符串，用于双份存档与本地防抖镜像按最新时间合并） */
   updatedAt?: string;
 }
@@ -592,6 +596,8 @@ export interface StnSettings {
   perfFloorWindowEnabled?: boolean;
   /** 轻触聊天正文空白处进入纯享全屏阅读（默认关闭，按需开启） */
   tapPureReading?: boolean;
+  /** 删除聊天消息后自动锁定在最新楼层底部（修复 TT iOS 等移动端删楼跳回第 1 楼的问题，默认开启） */
+  lockLatestOnDelete?: boolean;
   /** 粘贴/选图自动防 413 压缩、开启多模态识图与缩略图预览（默认开启） */
   chatVisionEnabled?: boolean;
   /** 在输入栏右侧显示快捷发图/表情包按钮（默认开启） */
