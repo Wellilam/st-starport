@@ -1,3 +1,4 @@
+import { clampBgShadePercent, type BgShade } from './bgShade';
 import { normalizeMaterialLabConfig, type MaterialLabConfig } from './materialLab';
 import { normalizeBigAvatarConfig, type BigAvatarConfig, type HarmonyPalette, type TypographyConfig } from './themeCssScan';
 
@@ -36,7 +37,8 @@ export interface LookProfile {
   accent: string;
   quoteColor?: string;
   readWidth: 'normal' | 'wide' | 'full';
-  bgShade: 'auto' | 'darker' | 'darkest';
+  bgShade: BgShade;
+  bgShadePercent?: number;
   phoneMesLayout: boolean;
   stTheme?: string;
   activeFontId: string;
@@ -53,7 +55,7 @@ export interface LookProfile {
 export type LookProfileSource = Omit<LookProfile, 'id' | 'name' | 'updatedAt'>;
 
 export interface LookProfileApply {
-  settings: Pick<LookProfile, 'look' | 'lookId' | 'accent' | 'quoteColor' | 'readWidth' | 'bgShade' | 'phoneMesLayout' | 'stTheme' | 'chatBgFile'>;
+  settings: Pick<LookProfile, 'look' | 'lookId' | 'accent' | 'quoteColor' | 'readWidth' | 'bgShade' | 'bgShadePercent' | 'phoneMesLayout' | 'stTheme' | 'chatBgFile'>;
   activeFontId: string;
   activeFontName?: string;
   activeCloudFont?: LookProfileCloudFont;
@@ -147,6 +149,7 @@ export function packLookProfile(name: string, source: LookProfileSource, id: str
     ...(source.quoteColor ? { quoteColor: source.quoteColor } : {}),
     readWidth: source.readWidth,
     bgShade: source.bgShade,
+    ...(typeof source.bgShadePercent === 'number' ? { bgShadePercent: clampBgShadePercent(source.bgShadePercent) } : {}),
     phoneMesLayout: source.phoneMesLayout,
     ...(source.stTheme ? { stTheme: source.stTheme } : {}),
     activeFontId: source.activeFontId,
@@ -175,6 +178,7 @@ export function applyLookProfile(profile: LookProfile): LookProfileApply {
       ...(profile.quoteColor ? { quoteColor: profile.quoteColor } : {}),
       readWidth: profile.readWidth,
       bgShade: profile.bgShade,
+      ...(typeof profile.bgShadePercent === 'number' ? { bgShadePercent: clampBgShadePercent(profile.bgShadePercent) } : {}),
       phoneMesLayout: profile.phoneMesLayout,
       ...(profile.stTheme ? { stTheme: profile.stTheme } : {}),
       ...(profile.chatBgFile ? { chatBgFile: profile.chatBgFile } : {}),
