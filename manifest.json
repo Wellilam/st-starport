@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.7.js",
-  "css": "dist/style-3.2.7.css",
+  "js": "dist/entry-3.2.8.js",
+  "css": "dist/style-3.2.8.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.7",
+  "version": "3.2.8",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘新增三层彻底去元数据纯净图下载（剥离文件头与隐写水印），内置美化支持回看历史楼层用时、字数与 Token。"
+  "stn_whats_new": "主题美化「换图与文案」支持直接选用酒馆背景库、一键绑定跟随酒馆当前背景，并修复替换图缩略图预览与 CSS 变量槽位命名。"
 }

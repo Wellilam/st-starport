@@ -1,4 +1,4 @@
-import { signal } from '@preact/signals';
+import { effect, signal } from '@preact/signals';
 import {
   buildMaterialLabCss,
   DEFAULT_MATERIAL_LAB,
@@ -15,6 +15,7 @@ import {
   DEFAULT_BIG_AVATAR,
   DEFAULT_TYPOGRAPHY,
   detectExternalBigAvatarHints,
+  encodeCssAssetUrl,
   escapeCssString,
   INSTANT_SLICED_FONTS,
   normalizeBigAvatarConfig,
@@ -25,6 +26,7 @@ import {
   type SlicedCloudFontPreset,
   type TypographyConfig,
 } from '../../core/themeCssScan';
+import { bgTick, currentChatBg } from '../../look/chatBg';
 import { currentStTheme, lookOn, stThemes, watchSurface } from '../../look/look';
 import { bigAvatarLayoutMode } from '../../shell/mesActions';
 import { ctx, toast } from '../../st/st';
@@ -36,6 +38,7 @@ const TYPO_STORE_KEY = 'stm_studio_typo_v1';
 const BIG_AVATAR_STORE_KEY = 'stm_studio_big_avatar_v1';
 const MATERIAL_LAB_STORE_KEY = 'stm_studio_material_lab_v1';
 const THEME_MODS_KEY = 'stm_studio_theme_mods_v1';
+const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 export interface StoredFontRecord {
   id: string;
@@ -48,10 +51,14 @@ export interface StoredFontRecord {
 }
 
 export interface ReplacedCoverSlot {
-  blob: Blob;
-  compressed: boolean;
-  origKB: number;
-  newKB: number;
+  /** 'local'（默认兼容旧数据）= 本地相册上传；'st-bg' = 指定酒馆背景图片；'follow-st-bg' = 实时跟随酒馆当前背景 */
+  mode?: 'local' | 'st-bg' | 'follow-st-bg';
+  blob?: Blob;
+  compressed?: boolean;
+  origKB?: number;
+  newKB?: number;
+  stBgPath?: string;
+  stBgLabel?: string;
 }
 
 export interface ThemeModRecord {
@@ -522,6 +529,42 @@ export function applyBigAvatarToDom(): void {
   scheduleExternalAvatarFit(!cfg.autoFitExternal || cfg.mode !== 'off' || lookOn.value);
 }
 
+function resolveCoverSlotCssUrl(themeName: string, origUrl: string, slot: ReplacedCoverSlot | undefined): string | null {
+  if (!slot) return null;
+  if (slot.mode === 'follow-st-bg') {
+    const bg = currentChatBg();
+    return bg.path ? encodeCssAssetUrl(bg.path) : TRANSPARENT_PIXEL;
+  }
+  if (slot.mode === 'st-bg' && slot.stBgPath) {
+    return encodeCssAssetUrl(slot.stBgPath);
+  }
+  if (slot.blob) {
+    return getBlobUrl(`cover:${themeName}:${origUrl}`, slot.blob);
+  }
+  return null;
+}
+
+export function getThemeCoverPreviewUrl(themeName: string, origUrl: string, slot?: ReplacedCoverSlot): string {
+  if (!slot) return origUrl;
+  if (slot.mode === 'follow-st-bg') {
+    const bg = currentChatBg();
+    return bg.thumb || (bg.path ? encodeCssAssetUrl(bg.path) : '');
+  }
+  if (slot.mode === 'st-bg' && slot.stBgPath) {
+    const cleanPath = slot.stBgPath.replace(/^\/+/, '');
+    if (cleanPath.startsWith('backgrounds/')) {
+      let file = cleanPath.slice('backgrounds/'.length);
+      try { file = decodeURIComponent(file); } catch { /* keep raw */ }
+      return ctx().getThumbnailUrl?.('bg', file) ?? encodeCssAssetUrl(cleanPath);
+    }
+    return encodeCssAssetUrl(cleanPath);
+  }
+  if (slot.blob) {
+    return getBlobUrl(`cover:${themeName}:${origUrl}`, slot.blob);
+  }
+  return origUrl;
+}
+
 export function applyActiveThemeModsToDom(): void {
   const tName = !lookOn.value ? currentStTheme() : '';
   const mod = tName ? themeModsMap.value[tName] : undefined;
@@ -559,9 +602,9 @@ export function applyActiveThemeModsToDom(): void {
       patched = rewriteCssHardcodedColors(patched, { hueShift, colorMap });
     }
     for (const [origUrl, slot] of Object.entries(covers)) {
-      if (!slot?.blob) continue;
-      const bUrl = getBlobUrl(`cover:${tName}:${origUrl}`, slot.blob);
-      patched = patched.split(origUrl).join(bUrl);
+      const replacementUrl = resolveCoverSlotCssUrl(tName, origUrl, slot);
+      if (!replacementUrl) continue;
+      patched = patched.split(origUrl).join(replacementUrl);
     }
     ensureStyleTag('stm-studio-covers-style').textContent = patched;
   } else {
@@ -781,7 +824,7 @@ export async function replaceThemeCoverSlot(themeName: string, origUrl: string, 
 
   const map = { ...themeModsMap.value };
   const cur = { ...(map[themeName] ?? {}) };
-  const slot: ReplacedCoverSlot = { blob: res.blob, compressed: res.compressed, origKB, newKB };
+  const slot: ReplacedCoverSlot = { mode: 'local', blob: res.blob, compressed: res.compressed, origKB, newKB };
   cur.covers = {
     ...(cur.covers ?? {}),
     [origUrl]: slot,
@@ -796,6 +839,58 @@ export async function replaceThemeCoverSlot(themeName: string, origUrl: string, 
   applyActiveThemeModsToDom();
   await persistThemeMods();
   toast('success', res.compressed ? `已替换为 WebP（${origKB}KB → ${newKB}KB）` : '已替换主题插图');
+}
+
+export async function replaceThemeCoverWithStBg(
+  themeName: string,
+  origUrl: string,
+  stBgPath: string,
+  stBgLabel?: string,
+): Promise<void> {
+  const cleanPath = stBgPath.trim().replace(/^\/+/, '');
+  if (!cleanPath) return;
+  revokeBlobKey(`cover:${themeName}:${origUrl}`);
+
+  const map = { ...themeModsMap.value };
+  const cur = { ...(map[themeName] ?? {}) };
+  const label = stBgLabel?.trim() || (cleanPath.split('/').pop() ?? cleanPath).replace(/\.[^.]+$/, '');
+  const slot: ReplacedCoverSlot = { mode: 'st-bg', stBgPath: cleanPath, stBgLabel: label };
+  cur.covers = {
+    ...(cur.covers ?? {}),
+    [origUrl]: slot,
+  };
+  cur.vaultCovers = {
+    ...(cur.vaultCovers ?? {}),
+    [origUrl]: slot,
+  };
+  map[themeName] = cur;
+  themeModsMap.value = map;
+  studioTick.value++;
+  applyActiveThemeModsToDom();
+  await persistThemeMods();
+  toast('success', `已换为酒馆背景「${label}」`);
+}
+
+export async function setThemeCoverFollowStBg(themeName: string, origUrl: string): Promise<void> {
+  revokeBlobKey(`cover:${themeName}:${origUrl}`);
+
+  const map = { ...themeModsMap.value };
+  const cur = { ...(map[themeName] ?? {}) };
+  const slot: ReplacedCoverSlot = { mode: 'follow-st-bg' };
+  cur.covers = {
+    ...(cur.covers ?? {}),
+    [origUrl]: slot,
+  };
+  cur.vaultCovers = {
+    ...(cur.vaultCovers ?? {}),
+    [origUrl]: slot,
+  };
+  map[themeName] = cur;
+  themeModsMap.value = map;
+  studioTick.value++;
+  applyActiveThemeModsToDom();
+  await persistThemeMods();
+  toast('success', '已绑定跟随酒馆当前背景（在酒馆背景面板切图会自动同步）');
 }
 
 export async function resetThemeCoverSlot(themeName: string, origUrl?: string): Promise<void> {
@@ -842,6 +937,31 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+async function resolveSlotForThemeExport(slot: ReplacedCoverSlot | undefined): Promise<string | null> {
+  if (!slot) return null;
+  if (slot.blob) return blobToDataUrl(slot.blob);
+  const livePath = slot.mode === 'follow-st-bg'
+    ? currentChatBg().path
+    : slot.mode === 'st-bg'
+      ? (slot.stBgPath ?? '')
+      : '';
+  if (!livePath) {
+    return slot.mode === 'follow-st-bg' ? TRANSPARENT_PIXEL : null;
+  }
+  const encodedUrl = encodeCssAssetUrl(livePath);
+  try {
+    const res = await fetch(encodedUrl);
+    if (res.ok) {
+      const rawBlob = await res.blob();
+      const finalBlob = compressCoversDefault.value
+        ? (await compressImageToWebp(rawBlob)).blob
+        : rawBlob;
+      return await blobToDataUrl(finalBlob);
+    }
+  } catch { /* fallback to relative URL */ }
+  return encodedUrl;
+}
+
 export async function exportModifiedStTheme(themeName: string): Promise<void> {
   const base = stThemes.value.find((x) => x.name === themeName);
   if (!base) {
@@ -867,9 +987,9 @@ export async function exportModifiedStTheme(themeName: string): Promise<void> {
     });
   }
   for (const [origUrl, slot] of Object.entries(mod.covers ?? {})) {
-    if (!slot?.blob) continue;
-    const dataUrl = await blobToDataUrl(slot.blob);
-    css = css.split(origUrl).join(dataUrl);
+    const exportedUrl = await resolveSlotForThemeExport(slot);
+    if (!exportedUrl) continue;
+    css = css.split(origUrl).join(exportedUrl);
   }
   const textExtras: string[] = [];
   for (const [sel, val] of Object.entries(mod.texts ?? {})) {
@@ -921,11 +1041,24 @@ export async function installThemeStudioRuntime(): Promise<void> {
   applyMaterialLabToDom();
   applyFontsAndTypoToDom();
 
+  effect(() => {
+    void bgTick.value;
+    const tName = !lookOn.value ? currentStTheme() : '';
+    const covers = tName ? themeModsMap.value[tName]?.covers : undefined;
+    if (covers && Object.values(covers).some((s) => s?.mode === 'follow-st-bg')) {
+      applyActiveThemeModsToDom();
+      studioTick.value++;
+    }
+  });
+
   const es = ctx().eventSource;
   const et = ctx().eventTypes;
   if (es && et) {
     for (const ev of ['CHAT_CHANGED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED']) {
       if (et[ev]) es.on(et[ev], () => scheduleExternalAvatarFit(false));
+    }
+    if (et.CHAT_CHANGED) {
+      es.on(et.CHAT_CHANGED, () => { bgTick.value++; });
     }
   }
 

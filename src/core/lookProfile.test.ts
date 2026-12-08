@@ -51,6 +51,30 @@ describe('look profile packing', () => {
     expect(Object.keys(restored.DemoTheme.covers ?? {})).toEqual(['/a.png']);
   });
 
+  it('snapshots and restores ST background coverBindings (st-bg and follow-st-bg) across JSON round-trips even without local blobs', () => {
+    const snap = snapshotLookThemeMods({
+      MoonTheme: {
+        covers: {
+          'https://broken.invalid/bg.png': { mode: 'follow-st-bg' },
+          'https://broken.invalid/frame.png': { mode: 'st-bg', stBgPath: 'backgrounds/study.jpg', stBgLabel: 'study' },
+        },
+      },
+    });
+    expect(snap.MoonTheme.coverBindings).toEqual({
+      'https://broken.invalid/bg.png': { mode: 'follow-st-bg' },
+      'https://broken.invalid/frame.png': { mode: 'st-bg', stBgPath: 'backgrounds/study.jpg', stBgLabel: 'study' },
+    });
+
+    const profile = packLookProfile('月色跟背景', { ...source, themeMods: snap }, 'look_bg_1', '2026-12-08T00:00:00.000Z');
+    const parsed = parseLookProfileJson(serializeLookProfile(profile));
+    const applied = applyLookProfile(parsed);
+    const mergedOnFreshDevice = mergeLookThemeMods({}, applied.themeMods);
+    expect(mergedOnFreshDevice.MoonTheme.covers).toEqual({
+      'https://broken.invalid/bg.png': { mode: 'follow-st-bg' },
+      'https://broken.invalid/frame.png': { mode: 'st-bg', stBgPath: 'backgrounds/study.jpg', stBgLabel: 'study' },
+    });
+  });
+
   it('omits empty chatBgFile and preserves cloud font metadata across JSON round-trips', () => {
     const withCloudFont = packLookProfile(
       '云端霞鹜',
