@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.4.js",
-  "css": "dist/style-3.2.4.css",
+  "js": "dist/entry-3.2.5.js",
+  "css": "dist/style-3.2.5.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.4",
+  "version": "3.2.5",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘新增番外特典盲盒工坊与三大词库勾选式导入导出；新增删楼防跳回顶部（锁定最新楼层）并升级划词悬浮条通用避让。"
+  "stn_whats_new": "头像轮换池支持批量多选移除与手机端整组调序，星绘插图可从楼层菜单/灯箱/画廊一键加入当前 USER 轮换池（自动存副本去重）。"
 }
