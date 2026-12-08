@@ -1873,6 +1873,14 @@ export function IllustGlobalPage() {
               >
                 <i class="fa-solid fa-eye-slash" /> 新图默认收起
               </button>
+              <button
+                type="button"
+                class={`stm-quick-pill ${cfg.cleanDownloadByDefault ? 'on' : ''}`}
+                onClick={() => updateIllustConfig({ cleanDownloadByDefault: !cfg.cleanDownloadByDefault })}
+                title="开启后，点击楼层插图右上角快捷下载按钮时默认自动抹除文件头与隐写水印（⋯ 菜单与灯箱仍可单独选择）"
+              >
+                <i class="fa-solid fa-shield-halved" /> 快捷下载默认去元
+              </button>
             </div>
 
             {!isGptMode && (

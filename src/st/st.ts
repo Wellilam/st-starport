@@ -381,6 +381,8 @@ export interface IllustConfig {
   styleViewMode?: 'grid' | 'list';
   autoCollapse: boolean;
   useBaiBaiBook: boolean;
+  /** 快捷下载按钮是否默认执行三层去元数据纯净下载（防晒图被扒画师串与隐写参数） */
+  cleanDownloadByDefault?: boolean;
   /** 单楼最少生成插图张数（0 = 允许平淡过渡楼层自动跳过不出图；手动点击与划线生图保底至少 1 张） */
   minImages?: number;
   /** 单楼最多生成插图张数（>= 1 不设硬上限，导演按不同高光场景拆解，不凑数） */

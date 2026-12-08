@@ -437,6 +437,7 @@ export function defaultIllustConfig(): IllustConfig {
     styleViewMode: 'grid',
     autoCollapse: false,
     useBaiBaiBook: true,
+    cleanDownloadByDefault: false,
     minImages: 1,
     maxImages: 1,
     concurrency: 1,

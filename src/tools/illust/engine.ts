@@ -225,7 +225,7 @@ const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'directorApiUrl', 'directorModel', 'directorReasoningEffort', 'directorStream', 'directorTemperature',
   'directorCustomHeaders', 'directorCustomBody', 'directorMergeSystemUser', 'directorTransport',
   'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
-  'displaySize', 'styleViewMode', 'autoCollapse', 'useBaiBaiBook',
+  'displaySize', 'styleViewMode', 'autoCollapse', 'useBaiBaiBook', 'cleanDownloadByDefault',
   'minImages', 'maxImages', 'concurrency',
   'width', 'height', 'steps', 'cfgScale', 'sampler', 'seed',
   'naiMode', 'naiApiUrl', 'naiModel', 'naiSmea', 'naiDyn', 'naiVarietyBoost',

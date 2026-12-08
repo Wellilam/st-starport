@@ -34,6 +34,7 @@ import {
   refineStyleWithAI,
   type InspectorTargetTab,
 } from '../tools/illust/naiInspect';
+import { downloadCleanImage } from '../tools/illust/cleanDownload';
 import { Tag, Toggle } from './common';
 import { TitleBar } from './TitleBar';
 
@@ -445,9 +446,21 @@ export function NaiInspectorDialog() {
               <div class="stm-nai-summary-info">
                 <div class="stm-nai-summary-top">
                   <b class="stm-nai-fname" title={st.fileName}>{st.fileName || '已载入图片'}</b>
-                  <button type="button" class="stn-btn stn-btn-small" onClick={pickFile}>
-                    <i class="fa-solid fa-arrow-rotate-right" /> 换一张图
-                  </button>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {st.previewUrl && !st.loading && (
+                      <button
+                        type="button"
+                        class="stn-btn stn-btn-small"
+                        title="剥离文件头参数块与透明通道/RGB像素隐写水印，导出可安全晒图的纯净 PNG"
+                        onClick={() => { void downloadCleanImage(st.blob ?? st.previewUrl, st.fileName || 'clean_image'); }}
+                      >
+                        <i class="fa-solid fa-shield-halved" /> 去元下载
+                      </button>
+                    )}
+                    <button type="button" class="stn-btn stn-btn-small" onClick={pickFile}>
+                      <i class="fa-solid fa-arrow-rotate-right" /> 换一张图
+                    </button>
+                  </span>
                 </div>
 
                 {st.loading && (

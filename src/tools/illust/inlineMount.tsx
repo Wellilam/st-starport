@@ -64,6 +64,7 @@ import {
 import { openStarPaint } from '../../ui/views';
 import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, STATUS_MOUNT_CLS } from './domStory';
 import { openNaiInspector } from './naiInspect';
+import { downloadCleanImage, downloadOriginalImage } from './cleanDownload';
 import { Tag } from '../../ui/common';
 import { MoreMenu, type MoreItem } from '../../ui/Menu';
 import { NaiQuotaBar } from '../../ui/NaiQuotaBar';
@@ -80,17 +81,6 @@ export const lightboxContext = signal<{ messageId: number; illustId: string } | 
 export function openIllustrationLightbox(item: MessageIllustration, messageId?: number): void {
   lightboxIllust.value = item;
   lightboxContext.value = typeof messageId === 'number' && messageId >= 0 ? { messageId, illustId: item.id } : null;
-}
-
-function downloadImage(url: string, name: string): void {
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${name.replace(/[\\/:*?"<>|]+/g, '_')}.png`;
-  a.target = '_blank';
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
 }
 
 const CAST_LABELS: Record<CastKind, string> = {
@@ -332,7 +322,12 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     { icon: 'fa-user-plus', text: '用此图新建 User 人设', onClick: () => { void createNewUserPersonaFromIllustration(item.imageUrl); } },
     { icon: 'fa-wand-magic-sparkles', text: '解析此图画师串与参数', onClick: () => { void onInspectImage(); } },
     { icon: 'fa-eye-slash', text: '隐藏收起插图', onClick: () => toggleCollapse(true) },
-    { icon: 'fa-download', text: '下载保存原图', onClick: () => downloadImage(item.imageUrl, item.plan.captionZh || 'illust') },
+    {
+      icon: 'fa-shield-halved',
+      text: '去元数据纯净下载（防扒串）',
+      onClick: () => { void downloadCleanImage(item.imageUrl, item.plan.captionZh || 'illust'); },
+    },
+    { icon: 'fa-download', text: '下载保存原图（含参数）', onClick: () => downloadOriginalImage(item.imageUrl, item.plan.captionZh || 'illust') },
     { icon: 'fa-trash-can', text: '从本楼移除并清理原图', danger: true, onClick: () => { void removeIllustrationAndFile(messageId, item.id, { deleteDiskFile: true }); } },
   ];
 
@@ -404,15 +399,19 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
               <button
                 type="button"
                 class="stm-img-act-btn"
-                title="下载保存原图"
-                aria-label="下载原图"
+                title={cfg.cleanDownloadByDefault ? '去元数据纯净下载（已开启快捷下载默认去元）' : '下载保存原图（可在 ⋯ 菜单选去元数据纯净下载）'}
+                aria-label={cfg.cleanDownloadByDefault ? '去元数据纯净下载' : '下载原图'}
                 onClick={() => {
                   setQuickRailOpen(false);
-                  downloadImage(item.imageUrl, item.plan.captionZh || 'illust');
+                  if (cfg.cleanDownloadByDefault) {
+                    void downloadCleanImage(item.imageUrl, item.plan.captionZh || 'illust');
+                  } else {
+                    downloadOriginalImage(item.imageUrl, item.plan.captionZh || 'illust');
+                  }
                 }}
               >
-                <i class="fa-solid fa-download" />
-                <span>原图</span>
+                <i class={`fa-solid ${cfg.cleanDownloadByDefault ? 'fa-shield-halved' : 'fa-download'}`} />
+                <span>{cfg.cleanDownloadByDefault ? '纯净' : '原图'}</span>
               </button>
               <button
                 type="button"
@@ -897,7 +896,15 @@ export function IllustLightbox() {
               onClick={() => { void addIllustrationToUserRotation(liveItem.imageUrl, liveItem.plan.captionZh); }}>
               <i class="fa-solid fa-images" /> 加入头像轮换池
             </button>
-            <button type="button" class="stn-btn stn-btn-small" onClick={() => downloadImage(liveItem.imageUrl, liveItem.plan.captionZh || 'illust')}>
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              title="抹除文件头块与透明通道/RGB隐写水印，导出安全晒图用纯净 PNG"
+              onClick={() => { void downloadCleanImage(liveItem.imageUrl, liveItem.plan.captionZh || 'illust'); }}
+            >
+              <i class="fa-solid fa-shield-halved" /> 去元下载
+            </button>
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => downloadOriginalImage(liveItem.imageUrl, liveItem.plan.captionZh || 'illust')}>
               <i class="fa-solid fa-download" /> 下载原图
             </button>
             {lbCtx && (

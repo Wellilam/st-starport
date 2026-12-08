@@ -26,6 +26,7 @@ import {
 } from '../tools/illust/engine';
 import { openIllustrationLightbox } from '../tools/illust/inlineMount';
 import { openNaiInspector } from '../tools/illust/naiInspect';
+import { downloadCleanImage, downloadOriginalImage } from '../tools/illust/cleanDownload';
 import { Empty } from './common';
 import { Section } from './pages/parts';
 import { closeSheet } from './views';
@@ -423,6 +424,22 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                         >
                           加轮换池
                         </button>
+                        <button
+                          type="button"
+                          class="stn-linkbtn"
+                          title="剥离文件头与隐写水印，下载纯净无元图"
+                          onClick={() => { void downloadCleanImage(item.imageUrl, item.plan.captionZh || 'illust'); }}
+                        >
+                          去元
+                        </button>
+                        <button
+                          type="button"
+                          class="stn-linkbtn"
+                          title="下载保存原图（含参数）"
+                          onClick={() => downloadOriginalImage(item.imageUrl, item.plan.captionZh || 'illust')}
+                        >
+                          下载
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -531,6 +548,14 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                         <button
                           type="button"
                           class="stn-linkbtn"
+                          onClick={() => { void downloadCleanImage(item.url, item.fileName); }}
+                          title="剥离文件头与隐写水印，下载纯净无元图"
+                        >
+                          去元
+                        </button>
+                        <button
+                          type="button"
+                          class="stn-linkbtn"
                           onClick={() => downloadGalleryImage(item.url, item.fileName)}
                           title="下载保存原图"
                         >
@@ -585,6 +610,14 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                   onClick={() => { void setIllustrationAsCurrentUserAvatar(previewAlbumUrl.url); }}
                 >
                   <i class="fa-solid fa-user-check" /> 设为 User 头像
+                </button>
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-small"
+                  title="抹除文件头块与透明通道/RGB隐写水印，导出安全晒图用纯净 PNG"
+                  onClick={() => { void downloadCleanImage(previewAlbumUrl.url, previewAlbumUrl.fileName); }}
+                >
+                  <i class="fa-solid fa-shield-halved" /> 去元下载
                 </button>
                 <button
                   type="button"
