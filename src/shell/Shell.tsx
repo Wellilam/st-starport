@@ -6,6 +6,7 @@
  */
 import { signal } from '@preact/signals';
 import { getCompatStorage } from '../core/legacyCompat';
+import { installMobileViewportGuard, scheduleAfterKeyboardSettle } from '../core/mobileViewportGuard';
 import { matchSearch } from '../core/text';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Menu } from '../ui/Menu';
@@ -761,10 +762,15 @@ function keepPageInPlace(): void {
   document.addEventListener('scroll', (e) => {
     if ((e.target === document || e.target === document.body) && !editing()) reset();
   }, { capture: true, passive: true });
-  document.addEventListener('focusout', () => setTimeout(() => { if (!editing()) reset(); }, 300));
+  document.addEventListener('focusout', () => {
+    scheduleAfterKeyboardSettle(() => {
+      requestAnimationFrame(() => { if (!editing()) reset(); });
+    });
+  });
 }
 
 export function initShellState(): void {
+  installMobileViewportGuard();
   shellOn.value = settings().shellEnabled;
   keepPageInPlace();
   leftCollapsed.value = getCompatStorage(COLLAPSE_KEY) === '1';

@@ -17,6 +17,7 @@ import {
   formatNaiSpendShort,
   formatNaiSpendTooltip,
   formatNaiTierLabel,
+  ILLUST_WIDE_FIT_OPTIONS,
   isAiStoryChatMessage,
   isErroredOrRateLimitedFloorMessage,
   isStoryChatMessage,
@@ -151,7 +152,16 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
   const cardErr = illustErrors.value[item.id];
   const verCount = item.versions?.length ?? 1;
   const verIdx = typeof item.activeVersionIndex === 'number' ? item.activeVersionIndex : Math.max(0, verCount - 1);
-  const maxHeightPx = DISPLAY_SIZE_HEIGHTS[cfg.displaySize ?? 'medium'];
+  const wideFit = cfg.wideFitMode ?? 'compact';
+  const maxHeightPx = wideFit === 'compact' || wideFit === 'ambient'
+    ? DISPLAY_SIZE_HEIGHTS[cfg.displaySize ?? 'medium']
+    : null;
+  const nextWideFitCycle = (): NonNullable<typeof cfg.wideFitMode> => {
+    const order = ILLUST_WIDE_FIT_OPTIONS.map((o) => o.id);
+    const idx = order.indexOf(wideFit);
+    return order[(idx + 1) % order.length] ?? 'compact';
+  };
+  const curFitMeta = ILLUST_WIDE_FIT_OPTIONS.find((o) => o.id === wideFit) ?? ILLUST_WIDE_FIT_OPTIONS[0];
 
   const toggleCollapse = (next: boolean) => {
     manualCollapseMap.set(item.id, next);
@@ -321,6 +331,16 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     { icon: 'fa-images', text: '加入当前 User 头像轮换池', onClick: () => { void addIllustrationToUserRotation(item.imageUrl, item.plan.captionZh); } },
     { icon: 'fa-user-plus', text: '用此图新建 User 人设', onClick: () => { void createNewUserPersonaFromIllustration(item.imageUrl); } },
     { icon: 'fa-wand-magic-sparkles', text: '解析此图画师串与参数', onClick: () => { void onInspectImage(); } },
+    {
+      icon: 'fa-left-right',
+      text: `宽屏排布：${curFitMeta.shortLabel}（点此切换填满方式）`,
+      onClick: () => {
+        const nextMode = nextWideFitCycle();
+        const nextMeta = ILLUST_WIDE_FIT_OPTIONS.find((o) => o.id === nextMode);
+        updateIllustConfig({ wideFitMode: nextMode });
+        toast('info', `已切换插图宽屏排布为「${nextMeta?.label ?? nextMode}」`);
+      },
+    },
     { icon: 'fa-eye-slash', text: '隐藏收起插图', onClick: () => toggleCollapse(true) },
     {
       icon: 'fa-shield-halved',
@@ -339,7 +359,7 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
 
   return (
     <figure
-      class={`stm-illust-card ${cardBusy ? 'is-regenerating' : ''} ${isBonusCard ? 'is-bonus-frame' : ''} ${justUnwrapped ? 'is-just-unwrapped' : ''}`}
+      class={`stm-illust-card fit-${wideFit} ${cardBusy ? 'is-regenerating' : ''} ${isBonusCard ? 'is-bonus-frame' : ''} ${justUnwrapped ? 'is-just-unwrapped' : ''}`}
       data-illust-id={item.id}
     >
       {item.bonusMeta && (
@@ -350,7 +370,16 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
           <b>{item.bonusMeta.themeName}</b>
         </div>
       )}
-      <div class="stm-illust-img-wrap" onClick={() => openIllustrationLightbox(item, messageId)} title="点击放大查看原图">
+      <div
+        class="stm-illust-img-wrap"
+        style={
+          wideFit === 'ambient'
+            ? ({ '--stm-ambient-url': `url("${item.imageUrl.replace(/"/g, '\\"')}")` } as Record<string, string>)
+            : undefined
+        }
+        onClick={() => openIllustrationLightbox(item, messageId)}
+        title="点击放大查看原图"
+      >
         <img
           src={item.imageUrl}
           alt={item.plan.captionZh}

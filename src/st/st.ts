@@ -9,11 +9,13 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import type { BgShade } from '../core/bgShade';
 import { SIDE_EFFECT_MACRO } from '../core/macros';
 import type { CardRecord, ModelChoice, RegexOwner, SourceRecord } from '../core/cards';
 import type { RosterCharacterEntry } from '../core/charRoster';
 import type { ChatSaveNote } from '../core/chatNotes';
-import type { LookProfile } from '../core/lookProfile';
+import type { LookProfile, ThemeStudioSyncSnapshot } from '../core/lookProfile';
+import type { MvuSnapshotRecord } from '../core/mvu';
 import type { MemoItem, QuoteMarkItem } from '../core/notebook';
 import type { GlobalTabPrefs } from '../core/tabPrefs';
 import type { AvatarRotation } from '../core/avatarRotation';
@@ -288,6 +290,7 @@ export type IllustBackendId = 'novelai' | 'sdwebui' | 'comfyui' | 'openai';
 
 export type IllustOrientationMode = 'auto' | 'portrait' | 'landscape';
 export type IllustDisplaySize = 'small' | 'medium' | 'large' | 'full';
+export type IllustWideFitMode = 'compact' | 'ambient' | 'full-width' | 'cover' | 'stretch';
 export type NaiUcPresetId = 'heavy' | 'light' | 'human_focus' | 'none';
 
 /** 玩家在星港内自建保存的整套生图方案（一键切换通道、模型、采样、尺寸、画风与 Vibe） */
@@ -377,6 +380,8 @@ export interface IllustConfig {
   landscapeWidth: number;
   landscapeHeight: number;
   displaySize: IllustDisplaySize;
+  /** 宽屏聊天栏内插图横向排布与填满方式：compact=默认520px卡片 / ambient=满宽流光虚化底 / full-width=全宽原比例放大 / cover=满宽CG裁切填满 / stretch=满宽强制横向拉伸 */
+  wideFitMode?: IllustWideFitMode;
   /** 画师串预设库视图模式：九宫格画廊 (grid) / 紧凑列表 (list) */
   styleViewMode?: 'grid' | 'list';
   autoCollapse: boolean;
@@ -544,8 +549,9 @@ export interface StnSettings {
   quoteColor?: string;
   /** 电脑上正文多宽（星航适配美化）：适中（默认，一行约 44 字）/ 宽（约 60 字）/ 铺满 */
   readWidth?: 'normal' | 'wide' | 'full';
-  /** 有背景图时聊天区盖多暗（星航适配美化）：自动（默认，按图的亮度算）/ 更暗 / 最暗 */
-  bgShade?: 'auto' | 'darker' | 'darkest';
+  /** 背景图调暗：自动或手动，旧版预设继续兼容。 */
+  bgShade?: BgShade;
+  bgShadePercent?: number;
   /** Don't warn again before switching to someone else's look. */
   themeWarnOff?: boolean;
   /** 「可能是同一系列」的提示里点了「不是」的：按种类（preset / world / theme）记下那个词，以后不再提。 */
@@ -595,6 +601,8 @@ export interface StnSettings {
   lookProfiles: Record<string, LookProfile>;
   /** 当前选中的星航美化方案（仅用于方案栏高亮） */
   activeLookProfileId?: string;
+  /** 主题美化实时排版、云端字体与实验室参数的轻量服务端同步快照（切链接/换域名/换设备自动恢复） */
+  themeStudioSync?: ThemeStudioSyncSnapshot;
   /** 百楼防卡防烫与第 0 楼美化 <style> 驻留守护（默认开启） */
   perfEngineEnabled?: boolean;
   /** 动态楼层渲染窗口（默认开启：手机保留 28 楼 / 电脑保留 64 楼，上翻按需展开） */
@@ -623,6 +631,8 @@ export interface StnSettings {
   quoteMarks: Record<string, QuoteMarkItem>;
   /** NovelAI Vibe 氛围参考库（键：vibe id；编码正文存 `/user/files/` 或本地 IndexedDB） */
   vibes: Record<string, VibeItem>;
+  /** 按聊天存档保存的 MVU 变量 SL 快照点（键：`char:<avatar>::<chatId>` 或 `group:<id>::<chatId>`） */
+  mvuSnapshots?: Record<string, MvuSnapshotRecord[]>;
 }
 
 /**
@@ -709,6 +719,7 @@ export function settings(): StnSettings {
   s.illustProfiles ??= {};
   s.lookProfiles ??= {};
   s.vibes ??= {};
+  s.mvuSnapshots ??= {};
   s.chatNotes ??= {};
   s.memos ??= {};
   s.quoteMarks ??= {};

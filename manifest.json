@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.8.js",
-  "css": "dist/style-3.2.8.css",
+  "js": "dist/entry-3.2.9.js",
+  "css": "dist/style-3.2.9.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.8",
+  "version": "3.2.9",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "主题美化「换图与文案」支持直接选用酒馆背景库、一键绑定跟随酒馆当前背景，并修复替换图缩略图预览与 CSS 变量槽位命名。"
+  "stn_whats_new": "支持排版与本地字体跨链接自动同步、MVU 副 API 与变量工作台、星绘宽屏填满及世界书保存实时刷新。"
 }

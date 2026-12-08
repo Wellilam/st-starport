@@ -11,6 +11,8 @@ import { render } from 'preact';
 import './style.css';
 import './shell/shell.css';
 import './look/look.css';
+import './look/thoughtLook.css';
+import { installThoughtLook } from './look/thoughtLook';
 import './shell/drawerPolish.css';
 import './ui/illust.css';
 import { LOOK_COPY } from './ui/copy';
@@ -76,7 +78,7 @@ import { Panel, openPanel, panelOpen } from './ui/Panel';
 import { PersonaQuickPopover, closePersonaPopover, personaPopoverOpen } from './ui/PersonaQuickPopover';
 import { charFolderModalState, closeSheet, configureViews, detailStack, gachaOpen, goBack, openGlobal, openStarPaint, openView, resolveView, sheetOpen, sheetStandaloneIllust, shellActive, VIEW_ICONS, VIEW_LABELS } from './ui/views';
 import { installThemeScriptBindWatch } from './tools/studio/themeBind';
-import { installThemeStudioRuntime } from './tools/studio/themeStudio';
+import { installThemeStudioRuntime, reconcileThemeStudioFromServer } from './tools/studio/themeStudio';
 import { installPerfEngine } from './tools/perfEngine';
 import { installDeleteScrollGuard, lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from './tools/deleteScrollGuard';
 import { installChatVision } from './tools/chatVision';
@@ -460,6 +462,7 @@ async function init(): Promise<void> {
       refreshEnv();
       refreshStatus();
       bumpIllust();
+      void reconcileThemeStudioFromServer();
     }
   });
   installModelGuard();
@@ -573,6 +576,7 @@ async function init(): Promise<void> {
   safeInstall('chatVision', installChatVision);
   // 回复开头的思考过程收进框里，也不再发给 AI（只改显示和发出去的那份）
   safeInstall('thinkFold', installThinkFold);
+  safeInstall('thoughtLook', installThoughtLook);
   safeInstall('paragraphQuickEdit', installParagraphQuickEdit);
   safeInstall('bundledCompanions', installBundledCompanionsIdleBoot);
   safeInstall('privateEdition', startPrivateEdition);

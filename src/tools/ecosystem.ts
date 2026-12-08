@@ -93,10 +93,10 @@ export function stitcherAvailable(): boolean {
 
 export type StitcherMode = 'preset' | 'manage' | 'wb' | 'manage_wb' | 'convert';
 
-export async function openPromptStitcher(mode: StitcherMode = 'preset'): Promise<void> {
+export async function openPromptStitcher(mode: StitcherMode = 'preset', targetName?: string): Promise<void> {
   const mapped = mode === 'wb' ? 'worldbook' : mode;
   const mod = await import('../bundled/stitcher');
-  await mod.openStandaloneStitcherModal(mapped);
+  await mod.openStandaloneStitcherModal(mapped, targetName);
 }
 
 // ------------------------------------------------ 2. 内置 User 人设衣柜 & Luker 专属人设 ---

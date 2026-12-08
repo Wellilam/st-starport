@@ -6,6 +6,7 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import {
+  ILLUST_WIDE_FIT_OPTIONS,
   isStoryChatMessage,
   listDirectorModeOptions,
   NAI_MODELS,
@@ -722,6 +723,24 @@ export function IllustChatView() {
             <div class="stn-switch-text"><span>插在正文对应描写段落下方</span></div>
             <Toggle checked={cfg.placement === 'inline'} onChange={(v) => updateIllustConfig({ placement: v ? 'inline' : 'bottom' })} />
           </div>
+          <label class="stn-field" style={{ marginTop: '4px', marginBottom: 0 }}>
+            <span class="stn-field-label">宽屏插图排布 / 填满方式</span>
+            <select
+              class="text_pole stn-select"
+              value={cfg.wideFitMode ?? 'compact'}
+              onChange={(e) =>
+                updateIllustConfig({
+                  wideFitMode: (e.currentTarget as HTMLSelectElement).value as NonNullable<typeof cfg.wideFitMode>,
+                })
+              }
+            >
+              {ILLUST_WIDE_FIT_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
         <small class="stn-muted">提示：在聊天正文里框选任意一句或一段话，可直接点击悬浮「🎨 划线生图」为该处单独配图。</small>
       </Section>

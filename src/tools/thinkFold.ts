@@ -7,6 +7,8 @@
  */
 import { DEFAULT_THINK_TAGS, partialThinkOpen, prefixTag, splitThink } from '../core/think';
 import { ctx, escHtml, settings, type Any } from '../st/st';
+import { thoughtHeader } from '../look/thoughtHeader';
+import { TaggedThoughtClock } from '../look/thoughtTiming';
 import { openDrawer } from '../shell/drawers';
 
 /** 正则之后到 Markdown 之后，思考块先换成这个记号，Markdown 不会改动它 */
@@ -48,7 +50,10 @@ function foldHtml(think: string, closed: boolean, id: number): string {
   const stopped = !closed && !generating(id);
   // 停在思考中途：框外面放「继续生成」，不用展开就看得到。只有最后一条能接着写。
   const last = id === (ctx().chat?.length ?? 0) - 1;
-  return `<details class="stn-think"${open} data-stn-mesid="${id}"><summary>${closed ? '思考过程' : stopped ? '思考到一半停了' : thinkingLabel(think)}</summary>`
+  const state = closed ? '' : stopped ? 'stopped' : 'thinking';
+  const legacy = closed ? '思考过程' : stopped ? '思考到一半停了' : thinkingLabel(think);
+  return `<details class="stn-think"${open} data-stn-mesid="${id}"><summary><span class="stn-think-legacy">${legacy}</span>`
+    + thoughtHeader(state, state === 'thinking' ? think.replace(/\s/g, '').length : 0) + '</summary>'
     + `<div class="stn-think-body">${escHtml(think.trim())}</div>`
     + '<div class="stn-think-foot"><span class="stn-think-set">在设置里修改 ›</span></div></details>'
     + (stopped && last ? '<div class="stn-think-stop"><span class="stn-think-go">继续生成</span></div>' : '');
@@ -106,6 +111,7 @@ export function installThinkFold(): void {
   (globalThis as Any).stmThinkInterceptor = interceptor;
 
   const mf = c.messageFormatter;
+  const clock = new TaggedThoughtClock();
   if (!thinkFoldSupported()) {
     console.info('[StarNav] 酒馆没有消息格式化钩子（1.19 以前），跳过前端思考块收起');
     return;
@@ -123,7 +129,10 @@ export function installThinkFold(): void {
     const p = pending;
     pending = null;
     if (!p || !html.includes(MARK)) return html;
-    return html.replace(new RegExp(`<p>\\s*${MARK}\\s*</p>|${MARK}`), () => foldHtml(p.think, p.closed, Number(f.messageId)));
+    const id = Number(f.messageId);
+    const message = c.chat?.[id];
+    if (message) clock.observe(message, p.closed, generating(id), performance.now());
+    return html.replace(new RegExp(`<p>\\s*${MARK}\\s*</p>|${MARK}`), () => foldHtml(p.think, p.closed, id));
   }, { stage: mf.stage.AFTER_MARKDOWN });
 
   // 酒馆会给消息里的 class 加上 custom- 前缀（见 CSS）
@@ -147,9 +156,21 @@ export function installThinkFold(): void {
     const s = splitThink(String(m.extra?.display_text ?? m.mes ?? ''), thinkTags());
     if (s && !s.closed) c.updateMessageBlock?.(id, m);
   }, 300);
-  for (const k of ['GENERATION_STOPPED', 'GENERATION_ENDED']) {
+  for (const k of ['GENERATION_STARTED', 'CHAT_CHANGED']) {
     const ev = c.eventTypes?.[k];
-    if (ev) c.eventSource?.on(ev, redrawLast);
+    if (ev) c.eventSource?.on(ev, () => clock.reset());
+  }
+  for (const k of ['GENERATION_STOPPED', 'GENERATION_ENDED', 'MESSAGE_RECEIVED']) {
+    const ev = c.eventTypes?.[k];
+    if (!ev) continue;
+    c.eventSource?.on(ev, (value: unknown) => {
+      const id = k === 'MESSAGE_RECEIVED' ? Number(value) : (c.chat?.length ?? 0) - 1;
+      if (id >= 0 && clock.finish(c.chat?.[id], performance.now())) {
+        if (k !== 'MESSAGE_RECEIVED') c.saveChatDebounced?.();
+        document.getElementById('chat')?.dispatchEvent(new CustomEvent('stn-thought-timing', { detail: id }));
+      }
+      if (k !== 'MESSAGE_RECEIVED') redrawLast();
+    });
   }
   // 工具箱加载前已经画好的消息
   refreshThinkFold();

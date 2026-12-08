@@ -362,7 +362,10 @@ export function BigAvatarStudioCard() {
                 title="为每条消息加上微光高光圆角卡片边框与底面，让立绘与底层暗纹收束在精致卡片内"
               >
                 {cfg.cardFrame ? (
-                  <i class="fa-solid fa-square-check" aria-hidden="true" />
+                  <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                    <rect x="1" y="1" width="12" height="12" rx="3" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M3.8 7.1L6 9.3L10.3 4.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 ) : (
                   <span class="stm-hollow-sq" aria-hidden="true" />
                 )}{' '}
@@ -642,7 +645,7 @@ export function FontsTypoPanel() {
 
       <Section
         title="自定义字体库"
-        hint="支持上传本地 .ttf / .otf / .woff2 字体文件（保存在本地浏览器数据库）或添加在线字体 CSS 链接。"
+        hint="排版滑块、在线字体与上传的 .ttf / .otf / .woff2 字体文件都会自动同步到酒馆后台（切链接、换设备不丢；若超大字体被反代限额拦截则自动回退保存在当前浏览器）。"
         actions={
           <>
             <input
@@ -751,7 +754,7 @@ export function FontsTypoPanel() {
                 <div class="stm-api-card-main">
                   <div class="stm-greet-title-row">
                     <b>{f.name}</b>
-                    <span class="stm-greet-grp">{f.kind === 'local' ? '本地字体' : '在线字体'}</span>
+                    <span class="stm-greet-grp">{f.kind === 'local' ? (f.serverPath ? '本地上传 · 已同步后台' : '本地上传 · 仅当前链接') : '在线字体'}</span>
                   </div>
                 </div>
                 <div class="stm-greet-acts">

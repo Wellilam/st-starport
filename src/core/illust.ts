@@ -434,6 +434,7 @@ export function defaultIllustConfig(): IllustConfig {
     landscapeWidth: 1216,
     landscapeHeight: 832,
     displaySize: 'medium',
+    wideFitMode: 'compact',
     styleViewMode: 'grid',
     autoCollapse: false,
     useBaiBaiBook: true,
@@ -523,6 +524,11 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
   const rawMode = merged.directorPresetMode;
   const directorPresetMode =
     rawMode === 'current-preset' || rawMode === 'named-preset' ? rawMode : 'independent';
+  const rawFit = merged.wideFitMode;
+  const wideFitMode =
+    rawFit === 'ambient' || rawFit === 'full-width' || rawFit === 'cover' || rawFit === 'stretch'
+      ? rawFit
+      : 'compact';
   const directorPresets = normalizeDirectorPresets(merged.directorPresets);
   const directorTransport = normalizeDirectorTransport(merged.directorTransport);
   if (!raw?.directorPresets) {
@@ -542,6 +548,7 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
     autoGeneratePaused: Boolean(merged.autoGeneratePaused),
     ...range,
     concurrency,
+    wideFitMode,
     directorPresetMode,
     directorPresets,
     directorTransport,
@@ -555,6 +562,19 @@ export const DISPLAY_SIZE_HEIGHTS: Record<IllustConfig['displaySize'], number | 
   large: 800,
   full: null,
 };
+
+export const ILLUST_WIDE_FIT_OPTIONS: ReadonlyArray<{
+  id: NonNullable<IllustConfig['wideFitMode']>;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  { id: 'compact', label: '标准卡片（默认 520px）', shortLabel: '标准卡片', desc: '经典轻小说卡片宽度，适合常规阅读栏' },
+  { id: 'ambient', label: '满宽流光底（不裁不歪·填满右侧）', shortLabel: '满宽流光', desc: '卡片撑满整条消息宽度，竖图人物完整居中，左右两侧以原图柔光毛玻璃自然填满' },
+  { id: 'full-width', label: '全宽原比例（100% 宽度等比放大）', shortLabel: '全宽原比', desc: '横向 100% 铺满聊天栏，高度按原图比例完整展开，不裁切不变形' },
+  { id: 'cover', label: '满宽画幅裁切（宽屏 CG 感）', shortLabel: '裁切填满', desc: '横向 100% 填满画框并自动偏上对焦脸部，呈现视觉小说横幅 CG 构图' },
+  { id: 'stretch', label: '满宽强制拉伸（横向 100% 拉伸铺满）', shortLabel: '强制拉伸', desc: '横向直接拉伸至 100% 填满整栏画框，不留任何边距' },
+];
 
 /** 根据横竖构图策略与导演判断决定本次出图的实际宽高 */
 export function resolveGenerationSize(

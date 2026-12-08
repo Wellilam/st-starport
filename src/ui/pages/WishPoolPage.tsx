@@ -4,6 +4,7 @@
  * - 支持上传多张截图、拖拽选图或在输入框内直接 `Ctrl+V` 粘贴剪贴板截图（前端自动无损缩放压成轻量 WebP）；
  * - 草稿自动保存在本地（切出去截屏再回来不丢文字），投递后写入作者私有归档库 `wishes/` 目录。
  */
+import { createPortal } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   getWishCategoryMeta,
@@ -494,29 +495,31 @@ export function WishPoolPage() {
         </details>
       )}
 
-      {previewImg && (
-        <div
-          class="stm-lightbox stn-scope"
-          role="dialog"
-          aria-modal="true"
-          aria-label="预览截图"
-          onClick={() => setPreviewImg(null)}
-        >
-          <div class="stm-lightbox-inner" onClick={(e) => e.stopPropagation()}>
-            <div class="stm-lightbox-stage">
-              <img src={previewImg.previewDataUrl} alt={previewImg.name} />
-              <button
-                type="button"
-                class="stm-lightbox-close"
-                aria-label="关闭预览"
-                onClick={() => setPreviewImg(null)}
-              >
-                <i class="fa-solid fa-xmark" />
-              </button>
+      {previewImg &&
+        createPortal(
+          <div
+            class="stm-lightbox stn-scope"
+            role="dialog"
+            aria-modal="true"
+            aria-label="预览截图"
+            onClick={() => setPreviewImg(null)}
+          >
+            <div class="stm-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+              <div class="stm-lightbox-stage">
+                <img src={previewImg.previewDataUrl} alt={previewImg.name} />
+                <button
+                  type="button"
+                  class="stm-lightbox-close"
+                  aria-label="关闭预览"
+                  onClick={() => setPreviewImg(null)}
+                >
+                  <i class="fa-solid fa-xmark" />
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

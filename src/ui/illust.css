@@ -144,6 +144,63 @@
   transition: opacity 0.2s ease, filter 0.2s ease;
 }
 
+/* 宽屏插图填满模式（解决单人竖图在宽屏聊天栏右侧留出一大块空白） */
+.stm-illust-card.fit-ambient,
+.stm-illust-card.fit-full-width,
+.stm-illust-card.fit-cover,
+.stm-illust-card.fit-stretch {
+  width: 100%;
+  max-width: 100%;
+}
+
+.stm-illust-card.fit-ambient .stm-illust-img-wrap {
+  overflow: hidden;
+  background: #0d111a;
+}
+
+.stm-illust-card.fit-ambient .stm-illust-img-wrap::before {
+  content: "";
+  position: absolute;
+  inset: -24px;
+  background-image: var(--stm-ambient-url);
+  background-size: cover;
+  background-position: center 25%;
+  filter: blur(26px) saturate(1.18) brightness(0.76);
+  transform: scale(1.08);
+  opacity: 0.88;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.stm-illust-card.fit-ambient .stm-illust-img-wrap > img {
+  position: relative;
+  z-index: 1;
+  width: auto;
+  max-width: 100%;
+}
+
+.stm-illust-card.fit-full-width .stm-illust-img-wrap > img {
+  width: 100%;
+  height: auto;
+  max-height: none;
+  object-fit: contain;
+}
+
+.stm-illust-card.fit-cover .stm-illust-img-wrap > img {
+  width: 100%;
+  height: min(64dvh, 540px);
+  max-height: none;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+
+.stm-illust-card.fit-stretch .stm-illust-img-wrap > img {
+  width: 100%;
+  height: min(64dvh, 540px);
+  max-height: none;
+  object-fit: fill;
+}
+
 .stm-illust-card.is-regenerating .stm-illust-img-wrap img {
   opacity: 0.72;
 }

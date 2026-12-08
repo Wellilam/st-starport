@@ -14,7 +14,14 @@ function watch(): void {
   const el = document.getElementById('bg1');
   if (!el) return;
   watching = true;
-  new MutationObserver(() => { bgTick.value++; }).observe(el, { attributes: true, attributeFilter: ['style'] });
+  let lastBgImg = el.style.backgroundImage;
+  new MutationObserver(() => {
+    const nextBgImg = el.style.backgroundImage;
+    if (nextBgImg !== lastBgImg) {
+      lastBgImg = nextBgImg;
+      bgTick.value++;
+    }
+  }).observe(el, { attributes: true, attributeFilter: ['style'] });
 }
 
 export interface ChatBg {
