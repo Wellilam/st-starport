@@ -1382,6 +1382,10 @@
   font-size: 11.5px;
 }
 
+@media (max-width: 720px) {
+  .stm-gallery-btns { flex: 0 1 auto; flex-wrap: wrap; }
+}
+
 /* 全局生图页：顶部一体化总控栏与通道分段切换条 */
 .stm-illust-studio {
   gap: 14px;
