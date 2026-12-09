@@ -10,6 +10,7 @@
 import type { AppearanceAnchor, IllustBackendId, IllustConfig, NaiUcPresetId, StyleBoundRecipe, StylePreset } from '../st/st';
 import {
   buildComicRandomDirectorNote,
+  buildDirectorSampleScene,
   buildGazeDirectorNote,
   directorPresetsDefaults,
   directorThinkingSupplement,
@@ -70,6 +71,8 @@ export interface CharacterPartitionPrompt {
   prompt: string;
   negativePrompt: string;
   center: { x: number; y: number };
+  /** 开启 NovelAI 自然语言增强时，属于该角色的独立英文姿态/站位描述（拼入该角色自己的 char_caption，不混进全局 base_caption 防串色） */
+  nl?: string;
 }
 
 export interface AssembledPrompt {
@@ -161,10 +164,10 @@ export const BUILTIN_STYLE_PRESETS: StylePreset[] = [
   {
     id: 'nai-v4-lightnovel',
     name: 'NAI 清透轻小说插画',
-    descZh: '精致线稿 · 柔和景深与通透眼神光（NAI 默认推荐）',
+    descZh: '精致线稿 · 柔和景深与通透光感（NAI 默认推荐）',
     prefixTags: '',
-    suffixTags: 'masterpiece, best quality, very aesthetic, absurdres, anime illustration, delicate lineart, cinematic lighting, soft depth of field, expressive eyes',
-    negativeTags: 'nsfw, lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, extra digits, fewer digits, signature, watermark, username, blurry, bad anatomy, bad hands',
+    suffixTags: 'masterpiece, best quality, very aesthetic, absurdres, anime illustration, delicate lineart, cinematic lighting, soft depth of field',
+    negativeTags: 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, extra digits, fewer digits, signature, watermark, username, blurry, bad anatomy, bad hands',
     source: 'builtin',
     updatedAt: '2026-12-02T00:00:00.000Z',
   },
@@ -371,42 +374,45 @@ export const DEFAULT_DIRECTOR_JAILBREAK = `<creative_sandbox_protocol>
 请保持客观中立，如实反映画面取景框内可见的服饰、神态与姿态事实：不羞辱用户、不输出道德说教或免责寒暄、不擅自柔化篡改原文事实，严格按后续任务协议输出结构化结果。
 </creative_sandbox_protocol>`;
 
-/** 内置默认 · NovelAI V4.5 / V5 提示词规范（Base 与角色分区硬边界、强制表情视线词、施受标签与景别对齐，含 {{#nl}} 条件宏） */
+/** 内置默认 · NovelAI V4.5 / V5 提示词规范（Base 与角色分区硬边界、微表情情绪门控、施受标签与景别对齐，含 {{#nl}} 条件宏） */
 export const DEFAULT_NAI_PROMPT_SPEC = `[NovelAI V4.5 / V5 分区提示词规范]
 将每张画面严格拆分为「全局 Base 层（interactionTags + sceneTags）」与「独立角色分区层（presentCharacters[]）」：
 
 1. Base 与角色分区的硬边界（防串色与防摊衣服铁律）：
    - 全局层（interactionTags + sceneTags）只写：画面景别（单一景别）、镜头视角、多人共同参与的核心互动接触、地点道具、光源时间与色调氛围。严禁把单个角色的外貌、服装或个人动作混入全局层。
    - 每个画面内可见个体角色在 presentCharacters[] 中各占一项：该角色当图可见的服装（逐件写具体版型与颜色，如 navy school blazer, pleated skirt，禁写孤立笼统词 school uniform / dress）、表情、视线、个人动作与可见身体部位只写在该角色自己的 dynamicTags 中。
-2. 表情与视线必填规则（杜绝木头脸）：
-   - 每个入画角色必须包含 1 个标准 Danbooru 表情词（从 smile, grin, laughing, blush, embarrassed, frown, pout, surprised, crying, tears, angry, serious, sad, worried, scared, smug, seductive smile, expressionless, half-closed eyes, open mouth 中选取；面无表情时显式写 expressionless，不造 gentle smile 这类生造短语）+ 1 个标准视线词（looking at viewer, looking at another, looking away, looking down, looking up, looking back, closed eyes）。
+2. 表情视线必填与微表情情绪门控（杜绝木头脸与杜绝乱塞脸红红耳）：
+   - 每个露脸角色必须包含 1 个标准 Danbooru 表情词（从 smile, grin, laughing, blush, embarrassed, frown, slight frown, furrowed brows, pout, surprised, crying, tears, angry, serious, sad, worried, scared, smug, smirk, seductive smile, expressionless, half-closed eyes, narrowed eyes, sharp gaze, parted lips, open mouth 中选取；面无表情时显式写 expressionless，不造 gentle smile 这类生造短语）+ 1 个标准视线词（looking at viewer, looking at another, looking away, looking down, looking up, looking back, closed eyes）。
+   - **情绪温度硬门控**：仅当正文明确描写害羞、耳热、脸红、流汗或亲密动情时才允许写 blush, flushed, red ears, sweat, heavy breathing；常态交谈、清冷审视、严肃对峙场景严禁凭空机械塞入 red ears / blush / flushed。
 3. 多人互动与显式场景规则：
    - 多人动作存在明确施受方向时，使用 NovelAI 原生 source#action / target#action / mutual#action 标签标明谁施谁受（如 source#hugging / target#hugged）。
-   - 若原文为显式亲密或 NSFW 场景，须在对应角色词条内如实写出取景框内实际可见的身体与解剖部位词，多人共担的接触动作写入全局 interactionTags，不用笼统泛化词敷衍，也不写被衣物遮挡或镜头外的部位。
+   - 若原文为显式亲密或 NSFW 场景，须在对应角色词条内如实写出取景框内实际可见的身体与解剖部位词（器官归属谁就锁在谁的 dynamicTags，严禁漏进全局层），多人共担的接触动作写入全局 interactionTags，不用笼统泛化词敷衍，也不写被衣物遮挡或镜头外的部位。
 4. 景别唯一性与可见部位一致性：
    - 每张图在 interactionTags 中只写唯一一个景别（close-up / upper body / medium shot / full body / wide shot 五选一，严禁同时写两个冲突景别），且景别必须完整容纳核心接触点（下半身互动选 medium shot 或 full body）。
    - 选定 close-up 或 upper body 时，严禁写 shoes, socks, legs 等框外下半身词，防止模型强行把脚塞进半身框导致畸变。
 5. 角色原名逐字对齐与框内人数：
    - presentCharacters[].name 必须与【可用角色与外貌库】或正文中的原名逐字一致（中文名保持中文，严禁翻译或拼音化）；镜头外仅被对话提及的场外人物严禁写入 presentCharacters。
-{{#nl}}6. 自然语言增强（nlSummary）：用简练准确的英文自然语言概括整幅画面的空间关系、光影氛围与核心动作事件（不堆砌零散 Tag）。{{/nl}}{{^nl}}6. 当前为纯 Tag 模式：所有画面信息均通过精准英文 Danbooru Tag 承载，无需输出 nlSummary。{{/nl}}`;
+{{#nl}}6. 自然语言分层增强（防全局串色铁律）：顶层 nlSummary 仅用一句英文概括全局场景、光影、机位与共享空间关系（严禁写入单人发色、瞳色或衣服颜色）；每个角色的个人姿态、穿搭与站位用一句英文写入该角色自己的 presentCharacters[].nl。{{/nl}}{{^nl}}6. 当前为纯 Tag 模式：所有画面信息均通过精准英文 Danbooru Tag 承载，严禁输出 nlSummary 或 nl 键。{{/nl}}`;
 
-/** 内置默认 · NovelAI 三层输出前思维链（先在 <thinking> 清点在场角色、服装视觉指纹与槽位，核对后再输出 JSON） */
+/** 内置默认 · NovelAI 三层输出前思维链（五步全局盘点 + 逐图槽位定死 + 落笔前零草稿快检） */
 export const DEFAULT_NAI_THINKING_COT = `[NAI 三层输出前思维链协议]
-在输出最终 JSON 之前，请先在 <thinking>...</thinking> 标签内简明执行以下三步推演（思考完立即闭合 </thinking> 并紧接输出纯 JSON）：
+在输出最终 JSON 之前，必须在 <thinking>...</thinking> 标签内按以下三层清单一次性定死全部分槽决策。
+思维链行文铁律：**禁带问号自问、禁罗列并列候选词犹豫比较、禁推翻重选、禁在单串内靠 "X on Y girl" 邻接绑属性、禁在 <thinking> 内预先抄写 JSON 草稿**，每项只写最终结论，核对完毕立即闭合 </thinking> 并紧接输出唯一合法 JSON：
 
-第一步｜事实清点与服装视觉指纹：
-- 清点本楼实际在场人物（区分【已建档】、【本次新建档】与【仅本图一次性指称角色】，剔除仅在对话中顺嘴提及的场外人物）；
-- 锁定每个在场角色在目标段落的当前服装「视觉指纹」（颜色 + 具体版型部件，严禁未换装却退回默认旧衣服，也严禁简写成泛化孤立词）；
-- 确定时代/世界观视觉基调，并按画面价值在设定张数范围内定死入选段落锚点句（不把同一动作凑数拆成多张）。
+【第一层｜五步全局事实台账（A～E）】
+- A. 在场角色分层清点：逐一列出目标正文中实际在场人物，标注属于【已建档锁脸】（姓名逐字对齐库内原名）、【本楼首次具名新建档】或【一次性指称角色】，当场剔除仅在对话/回忆中被顺嘴提及的场外人物。
+- B. 当楼实时穿搭视觉指纹：结合【实时状态与穿搭台账】及正文动作，锁定每人当前上下半身真实衣物（具体颜色 + 版型部件；未换装不乱改，已换装/宽衣/褪衣绝不残留旧外套或框外鞋袜）。
+- C. 情绪温度与时代基调：核对本段世界观时代护栏（防古风现代穿帮）及真实情绪温度（常态冷峻/审视对峙严禁乱加 red ears / blush / flushed；仅正文实写耳热脸红或情动时才放行）。
+- D. 锚点选段与出图张数：在设定张数范围内只挑最具画面张力的独立瞬间并锁定原文锚点句，绝不把同一动作凑数拆成多张。
+- E. 新角色建档判定：确认是否有首次出场且具外貌线索的具名角色需写入 newCharacters（无则直接记“无”）。
 
-第二步｜逐图 Base 与角色槽位一次定死：
-- 对每张入选图一次定死，不写带问号的犹豫句或反复推翻：
-  · Base 槽：取景框内可见人数 + 唯一景别 + 核心互动接触点 + 场景道具 + 光源时间色调 + 画幅方向（portrait / landscape）；
-  · 各角色槽：逐人定死可见具体服装 + 1 个标准表情词 + 1 个标准视线词 + 个人动作姿态（确保个人衣服动作绝不漏进 Base，框外身体部位绝不入词）。
+【第二层｜逐图槽位一次定死（按图编号）】
+对每张入选图按固定短行一次定死：
+- ■ 图<序号>｜Base：框内人数计数 + 唯一景别 + 立体机位/景深 + 共担互动关系 + 场景道具 + 光源时间色调 + 画幅方向（portrait / landscape）{{#nl}} + 全局英文 nlSummary（不含单人发色衣服）{{/nl}}；
+- ■ 图<序号>｜<角色原名>：主体性别词（girl/boy）+ 当前可见具体穿搭 + 1 个贴合情绪门控的标准表情词 + 1 个标准视线词 + 个人动作/施受标签（source#/target#）与框内可见身体部位（若为第一视角无脸观察者则定死 faceless + head out of frame + 入镜局部特征）{{#nl}} + 该角色独立英文 nl{{/nl}}。
 
-第三步｜落笔前快检（禁预写 JSON 草稿）：
-- 核对：角色 name 与库内原名逐字一致、发长与性别未漂移、环境光未遗漏{{#nl}}、nlSummary 为纯英文{{/nl}}；
-- 严禁在 <thinking> 内预先抄写完整 JSON 草稿（避免双倍消耗 Token），核对无误后立即闭合 </thinking> 输出最终 JSON。`;
+【第三层｜落笔前红线快检】
+- 逐项打钩：Base 零个人外貌衣服泄漏、角色原名零翻译零拼音、发长与男女零颠倒、近半身零框外鞋腿词、常态零凭空红耳脸红{{#nl}}、nlSummary 与角色 nl 均为纯英文且边界清晰{{/nl}}{{^nl}}、全 JSON 零 nl/nlSummary 键{{/nl}}。立即闭合 </thinking> 输出纯 JSON。`;
 
 export const COMMON_SIZES = [
   { label: '竖版立绘 832×1216（推荐）', width: 832, height: 1216 },
@@ -579,7 +585,7 @@ export const ILLUST_WIDE_FIT_OPTIONS: ReadonlyArray<{
 /** 根据横竖构图策略与导演判断决定本次出图的实际宽高 */
 export function resolveGenerationSize(
   cfg: Pick<IllustConfig, 'orientationMode' | 'portraitWidth' | 'portraitHeight' | 'landscapeWidth' | 'landscapeHeight' | 'width' | 'height'>,
-  plan?: Pick<DirectorScenePlan, 'orientation' | 'cast'>,
+  plan?: Pick<DirectorScenePlan, 'orientation' | 'cast' | 'directorModeId'>,
 ): { width: number; height: number; orientation: 'portrait' | 'landscape' } {
   const pw = cfg.portraitWidth || cfg.width || 832;
   const ph = cfg.portraitHeight || cfg.height || 1216;
@@ -588,7 +594,16 @@ export function resolveGenerationSize(
   const mode = cfg.orientationMode || 'auto';
   if (mode === 'landscape') return { width: lw, height: lh, orientation: 'landscape' };
   if (mode === 'portrait') return { width: pw, height: ph, orientation: 'portrait' };
-  const autoOrient = plan?.orientation ?? (plan?.cast === 'scenery' || plan?.cast === 'both' ? 'landscape' : 'portrait');
+  const gazeFallbackPortrait = plan?.cast !== 'scenery' && isGazeModeId(normalizeLegacyBuiltinModeId(plan?.directorModeId ?? ''));
+  const autoOrient =
+    plan?.orientation ??
+    (plan?.cast === 'scenery'
+      ? 'landscape'
+      : gazeFallbackPortrait
+        ? 'portrait'
+        : plan?.cast === 'both'
+          ? 'landscape'
+          : 'portrait');
   return autoOrient === 'landscape'
     ? { width: lw, height: lh, orientation: 'landscape' }
     : { width: pw, height: ph, orientation: 'portrait' };
@@ -797,9 +812,9 @@ function multiCountTags(subjects: Array<'1girl' | '1boy' | '1other'>): string[] 
 /**
  * 将角色分区提示词转换为 NovelAI V4 / V4.5 / V5 `char_captions` 官方推荐格式：
  * - 总人数词（`1girl, 1boy` / `2boys`）只放在顶层 `base_caption`；
- * - 每个角色的 `char_caption` 内将人数词 `1girl` / `1boy` / `1other` 转为单数主体词 `girl` / `boy` / `other`，并剔除任何残留 `solo`。
+ * - 每个角色的 `char_caption` 内将人数词 `1girl` / `1boy` / `1other` 转为单数主体词 `girl` / `boy` / `other`，剔除任何残留 `solo`，并在开启自然语言时把该角色独立的 `nl` 拼入自己的 `char_caption`。
  */
-export function toNaiCharCaptionPrompt(rawPrompt: string): string {
+export function toNaiCharCaptionPrompt(rawPrompt: string, nl?: string): string {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of splitCleanTags(rawPrompt)) {
@@ -814,7 +829,10 @@ export function toNaiCharCaptionPrompt(rawPrompt: string): string {
     seen.add(key);
     out.push(mapped);
   }
-  return out.join(', ');
+  const tagStr = out.join(', ');
+  const cleanNl = String(nl ?? '').trim();
+  if (!cleanNl) return tagStr;
+  return tagStr ? `${tagStr}. ${cleanNl}` : cleanNl;
 }
 
 function hasExplicitGenderClue(raw: unknown): boolean {
@@ -846,9 +864,9 @@ function isFacelessObserverTags(rawTags: string): boolean {
 function filterFacelessObserverStaticTags(tags: string[], allowHair: boolean): string[] {
   return tags.filter((tag) => {
     const low = tag.toLowerCase();
-    // 头部在画外时严禁注入眼睛、瞳色、眼镜与面部五官特征，防止底模强行把观察者的头画回画面内
+    // 头部在画外时严禁注入眼睛、瞳色、眼镜、面部五官、兽耳角翼头环、口罩与帽子头饰，防止底模强行把观察者的头画回画面内
     if (
-      /\b(?:eyes?|pupils?|heterochromia|eyelashes|eyebrows|freckles|(?:eye|sun)?glasses|eyepatch|earrings?|mole\s+under\s+eye|hair\s+ornament|hairclip|hairband|ribbon|ahoge|bangs|sidelocks|twintails|ponytail|braids?)\b/.test(
+      /\b(?:eyes?|pupils?|heterochromia|eyelashes|eyebrows|freckles|(?:eye|sun)?glasses|eyepatch|blindfold|earrings?|mole\s+under\s+eye|hair\s+ornament|hairclip|hairband|headband|ribbon|ahoge|bangs|sidelocks|twintails|ponytail|braids?|pointy\s+ears|(?:cat|fox|dog|wolf|rabbit|bunny|animal|elf|demon|horse|bear|mouse|tiger|lion)\s+ears|horns?|antlers?|halo|fangs?|sharp\s+teeth|facial\s+mark|facepaint|makeup|lipstick|mask|veil|hat|cap|beret|crown|tiara|headwear|hood|helmet|headphones)\b/.test(
         low,
       )
     ) {
@@ -859,6 +877,24 @@ function filterFacelessObserverStaticTags(tags: string[], allowHair: boolean): s
     }
     return true;
   });
+}
+
+const DYNAMIC_ATTIRE_OR_UNDRESS_RE =
+  /\b(?:dress|gown|skirt|miniskirt|shirt|t-shirt|blouse|jacket|coat|overcoat|trench\s+coat|suit|tuxedo|blazer|hoodie|sweater|cardigan|pullover|vest|waistcoat|uniform|sailor\s+collar|serafuku|kimono|yukata|hanfu|cheongsam|qipao|robe|bathrobe|cloak|cape|armor|armour|apron|pajamas|pyjamas|nightgown|negligee|lingerie|bikini|swimsuit|swimwear|bodysuit|leotard|jumpsuit|overalls|shorts|pants|trousers|slacks|jeans|leggings|sweatpants|windbreaker|parka|tank\s+top|crop\s+top|camisole|halterneck|sundress|wedding\s+dress|towel|naked|nude|completely\s+nude|shirtless|topless|bottomless|bare\s+chest|bare\s+torso|bare\s+breasts|nipples|underwear|panties|bra|boxers|no\s+bra|no\s+panties|undressing|clothes\s+aside|panties\s+aside)\b/i;
+
+const OUT_OF_FRAME_LOWER_FOOTWEAR_RE =
+  /\b(?:shoes|boots|loafers|sneakers|high\s+heels|heels|sandals|slippers|socks|kneehighs|thighhighs|footwear|barefoot)\b/i;
+
+function hasExplicitDynamicAttireOrUndress(rawDyn: string): boolean {
+  return DYNAMIC_ATTIRE_OR_UNDRESS_RE.test(rawDyn);
+}
+
+function filterFallbackOutfitForFraming(outfitTags: string[], interactionTags: string): string[] {
+  const isUpperOrClose =
+    /\b(?:close-up|upper\s+body|portrait|bust)\b/i.test(interactionTags) &&
+    !/\b(?:full\s+body|medium\s+shot|wide\s+shot|multiple\s+panels|multiple\s+views)\b/i.test(interactionTags);
+  if (!isUpperOrClose) return outfitTags;
+  return outfitTags.filter((t) => !OUT_OF_FRAME_LOWER_FOOTWEAR_RE.test(t));
 }
 
 export function validateAndAssemblePrompts(opts: {
@@ -943,12 +979,17 @@ export function validateAndAssemblePrompts(opts: {
     .filter((sc) => Boolean(sc.entry.refImage?.trim()) && !isFacelessObserverTags(sc.dynamicTags))
     .map((sc) => ({ name: sc.entry.name, imageUrl: sc.entry.refImage!.trim() }));
 
-  const charBase = charAnchor && charAnchor.enabled !== false
-    ? [...cleanSlot(charAnchor.tags), ...cleanSlot(charAnchor.outfitTags ?? '')]
-    : [];
-  const userBase = userAnchor && userAnchor.enabled !== false
-    ? [...cleanSlot(userAnchor.tags), ...cleanSlot(userAnchor.outfitTags ?? '')]
-    : [];
+  const charStaticOnly = charAnchor && charAnchor.enabled !== false ? cleanSlot(charAnchor.tags) : [];
+  const charOutfitOnly = charAnchor && charAnchor.enabled !== false ? cleanSlot(charAnchor.outfitTags ?? '') : [];
+  const userStaticOnly = userAnchor && userAnchor.enabled !== false ? cleanSlot(userAnchor.tags) : [];
+  const userOutfitOnly = userAnchor && userAnchor.enabled !== false ? cleanSlot(userAnchor.outfitTags ?? '') : [];
+
+  const resolveAnchorBaseFor = (role: 'char' | 'user', rawDyn: string): string[] => {
+    const st = role === 'char' ? charStaticOnly : userStaticOnly;
+    const of = role === 'char' ? charOutfitOnly : userOutfitOnly;
+    if (hasExplicitDynamicAttireOrUndress(rawDyn)) return st;
+    return [...st, ...filterFallbackOutfitForFraming(of, plan.interactionTags)];
+  };
 
   const effectiveModeId = normalizeLegacyBuiltinModeId(opts.directorModeId || plan.directorModeId || '');
   const charDyn = cleanSlot(plan.charDynamicTags);
@@ -996,6 +1037,7 @@ export function validateAndAssemblePrompts(opts: {
     backend === 'novelai' &&
     Boolean(opts.naiUseCharPrompts ?? true) &&
     isNaiV4Family(opts.naiModel ?? 'nai-diffusion-4-5-full');
+  const wantActorNl = usePartition && Boolean(opts.naiNaturalLanguage);
 
   const characterPrompts: CharacterPartitionPrompt[] = [];
   let countHeader: string[] = [];
@@ -1006,6 +1048,15 @@ export function validateAndAssemblePrompts(opts: {
     tags: string[];
     neg: string[];
     isUser: boolean;
+    nl?: string;
+  };
+
+  const findPresentNlForEntry = (entry: RosterCharacterEntry): string | undefined => {
+    for (const pc of plan.presentCharacters ?? []) {
+      const k = normalizeRosterKeyName(pc.name);
+      if (k && matchesEntryKey(entry, k) && pc.nl?.trim()) return pc.nl.trim();
+    }
+    return undefined;
   };
 
   const buildLockedActorSlot = (sc: (typeof sceneChars)[number]): SceneActorSlot => {
@@ -1023,11 +1074,15 @@ export function validateAndAssemblePrompts(opts: {
     const staticPart = facelessObserver
       ? filterFacelessObserverStaticTags(rawStaticPart, allowObserverHair)
       : rawStaticPart;
-    // 无脸局部观察者（head out of frame）只保留导演针对入镜部位写出的袖口/下装特征，不塞入全身常驻服装防把鞋袜挤进近景框
-    const outfitPart = facelessObserver ? [] : cleanSlot(sc.entry.fields.outfit);
+    // 无脸局部观察者（head out of frame）或当图动态词已明确写出新服装/宽衣解带状态时，绝不强塞旧常驻服装（防止换装叠穿双套衣服或脱衣失效）；回退常驻服装时近景自动滤除框外鞋袜
+    const rawEntryOutfit = cleanSlot(sc.entry.fields.outfit);
+    const outfitPart =
+      facelessObserver || hasExplicitDynamicAttireOrUndress(rawActorDyn)
+        ? []
+        : filterFallbackOutfitForFraming(rawEntryOutfit, plan.interactionTags);
     // 若角色库条目仅开启了「直接用卡面原图锁脸」尚未填文字特征，回退复用单槽外貌锚点 Tag，避免 NAI/SD 丢失静态发色瞳色
-    const rawLegacyFallback = rawStaticPart.length === 0 && cleanSlot(sc.entry.fields.outfit).length === 0
-      ? (isUser ? userBase : isMainChar ? charBase : [])
+    const rawLegacyFallback = rawStaticPart.length === 0 && rawEntryOutfit.length === 0
+      ? (isUser ? resolveAnchorBaseFor('user', rawActorDyn) : isMainChar ? resolveAnchorBaseFor('char', rawActorDyn) : [])
       : [];
     const legacyFallback = facelessObserver
       ? filterFacelessObserverStaticTags(rawLegacyFallback, allowObserverHair)
@@ -1037,25 +1092,30 @@ export function validateAndAssemblePrompts(opts: {
       ? rawActorDyn
       : stripConflictingLockedHairTags(rawActorDyn, lockedHairSource);
     const dynPart = cleanSlot(dynRaw);
+    const actorNl = wantActorNl ? (sc.nl?.trim() || findPresentNlForEntry(sc.entry)) : undefined;
     return {
       subj,
       tags: [...staticPart, ...outfitPart, ...legacyFallback, ...dynPart],
       neg: isUser ? userNeg : isMainChar ? charNeg : [],
       isUser,
+      ...(actorNl ? { nl: actorNl } : {}),
     };
   };
 
   if (plan.cast === 'scenery') {
     countHeader = ['no humans', 'scenery'];
   } else if (plan.cast === 'char') {
+    const fallbackCharBase = resolveAnchorBaseFor('char', plan.charDynamicTags);
+    const fallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
     const soloSlot: SceneActorSlot =
       opts.roster && opts.roster.length > 0 && sceneChars.length > 0
         ? buildLockedActorSlot(sceneChars[0])
         : {
           subj: charSubj,
-          tags: [...charBase, ...cleanSlot(stripConflictingLockedHairTags(plan.charDynamicTags, charBase.join(', ')))],
+          tags: [...fallbackCharBase, ...cleanSlot(stripConflictingLockedHairTags(plan.charDynamicTags, fallbackCharBase.join(', ')))],
           neg: charNeg,
           isUser: false,
+          ...(fallbackNl ? { nl: fallbackNl } : {}),
         };
     countHeader = [soloSlot.subj, 'solo'];
     mergedPeopleTags = [...soloSlot.tags];
@@ -1064,19 +1124,23 @@ export function validateAndAssemblePrompts(opts: {
         prompt: splitCleanTags([soloSlot.subj, ...soloSlot.tags].join(', ')).join(', '),
         negativePrompt: soloSlot.neg.join(', '),
         center: { x: 0.5, y: 0.5 },
+        ...(soloSlot.nl ? { nl: soloSlot.nl } : {}),
       });
     }
   } else if (plan.cast === 'user') {
     const lockedUser = opts.roster && opts.roster.length > 0
       ? sceneChars.find((sc) => matchesEntryKey(sc.entry, userNorm))
       : undefined;
+    const fallbackUserBase = resolveAnchorBaseFor('user', plan.userDynamicTags);
+    const fallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
     const soloUserSlot: SceneActorSlot = lockedUser
       ? buildLockedActorSlot(lockedUser)
       : {
           subj: userSubj,
-          tags: [...userBase, ...cleanSlot(stripConflictingLockedHairTags(plan.userDynamicTags, userBase.join(', ')))],
+          tags: [...fallbackUserBase, ...cleanSlot(stripConflictingLockedHairTags(plan.userDynamicTags, fallbackUserBase.join(', ')))],
           neg: userNeg,
           isUser: true,
+          ...(fallbackNl ? { nl: fallbackNl } : {}),
         };
     countHeader = [soloUserSlot.subj, 'solo'];
     mergedPeopleTags = [...soloUserSlot.tags];
@@ -1085,6 +1149,7 @@ export function validateAndAssemblePrompts(opts: {
         prompt: splitCleanTags([soloUserSlot.subj, ...soloUserSlot.tags].join(', ')).join(', '),
         negativePrompt: soloUserSlot.neg.join(', '),
         center: { x: 0.5, y: 0.5 },
+        ...(soloUserSlot.nl ? { nl: soloUserSlot.nl } : {}),
       });
     }
   } else {
@@ -1107,39 +1172,81 @@ export function validateAndAssemblePrompts(opts: {
             pcNorm === '玩家' ||
             pcNorm === '你',
         );
+        const pcNl = wantActorNl ? pc.nl?.trim() : undefined;
         if (isUserPc) {
           if (actors.some((a) => a.isUser)) continue;
-          const rawCombined = [pc.dynamicTags ?? '', plan.userDynamicTags ?? ''].filter(Boolean).join(', ');
+          const pcRawDyn = pc.dynamicTags ?? '';
+          const pcIsFaceless = isFacelessObserverTags(pcRawDyn);
+          // 若 presentCharacters[1] 已显式建立无脸局部观察者块，严禁再把 userDynamicTags 拼接进来防泄漏五官表情！
+          const rawCombined = pcIsFaceless
+            ? pcRawDyn
+            : [pcRawDyn, plan.userDynamicTags ?? ''].filter(Boolean).join(', ');
           const combinedDyn = cleanSlot(rawCombined);
           const pcFaceless = isFacelessObserverTags(rawCombined);
           const filteredUserBase = pcFaceless
-            ? filterFacelessObserverStaticTags(userBase, /\bhair\b/i.test(rawCombined))
-            : userBase;
+            ? filterFacelessObserverStaticTags(userStaticOnly, /\bhair\b/i.test(rawCombined))
+            : resolveAnchorBaseFor('user', rawCombined);
           const pcSubj = hasExplicitGenderClue(pc.dynamicTags)
             ? normalizeSubjectSex(pc.dynamicTags, userSubj === '1other' ? '1boy' : userSubj)
             : userSubj;
-          actors.push({ subj: pcSubj, tags: [...filteredUserBase, ...combinedDyn], neg: userNeg, isUser: true });
+          actors.push({
+            subj: pcSubj,
+            tags: [...filteredUserBase, ...combinedDyn],
+            neg: userNeg,
+            isUser: true,
+            ...(pcNl ? { nl: pcNl } : {}),
+          });
         } else {
           const pcDyn = cleanSlot(pc.dynamicTags ?? '');
           const pcSubj = normalizeSubjectSex(pc.dynamicTags, '1girl');
-          actors.push({ subj: pcSubj, tags: pcDyn, neg: [], isUser: false });
+          actors.push({
+            subj: pcSubj,
+            tags: pcDyn,
+            neg: [],
+            isUser: false,
+            ...(pcNl ? { nl: pcNl } : {}),
+          });
         }
       }
       // 保底：若为双人同框 (cast === 'both') 但目前只命中了 1 名已锁脸角色（最常见：只锁了 char 没锁 User），自动补齐另一人槽位！
       if (actors.length === 1) {
         if (actors[0].isUser) {
-          actors.unshift({ subj: charSubj, tags: [...charBase, ...charDyn], neg: charNeg, isUser: false });
+          actors.unshift({
+            subj: charSubj,
+            tags: [...resolveAnchorBaseFor('char', plan.charDynamicTags), ...charDyn],
+            neg: charNeg,
+            isUser: false,
+          });
         } else {
-          actors.push({ subj: userSubj, tags: [...userBase, ...userDyn], neg: userNeg, isUser: true });
+          actors.push({
+            subj: userSubj,
+            tags: [...resolveAnchorBaseFor('user', plan.userDynamicTags), ...userDyn],
+            neg: userNeg,
+            isUser: true,
+          });
         }
       }
     }
 
     if (actors.length < 2) {
       actors.length = 0;
+      const nl0 = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+      const nl1 = wantActorNl ? plan.presentCharacters?.[1]?.nl?.trim() : undefined;
       actors.push(
-        { subj: charSubj, tags: [...charBase, ...charDyn], neg: charNeg, isUser: false },
-        { subj: userSubj, tags: [...userBase, ...userDyn], neg: userNeg, isUser: true },
+        {
+          subj: charSubj,
+          tags: [...resolveAnchorBaseFor('char', plan.charDynamicTags), ...charDyn],
+          neg: charNeg,
+          isUser: false,
+          ...(nl0 ? { nl: nl0 } : {}),
+        },
+        {
+          subj: userSubj,
+          tags: [...resolveAnchorBaseFor('user', plan.userDynamicTags), ...userDyn],
+          neg: userNeg,
+          isUser: true,
+          ...(nl1 ? { nl: nl1 } : {}),
+        },
       );
     }
 
@@ -1151,17 +1258,24 @@ export function validateAndAssemblePrompts(opts: {
           prompt: splitCleanTags([actor.subj, ...actor.tags].join(', ')).join(', '),
           negativePrompt: actor.neg.join(', '),
           center: { x: 0.5, y: 0.5 },
+          ...(actor.nl ? { nl: actor.nl } : {}),
         });
       }
     }
   }
 
+  // 纯空镜时自动过滤画风后缀里可能自带的眼睛/人物微表情词，防止空房间长出眼睛
+  const effectiveSuffixList =
+    plan.cast === 'scenery'
+      ? suffix.filter((t) => !/\b(?:eyes?|gaze|blush|face|facial)\b/i.test(t))
+      : suffix;
+
   // NAI v4 启用角色分区时，basePrompt 只放全局画风 + 人数 + 互动构图 + 场景光影，避免两个人的发色瞳色在底包里混染
   const baseParts = usePartition && characterPrompts.length > 0
-    ? [...prefix, ...countHeader, ...inter, ...scene, ...extraPos, ...suffix]
-    : [...prefix, ...countHeader, ...mergedPeopleTags, ...inter, ...scene, ...extraPos, ...suffix];
+    ? [...prefix, ...countHeader, ...inter, ...scene, ...extraPos, ...effectiveSuffixList]
+    : [...prefix, ...countHeader, ...mergedPeopleTags, ...inter, ...scene, ...extraPos, ...effectiveSuffixList];
 
-  const fullParts = [...prefix, ...countHeader, ...mergedPeopleTags, ...inter, ...scene, ...extraPos, ...suffix];
+  const fullParts = [...prefix, ...countHeader, ...mergedPeopleTags, ...inter, ...scene, ...extraPos, ...effectiveSuffixList];
   const negParts = usePartition && characterPrompts.length > 0
     ? baseNeg
     : [...baseNeg, ...charNeg, ...userNeg];
@@ -1514,27 +1628,39 @@ export function buildDirectorPrompt(opts: {
   const multiMode = focus ? clampedSelCount > 1 : (range.maxImages > 1 || range.minImages === 0);
   const enableAutoProfile = opts.autoLockCharacters !== false;
 
+  const isNaiBackend = (opts.backend ?? 'novelai') === 'novelai' && !opts.wantFullNaturalPrompt;
+  const wantNl = Boolean(opts.wantNaturalLanguage || opts.wantFullNaturalPrompt);
+
   const nlLine = opts.wantFullNaturalPrompt
     ? '  "nlSummary": "用2~4句细腻、具象的英文自然语言完整描绘画面（重要锁脸铁律：生图模型不认识自设人名！凡是有角色出镜，必须在句子里直接写出该角色在【角色固定外貌锁脸库】中的精确发色发型、瞳色眼型与标志物，连同本楼当前衣服、神态动作与具体环境光影一起写清；切勿只写裸人名让模型随机捏脸，切勿堆砌 1girl/absurdres 等零散 Tag，画中不要出现文字气泡）",'
     : opts.wantNaturalLanguage
-      ? '  "nlSummary": "用一句简练英文自然语言概括画面主体动作、构图与氛围（12~28词，供 NAI V4.5/V5 提升语义准确度）",'
+      ? '  "nlSummary": "用一句简练英文自然语言只概括全局空间构图、光影氛围与共享关系（12~26词，严禁在此写入单人发色、瞳色或衣服颜色防全局串色）",'
       : '';
+
+  const presentCharItemLine =
+    isNaiBackend && wantNl
+      ? '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "dynamicTags": "该人物本图的表情、视线、动作与当前可见着装英文Tag", "nl": "一句英文描绘该角色自己的姿态、穿搭与站位"}], // 若为纯空镜填 []'
+      : '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "dynamicTags": "该人物本图的表情、视线、动作与当前可见着装英文Tag"}], // 若为纯空镜填 []';
+
+  const orientationSchemaLine = isGazeModeId(activeModeId)
+    ? '  "orientation": "portrait" | "landscape", // 画幅构图：凝视近中景与局部触碰 POV 优先选 portrait（竖图）；仅平躺床榻/横卧沙发等横向舒展姿态或纯空镜选 landscape（横图）'
+    : '  "orientation": "portrait" | "landscape", // 画幅构图：单人近景/半身立绘或纵向漫画页选 portrait（竖图）；双人横向互动、大场景或空镜选 landscape（横图）';
 
   const sceneItemSchema = [
     '{',
-    '  "cast": "char" | "user" | "both" | "scenery", // 画面登场人物：仅角色(char)、仅玩家(user)、双人或多人同框(both)、纯环境空镜(scenery)',
-    '  "presentCharacters": [{"name": "本张画面出镜的人物姓名（与角色锁脸库一致）", "dynamicTags": "该人物本图的表情、动作与当前着装英文Tag"}], // 若为纯空镜填 []',
-    '  "orientation": "portrait" | "landscape", // 画幅构图：单人近景/半身立绘选 portrait（竖图）；双人并肩互动、大场景或空镜选 landscape（横图）',
+    '  "cast": "char" | "user" | "both" | "scenery", // 画面登场人物：仅角色(char)、仅玩家(user)、双人或含局部触碰入镜(both)、纯环境空镜(scenery)',
+    presentCharItemLine,
+    orientationSchemaLine,
     focus
       ? '  "anchorText": "原样摘抄<玩家划线指定生图片段>中的核心原句（10~40个字）",'
       : '  "anchorText": "必须从<最新剧情正文>里原封不动摘抄触发该画面的那一句原文（12~40个字，一字不差来自<最新剧情正文>内部段落，严禁摘抄<前文参考>，以便插图自然嵌在对应段落下方）",',
     '  "captionZh": "15字以内的中文画面小标题",',
-    '  "charDynamicTags": "主要角色当前的表情、视线、局部动作与当前着装（英文 Danbooru Tag，逗号分隔；若<当前楼层实时状态与穿搭台账>记录了当前衣服，必须按当前最新衣服写 Tag；若无该人物填 \\"\\"）",',
-    '  "userDynamicTags": "玩家User当前的表情、动作与当前着装（英文 Danbooru Tag，逗号分隔；若画面无User填 \\"\\"）",',
+    '  "charDynamicTags": "主要角色当前的表情、视线、局部动作与当前可见着装（英文 Danbooru Tag，与 presentCharacters 中对应项保持一致；若无该人物填 \\"\\"）",',
+    '  "userDynamicTags": "玩家User当前的表情、动作与当前可见着装（若为第一视角无脸局部入镜则只写无脸局部隔离词；若画面无User填 \\"\\"）",',
     activeModeId === 'comic'
       ? '  "interactionTags": "漫画分格版式、跨格景别与人物共担互动（英文 Danbooru Tag，如 comic, multiple panels, asymmetrical layout, medium shot, close-up, holding hands）",'
       : isGazeModeId(activeModeId)
-        ? '  "interactionTags": "立体机位、近中景别、浅景深与共担互动（英文 Danbooru Tag，如 upper body, from above, depth of field, blurry background, bokeh）",'
+        ? '  "interactionTags": "立体机位、近中景别、焦点锁定/性别专属POV与浅景深（英文 Danbooru Tag，如 upper body, from above, depth of field, blurry background, bokeh）",'
         : '  "interactionTags": "画面景别、机位角度与人物共担互动关系（英文 Danbooru Tag，如 upper body, medium shot, from above, holding hands）",',
     nlLine,
     '  "sceneTags": "具体场景、时间、天气、道具与光影氛围（英文 Danbooru Tag，如 night, rain, window, warm indoor lighting, moonlight）"',
@@ -1571,8 +1697,6 @@ export function buildDirectorPrompt(opts: {
       : '请阅读<最新剧情正文>，从中段或高光描写处挑选最值得绘制成插图的一个画面瞬间，并输出严格的 JSON 对象（不要输出任何额外解释）。';
 
   const customRule = String(opts.directorCustomPrompt ?? '').trim();
-  const isNaiBackend = (opts.backend ?? 'novelai') === 'novelai' && !opts.wantFullNaturalPrompt;
-  const wantNl = Boolean(opts.wantNaturalLanguage || opts.wantFullNaturalPrompt);
   const jailbreakBlock = opts.enableJailbreak !== false
     ? String(opts.jailbreakPrompt ?? '').trim() || DEFAULT_DIRECTOR_JAILBREAK
     : '';
@@ -1602,6 +1726,19 @@ export function buildDirectorPrompt(opts: {
       : expandNlTemplateSections(`${nonNaiThinkingBase}${directorThinkingSupplement(activeModeId)}`, wantNl)
     : '';
 
+  const modeSampleBlock =
+    isNaiBackend && !legacyExplicitSpec
+      ? `结构与分区边界同构示例（仅示范当前模式 JSON 键名、分区归属与无脸隔离块写法，严禁照抄示例词条内容）：\n${JSON.stringify(
+          buildDirectorSampleScene({
+            modeId: activeModeId,
+            charName: opts.charName,
+            userName: opts.userName,
+            nlOn: wantNl,
+            multiMode: multiMode || activeModeId === 'gaze_c',
+          }),
+        )}`
+      : '';
+
   const contractBlock = [
     '你是严谨的剧情画面规划与生图提示词编写员，只对提供的已完结虚构剧情材料做客观分镜拆解，不续写小说正文、不回答故事内问题。',
     countGuide.replace('（不要输出任何额外解释）', useThinking ? '（先输出 <thinking>...</thinking> 思维链，闭合后紧接输出纯 JSON，不要使用 Markdown 代码块）' : '（不要输出任何额外解释）'),
@@ -1610,7 +1747,10 @@ export function buildDirectorPrompt(opts: {
     multiMode
       ? `输出 JSON 格式：\n{\n  "scenes": [\n${sceneItemSchema.split('\n').map((l) => `    ${l}`).join('\n')}\n  ]${enableAutoProfile ? ',\n  "newCharacters": []' : ''}\n}`
       : `输出 JSON 字段规范（可在同级附带可选的 "newCharacters": []）：\n${sceneItemSchema}`,
-    '硬性要求：1) 所有 *Tags 字段必须只写英文逗号分隔的绘画 Tag，严禁夹杂中文句子，严禁在双人或多人场景写 solo；2) 性别与发长铁律：必须 100% 严格核对角色锁脸库、角色卡设定与玩家人设里每个出镜人物的性别（1boy/1girl）与头发长短发色（long hair / short hair），严禁把长发写成短发、严禁颠倒男女或把场外只被提及名字的无关人物塞进 presentCharacters！',
+    modeSampleBlock,
+    `硬性要求：1) 所有 *Tags 字段必须只写英文逗号分隔的绘画 Tag，严禁夹杂中文句子，严禁在双人或多人场景写 solo；${
+      !wantNl ? '当前未开启自然语言，输出 JSON 中严禁出现任何 nl 或 nlSummary 键；' : ''
+    }2) 性别、发长与情绪门控铁律：必须 100% 严格核对角色锁脸库、角色卡设定与玩家人设里每个出镜人物的性别（1boy/1girl）与头发长短发色（long hair / short hair），严禁把长发写成短发、严禁颠倒男女、严禁在正文未写耳热脸红时凭空机械添加 red ears / blush / flushed，且严禁把场外只被提及名字的无关人物塞进 presentCharacters！`,
   ].filter(Boolean).join('\n\n');
 
   const mergedRoster = mergeEffectiveRoster({
@@ -1744,6 +1884,7 @@ function normalizeSinglePlanObject(
   sceneIdx: number,
   totalScenes: number,
   focusAnchor?: string,
+  defaultModeId?: string,
 ): DirectorScenePlan {
   const presentCharacters = normalizePresentCharacters(
     parsed.presentCharacters ?? parsed.present_characters ?? parsed.characters,
@@ -1761,13 +1902,21 @@ function normalizeSinglePlanObject(
     ? 'both'
     : mappedCast;
 
+  const rawModeId = typeof parsed.directorModeId === 'string' ? normalizeLegacyBuiltinModeId(parsed.directorModeId) : '';
+  const effectiveModeHint = rawModeId || (defaultModeId ? normalizeLegacyBuiltinModeId(defaultModeId) : '');
+  const gazePortraitDefault = cast !== 'scenery' && isGazeModeId(effectiveModeHint);
+
   const rawOrient = String(parsed.orientation ?? parsed.size ?? '').trim().toLowerCase();
   const orientation: 'portrait' | 'landscape' =
     rawOrient === 'landscape' || rawOrient === 'portrait'
       ? rawOrient
-      : cast === 'scenery' || cast === 'both'
+      : cast === 'scenery'
         ? 'landscape'
-        : 'portrait';
+        : gazePortraitDefault
+          ? 'portrait'
+          : cast === 'both'
+            ? 'landscape'
+            : 'portrait';
 
   const captionZh = String(parsed.captionZh ?? parsed.caption ?? '剧情插图').trim().slice(0, 40) || '剧情插图';
   let anchorText = focusAnchor
@@ -1813,7 +1962,6 @@ function normalizeSinglePlanObject(
   }
 
   const nlSummary = String(parsed.nlSummary ?? parsed.nl ?? '').trim();
-  const rawModeId = typeof parsed.directorModeId === 'string' ? normalizeLegacyBuiltinModeId(parsed.directorModeId) : '';
 
   return {
     cast,
@@ -1841,6 +1989,7 @@ export function parseDirectorPlans(
     maxImages?: number;
     extraThinkTags?: string[];
     focusAnchor?: string;
+    defaultModeId?: string;
   },
 ): DirectorScenePlan[] {
   const range = normalizeImageCountRange(opts?.minImages ?? 1, opts?.maxImages ?? 1);
@@ -1910,7 +2059,7 @@ export function parseDirectorPlans(
   const usedParaIndices = new Set<number>();
 
   return capped.map((item, idx) =>
-    normalizeSinglePlanObject(item, storyParas, usedParaIndices, idx, capped.length, opts?.focusAnchor),
+    normalizeSinglePlanObject(item, storyParas, usedParaIndices, idx, capped.length, opts?.focusAnchor, opts?.defaultModeId),
   );
 }
 

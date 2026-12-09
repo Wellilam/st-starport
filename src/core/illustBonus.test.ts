@@ -7,6 +7,7 @@ import {
   BUILTIN_BONUS_THEMES,
   directorPresetsDefaults,
   drawRandomBonusThemes,
+  isMultiPanelBonusTheme,
   listResolvedBonusThemes,
   normalizeBonusSettings,
   parseBonusLibraryBackup,
@@ -14,6 +15,7 @@ import {
   resolveInitialBonusCast,
   saveBonusCastMemory,
   serializeBonusLibraryBackup,
+  stripLeakedDirectorComicTags,
 } from './illust';
 import {
   computeStickyCollapseScrollTop,
@@ -223,5 +225,28 @@ describe('illustBonus, selective library backups & sticky scroll guard', () => {
         topPadding: 4,
       }),
     ).toBe(336);
+  });
+
+  it('isolates single-frame bonus themes from leaked comic multi-panel tags while preserving 4-shot/sticker themes', () => {
+    const cinema = BUILTIN_BONUS_THEMES.find((t) => t.id === 'sp_bn_ed_cinema')!;
+    const photobooth = BUILTIN_BONUS_THEMES.find((t) => t.id === 'sp_bn_ed_photobooth')!;
+    const sticker = BUILTIN_BONUS_THEMES.find((t) => t.id === 'sp_bn_au_chibi_sticker')!;
+
+    expect(isMultiPanelBonusTheme(cinema)).toBe(false);
+    expect(isMultiPanelBonusTheme(photobooth)).toBe(true);
+    expect(isMultiPanelBonusTheme(sticker)).toBe(true);
+    expect(
+      isMultiPanelBonusTheme({
+        id: 'custom_1',
+        name: '呆萌冒汗单人特写',
+        prompt: 'close-up portrait with cute comic sweatdrop',
+      }),
+    ).toBe(false);
+
+    expect(
+      stripLeakedDirectorComicTags(
+        '1.15::comic::, multiple panels, diagonal split, asymmetrical layout, borderless panels, medium shot, comic sweatdrop, depth of field',
+      ),
+    ).toBe('medium shot, comic sweatdrop, depth of field');
   });
 });

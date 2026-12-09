@@ -86,11 +86,14 @@ export interface RosterCharacterEntry {
 export interface SceneCharacterAppearance {
   name: string;
   dynamicTags?: string;
+  /** 该角色分区专属的英文自然语言动作/站位/局部描述句（NAI V4.5 / V5 开启自然语言时拼入 char_caption） */
+  nl?: string;
 }
 
 export interface ResolvedSceneCharacter {
   entry: RosterCharacterEntry;
   dynamicTags: string;
+  nl?: string;
 }
 
 const GENERIC_NON_CHARACTER_NAMES = new Set([
@@ -902,7 +905,11 @@ export function normalizePresentCharacters(raw: unknown): SceneCharacterAppearan
       if (!name || seen.has(k) || GENERIC_NON_CHARACTER_NAMES.has(k)) continue;
       seen.add(k);
       const dyn = cleanSingleLine(obj.dynamicTags ?? obj.dynamic ?? obj.tags ?? obj.tag ?? obj.attire);
-      out.push(dyn ? { name, dynamicTags: dyn } : { name });
+      const nl = cleanSingleLine(obj.nl ?? obj.nlSummary);
+      const entryObj: SceneCharacterAppearance = { name };
+      if (dyn) entryObj.dynamicTags = dyn;
+      if (nl) entryObj.nl = nl;
+      out.push(entryObj);
     }
   }
   return out;
@@ -976,7 +983,8 @@ export function resolveSceneCharacters(opts: {
     if (picked.has(hit.id)) continue;
     const dyn = pc.dynamicTags?.trim() || fallbackDynamicFor(hit);
     if (!isUserEntryFn(hit) && pc.dynamicTags?.trim()) assignedPrimaryCharDyn = true;
-    picked.set(hit.id, { entry: hit, dynamicTags: dyn });
+    const cleanNl = pc.nl?.trim();
+    picked.set(hit.id, { entry: hit, dynamicTags: dyn, ...(cleanNl ? { nl: cleanNl } : {}) });
   }
 
   // 2) 原句与画面摘要文本中的角色名/别名确定性扫描：
@@ -1432,10 +1440,13 @@ export function resolveRosterForTargetFloor(
 const GARMENT_NOUN_RE =
   /\b(?:dress|gown|skirt|miniskirt|shirt|t-shirt|blouse|jacket|coat|overcoat|trench\s+coat|suit|tuxedo|blazer|hoodie|sweater|cardigan|pullover|vest|waistcoat|uniform|sailor\s+collar|serafuku|kimono|yukata|hanfu|cheongsam|qipao|robe|bathrobe|cloak|cape|armor|armour|apron|pajamas|pyjamas|nightgown|negligee|lingerie|bikini|swimsuit|swimwear|bodysuit|leotard|jumpsuit|overalls|shorts|pants|trousers|slacks|jeans|leggings|sweatpants|windbreaker|parka|tank\s+top|crop\s+top|camisole|halterneck|sundress|wedding\s+dress)\b/i;
 
-const NON_GARMENT_ACTION_RE =
-  /\b(?:looking|smiling|smile|grin|laughing|blush|crying|tears|frown|angry|sad|sitting|standing|lying|kneeling|walking|running|holding|hugging|kissing|reaching|grabbing|leaning|upper\s+body|close-up|medium\s+shot|full\s+body|wide\s+shot|cowboy\s+shot|from\s+above|from\s+below|from\s+behind|from\s+side|pov|head\s+out\s+of\s+frame|faceless|source#|target#|mutual#)\b/i;
+const TEMPORARY_INTIMATE_GARMENT_RE =
+  /\b(?:bathrobe|towel|lingerie|negligee|underwear|panties|bra|boxers|briefs)\b/i;
 
-/** 从单人当楼 `dynamicTags` 中提取纯服饰词（剔除表情、视线、景别与动作词） */
+const NON_GARMENT_ACTION_RE =
+  /\b(?:looking|smiling|smile|grin|laughing|blush|crying|tears|frown|angry|sad|sitting|standing|lying|kneeling|walking|running|holding|hugging|kissing|reaching|grabbing|leaning|upper\s+body|close-up|medium\s+shot|full\s+body|wide\s+shot|cowboy\s+shot|from\s+above|from\s+below|from\s+behind|from\s+side|pov|head\s+out\s+of\s+frame|faceless|source#|target#|mutual#|unbuttoned|unzipped|open\s+clothes|clothes\s+aside|panties\s+aside|lifted|pulled\s+down|pulled\s+up|disheveled|torn)\b/i;
+
+/** 从单人当楼 `dynamicTags` 中提取纯服饰词（剔除表情、视线、景别、解扣/掀起临时状态词） */
 export function extractClothingTagsFromDynamic(dynamicRaw: string): string {
   if (!dynamicRaw || /\b(?:head\s+out\s+of\s+frame|faceless)\b/i.test(dynamicRaw)) return '';
   const garments: string[] = [];
@@ -1446,6 +1457,15 @@ export function extractClothingTagsFromDynamic(dynamicRaw: string): string {
     }
   }
   return garments.join(', ');
+}
+
+/** 判断新提取的服装是否仅是已有常驻整套穿搭的「半身/特写裁剪子集」（防止 close-up 只写上衣就把角色的下装从时间线里永久抹掉） */
+function isSubsetOfExistingOutfit(detectedOutfit: string, existingOutfit: string): boolean {
+  const existingNorm = existingOutfit.trim().toLowerCase();
+  if (!existingNorm) return false;
+  const detectedParts = splitCommaClean(detectedOutfit).map((s) => s.toLowerCase());
+  if (detectedParts.length === 0) return true;
+  return detectedParts.every((part) => existingNorm.includes(part));
 }
 
 /**
@@ -1508,7 +1528,7 @@ export function extractDirectorFloorSnapshots(
     }
   }
 
-  // 2) 从本楼分镜 `presentCharacters[].dynamicTags` 中提取明确换装词
+  // 2) 从本楼分镜 `presentCharacters[].dynamicTags` 中提取明确换装词（过滤半身特写子集裁剪与浴巾/内衣等临时私密物，防止误抹常驻下装或常服）
   for (const plan of plans) {
     for (const pc of plan.presentCharacters ?? []) {
       const hit = findEntryByNameOrAlias(resolvedRosterAtFloor, pc.name);
@@ -1516,6 +1536,9 @@ export function extractDirectorFloorSnapshots(
       const detectedOutfit = extractClothingTagsFromDynamic(pc.dynamicTags ?? '');
       if (!detectedOutfit) continue;
       if (detectedOutfit.toLowerCase() === hit.fields.outfit.trim().toLowerCase()) continue;
+      if (isSubsetOfExistingOutfit(detectedOutfit, hit.fields.outfit)) continue;
+      const onlyTemporaryIntimate = splitCommaClean(detectedOutfit).every((t) => TEMPORARY_INTIMATE_GARMENT_RE.test(t));
+      if (onlyTemporaryIntimate && hit.fields.outfit.trim()) continue;
       updates.set(hit.id, {
         name: hit.name,
         snap: {

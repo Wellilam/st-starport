@@ -18,8 +18,10 @@ import {
   BUILTIN_STYLE_PRESETS,
   drawRandomBonusThemes,
   getBonusCategoryLabel,
+  isMultiPanelBonusTheme,
   normalizeBonusSettings,
   pickBonusBoxStyle,
+  stripLeakedDirectorComicTags,
   type BonusBoxThemePref,
   type BonusGuestCharacter,
   type BonusIllustrationMeta,
@@ -3368,7 +3370,7 @@ async function generateViaNovelAIStProxy(
       novel_url: trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net',
       // 不传 center（避免 Luker novel-image.js 检测到数字坐标后强制开启 use_coords: true 把人物挤到单侧），并将 1girl/1boy 转为单数主体词
       characterPrompts: assembled.characterPrompts.map((cp) => ({
-        prompt: toNaiCharCaptionPrompt(cp.prompt),
+        prompt: toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined),
         negativePrompt: cp.negativePrompt,
       })),
     }),
@@ -3438,7 +3440,7 @@ async function generateViaNovelAIDirect(
       caption: {
         base_caption: assembled.basePrompt,
         char_captions: assembled.characterPrompts.map((cp) => ({
-          char_caption: toNaiCharCaptionPrompt(cp.prompt),
+          char_caption: toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined),
           centers: [{ x: 0.5, y: 0.5 }],
         })),
       },
@@ -4526,6 +4528,7 @@ export async function generateSelectionPlanDrafts(opts: {
     maxImages: count,
     extraThinkTags,
     focusAnchor: (opts.anchorText || focusPassage).trim() || undefined,
+    defaultModeId: effectiveDirectorModeId,
   }).map((p) => ({
     ...p,
     directorModeId: effectiveDirectorModeId,
@@ -4699,11 +4702,11 @@ export async function generateIllustrationForMessage(
   try {
     let plans: DirectorScenePlan[];
     const dp = normalizeDirectorPresets(cfg.directorPresets);
-    const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || dp.activeModeId);
-    const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
-    const focusPassage = String(opts.focusPassage ?? '').trim();
     const bonusThemes = opts.bonusDraw?.themes ?? [];
     const isBonusDraw = bonusThemes.length > 0;
+    const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || (isBonusDraw ? 'default' : dp.activeModeId));
+    const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
+    const focusPassage = String(opts.focusPassage ?? '').trim();
     const rawRange = normalizeImageCountRange(cfg.minImages, cfg.maxImages);
     const effectiveRange = isBonusDraw
       ? { minImages: bonusThemes.length, maxImages: bonusThemes.length }
@@ -4800,7 +4803,7 @@ export async function generateIllustrationForMessage(
         naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
         directorPresets: dp,
         directorModeId: effectiveDirectorModeId,
-        recentPromptCorpus,
+        recentPromptCorpus: isBonusDraw ? [] : recentPromptCorpus,
       });
       const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
         worldInfoScanText: effectiveStoryText,
@@ -4838,13 +4841,23 @@ export async function generateIllustrationForMessage(
         maxImages: effectiveRange.maxImages,
         extraThinkTags,
         focusAnchor: isBonusDraw ? undefined : ((opts.anchorOverride || focusPassage || '').trim() || undefined),
+        defaultModeId: effectiveDirectorModeId,
       }).map((p, idx) => {
         const bTheme = isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null;
+        const shouldStripComicLeak = Boolean(isBonusDraw && bTheme && !isMultiPanelBonusTheme(bTheme));
+        const cleanedInteraction = shouldStripComicLeak
+          ? stripLeakedDirectorComicTags(p.interactionTags) || 'medium shot'
+          : p.interactionTags;
+        const cleanedScene = shouldStripComicLeak
+          ? stripLeakedDirectorComicTags(p.sceneTags)
+          : p.sceneTags;
         return {
           ...p,
+          interactionTags: cleanedInteraction,
+          sceneTags: cleanedScene,
           ...(isBonusDraw ? { anchorText: '' } : {}),
           ...(bTheme && bTheme.orientation !== 'auto' ? { orientation: bTheme.orientation } : {}),
-          directorModeId: p.directorModeId || effectiveDirectorModeId,
+          directorModeId: isBonusDraw && !opts.directorModeId ? 'default' : (p.directorModeId || effectiveDirectorModeId),
         };
       });
 

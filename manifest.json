@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.9.js",
-  "css": "dist/style-3.2.9.css",
+  "js": "dist/entry-3.2.10.js",
+  "css": "dist/style-3.2.10.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.9",
+  "version": "3.2.10",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "支持排版与本地字体跨链接自动同步、MVU 副 API 与变量工作台、星绘宽屏填满及世界书保存实时刷新。"
+  "stn_whats_new": "星绘导演提示词与分区引擎深度除污升级：凝视模式引入微表情情绪温度门控（杜绝常态乱画红耳朵/脸红）与三档物理隔离防翻转、同构 JSON 示例、单角色独立自然语言分区、换装/宽衣自动避开旧常服叠穿、番外盲盒与漫剧/凝视模式自动隔离。"
 }

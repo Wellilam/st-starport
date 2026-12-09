@@ -659,6 +659,54 @@ export function shouldTriggerAutoBonusOnFloor(
   return rng() * 100 < norm.dropChance;
 }
 
+const MULTI_PANEL_BONUS_THEME_RE =
+  /(?:\b(?:[234]koma|multiple\s+panels?|multiple\s+views|comic\s+strip|comic\s+panels?|manga\s+page|photo\s*(?:strip|booth)|photobooth|4-shot|contact\s+strip|purikura|sticker\s+sheet|collage|scrapbook|split\s+screen)\b|四格|多格|分格|连拍|大头贴|贴纸大集合|手账拼贴|拼图)/i;
+
+const LEAKED_COMIC_LAYOUT_TAG_PATTERNS: readonly RegExp[] = [
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*comic(?:\s+panels?|\s+strip|\s+page)?\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*manga(?:\s+panels?|\s+page)?\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*[234]koma\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*multiple\s+panels?\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*multiple\s+views\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*diagonal\s+split\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*asymmetrical\s+layout\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*(?:layered|overlapping|borderless)\s+panels?\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*panel\s+layout\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*split\s+screen\s*(?:::)?$/i,
+  /^(?:[-+]?\d*(?:\.\d+)?::)?\s*zoom\s+layer\s*(?:::)?$/i,
+];
+
+/**
+ * 判断某个番外特典主题本身是否明确请求了多格/四格连拍/贴纸集拼贴版式：
+ * - 例如「人生四格连拍胶片」「Q版手账贴纸大集合」或用户自定义的四格/拼贴主题返回 true；
+ * - 单纯出现 `comic sweatdrop` 等单帧表情符号词不会误判为多格版式。
+ */
+export function isMultiPanelBonusTheme(
+  theme: Pick<BonusThemePreset, 'id' | 'name' | 'prompt'> | null | undefined,
+): boolean {
+  if (!theme) return false;
+  if (theme.id === 'sp_bn_ed_photobooth' || theme.id === 'sp_bn_au_chibi_sticker') return true;
+  const corpus = `${theme.name ?? ''} ${theme.prompt ?? ''}`;
+  return MULTI_PANEL_BONUS_THEME_RE.test(corpus);
+}
+
+/**
+ * 为单帧番外特典卡剥离可能从正文漫剧/浮窗模式残留泄漏的多格排版词，
+ * 同时保留 `comic sweatdrop` 等非版式情绪符号。
+ */
+export function stripLeakedDirectorComicTags(rawTags: string): string {
+  if (!rawTags || !rawTags.trim()) return rawTags;
+  return rawTags
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => {
+      if (!part) return false;
+      const clean = part.replace(/^[\[{(\s]+|[\]})\s]+$/g, '').trim();
+      return !LEAKED_COMIC_LAYOUT_TAG_PATTERNS.some((re) => re.test(clean));
+    })
+    .join(', ');
+}
+
 /**
  * 组装喂给导演副 API 的 `<番外特典盲盒企划指令>` 附加段：
  * - 严格按抽中/指定的 `themes` 数量一一输出对应张数的 `scenes`；
@@ -689,6 +737,7 @@ export function buildBonusDirectorInstruction(params: {
     `<番外特典盲盒企划指令（最高优先级：本次必须严格生成 ${themes.length} 张特典卡，与下方主题一一对应）>`,
     '你现在处于「星绘 · 番外特典企划模式」：请结合当楼角色情感余韵，为每个特典主题设计一张高审美番外典藏插画。',
     '- 【挂载规则】：所有特典卡的 `anchorText` 字段请统一输出空字符串 `""`；`captionZh` 写一句简短有温度的中文特典纪念签（如「✦ 番外拾光 · 初雪热可可」）。',
+    '- 【独立单帧画幅隔离】：番外特典卡是独立完整的典藏单幅插画——除非下方某个特典主题明确要求「四格连拍 / 贴纸集 / 拼贴分格」，否则**严禁**套用正文漫画分格词（禁用 `comic, multiple panels, diagonal split, overlapping panels` 等多格切分标签），确保整张画幅完整呈现单帧摄影/插画美感。',
   ];
 
   if (explicitEmptyCast) {
