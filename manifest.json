@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.21.js",
-  "css": "dist/style-3.2.21.css",
+  "js": "dist/entry-3.2.22.js",
+  "css": "dist/style-3.2.22.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.21",
+  "version": "3.2.22",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "预设分组弹窗与整组拖拽（PR #7）+ 同楼多段划线单次调用批量出图：① 合入 PR #7——预设「单独排序管理」的建组、归组、改名换上跟随内置与第三方主题的实底弹窗（支持搜索已有组与「不调整条目顺序」开关），修复旧预设首次归组冲掉原有分组及移出后被分隔线吸回的问题，并支持把单条拖进其他组或按住组名整组拖动；② 同楼多段划线支持连续框选或直接勾选本楼多段，单次调用即可批量拆出全部生图 Tag 并一键复制或嵌回出图。"
+  "stn_whats_new": "GPT / CPA 生图改走服务端代发与落盘修复 + 预设全屏编辑与跨组箭头（PR #8）：① 星绘 GPT / OpenAI 生图默认改走酒馆与 Luker 服务端代转发（对话生图走 /api/sd/chat-image/generate 与 /api/backends/chat-completions/generate，标准图像走 /api/openai/generate-image，独立隔离 secret_id 绝不干扰主聊天密钥），全面支持服务端本机/内网 CPA 地址，并在服务端直接拉取外链图片转存进本地相册（彻底解决海外图床灰底裂图与画廊看不到图的问题，不可达外链明确弹出报错提示）；② 合入 PR #8，修复预设分组视图上下箭头跨组移动，并新增预设长条目一键全屏编辑。"
 }

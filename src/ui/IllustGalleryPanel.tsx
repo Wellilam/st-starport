@@ -358,6 +358,7 @@ export function IllustGalleryPanel({ mode }: { mode: 'chat' | 'global' }) {
                           src={item.imageUrl}
                           alt={item.plan.captionZh}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           onError={() => {
                             void reconcileMissingChatIllustrations([item.imageUrl]);
                           }}

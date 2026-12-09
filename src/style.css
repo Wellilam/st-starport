@@ -8612,7 +8612,7 @@ html.stn-look:not(.stn-look-light):not(.stn-look-warm) .stn-bgshade {
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  margin: -4px -6px;
+  margin: -4px 0;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -8622,6 +8622,12 @@ html.stn-look:not(.stn-look-light):not(.stn-look-warm) .stn-bgshade {
   max-width: 100%;
   min-width: 0;
   transition: background 0.15s ease, border-color 0.15s ease;
+}
+.stn-sheet-bar .stm-masthead-btn {
+  max-width: none;
+}
+.stn-sheet-bar .stm-masthead-sub {
+  flex-shrink: 0;
 }
 .stm-masthead-btn:hover,
 .stm-masthead-btn.is-open {
@@ -8863,44 +8869,64 @@ html.stn-look.stn-look-warm .st-ps-async-dialog {
 }
 
 /* The circle is a quiet inline hint; keep the actual hit area larger. */
-.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"] {
+.st-ps-group-picker-dialog .st-ps-grp-order {
+  align-items: center;
+  gap: 4px 0;
+}
+
+.st-ps-group-picker-dialog .st-ps-grp-order label {
+  align-items: center;
+  line-height: 1.2;
+}
+
+.st-ps-group-picker-dialog .st-ps-grp-order .st-ps-grp-help-button {
+  flex: 0 0 30px;
   width: 30px !important;
   min-width: 30px !important;
   height: 30px;
+  margin: 0;
   padding: 0;
   border: 0 !important;
   border-radius: 50% !important;
-  box-shadow: none;
+  display: inline-grid;
+  place-items: center;
+  appearance: none;
+  box-shadow: none !important;
   background: transparent !important;
   color: var(--ps-text-muted) !important;
-  font-size: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"]::before {
-  content: "?";
+.st-ps-grp-help-glyph {
   display: grid;
   place-items: center;
   box-sizing: border-box;
-  width: 16px;
-  height: 16px;
+  width: 12px;
+  height: 12px;
   border: 1px solid currentColor;
   border-radius: 50%;
-  font: 600 10px/1 system-ui, sans-serif;
+  font: 600 8px/1 system-ui, sans-serif;
 }
 
-.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"]:is(:hover, [aria-expanded="true"]) {
+.st-ps-group-picker-dialog .st-ps-grp-order .st-ps-grp-help-button:is(:hover, [aria-expanded="true"]) {
   color: var(--ps-text-main) !important;
 }
 
-.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"]:focus-visible {
-  outline: 2px solid var(--ps-ice);
-  outline-offset: 0;
+.st-ps-group-picker-dialog .st-ps-grp-order .st-ps-grp-help-button:focus {
+  outline: none;
+}
+
+.st-ps-group-picker-dialog .st-ps-grp-order .st-ps-grp-help-button:focus-visible .st-ps-grp-help-glyph {
+  outline: 1px solid var(--ps-ice);
+  outline-offset: 2px;
 }
 
 @media (max-width: 600px), (pointer: coarse) {
-  .st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"] {
+  .st-ps-group-picker-dialog .st-ps-grp-order .st-ps-grp-help-button {
+    flex-basis: 44px;
     width: 44px !important;
     min-width: 44px !important;
-    height: 44px;
+    height: 40px;
   }
 }
