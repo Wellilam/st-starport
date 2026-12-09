@@ -1132,15 +1132,30 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
       text: '从本地 NAI 原图解析角色外貌',
       onClick: () => { void openNaiInspector({ preferredTab: 'char' }); },
     },
-    {
-      icon: 'fa-file-import',
-      text: `导入角色库 JSON（支持星港/柏宝绘/智绘姬）`,
-      onClick: () => triggerJsonImport(scope === 'card' && hasCard ? 'card' : 'global'),
-    },
+    ...(hasCard
+      ? [
+          {
+            icon: 'fa-file-import',
+            text: '导入角色库 JSON 至本卡角色库（支持星港/柏宝绘/智绘姬）',
+            onClick: () => triggerJsonImport('card'),
+          },
+          {
+            icon: 'fa-file-import',
+            text: '导入角色库 JSON 至全局角色库',
+            onClick: () => triggerJsonImport('global'),
+          },
+        ]
+      : [
+          {
+            icon: 'fa-file-import',
+            text: '导入角色库 JSON 至全局角色库（支持星港/柏宝绘/智绘姬）',
+            onClick: () => triggerJsonImport('global'),
+          },
+        ]),
     {
       icon: 'fa-file-export',
-      text: '导出角色库备份 (.json)',
-      onClick: () => exportRosterToJsonFile(scope === 'card' && hasCard ? 'all' : 'global'),
+      text: hasCard ? '导出全部角色库备份（全局 + 本卡 .json）' : '导出全局角色库备份 (.json)',
+      onClick: () => exportRosterToJsonFile(hasCard ? 'all' : 'global'),
     },
     {
       icon: 'fa-rotate',
@@ -1168,7 +1183,7 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
       hint="全局库放常驻角色或固定 User（按需开关）；本卡库同卡所有存档共享、AI 自动建档"
       actions={
         <span class="stm-sec-act-group">
-          {scope === 'card' && hasCard && bookOnline && (
+          {hasCard && bookOnline && (
             <button
               type="button"
               class="stn-btn stn-btn-small stn-btn-quiet"
@@ -1180,7 +1195,7 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
               {syncingBook ? '同步中…' : `同步${activeMemoryBookNames()[0] || '台账'}`}
             </button>
           )}
-          {scope === 'card' && hasCard && (
+          {hasCard && (
             <button
               type="button"
               class="stn-btn stn-btn-small"
@@ -1220,8 +1235,8 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
         />
       )}
       <div class="stm-bbi-sections">
-        {/* 1. 本卡参考图垫图（仅打开角色卡时展示） */}
-        {scope === 'card' && hasCard && char && (
+        {/* 1. 本卡参考图垫图（打开角色卡时左栏星航台与右栏同步展示） */}
+        {hasCard && char && (
           <div class="stm-bbi-group">
             <div class="stm-bbi-group-head">
               <button type="button" class="stm-bbi-fold-btn" onClick={() => toggleFold('ref')}>
@@ -1376,8 +1391,8 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
           )}
         </div>
 
-        {/* 3. 本卡角色库（同角色卡所有聊天存档共享，切卡自动隔离） */}
-        {scope === 'card' && hasCard && (
+        {/* 3. 本卡角色库（打开角色卡时左栏星航台与右栏同步展示，同卡所有聊天存档共享） */}
+        {hasCard ? (
           <div class="stm-bbi-group">
             <div class="stm-bbi-group-head">
               <button
@@ -1389,6 +1404,7 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
                   <i class={`fa-solid fa-chevron-down stm-bbi-caret ${foldCard ? 'is-collapsed' : ''}`} />
                 )}
                 <b>本卡角色库 · 同卡共享</b>
+                {char?.name && <Tag>{char.name}</Tag>}
                 {dedupCardList.length > 0 && <span class="stm-bbi-count">{dedupCardList.length}</span>}
               </button>
               <span class="stm-sec-act-group">
@@ -1449,6 +1465,10 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
               </div>
             )}
           </div>
+        ) : (
+          <small class="stn-muted">
+            进入任意角色卡聊天后，此处也会同步显示该卡专属的「参考图垫图」与「本卡角色库 · 同卡共享」。
+          </small>
         )}
       </div>
 

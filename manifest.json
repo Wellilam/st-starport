@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.12.js",
-  "css": "dist/style-3.2.12.css",
+  "js": "dist/entry-3.2.13.js",
+  "css": "dist/style-3.2.13.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.12",
+  "version": "3.2.13",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "GPT / OpenAI 生图角色库真垫图锁脸大幅强化：标准图像接口自动走 /images/edits 发送真实参考图（支持多人合板与无感回退）、竖立绘自动合成 1024px 五官特写双焦参考板、提示词一对一绑定参考图编号、纯图片卡首次自动补齐五官文字。"
+  "stn_whats_new": "星航台 › 星绘 › 角色库现已与右栏打通：打开角色卡聊天时，左栏星航台内同步显示「参考图垫图」、「本卡角色库 · 同卡共享」与「AI 识别本卡人物」，无需专门寻找右栏。"
 }
