@@ -1,7 +1,10 @@
 import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  BONUS_BUILTIN_CATEGORY_IDS,
+  BONUS_BUILTIN_CATEGORY_LABELS,
   formatStyleBoundRecipeSummary,
+  hasIncomingCustomBonusCategories,
   hasStyleBoundRecipe,
   listBonusBackupSelectableItems,
   listDirectorBackupSelectableItems,
@@ -10,6 +13,9 @@ import {
   resolveStylePresetSource,
   serializeBonusLibraryBackup,
   serializeDirectorPresetsBackup,
+  suggestBonusImportCategoryName,
+  type BonusBuiltinCategoryId,
+  type BonusImportCategoryStrategy,
   type LibraryDuplicateStrategy,
   type LibraryImportMode,
   type ParsedBonusLibraryBackup,
@@ -82,6 +88,9 @@ export function LibraryBackupModal({
   const [query, setQuery] = useState('');
   const [importMode, setImportMode] = useState<LibraryImportMode>('merge');
   const [dupStrategy, setDupStrategy] = useState<LibraryDuplicateStrategy>('overwrite');
+  const [bonusCatStrategy, setBonusCatStrategy] = useState<BonusImportCategoryStrategy>('keep');
+  const [singleCatName, setSingleCatName] = useState('导入特典合集');
+  const [singleCatBase, setSingleCatBase] = useState<BonusBuiltinCategoryId>('daily');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
@@ -124,6 +133,8 @@ export function LibraryBackupModal({
         const text = await file.text();
         const parsed = parseBonusLibraryBackup(text);
         setIncomingBonus(parsed);
+        setBonusCatStrategy(hasIncomingCustomBonusCategories(parsed) ? 'single' : 'keep');
+        setSingleCatName(suggestBonusImportCategoryName(file.name));
         const items = listBonusBackupSelectableItems(parsed);
         setSelectedKeys(new Set(items.map((x) => x.key)));
       }
@@ -391,10 +402,13 @@ export function LibraryBackupModal({
           selectedKeys,
           mode: importMode,
           dupStrategy,
+          categoryStrategy: bonusCatStrategy,
+          singleCategoryName: singleCatName,
+          singleCategoryBase: singleCatBase,
         });
         toast(
           'success',
-          `特典词库导入完成：新增 ${res.added} 条、覆盖 ${res.overwritten} 条${res.skipped ? `、跳过 ${res.skipped} 条` : ''}${res.createdCategories ? `（同步分类 ${res.createdCategories} 个）` : ''}`,
+          `特典词库导入完成：新增 ${res.added} 条、覆盖 ${res.overwritten} 条${res.skipped ? `、跳过 ${res.skipped} 条` : ''}${res.createdCategories ? `（新建分类 ${res.createdCategories} 个）` : ''}${res.overflowToBaseCount ? `（${res.overflowToBaseCount} 个超限分类已自动归回基础大类）` : ''}`,
         );
       }
       onClose();
@@ -502,6 +516,60 @@ export function LibraryBackupModal({
                     另存为副本
                   </button>
                 </div>
+              </div>
+            )}
+            {kind === 'bonus' && hasIncomingCustomBonusCategories(incomingBonus) && (
+              <div class="stm-lib-strat-group" style={{ width: '100%' }}>
+                <span>分类收口（防分类爆满）</span>
+                <div class="stm-style-view-seg">
+                  <button
+                    type="button"
+                    class={bonusCatStrategy === 'single' ? 'active' : ''}
+                    onClick={() => setBonusCatStrategy('single')}
+                  >
+                    归入单一合集（推荐）
+                  </button>
+                  <button
+                    type="button"
+                    class={bonusCatStrategy === 'keep' ? 'active' : ''}
+                    onClick={() => setBonusCatStrategy('keep')}
+                  >
+                    保留原包分类
+                  </button>
+                  <button
+                    type="button"
+                    class={bonusCatStrategy === 'base' ? 'active' : ''}
+                    onClick={() => setBonusCatStrategy('base')}
+                  >
+                    归回四大基础类
+                  </button>
+                </div>
+                {bonusCatStrategy === 'single' && (
+                  <>
+                    <input
+                      type="text"
+                      class="text_pole stn-input"
+                      style={{ maxWidth: '170px' }}
+                      value={singleCatName}
+                      placeholder="合集子分类名"
+                      onInput={(e) => setSingleCatName((e.currentTarget as HTMLInputElement).value)}
+                    />
+                    <select
+                      class="text_pole stn-select"
+                      style={{ width: 'auto' }}
+                      value={singleCatBase}
+                      onChange={(e) =>
+                        setSingleCatBase((e.currentTarget as HTMLSelectElement).value as BonusBuiltinCategoryId)
+                      }
+                    >
+                      {BONUS_BUILTIN_CATEGORY_IDS.map((id) => (
+                        <option key={id} value={id}>
+                          归属：{BONUS_BUILTIN_CATEGORY_LABELS[id]}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                )}
               </div>
             )}
           </div>

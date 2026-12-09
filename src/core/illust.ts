@@ -105,9 +105,13 @@ export interface BonusIllustrationMeta {
   categoryId: string;
   categoryLabel: string;
   boxStyle: 'starlight' | 'capsule' | 'envelope';
-  /** 是否已在楼层内点击拆封揭晓（未拆封时渲染为 3D 动态盲盒，点击播放拆盒动效揭晓典藏画框） */
+  /** 是否已在楼层内点击拆封揭晓（未拆封时渲染为 3D 动态盲盒，点击播放拆盒动效揭晓典藏画框，也可随时重新收起） */
   unwrapped: boolean;
   restyleOutfit?: boolean;
+  /** 10~22 字画册短题记 / 纪念签（展示于典藏画框底部） */
+  note?: string;
+  /** 参演角色名清单（展示于典藏画框眉标） */
+  castNames?: string[];
 }
 
 export interface MessageIllustration {
@@ -971,6 +975,10 @@ export function validateAndAssemblePrompts(opts: {
   oaiPromptMode?: 'auto' | 'natural' | 'tags';
   charName?: string;
   userName?: string;
+  /** 番外换装 / 平行 AU 变身时强制剥离角色库默认常服（防止鱼尾/毛绒变身/古风汉服被拼回校服西装） */
+  suppressDefaultOutfit?: boolean;
+  /** 番外人外角冠企划等显式允许角饰的场景，豁免纯人类防恶魔角剥离与负面词 */
+  allowFantasyHorns?: boolean;
 }): AssembledPrompt {
   const { plan, charAnchor, userAnchor, style, backend } = opts;
   const warnings: string[] = [];
@@ -1036,7 +1044,7 @@ export function validateAndAssemblePrompts(opts: {
   const resolveAnchorBaseFor = (role: 'char' | 'user', rawDyn: string): string[] => {
     const st = role === 'char' ? charStaticOnly : userStaticOnly;
     const of = role === 'char' ? charOutfitOnly : userOutfitOnly;
-    if (hasExplicitDynamicAttireOrUndress(rawDyn)) return st;
+    if (opts.suppressDefaultOutfit || hasExplicitDynamicAttireOrUndress(rawDyn)) return st;
     return [...st, ...filterFallbackOutfitForFraming(of, plan.interactionTags)];
   };
 
@@ -1059,7 +1067,7 @@ export function validateAndAssemblePrompts(opts: {
 
   const rosterCharHit = charNorm ? effectiveRoster.find((e) => matchesEntryKey(e, charNorm)) : undefined;
   const rosterUserHit = userNorm ? effectiveRoster.find((e) => matchesEntryKey(e, userNorm)) : undefined;
-  const explicitExtraHornRequest = hasInnateHornedTrait(opts.extraPositiveTags ?? '');
+  const explicitExtraHornRequest = Boolean(opts.allowFantasyHorns) || hasInnateHornedTrait(opts.extraPositiveTags ?? '');
   const charHasInnateHorns =
     explicitExtraHornRequest ||
     hasInnateHornedTrait(charStaticOnly.join(', ')) ||
@@ -1147,10 +1155,10 @@ export function validateAndAssemblePrompts(opts: {
     const staticPart = facelessObserver
       ? filterFacelessObserverStaticTags(rawStaticPart, allowObserverHair)
       : rawStaticPart;
-    // 无脸局部观察者（head out of frame）或当图动态词已明确写出新服装/宽衣解带状态时，绝不强塞旧常驻服装（防止换装叠穿双套衣服或脱衣失效）；回退常驻服装时近景自动滤除框外鞋袜
+    // 无脸局部观察者（head out of frame）、番外换装/AU变身或当图动态词已明确写出新服装/宽衣解带状态时，绝不强塞旧常驻服装（防止换装叠穿双套衣服或脱衣失效）；回退常驻服装时近景自动滤除框外鞋袜
     const rawEntryOutfit = cleanSlot(sc.entry.fields.outfit);
     const outfitPart =
-      facelessObserver || hasExplicitDynamicAttireOrUndress(rawActorDyn)
+      facelessObserver || opts.suppressDefaultOutfit || hasExplicitDynamicAttireOrUndress(rawActorDyn)
         ? []
         : filterFallbackOutfitForFraming(rawEntryOutfit, plan.interactionTags);
     // 若角色库条目仅开启了「直接用卡面原图锁脸」尚未填文字特征，回退复用单槽外貌锚点 Tag，避免 NAI/SD 丢失静态发色瞳色
@@ -1405,6 +1413,7 @@ export function validateAndAssemblePrompts(opts: {
       style,
       charName: opts.charName,
       userName: opts.userName,
+      suppressDefaultOutfit: opts.suppressDefaultOutfit,
     });
     const cleanedExtraNeg = stripConflictingNegativeTags(extraNeg.join(', '), {
       directorModeId: effectiveModeId,
@@ -3596,6 +3605,7 @@ export function composeGptIllustrationPrompt(opts: {
   style?: StylePreset | null;
   charName?: string;
   userName?: string;
+  suppressDefaultOutfit?: boolean;
 }): string {
   const { plan, charAnchor, userAnchor, style } = opts;
   const sections: string[] = [];
@@ -3667,7 +3677,7 @@ export function composeGptIllustrationPrompt(opts: {
       }
       const hasRef = Boolean(sc.entry.refImage?.trim()) && refCounter < 3;
       const myRefIndex = hasRef ? ++refCounter : 0;
-      const hasNewAttire = hasExplicitDynamicAttireOrUndress(sc.dynamicTags);
+      const hasNewAttire = Boolean(opts.suppressDefaultOutfit) || hasExplicitDynamicAttireOrUndress(sc.dynamicTags);
       const faceSpec = synthesizeNaturalFaceLock(sc.entry, { includeDefaultOutfit: !hasNewAttire });
       const safeDyn = stripConflictingLockedHairTags(sc.dynamicTags, composeRosterStaticTags(sc.entry));
       const dynClean = stripDanbooruMetaNoise(safeDyn);

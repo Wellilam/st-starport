@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import {
   DISPLAY_SIZE_HEIGHTS,
+  drawRandomBonusThemes,
   findBestParagraphIndex,
   fmtPct1,
   formatNaiSpendCompact,
@@ -22,6 +23,8 @@ import {
   isErroredOrRateLimitedFloorMessage,
   isStoryChatMessage,
   NAI_MODELS,
+  normalizeBonusSettings,
+  normalizeDirectorPresets,
   OAI_IMAGE_MODELS,
   shouldTriggerAutoBonusOnFloor,
   type CastKind,
@@ -56,12 +59,14 @@ import {
   refreshNaiSubscriptionQuota,
   removeIllustrationAndFile,
   setAutoGeneratePaused,
+  setFloorBonusDeckUnwrapped,
   setIllustrationAsCurrentUserAvatar,
   setMessageIllustrationCollapsed,
   switchIllustrationVersion,
-  unwrapMessageBonusIllustration,
+  updateBonusSettings,
   updateIllustConfig,
 } from './engine';
+import { BonusDeckStage } from './BonusDeckStage';
 import { openStarPaint } from '../../ui/views';
 import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, STATUS_MOUNT_CLS } from './domStory';
 import { openNaiInspector } from './naiInspect';
@@ -72,8 +77,6 @@ import { NaiQuotaBar } from '../../ui/NaiQuotaBar';
 
 const BTN_CLS = 'stm-mes-illust-btn';
 const BONUS_BTN_CLS = 'stm-mes-bonus-btn';
-/** 会话内刚拆开盲盒的插图 ID（触发典藏画框揭晓闪光动画） */
-const recentlyUnwrappedSet = new Set<string>();
 
 /** 全屏灯箱预览状态 */
 export const lightboxIllust = signal<MessageIllustration | null>(null);
@@ -96,7 +99,15 @@ const manualCollapseMap = new Map<string, boolean>();
 /** 会话内单张插图卡展开的 NovelAI 剩余点数抽屉记忆 */
 const manualQuotaOpenSet = new Set<string>();
 
-function IllustCard({ messageId, item }: { messageId: number; item: MessageIllustration }) {
+function IllustCard({
+  messageId,
+  item,
+  embeddedInBonusDeck = false,
+}: {
+  messageId: number;
+  item: MessageIllustration;
+  embeddedInBonusDeck?: boolean;
+}) {
   void illustTick.value;
   const liveQuotaSnap = naiQuotaSnap.value;
   const quotaLoading = naiQuotaLoading.value;
@@ -249,56 +260,7 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
     }
   };
 
-  if (item.bonusMeta && !item.bonusMeta.unwrapped) {
-    const boxStyle = item.bonusMeta.boxStyle || 'starlight';
-    const boxIcon =
-      boxStyle === 'capsule'
-        ? 'fa-circle-dot'
-        : boxStyle === 'envelope'
-          ? 'fa-envelope-open-text'
-          : 'fa-gift';
-    return (
-      <div
-        class={`stm-bonus-sealed-box theme-${boxStyle}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => {
-          recentlyUnwrappedSet.add(item.id);
-          unwrapMessageBonusIllustration(messageId, item.id);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            recentlyUnwrappedSet.add(item.id);
-            unwrapMessageBonusIllustration(messageId, item.id);
-          }
-        }}
-        title="点击拆开番外特典盲盒，揭晓典藏小卡"
-      >
-        <div class="stm-bonus-box-emblem" aria-hidden="true">
-          <i class={`fa-solid ${boxIcon}`} />
-        </div>
-        <div class="stm-bonus-box-copy">
-          <span class="stm-bonus-box-kicker">✦ 星绘番外特典盲盒 · 待拆封</span>
-          <b>「{item.bonusMeta.categoryLabel}」系列特典小卡已送达</b>
-          <small>轻点任意处拆开盲盒 ✨</small>
-        </div>
-        <button
-          type="button"
-          class="stm-bonus-box-del"
-          title="移除此盲盒"
-          onClick={(e) => {
-            e.stopPropagation();
-            void removeIllustrationAndFile(messageId, item.id, { deleteDiskFile: true });
-          }}
-        >
-          <i class="fa-solid fa-xmark" />
-        </button>
-      </div>
-    );
-  }
-
-  if (collapsed) {
+  if (!embeddedInBonusDeck && collapsed) {
     return (
       <div class="stm-illust-collapsed" onClick={() => toggleCollapse(false)} title="点击展开插图">
         <span>
@@ -341,7 +303,9 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
         toast('info', `已切换插图宽屏排布为「${nextMeta?.label ?? nextMode}」`);
       },
     },
-    { icon: 'fa-eye-slash', text: '隐藏收起插图', onClick: () => toggleCollapse(true) },
+    ...(!embeddedInBonusDeck
+      ? [{ icon: 'fa-eye-slash', text: '隐藏收起插图', onClick: () => toggleCollapse(true) }]
+      : []),
     {
       icon: 'fa-shield-halved',
       text: '去元数据纯净下载（防扒串）',
@@ -354,22 +318,13 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
   const oaiKnownModels = OAI_IMAGE_MODELS.map((m) => m.id as string);
   const curOaiModel = cfg.oaiModel || 'image-2';
 
-  const isBonusCard = Boolean(item.bonusMeta);
-  const justUnwrapped = isBonusCard && recentlyUnwrappedSet.has(item.id);
+  const isBonusCard = Boolean(item.bonusMeta) && !embeddedInBonusDeck;
 
   return (
     <figure
-      class={`stm-illust-card fit-${wideFit} ${cardBusy ? 'is-regenerating' : ''} ${isBonusCard ? 'is-bonus-frame' : ''} ${justUnwrapped ? 'is-just-unwrapped' : ''}`}
+      class={`stm-illust-card fit-${wideFit} ${cardBusy ? 'is-regenerating' : ''} ${isBonusCard ? 'is-bonus-frame' : ''}`}
       data-illust-id={item.id}
     >
-      {item.bonusMeta && (
-        <div class="stm-bonus-frame-ribbon">
-          <span>
-            <i class="fa-solid fa-wand-magic-sparkles" /> 番外特典 · {item.bonusMeta.categoryLabel}
-          </span>
-          <b>{item.bonusMeta.themeName}</b>
-        </div>
-      )}
       <div
         class="stm-illust-img-wrap"
         style={
@@ -445,15 +400,16 @@ function IllustCard({ messageId, item }: { messageId: number; item: MessageIllus
               <button
                 type="button"
                 class="stm-img-act-btn"
-                title="隐藏收起此插图（点击折叠细条可随时展开）"
-                aria-label="隐藏插图"
+                title={embeddedInBonusDeck ? '收起合回 3D 盲盒' : '隐藏收起此插图（点击折叠细条可随时展开）'}
+                aria-label={embeddedInBonusDeck ? '收起盲盒' : '隐藏插图'}
                 onClick={() => {
                   setQuickRailOpen(false);
-                  toggleCollapse(true);
+                  if (embeddedInBonusDeck) setFloorBonusDeckUnwrapped(messageId, false);
+                  else toggleCollapse(true);
                 }}
               >
                 <i class="fa-solid fa-eye-slash" />
-                <span>隐藏</span>
+                <span>{embeddedInBonusDeck ? '合盒' : '隐藏'}</span>
               </button>
               <button
                 type="button"
@@ -1115,16 +1071,17 @@ function syncSingleMessageDom(mesEl: Element): void {
     return;
   }
 
-  // 聚合落到同一段落后的多张插图（保持生成先后顺序；番外特典盲盒统一挂在当楼末尾典藏位 idx = -1）
+  // 聚合正文段落插图与当楼末尾的番外特典 3D 盲盒卡组
+  const storyItems = list.filter((it) => !it.bonusMeta);
+  const bonusItems = list.filter((it) => Boolean(it.bonusMeta));
+
   const groupedByPara = new Map<number, MessageIllustration[]>();
-  for (const item of list) {
-    let idx = item.bonusMeta
-      ? -1
-      : cfg.placement === 'inline'
-        ? findBestParagraphIndex(paraTexts, item.plan.anchorText)
-        : -1;
+  for (const item of storyItems) {
+    let idx = cfg.placement === 'inline'
+      ? findBestParagraphIndex(paraTexts, item.plan.anchorText)
+      : -1;
     // 若开启了文中内嵌但原句因跨轮微调仍未直接命中，尝试结合中文画面标题做宽松定位
-    if (!item.bonusMeta && cfg.placement === 'inline' && idx === -1 && item.plan.captionZh) {
+    if (cfg.placement === 'inline' && idx === -1 && item.plan.captionZh) {
       idx = findBestParagraphIndex(paraTexts, `${item.plan.anchorText} ${item.plan.captionZh}`, { allowLooseKeywordMatch: true });
     }
     const arr = groupedByPara.get(idx) ?? [];
@@ -1143,6 +1100,20 @@ function syncSingleMessageDom(mesEl: Element): void {
         ))}
       </>,
       host,
+    );
+  }
+
+  if (bonusItems.length > 0) {
+    const bonusHost = document.createElement('div');
+    bonusHost.className = `${MOUNT_CLS} stn-scope`;
+    mountHostInStory(mesText, blocks, -1, '', bonusHost);
+    render(
+      <BonusDeckStage
+        messageId={mesId}
+        items={bonusItems}
+        renderCard={(it) => <IllustCard key={it.id} messageId={mesId} item={it} embeddedInBonusDeck />}
+      />,
+      bonusHost,
     );
   }
 }
@@ -1275,6 +1246,29 @@ export function installIllustChatIntegration(): void {
         if (isErroredOrRateLimitedFloorMessage(liveMsg, settings().thinkTags).blocked) return;
 
         void (async () => {
+          const bonusCfg = normalizeBonusSettings(liveCfg.bonus);
+          const triggerBonusNow = shouldTriggerAutoBonusOnFloor(bonusCfg);
+          const activeMode = normalizeDirectorPresets(liveCfg.directorPresets).activeModeId;
+          const canSameRound =
+            Boolean(liveCfg.autoGenerate) &&
+            triggerBonusNow &&
+            bonusCfg.apiMode === 'same_round' &&
+            activeMode !== 'comic';
+
+          if (canSameRound) {
+            const rolled = drawRandomBonusThemes(bonusCfg, { count: bonusCfg.drawCount });
+            if (rolled.length > 0) {
+              updateBonusSettings({
+                recentThemeIds: [...bonusCfg.recentThemeIds, ...rolled.map((t) => t.id)].slice(-12),
+              });
+            }
+            await generateIllustrationForMessage(id, {
+              isAutoTrigger: true,
+              sameRoundBonusThemes: rolled.length > 0 ? rolled : undefined,
+            });
+            return;
+          }
+
           if (liveCfg.autoGenerate) {
             await generateIllustrationForMessage(id, { isAutoTrigger: true });
           }
@@ -1283,7 +1277,7 @@ export function installIllustChatIntegration(): void {
             afterCfg.enabled &&
             !afterCfg.autoGeneratePaused &&
             Date.now() - lastGenerationStoppedAt >= 1200 &&
-            shouldTriggerAutoBonusOnFloor(afterCfg.bonus)
+            triggerBonusNow
           ) {
             await generateBonusBlindBoxForMessage(id, { isAutoBonus: true });
           }

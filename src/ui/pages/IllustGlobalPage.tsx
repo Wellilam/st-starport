@@ -95,6 +95,7 @@ import {
   exportDirectorTransportToJsonFile,
   fetchOpenAiImageModels,
   generateSampleTestImage,
+  getBonusSettings,
   getDirectorPresets,
   getDirectorTransport,
   getIllustConfig,
@@ -118,6 +119,7 @@ import {
   takeoverFromBaiBaiImage,
   takeoverFromChatu8,
   testDirectorToolTransport,
+  updateBonusSettings,
   updateDirectorPresets,
   updateDirectorTransport,
   updateIllustConfig,
@@ -781,14 +783,46 @@ export function IllustGlobalPage() {
                   <i class="fa-solid fa-stop" /> 停止生图
                 </button>
               )}
-              <button
-                type="button"
-                class="stm-quick-pill on"
-                onClick={() => openBonusBoxDialog(undefined, 'draw')}
-                title="打开番外特典盲盒工坊：抽取画报封面/拍立得/平行企划 AU 变装小卡，或管理 24+ 套特典盲盒词库"
-              >
-                <i class="fa-solid fa-gift" /> 番外盲盒
-              </button>
+              {(() => {
+                const bonusCfg = getBonusSettings();
+                const bonusAutoOn = bonusCfg.triggerMode !== 'off';
+                return (
+                  <button
+                    type="button"
+                    class={`stm-quick-pill ${bonusAutoOn ? 'on' : ''}`}
+                    onClick={() => {
+                      if (bonusAutoOn) {
+                        updateBonusSettings({
+                          triggerMode: 'off',
+                          lastActiveTriggerMode: bonusCfg.triggerMode === 'always' ? 'always' : 'random',
+                        });
+                        toast('info', '已关闭番外盲盒自动掉落（仍可点右侧「🎁 番外工坊」或楼层礼盒手动抽取）');
+                      } else {
+                        const nextMode = bonusCfg.lastActiveTriggerMode || 'random';
+                        updateBonusSettings({ triggerMode: nextMode });
+                        toast(
+                          'success',
+                          nextMode === 'always'
+                            ? '已开启番外盲盒自动掉落（每层 AI 回复必掉）'
+                            : `已开启番外盲盒自动掉落（每楼 ${bonusCfg.dropChance}% 概率惊喜掉落）`,
+                        );
+                      }
+                    }}
+                    title={
+                      bonusAutoOn
+                        ? '点一下立即关闭番外盲盒自动随楼掉落'
+                        : '当前未开启番外自动掉落；点一下即可开启（具体概率与 32 套词库可点右侧「番外工坊」调整）'
+                    }
+                  >
+                    <i class={`fa-solid ${bonusAutoOn ? 'fa-check' : 'fa-gift'}`} />{' '}
+                    {bonusAutoOn
+                      ? bonusCfg.triggerMode === 'always'
+                        ? '番外自动：常驻'
+                        : `番外自动：${bonusCfg.dropChance}%`
+                      : '番外自动：关'}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 class={`stm-quick-pill ${cfg.selectionPillEnabled !== false ? 'on' : ''}`}
@@ -817,6 +851,14 @@ export function IllustGlobalPage() {
           </div>
 
           <div class="stm-illust-top-picks">
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              title="打开番外特典盲盒工坊：手动抽取番外小卡、管理 32 套冬雪版精雕词库或调整掉落概率与 3D 皮肤"
+              onClick={() => openBonusBoxDialog(undefined, 'draw')}
+            >
+              <i class="fa-solid fa-gift" /> 番外工坊
+            </button>
             <label class="stm-top-mode-pick" title={activeDirectorOpt?.hint || '切换导演分镜模式'}>
               <i class="fa-solid fa-clapperboard" aria-hidden="true" />
               <select

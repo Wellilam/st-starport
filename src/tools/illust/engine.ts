@@ -15,16 +15,21 @@ import {
   applySwipeIllustrationsToMessage,
   buildBonusDirectorInstruction,
   buildComfyAiLocatorPrompt,
+  buildSameRoundBonusInstruction,
   BUILTIN_STYLE_PRESETS,
   drawRandomBonusThemes,
   getBonusCategoryLabel,
+  isHornedFantasyBonusTheme,
   isMultiPanelBonusTheme,
   normalizeBonusSettings,
+  parseSameRoundBonusEntries,
   pickBonusBoxStyle,
   stripLeakedDirectorComicTags,
   type BonusBoxThemePref,
+  type BonusBuiltinCategoryId,
   type BonusGuestCharacter,
   type BonusIllustrationMeta,
+  type BonusImportCategoryStrategy,
   type BonusSettings,
   type BonusThemePreset,
   type LibraryDuplicateStrategy,
@@ -4714,23 +4719,28 @@ export async function generateIllustrationForMessage(
     directorModeId?: string;
     /** 一键重新生成时强制使用新随机种子（防止配置了固定 Seed 时重画出完全相同的图） */
     forceRandomSeed?: boolean;
-    /** 星绘 · 番外特典盲盒抽取请求（复用完整锁脸与多后端生图管线，不污染正文穿搭时间线） */
+    /** 星绘 · 番外特典盲盒独立轮抽取请求（复用完整锁脸与多后端生图管线，不污染正文穿搭时间线） */
     bonusDraw?: {
       themes: BonusThemePreset[];
       selectedCastNames?: string[];
       guestCast?: BonusGuestCharacter[];
       explicitEmptyCast?: boolean;
+      useStoryMood?: boolean;
       customNote?: string;
+      channelId?: string;
       boxTheme?: BonusBoxThemePref;
       startSealed?: boolean;
     };
+    /** 同轮并出自动番外盲盒：在一次正文导演请求中顺带输出 bonus 数组，零错误传染 */
+    sameRoundBonusThemes?: BonusThemePreset[];
   } = {},
 ): Promise<MessageIllustration | null> {
   const c = ctx();
   const message = c.chat?.[messageId];
   const cfg = getIllustConfig();
   if (opts.isAutoTrigger) {
-    if (!cfg.enabled || !cfg.autoGenerate || cfg.autoGeneratePaused) {
+    const isAutoBonusJob = Boolean(opts.bonusDraw?.themes?.length);
+    if (!cfg.enabled || (!cfg.autoGenerate && !isAutoBonusJob) || cfg.autoGeneratePaused) {
       return null;
     }
     if (!message || typeof message.mes !== 'string' || !message.mes.trim()) {
@@ -4884,9 +4894,11 @@ export async function generateIllustrationForMessage(
     }
 
     let plans: DirectorScenePlan[];
+    let planBonusThemes: Array<BonusThemePreset | null> = [];
     const dp = normalizeDirectorPresets(cfg.directorPresets);
     const bonusThemes = opts.bonusDraw?.themes ?? [];
     const isBonusDraw = bonusThemes.length > 0;
+    const sameRoundThemes = !isBonusDraw && Array.isArray(opts.sameRoundBonusThemes) ? opts.sameRoundBonusThemes : [];
     const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || (isBonusDraw ? 'default' : dp.activeModeId));
     const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
     const focusPassage = String(opts.focusPassage ?? '').trim();
@@ -4902,8 +4914,10 @@ export async function generateIllustrationForMessage(
 
     if (Array.isArray(opts.overridePlans) && opts.overridePlans.length > 0) {
       plans = opts.overridePlans;
+      planBonusThemes = plans.map((_, idx) => (isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null));
     } else if (opts.overridePlan) {
       plans = [opts.overridePlan];
+      planBonusThemes = [isBonusDraw ? bonusThemes[0] : null];
     } else {
       setStatus(
         isBonusDraw
@@ -4913,17 +4927,25 @@ export async function generateIllustrationForMessage(
             : '导演拆解画面中…',
       );
       const extraThinkTags = settings().thinkTags;
-      const prevMsgs = (c.chat as Any[])
-        .slice(Math.max(0, messageId - 2), messageId)
-        .filter((m) => isStoryChatMessage(m))
-        .map((m) => {
-          const cleaned = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
-          return cleaned ? `${m.name || (m.is_user ? user.name : charName)}：${cleaned.slice(-320)}` : '';
-        })
-        .filter(Boolean)
-        .join('\n');
+      const useBonusStoryMood = !isBonusDraw || opts.bonusDraw?.useStoryMood !== false;
+      const prevMsgs = !useBonusStoryMood
+        ? ''
+        : (c.chat as Any[])
+            .slice(Math.max(0, messageId - 2), messageId)
+            .filter((m) => isStoryChatMessage(m))
+            .map((m) => {
+              const cleaned = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
+              return cleaned ? `${m.name || (m.is_user ? user.name : charName)}：${cleaned.slice(-320)}` : '';
+            })
+            .filter(Boolean)
+            .join('\n');
 
-      const bypassPresetNow = opts.channelChoiceId !== undefined || Boolean(focusPassage);
+      const effectiveBonusChannel = isBonusDraw
+        ? (opts.bonusDraw?.channelId || cfg.bonus?.channelId || '').trim() || undefined
+        : undefined;
+      const effectiveExplicitChannel = opts.channelChoiceId !== undefined ? opts.channelChoiceId : effectiveBonusChannel;
+
+      const bypassPresetNow = effectiveExplicitChannel !== undefined || Boolean(focusPassage);
       const usingStPreset =
         !bypassPresetNow && (cfg.directorPresetMode === 'current-preset' || cfg.directorPresetMode === 'named-preset');
       const hasThPresetEngine = typeof (globalThis as { TavernHelper?: { generate?: unknown } }).TavernHelper?.generate === 'function';
@@ -4939,7 +4961,11 @@ export async function generateIllustrationForMessage(
       // 优先使用页面已渲染后的可见正文段落（已由酒馆和预设正则去掉了思考块、水印、状态栏与选项），与 DOM 挂载段落 100% 对齐
       const renderedStory = readRenderedStoryTextForFloor(messageId);
       const effectiveStoryText = renderedStory || message.mes;
+      const directorStoryInput = useBonusStoryMood
+        ? effectiveStoryText
+        : '（本次为独立平行番外特典拍摄，无需受当前楼层紧张或沉重剧情束缚，完全按下方特典企划自由演绎参演角色的神态与鲜活互动）';
 
+      const wantNlNow = cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel);
       const bonusInstruction = isBonusDraw
         ? buildBonusDirectorInstruction({
             themes: bonusThemes,
@@ -4947,22 +4973,30 @@ export async function generateIllustrationForMessage(
             selectedCastNames: opts.bonusDraw?.selectedCastNames,
             guestCast: opts.bonusDraw?.guestCast,
             explicitEmptyCast: opts.bonusDraw?.explicitEmptyCast,
+            useStoryMood: useBonusStoryMood,
             customNote: opts.bonusDraw?.customNote,
           })
-        : '';
+        : sameRoundThemes.length > 0
+          ? buildSameRoundBonusInstruction({
+              themes: sameRoundThemes,
+              cfg: cfg.bonus,
+              wantNaturalLanguage: wantNlNow,
+              comicDirectorActive: effectiveDirectorModeId === 'comic',
+            })
+          : '';
       const combinedCustomPrompt = [cfg.directorCustomPrompt?.trim(), bonusInstruction]
         .filter(Boolean)
         .join('\n\n') || undefined;
 
       const recentPromptCorpus = collectRecentFloorPromptCorpus(messageId);
       const { system, user: userPrompt, messages: directorMessages } = buildDirectorPrompt({
-        messageText: effectiveStoryText,
+        messageText: directorStoryInput,
         recentContext: prevMsgs,
         liveMemoryContext,
         cardDesc: cardDesc || undefined,
         userPersonaDesc: skipRedundantPresetContext ? undefined : (user.description || undefined),
         worldInfoContext: worldInfoContext || undefined,
-        wantNaturalLanguage: cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
+        wantNaturalLanguage: wantNlNow,
         wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
         charName,
         userName: user.name,
@@ -4991,8 +5025,8 @@ export async function generateIllustrationForMessage(
       const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
         worldInfoScanText: effectiveStoryText,
         signal,
-        ...(opts.channelChoiceId !== undefined
-          ? { channelChoiceId: opts.channelChoiceId, bypassPreset: true }
+        ...(effectiveExplicitChannel !== undefined
+          ? { channelChoiceId: effectiveExplicitChannel, bypassPreset: true }
           : focusPassage
             ? { channelChoiceId: cfg.selectionChannelId || 'auto-sub', bypassPreset: true }
             : {}),
@@ -5000,7 +5034,7 @@ export async function generateIllustrationForMessage(
       if (signal.aborted) throw makeUserAbortError();
 
       // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」，同卡所有聊天存档共享且当楼即刻生效！
-      if (cfg.autoLockCharacters !== false) {
+      if (cfg.autoLockCharacters !== false && !isBonusDraw) {
         const userNorm = normalizeRosterKeyName(user.name);
         const autoCreated = parseDirectorNewCharacters(rawDirector, {
           existingEntries: rosterState.entries,
@@ -5043,6 +5077,9 @@ export async function generateIllustrationForMessage(
           directorModeId: isBonusDraw && !opts.directorModeId ? 'default' : (p.directorModeId || effectiveDirectorModeId),
         };
       });
+      planBonusThemes = plans.map((_, idx) =>
+        isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null,
+      );
 
       // 自动记录本楼发生的人物穿搭演进增量快照（特典盲盒平行企划换装不污染主线穿搭时间线！）
       if (!isBonusDraw) {
@@ -5050,6 +5087,29 @@ export async function generateIllustrationForMessage(
         if (floorDeltas.length > 0) {
           recordChatFloorSnapshots(floorDeltas);
           rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
+        }
+      }
+
+      // 若本轮启用了「同轮并出自动番外盲盒」，宽容解析顶层 bonus 数组并追加进并发绘制队列（即使副 API 漏写也绝不报错）
+      if (sameRoundThemes.length > 0) {
+        const parsedBonusList = parseSameRoundBonusEntries(rawDirector, sameRoundThemes, {
+          wantNaturalLanguage: wantNlNow,
+        });
+        for (const bItem of parsedBonusList) {
+          plans.push({
+            cast: bItem.cast,
+            ...(bItem.orientation ? { orientation: bItem.orientation } : {}),
+            anchorText: '',
+            captionZh: bItem.captionZh,
+            charDynamicTags: bItem.charDynamicTags,
+            userDynamicTags: bItem.userDynamicTags,
+            interactionTags: bItem.interactionTags,
+            sceneTags: bItem.sceneTags,
+            ...(bItem.nlSummary ? { nlSummary: bItem.nlSummary } : {}),
+            ...(bItem.presentCharacters ? { presentCharacters: bItem.presentCharacters } : {}),
+            directorModeId: 'default',
+          });
+          planBonusThemes.push(bItem.theme);
         }
       }
     }
@@ -5125,12 +5185,31 @@ export async function generateIllustrationForMessage(
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const sharedBatchBoxStyle = pickBonusBoxStyle(opts.bonusDraw?.boxTheme ?? cfg.bonus?.boxTheme ?? 'random');
+    const existingReplacingTarget = targetIllustId
+      ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)
+      : undefined;
+
     const runSceneIndex = async (i: number): Promise<void> => {
+      const bTheme = planBonusThemes[i] ?? null;
       const plan: DirectorScenePlan = {
         ...plans[i],
         directorModeId: plans[i].directorModeId || effectiveDirectorModeId,
       };
       const matchedPara = storyParasForMatch.find((p) => plan.anchorText && p.includes(plan.anchorText.slice(0, 10))) || '';
+      const suppressDefaultOutfit = Boolean(
+        bTheme ? bTheme.restyleOutfit : existingReplacingTarget?.bonusMeta?.restyleOutfit,
+      );
+      const allowFantasyHorns = Boolean(
+        bTheme
+          ? isHornedFantasyBonusTheme(bTheme)
+          : existingReplacingTarget?.bonusMeta &&
+              isHornedFantasyBonusTheme({
+                id: existingReplacingTarget.bonusMeta.themeId,
+                name: existingReplacingTarget.bonusMeta.themeName,
+                prompt: '',
+              }),
+      );
       const assembled = validateAndAssemblePrompts({
         plan,
         directorModeId: plan.directorModeId,
@@ -5153,6 +5232,8 @@ export async function generateIllustrationForMessage(
         oaiPromptMode: cfg.oaiPromptMode,
         charName,
         userName: user.name,
+        suppressDefaultOutfit,
+        allowFantasyHorns,
       });
 
       const oaiResolved = cfg.backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : null;
@@ -5244,16 +5325,25 @@ export async function generateIllustrationForMessage(
         });
         writeMessageIllustrations(messageId, next);
       } else {
-        const bTheme = isBonusDraw ? bonusThemes[Math.min(i, bonusThemes.length - 1)] : null;
+        const existingFirstBonusBoxStyle = existing.find((it) => it.bonusMeta?.boxStyle)?.bonusMeta?.boxStyle;
+        const resolvedCastNames =
+          (plan.presentCharacters ?? []).map((p) => p.name).filter(Boolean).length > 0
+            ? (plan.presentCharacters ?? []).map((p) => p.name).filter(Boolean)
+            : opts.bonusDraw?.selectedCastNames && opts.bonusDraw.selectedCastNames.length > 0
+              ? [...opts.bonusDraw.selectedCastNames]
+              : undefined;
+        const anyExistingBonusUnwrapped = existing.some((it) => Boolean(it.bonusMeta?.unwrapped));
         const bonusMeta: BonusIllustrationMeta | undefined = bTheme
           ? {
               themeId: bTheme.id,
               themeName: bTheme.name,
               categoryId: bTheme.category,
               categoryLabel: getBonusCategoryLabel(cfg.bonus, bTheme.category),
-              boxStyle: pickBonusBoxStyle(opts.bonusDraw?.boxTheme ?? cfg.bonus?.boxTheme ?? 'random'),
-              unwrapped: !(opts.bonusDraw?.startSealed ?? (cfg.bonus?.defaultSealed !== false)),
+              boxStyle: existingFirstBonusBoxStyle ?? sharedBatchBoxStyle,
+              unwrapped: anyExistingBonusUnwrapped || !(opts.bonusDraw?.startSealed ?? (cfg.bonus?.defaultSealed !== false)),
               restyleOutfit: bTheme.restyleOutfit,
+              ...(plan.captionZh ? { note: plan.captionZh } : {}),
+              ...(resolvedCastNames && resolvedCastNames.length > 0 ? { castNames: resolvedCastNames } : {}),
             }
           : undefined;
         const created: MessageIllustration = {
@@ -6334,7 +6424,9 @@ export async function generateBonusBlindBoxForMessage(
     selectedCastNames?: string[];
     guestCast?: BonusGuestCharacter[];
     explicitEmptyCast?: boolean;
+    useStoryMood?: boolean;
     customNote?: string;
+    channelId?: string;
     boxTheme?: BonusBoxThemePref;
     startSealed?: boolean;
     isAutoBonus?: boolean;
@@ -6346,6 +6438,10 @@ export async function generateBonusBlindBoxForMessage(
     return null;
   }
   const bonusCfg = normalizeBonusSettings(cfg.bonus);
+  const c = ctx();
+  const floorExistingThemeIds = readMessageIllustrations(c.chat?.[messageId])
+    .map((it) => it.bonusMeta?.themeId)
+    .filter((id): id is string => Boolean(id));
   const chosenThemes =
     opts?.themes && opts.themes.length > 0
       ? opts.themes.slice(0, 3)
@@ -6353,6 +6449,7 @@ export async function generateBonusBlindBoxForMessage(
           count: opts?.count ?? bonusCfg.drawCount,
           categoryFilter: opts?.categoryFilter,
           includeNsfwOverride: opts?.includeNsfwOverride,
+          excludeIds: floorExistingThemeIds,
         });
 
   if (chosenThemes.length === 0) {
@@ -6363,13 +6460,13 @@ export async function generateBonusBlindBoxForMessage(
   }
 
   // 记录最近抽中主题冷却队列，防止连抽撞车
-  const nextRecent = [...bonusCfg.recentThemeIds, ...chosenThemes.map((t) => t.id)].slice(-10);
+  const nextRecent = [...bonusCfg.recentThemeIds, ...chosenThemes.map((t) => t.id)].slice(-12);
   updateBonusSettings({ recentThemeIds: nextRecent });
 
   if (!opts?.isAutoBonus) {
     toast(
       'info',
-      `🎁 已抽中特典企划「${chosenThemes.map((t) => t.name).join(' · ')}」，正在绘制番外盲盒…`,
+      `🎁 已抽中特典企划「${chosenThemes.map((t) => t.name).join(' · ')}」，正在后台绘制番外盲盒…`,
       undefined,
       { timeOut: 3600 },
     );
@@ -6382,27 +6479,29 @@ export async function generateBonusBlindBoxForMessage(
       selectedCastNames: opts?.selectedCastNames,
       guestCast: opts?.guestCast,
       explicitEmptyCast: opts?.explicitEmptyCast,
+      useStoryMood: opts?.useStoryMood ?? bonusCfg.useStoryMood,
       customNote: opts?.customNote,
+      channelId: opts?.channelId ?? (bonusCfg.channelId || undefined),
       boxTheme: opts?.boxTheme ?? bonusCfg.boxTheme,
       startSealed: opts?.startSealed ?? bonusCfg.defaultSealed,
     },
   });
 }
 
-export function unwrapMessageBonusIllustration(messageId: number, illustId: string): boolean {
+export function setFloorBonusDeckUnwrapped(messageId: number, unwrapped: boolean): boolean {
   const c = ctx();
   const msg = c.chat?.[messageId];
   if (!msg) return false;
   const list = readMessageIllustrations(msg);
   let changed = false;
   const next = list.map((it) => {
-    if (it.id !== illustId || !it.bonusMeta || it.bonusMeta.unwrapped) return it;
+    if (!it.bonusMeta || it.bonusMeta.unwrapped === unwrapped) return it;
     changed = true;
     return {
       ...it,
       bonusMeta: {
         ...it.bonusMeta,
-        unwrapped: true,
+        unwrapped,
       },
     };
   });
@@ -6410,6 +6509,11 @@ export function unwrapMessageBonusIllustration(messageId: number, illustId: stri
     writeMessageIllustrations(messageId, next);
   }
   return changed;
+}
+
+export function unwrapMessageBonusIllustration(messageId: number, illustId: string): boolean {
+  void illustId;
+  return setFloorBonusDeckUnwrapped(messageId, true);
 }
 
 export function applySelectiveDirectorPresetsImport(
@@ -6432,8 +6536,18 @@ export function applySelectiveBonusLibraryImport(
     selectedKeys?: ReadonlySet<string>;
     mode?: LibraryImportMode;
     dupStrategy?: LibraryDuplicateStrategy;
+    categoryStrategy?: BonusImportCategoryStrategy;
+    singleCategoryName?: string;
+    singleCategoryBase?: BonusBuiltinCategoryId;
+    singleCategoryIsNsfw?: boolean;
   },
-): { added: number; overwritten: number; skipped: number; createdCategories: number } {
+): {
+  added: number;
+  overwritten: number;
+  skipped: number;
+  createdCategories: number;
+  overflowToBaseCount: number;
+} {
   const cur = getBonusSettings();
   const res = applyBonusLibrarySelectiveImport(cur, incoming, opts);
   updateBonusSettings(res.next);
@@ -6442,5 +6556,6 @@ export function applySelectiveBonusLibraryImport(
     overwritten: res.overwritten,
     skipped: res.skipped,
     createdCategories: res.createdCategories,
+    overflowToBaseCount: res.overflowToBaseCount,
   };
 }

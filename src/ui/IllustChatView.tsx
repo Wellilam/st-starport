@@ -31,12 +31,14 @@ import {
   generateManualFloorIllustration,
   generatingFloors,
   generatingIllusts,
+  getBonusSettings,
   getDirectorPresets,
   getIllustConfig,
   activeMemoryBookNames,
   hasBaiBaiBookAvailable,
   illustTick,
   inspectBaiBaiSnapshot,
+  openBonusBoxDialog,
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
   saveCurrentAsIllustProfile,
@@ -45,6 +47,7 @@ import {
   setVibeStrength,
   toggleAutoGeneratePaused,
   toggleVibeActive,
+  updateBonusSettings,
   updateIllustConfig,
   visibleStylePresets,
 } from '../tools/illust/engine';
@@ -264,6 +267,15 @@ export function IllustChatView() {
                     ? `生成最新楼插图 (#${activeTargetFloor})`
                     : `生成第 #${activeTargetFloor} 楼插图`}
             </button>
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              disabled={activeTargetFloor < 0 || Boolean(generatingFloors.value[activeTargetFloor])}
+              title="为所选楼层手动抽取番外特典盲盒（32 套画报/日常/AU变身/私密词库）"
+              onClick={() => openBonusBoxDialog(activeTargetFloor >= 0 ? activeTargetFloor : undefined, 'draw')}
+            >
+              <i class="fa-solid fa-gift" /> 抽番外
+            </button>
             {anyGenerating && (
               <button
                 type="button"
@@ -329,6 +341,43 @@ export function IllustChatView() {
           {bookOnline && cfg.useBaiBaiBook !== false && (
             <Tag tone="ok">{(activeMemoryBookNames().join('+') || '记忆台账')}穿搭已联动</Tag>
           )}
+          {(() => {
+            const bonusCfg = getBonusSettings();
+            const bonusOn = bonusCfg.triggerMode !== 'off';
+            return (
+              <button
+                type="button"
+                class={`stm-quick-pill ${bonusOn ? 'on' : ''}`}
+                style={{ height: '22px', padding: '0 8px', fontSize: '11px' }}
+                onClick={() => {
+                  if (bonusOn) {
+                    updateBonusSettings({
+                      triggerMode: 'off',
+                      lastActiveTriggerMode: bonusCfg.triggerMode === 'always' ? 'always' : 'random',
+                    });
+                    toast('info', '已关闭番外盲盒自动随楼掉落');
+                  } else {
+                    const nextMode = bonusCfg.lastActiveTriggerMode || 'random';
+                    updateBonusSettings({ triggerMode: nextMode });
+                    toast(
+                      'success',
+                      nextMode === 'always'
+                        ? '已开启番外盲盒每楼常驻掉落'
+                        : `已开启番外盲盒自动掉落（${bonusCfg.dropChance}%）`,
+                    );
+                  }
+                }}
+                title={bonusOn ? '点此关闭番外盲盒自动掉落' : '点此开启番外盲盒自动掉落'}
+              >
+                <i class={`fa-solid ${bonusOn ? 'fa-check' : 'fa-gift'}`} />{' '}
+                {bonusOn
+                  ? bonusCfg.triggerMode === 'always'
+                    ? '番外自动:常驻'
+                    : `番外自动:${bonusCfg.dropChance}%`
+                  : '番外自动:关'}
+              </button>
+            );
+          })()}
           {cfg.backend === 'novelai' && (
             <>
               <button
