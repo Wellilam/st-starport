@@ -8,11 +8,13 @@ import {
   BUILTIN_BONUS_THEMES,
   directorPresetsDefaults,
   drawRandomBonusThemes,
+  extractBaiBaiMigrationData,
   FLUFFY_ANIMAL_SPECIES_POOL,
   hasIncomingCustomBonusCategories,
   isBuiltinBonusEdited,
   isHornedFantasyBonusTheme,
   isMultiPanelBonusTheme,
+  listBonusBackupSelectableItems,
   listResolvedBonusThemes,
   normalizeBonusSettings,
   parseBonusLibraryBackup,
@@ -375,5 +377,93 @@ describe('illustBonus (R3 32-preset parity), dual-track parsing, selective backu
         '1.15::comic::, multiple panels, diagonal split, asymmetrical layout, borderless panels, medium shot, comic sweatdrop, depth of field',
       ),
     ).toBe('medium shot, comic sweatdrop, depth of field');
+  });
+
+  it('supports player self-importing bonus presets from R3 unedited exports, full R3 settings JSON, raw arrays, code-fenced snippets, and BaiBai migration', () => {
+    // 1) 冬雪版勾选导出未改动的原厂内置词条时，解析后不再变成 0 条空包
+    const baseTheme = BUILTIN_BONUS_THEMES[0];
+    const r3UneditedExport = JSON.stringify({
+      type: 'baibai-bonus-presets',
+      version: 2,
+      library: {
+        builtinOverrides: {
+          [baseTheme.id]: {
+            name: baseTheme.name,
+            category: baseTheme.category,
+            restyleOutfit: baseTheme.restyleOutfit,
+            orientation: baseTheme.orientation,
+            enabled: true,
+            prompt: baseTheme.prompt,
+          },
+          bn_community_fork_extra: {
+            name: '社区衍生·星空露营',
+            category: 'daily',
+            restyleOutfit: true,
+            orientation: 'landscape',
+            enabled: true,
+            prompt: 'Cozy stargazing tent under the Milky Way with warm lantern light.',
+          },
+        },
+        customPresets: [],
+      },
+    });
+    const parsedR3 = parseBonusLibraryBackup(r3UneditedExport);
+    expect(parsedR3.includedBuiltinIds).toContain(baseTheme.id);
+    expect(parsedR3.customThemes.some((t) => t.name === '社区衍生·星空露营')).toBe(true);
+    const selectableR3 = listBonusBackupSelectableItems(parsedR3);
+    expect(selectableR3.length).toBe(2);
+
+    // 2) 兼容完整冬雪版插件配置备份 JSON（路径在 root.autoTag.bonus）
+    const fullBbiSettingsJson = JSON.stringify({
+      defaultBackend: 'nai',
+      nai: { plans: [] },
+      autoTag: {
+        enabled: true,
+        bonus: {
+          mode: 'random',
+          probability: 40,
+          customCategories: [{ id: 'cat_fest', name: '节日企划', baseCategory: 'daily' }],
+          customPresets: [
+            {
+              id: 'bn_c1',
+              name: '中秋灯会夜游',
+              category: 'cat_fest',
+              restyleOutfit: true,
+              orientation: 'portrait',
+              enabled: true,
+              prompt: 'Lantern festival night stroll with glowing rabbit lanterns.',
+            },
+          ],
+          builtinOverrides: {},
+        },
+      },
+    });
+    const parsedFullSettings = parseBonusLibraryBackup(fullBbiSettingsJson);
+    expect(parsedFullSettings.customCategories).toHaveLength(1);
+    expect(parsedFullSettings.customThemes[0].name).toBe('中秋灯会夜游');
+
+    // 3) 兼容玩家在聊天软件直接复制粘贴 ```json 数组 ``` 或单条 { name, prompt } JSON
+    const fencedArray = '```json\n[{"name":"雨后花房下午茶","prompt":"Glass conservatory tea party after rain","category":"日常偷闲"}]\n```';
+    const parsedArr = parseBonusLibraryBackup(fencedArray);
+    expect(parsedArr.customThemes).toHaveLength(1);
+    expect(parsedArr.customThemes[0].name).toBe('雨后花房下午茶');
+    expect(parsedArr.customThemes[0].category).toBe('daily');
+
+    const singleObj = JSON.stringify({
+      name: '古堡烛光假面舞会',
+      prompt: 'Gothic candlelit masquerade ball with ornate venetian masks.',
+      category: 'au',
+    });
+    const parsedSingle = parseBonusLibraryBackup(singleObj);
+    expect(parsedSingle.customThemes).toHaveLength(1);
+    expect(parsedSingle.customThemes[0].category).toBe('au');
+
+    // 4) 从已安装的柏宝绘冬雪版迁移时自动提取 autoTag.bonus 中的玩家自建特典
+    const migrated = extractBaiBaiMigrationData({
+      baibaiImage: JSON.parse(fullBbiSettingsJson),
+    });
+    expect(migrated.bonusLibrary?.customThemes).toHaveLength(1);
+    expect(migrated.bonusLibrary?.customThemes[0].name).toBe('中秋灯会夜游');
+    expect(migrated.summary.bonusCustomCount).toBe(1);
   });
 });

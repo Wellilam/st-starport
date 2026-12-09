@@ -40,6 +40,8 @@ import {
   splitCleanTags,
   stylePresetsForBackend,
   summarizeFloorPreviewText,
+  syncPlanSlotsFromPresentCharacters,
+  syncPresentCharactersFromLegacySlot,
   validateAndAssemblePrompts,
   type DirectorScenePlan,
   type MessageIllustration,
@@ -1296,5 +1298,84 @@ describe('GPT / Image-2 image generation protocol & prompt assembly', () => {
     expect(refined.user).toContain('snowflakes on eyelashes');
     expect(resolveIllustConfig({}).selectionPreviewMode).toBe(true);
     expect(resolveIllustConfig({ selectionPreviewMode: false }).selectionPreviewMode).toBe(false);
+  });
+
+  it('sends tweaked presentCharacters & synced legacy dynamic slots to NovelAI regardless of whether characters are in roster', () => {
+    // 1) 未建档角色（如关闭自动生成人物后空角色库）：划线微调只改了 presentCharacters[0].dynamicTags 时，必须以微调后新词送往 NAI 分区，绝不回落旧 charDynamicTags
+    const tweakedUnrosteredSolo = validateAndAssemblePrompts({
+      plan: {
+        cast: 'char',
+        anchorText: '',
+        captionZh: '微调测试',
+        charDynamicTags: 'old_unwanted_jacket, frown',
+        userDynamicTags: '',
+        interactionTags: 'upper body, depth of field',
+        sceneTags: 'cafe interior, warm lighting',
+        presentCharacters: [
+          { name: '苏叶', dynamicTags: 'white sundress, gentle smile, holding teacup' },
+        ],
+      },
+      roster: [],
+      charName: '苏叶',
+      userName: '你',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+      naiUseCharPrompts: true,
+    });
+    expect(tweakedUnrosteredSolo.characterPrompts).toHaveLength(1);
+    expect(tweakedUnrosteredSolo.characterPrompts[0].prompt).toContain('white sundress');
+    expect(tweakedUnrosteredSolo.characterPrompts[0].prompt).toContain('holding teacup');
+    expect(tweakedUnrosteredSolo.characterPrompts[0].prompt).not.toContain('old_unwanted_jacket');
+    expect(tweakedUnrosteredSolo.fullPrompt).toContain('white sundress');
+    expect(tweakedUnrosteredSolo.fullPrompt).not.toContain('old_unwanted_jacket');
+
+    // 2) 空角色库下的双人/多人 presentCharacters 微调：完整保留各自分区且不丢失微调词
+    const tweakedUnrosteredDuo = validateAndAssemblePrompts({
+      plan: {
+        cast: 'both',
+        anchorText: '',
+        captionZh: '双人空库微调',
+        charDynamicTags: 'stale_coat',
+        userDynamicTags: 'stale_hoodie',
+        interactionTags: 'medium shot, eye contact',
+        sceneTags: 'rooftop, sunset',
+        presentCharacters: [
+          { name: '苏叶', dynamicTags: '1girl, navy cardigan, smiling' },
+          { name: '你', dynamicTags: '1boy, crisp white shirt, holding umbrella' },
+        ],
+      },
+      roster: [],
+      charName: '苏叶',
+      userName: '你',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+      naiUseCharPrompts: true,
+    });
+    expect(tweakedUnrosteredDuo.characterPrompts).toHaveLength(2);
+    expect(tweakedUnrosteredDuo.characterPrompts[0].prompt).toContain('navy cardigan');
+    expect(tweakedUnrosteredDuo.characterPrompts[0].prompt).not.toContain('stale_coat');
+    expect(tweakedUnrosteredDuo.characterPrompts[1].prompt).toContain('crisp white shirt');
+    expect(tweakedUnrosteredDuo.characterPrompts[1].prompt).not.toContain('stale_hoodie');
+
+    // 3) 插图卡微调重绘双向槽位同步：修改单槽或 presentCharacters 均同步联动并清除过期角色级 nl
+    const syncedFromPresent = syncPlanSlotsFromPresentCharacters(
+      { cast: 'both', charDynamicTags: 'old_a', userDynamicTags: 'old_b' },
+      [
+        { name: '苏叶', dynamicTags: 'new_char_dress' },
+        { name: '你', dynamicTags: 'new_user_suit' },
+      ],
+      { charName: '苏叶', userName: '你' },
+    );
+    expect(syncedFromPresent.charDynamicTags).toBe('new_char_dress');
+    expect(syncedFromPresent.userDynamicTags).toBe('new_user_suit');
+
+    const syncedFromLegacy = syncPresentCharactersFromLegacySlot(
+      [{ name: '苏叶', dynamicTags: 'old_a', nl: 'She wears an old black coat.' }],
+      'char',
+      'red kimono, smiling',
+      { charName: '苏叶', userName: '你', cast: 'char' },
+    );
+    expect(syncedFromLegacy?.[0].dynamicTags).toBe('red kimono, smiling');
+    expect(syncedFromLegacy?.[0].nl).toBeUndefined();
   });
 });

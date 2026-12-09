@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.15.js",
-  "css": "dist/style-3.2.15.css",
+  "js": "dist/entry-3.2.16.js",
+  "css": "dist/style-3.2.16.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.15",
+  "version": "3.2.16",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "角色库与番外盲盒体验优化：番外盲盒永不自动往角色库生成新人物；角色库顶部新增醒目的「生图时自动生成新人物」开关与「多选删除」（支持全选本卡、仅选 AI 生成角色、一键批量删除）；同步接入冬雪版 32 套番外词库、3D 多页盲盒舞台及手机端丝滑滚动修复。"
+  "stn_whats_new": "微调生词直达 NovelAI 与番外自导入全入口升级：修复划线生词微调（含未建档/空角色库场景与直接点确认生图时的未应用修改想法）及插图卡「微调重绘」修改人物动作/服饰 Tag 后未同步送往 NovelAI 角色分区的问题，微调重绘支持按角色分槽编辑与实时预览合成词；番外工坊（双标签页一键选文件 + 直接粘贴 JSON 文本）、星港全局「导入文件」拖拽及柏宝绘迁移同步全面支持导入玩家自建与群友分享的番外特典词库。"
 }

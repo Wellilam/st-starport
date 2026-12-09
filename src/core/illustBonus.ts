@@ -1758,6 +1758,8 @@ export interface ParsedBonusLibraryBackup {
   customCategories: BonusCustomCategory[];
   customThemes: BonusThemePreset[];
   builtinOverrides: Record<string, Partial<Omit<BonusThemePreset, 'id' | 'builtin'>>>;
+  /** 备份包中显式勾选导出但内容与内置完全一致的内置主题 ID（导入时仍可在列表展示并自动启用，避免显示 0 条） */
+  includedBuiltinIds?: string[];
 }
 
 export function hasIncomingCustomBonusCategories(data: ParsedBonusLibraryBackup | null | undefined): boolean {
@@ -1785,7 +1787,10 @@ export function suggestBonusImportCategoryName(fileName?: string): string {
 }
 
 export function listBonusBackupSelectableItems(
-  data: Pick<BonusSettings, 'customCategories' | 'customThemes' | 'builtinOverrides'>,
+  data: Pick<BonusSettings, 'customCategories' | 'customThemes' | 'builtinOverrides'> & {
+    includedBuiltinIds?: readonly string[];
+  },
+  opts?: { includeAllBuiltins?: boolean },
 ): BonusBackupSelectableItem[] {
   const catMap = new Map((data.customCategories ?? []).map((c) => [c.id, c.name]));
   const resolveCatName = (rawCat: string): string => {
@@ -1795,6 +1800,7 @@ export function listBonusBackupSelectableItems(
     }
     return catMap.get(norm) ?? BONUS_BUILTIN_CATEGORY_LABELS.daily;
   };
+  const includedSet = new Set((data.includedBuiltinIds ?? []).map((id) => resolveBuiltinBonusId(id)));
   const out: BonusBackupSelectableItem[] = [];
   for (const t of data.customThemes ?? []) {
     out.push({
@@ -1807,12 +1813,21 @@ export function listBonusBackupSelectableItems(
   }
   for (const b of BUILTIN_BONUS_THEMES) {
     const ov = data.builtinOverrides?.[b.id];
-    if (ov && Object.keys(ov).length > 0) {
+    const hasOv = Boolean(ov && Object.keys(ov).length > 0);
+    if (hasOv) {
       out.push({
         key: `bo:${b.id}`,
-        categoryLabel: resolveCatName(ov.category ?? b.category),
-        label: `${ov.name ?? b.name}（内置微调）`,
-        detail: '内置主题自定义微调',
+        categoryLabel: resolveCatName(ov!.category ?? b.category),
+        label: `${ov!.name ?? b.name}（内置微调）`,
+        detail: `${(ov!.restyleOutfit ?? b.restyleOutfit) ? '换装/AU' : '保留穿搭'} · ${(ov!.prompt ?? b.prompt).slice(0, 48)}…`,
+        builtin: true,
+      });
+    } else if (includedSet.has(b.id) || opts?.includeAllBuiltins) {
+      out.push({
+        key: `bo:${b.id}`,
+        categoryLabel: resolveCatName(b.category),
+        label: b.name,
+        detail: `${b.restyleOutfit ? '换装/AU' : '保留穿搭'} · ${b.prompt.slice(0, 48)}${b.prompt.length > 48 ? '…' : ''}`,
         builtin: true,
       });
     }
@@ -1828,8 +1843,32 @@ export function serializeBonusLibraryBackup(
   const pick = (k: string) => !selectedKeys || selectedKeys.has(k);
   const customThemes = norm.customThemes.filter((t) => pick(`ct:${t.id}`));
   const builtinOverrides: BonusSettings['builtinOverrides'] = {};
-  for (const [id, ov] of Object.entries(norm.builtinOverrides)) {
-    if (pick(`bo:${id}`)) builtinOverrides[id] = ov;
+  const builtinById = new Map(BUILTIN_BONUS_THEMES.map((b) => [b.id, b]));
+  if (!selectedKeys) {
+    for (const [id, ov] of Object.entries(norm.builtinOverrides)) {
+      if (ov && Object.keys(ov).length > 0) builtinOverrides[id] = ov;
+    }
+  } else {
+    for (const key of selectedKeys) {
+      if (!key.startsWith('bo:')) continue;
+      const id = resolveBuiltinBonusId(key.slice(3));
+      const base = builtinById.get(id);
+      if (!base) continue;
+      const ov = norm.builtinOverrides[id];
+      if (ov && Object.keys(ov).length > 0) {
+        builtinOverrides[id] = ov;
+      } else {
+        // 与冬雪版 serializeBonusBackup 对齐：玩家显式勾选导出原版内置主题时写出完整快照，供跨端分享与启用
+        builtinOverrides[id] = {
+          name: base.name,
+          category: base.category,
+          restyleOutfit: base.restyleOutfit,
+          orientation: base.orientation,
+          enabled: base.enabled,
+          prompt: base.prompt,
+        };
+      }
+    }
   }
   const referencedCatIds = new Set<string>([
     ...customThemes.map((t) => t.category),
@@ -1861,26 +1900,108 @@ export function serializeBonusLibraryBackup(
   );
 }
 
+function stripJsonCodeFence(rawText: string): string {
+  const trimmed = String(rawText ?? '').trim();
+  const fenced = /^```(?:json|jsonc)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+function resolveCategoryByNameOrId(
+  rawCat: unknown,
+  catIds: ReadonlySet<string>,
+  customCategories: readonly BonusCustomCategory[],
+): string {
+  const str = String(rawCat ?? '').trim();
+  if (!str) return 'daily';
+  const norm = normalizeLegacyBonusCategoryId(str);
+  if (catIds.has(norm)) return norm;
+  const low = str.toLowerCase();
+  for (const bid of BONUS_BUILTIN_CATEGORY_IDS) {
+    if (BONUS_BUILTIN_CATEGORY_LABELS[bid].toLowerCase() === low) return bid;
+  }
+  const hitCustom = customCategories.find((c) => c.name.trim().toLowerCase() === low);
+  if (hitCustom) return hitCustom.id;
+  return 'daily';
+}
+
 export function parseBonusLibraryBackup(jsonText: string): ParsedBonusLibraryBackup {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(String(jsonText ?? '').trim());
+    parsed = JSON.parse(stripJsonCodeFence(jsonText));
   } catch {
-    throw new Error('特典词库文件不是有效的 JSON 格式');
+    throw new Error('特典词库内容不是有效的 JSON 格式');
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!parsed || typeof parsed !== 'object') {
     throw new Error('特典词库 JSON 结构无效');
   }
+
+  // 支持直接传入纯词条数组：[{ name, prompt, category?, restyleOutfit?, orientation? }, ...]
+  if (Array.isArray(parsed)) {
+    const arrThemes: BonusThemePreset[] = [];
+    const builtinIds = new Set(BUILTIN_BONUS_THEMES.map((t) => t.id));
+    const usedIds = new Set<string>(builtinIds);
+    for (let i = 0; i < parsed.length; i++) {
+      const item = parsed[i];
+      if (!item || typeof item !== 'object') continue;
+      const t = item as Record<string, unknown>;
+      const name = String(t.name ?? t.title ?? '').trim();
+      const prompt = String(t.prompt ?? t.content ?? t.description ?? '').trim();
+      if (!name || !prompt) continue;
+      const rawId = String(t.id ?? '').trim();
+      const id = rawId && !usedIds.has(rawId) ? rawId : `sp_bn_imp_${i + 1}`;
+      usedIds.add(id);
+      const category = resolveCategoryByNameOrId(t.category, new Set(BONUS_BUILTIN_CATEGORY_IDS), []);
+      const orient =
+        t.orientation === 'portrait' || t.orientation === 'landscape' ? t.orientation : 'auto';
+      arrThemes.push({
+        id,
+        name: name.slice(0, 48),
+        category,
+        restyleOutfit: t.restyleOutfit !== false,
+        orientation: orient,
+        enabled: t.enabled !== false,
+        prompt,
+        builtin: false,
+      });
+    }
+    if (arrThemes.length === 0) {
+      throw new Error('JSON 数组中未识别到包含 name 与 prompt 的番外特典词条');
+    }
+    return { customCategories: [], customThemes: arrThemes, builtinOverrides: {} };
+  }
+
   const root = parsed as Record<string, unknown>;
-  // 依次兼容：冬雪版 v2 `root.library`、冬雪版 v1 `root.settings`、星港完整备份 `root.bonus`、以及顶层直铺结构
+  const asObj = (v: unknown): Record<string, unknown> | null =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+
+  // 依次兼容：
+  // 1) 冬雪版 v2 `root.library`
+  // 2) 冬雪版整包设置 `root.autoTag.bonus`
+  // 3) 星港整包设置 `root.illust.bonus` / `root.data.bonus` / `root.bonus`
+  // 4) 冬雪版 v1 `root.settings`
+  // 5) 顶层直铺结构或单条 `{ name, prompt }` 主题对象
+  const autoTagBonus = asObj(asObj(root.autoTag)?.bonus);
+  const illustBonus = asObj(asObj(root.illust)?.bonus);
+  const dataBonus = asObj(asObj(root.data)?.bonus);
   const src: Record<string, unknown> =
-    root.library && typeof root.library === 'object' && !Array.isArray(root.library)
-      ? (root.library as Record<string, unknown>)
-      : root.settings && typeof root.settings === 'object' && !Array.isArray(root.settings)
-        ? (root.settings as Record<string, unknown>)
-        : root.bonus && typeof root.bonus === 'object' && !Array.isArray(root.bonus)
-          ? (root.bonus as Record<string, unknown>)
-          : root;
+    asObj(root.library) ??
+    autoTagBonus ??
+    illustBonus ??
+    dataBonus ??
+    asObj(root.bonus) ??
+    asObj(root.settings) ??
+    root;
+
+  const singleInlineTheme =
+    typeof src.name === 'string' &&
+    src.name.trim() &&
+    typeof src.prompt === 'string' &&
+    src.prompt.trim() &&
+    !('first_mes' in root) &&
+    !('prompts' in root) &&
+    !('prefixTags' in root)
+      ? [src]
+      : null;
 
   const rawThemes = Array.isArray(src.customThemes)
     ? src.customThemes
@@ -1888,7 +2009,11 @@ export function parseBonusLibraryBackup(jsonText: string): ParsedBonusLibraryBac
       ? src.customPresets
       : Array.isArray(src.presets)
         ? src.presets
-        : null;
+        : Array.isArray(src.themes)
+          ? src.themes
+          : Array.isArray(src.items)
+            ? src.items
+            : singleInlineTheme;
   const rawOverrides =
     src.builtinOverrides && typeof src.builtinOverrides === 'object' && !Array.isArray(src.builtinOverrides)
       ? (src.builtinOverrides as Record<string, Partial<Omit<BonusThemePreset, 'id' | 'builtin'>>>)
@@ -1896,7 +2021,7 @@ export function parseBonusLibraryBackup(jsonText: string): ParsedBonusLibraryBac
   const rawCats = Array.isArray(src.customCategories) ? src.customCategories : [];
 
   if (!rawThemes && !rawOverrides && rawCats.length === 0) {
-    throw new Error('未在文件中识别到番外特典盲盒词条（支持星港与柏宝绘冬雪版特典词库 JSON）');
+    throw new Error('未在文件中识别到番外特典词条（支持星绘词库、柏宝绘冬雪版词库/整包设置，以及含 name + prompt 的 JSON）');
   }
 
   // 解析阶段允许超过 8 个原包自定义分类（上限 128），由 applyBonusLibrarySelectiveImport 的分类防爆策略统一收口！
@@ -1925,10 +2050,19 @@ export function parseBonusLibraryBackup(jsonText: string): ParsedBonusLibraryBac
 
   const builtinIds = new Set(BUILTIN_BONUS_THEMES.map((t) => t.id));
   const builtinOverrides: BonusSettings['builtinOverrides'] = {};
+  const includedBuiltinIds: string[] = [];
+  const promotedUnknownBuiltins: Record<string, unknown>[] = [];
   if (rawOverrides) {
     for (const [rawKey, ov] of Object.entries(rawOverrides)) {
+      if (!ov || typeof ov !== 'object') continue;
       const id = resolveBuiltinBonusId(rawKey);
-      if (!builtinIds.has(id) || !ov || typeof ov !== 'object') continue;
+      if (!builtinIds.has(id)) {
+        // 若第三方改版在 builtinOverrides 里新增了本地不存在的内置 ID 且带有完整 name + prompt，自动升格为自定义词条绝不丢数据！
+        if (typeof ov.name === 'string' && ov.name.trim() && typeof ov.prompt === 'string' && ov.prompt.trim()) {
+          promotedUnknownBuiltins.push({ id: rawKey, ...ov });
+        }
+        continue;
+      }
       const cleanOv: Partial<Omit<BonusThemePreset, 'id' | 'builtin'>> = {};
       if (typeof ov.name === 'string' && ov.name.trim()) cleanOv.name = ov.name.trim();
       if (typeof ov.prompt === 'string' && ov.prompt.trim()) cleanOv.prompt = ov.prompt.trim();
@@ -1938,28 +2072,31 @@ export function parseBonusLibraryBackup(jsonText: string): ParsedBonusLibraryBac
         cleanOv.orientation = ov.orientation;
       }
       if (typeof ov.category === 'string' && ov.category.trim()) {
-        const normCat = normalizeLegacyBonusCategoryId(ov.category);
-        if (catIds.has(normCat)) cleanOv.category = normCat;
+        cleanOv.category = resolveCategoryByNameOrId(ov.category, catIds, customCategories);
       }
       const pruned = pruneBuiltinBonusOverride(id, cleanOv);
-      if (pruned) builtinOverrides[id] = pruned;
+      if (pruned) {
+        builtinOverrides[id] = pruned;
+      } else {
+        includedBuiltinIds.push(id);
+      }
     }
   }
 
   const customThemes: BonusThemePreset[] = [];
   const usedIds = new Set<string>(builtinIds);
-  for (let i = 0; i < (rawThemes ?? []).length; i++) {
-    const item = (rawThemes ?? [])[i];
+  const combinedRawThemes = [...(rawThemes ?? []), ...promotedUnknownBuiltins];
+  for (let i = 0; i < combinedRawThemes.length; i++) {
+    const item = combinedRawThemes[i];
     if (!item || typeof item !== 'object') continue;
     const t = item as Record<string, unknown>;
-    const name = String(t.name ?? '').trim();
-    const prompt = String(t.prompt ?? '').trim();
+    const name = String(t.name ?? t.title ?? '').trim();
+    const prompt = String(t.prompt ?? t.content ?? t.description ?? '').trim();
     if (!name || !prompt) continue;
     const rawId = String(t.id ?? '').trim();
     const id = rawId && !usedIds.has(rawId) ? rawId : `sp_bn_imp_${i + 1}`;
     usedIds.add(id);
-    const normCat = normalizeLegacyBonusCategoryId(t.category);
-    const category = catIds.has(normCat) ? normCat : 'daily';
+    const category = resolveCategoryByNameOrId(t.category, catIds, customCategories);
     const orient =
       t.orientation === 'portrait' || t.orientation === 'landscape' ? t.orientation : 'auto';
     customThemes.push({
@@ -1978,6 +2115,7 @@ export function parseBonusLibraryBackup(jsonText: string): ParsedBonusLibraryBac
     customCategories,
     customThemes,
     builtinOverrides,
+    ...(includedBuiltinIds.length > 0 ? { includedBuiltinIds: [...new Set(includedBuiltinIds)] } : {}),
   };
 }
 
@@ -2204,6 +2342,25 @@ export function applyBonusLibrarySelectiveImport(
     } else {
       nextBuiltinOverrides[id] = pruned;
       added++;
+    }
+  }
+
+  for (const rawId of incoming.includedBuiltinIds ?? []) {
+    const id = resolveBuiltinBonusId(rawId);
+    if (!pick(`bo:${id}`) && !pick(`bo:${rawId}`)) continue;
+    const base = BUILTIN_BONUS_THEMES.find((b) => b.id === id);
+    if (!base) continue;
+    // 若本地此前禁用或改写了该内置词条，按合并策略恢复为原版并确保启用
+    const localOv = nextBuiltinOverrides[id];
+    if (localOv && Object.keys(localOv).length > 0) {
+      if (mode === 'merge' && (dupStrategy === 'skip' || dupStrategy === 'copy')) {
+        skipped++;
+      } else {
+        delete nextBuiltinOverrides[id];
+        overwritten++;
+      }
+    } else {
+      overwritten++;
     }
   }
 

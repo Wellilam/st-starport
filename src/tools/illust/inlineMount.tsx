@@ -7,7 +7,7 @@
  * 4. 插图卡支持：点击大图灯箱预览、展开分槽 Tag 微调重绘、一键设为当前 User 头像、用此图新建人设、下载与删除。
  */
 import { render } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import {
   DISPLAY_SIZE_HEIGHTS,
@@ -27,12 +27,15 @@ import {
   normalizeDirectorPresets,
   OAI_IMAGE_MODELS,
   shouldTriggerAutoBonusOnFloor,
+  syncPlanSlotsFromPresentCharacters,
   type CastKind,
   type DirectorScenePlan,
   type MessageIllustration,
+  type SceneCharacterAppearance,
 } from '../../core/illust';
-import { confirmText, ctx, settings, toast, type Any, type IllustBackendId } from '../../st/st';
+import { confirmText, ctx, currentCharacter, settings, toast, type Any, type IllustBackendId } from '../../st/st';
 import {
+  activeUserInfo,
   addIllustrationToUserRotation,
   bindImageAsCharacterRef,
   cancelFloorGeneration,
@@ -52,6 +55,7 @@ import {
   naiQuotaLoading,
   naiQuotaSnap,
   openBonusBoxDialog,
+  previewAssembledPromptForPlan,
   pruneChatIllustrationsByImagePaths,
   pruneChatTimelineForCurrentFloors,
   readMessageIllustrations,
@@ -123,8 +127,16 @@ function IllustCard({
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>(item.plan.orientation ?? (item.width > item.height ? 'landscape' : 'portrait'));
   const [captionZh, setCaptionZh] = useState(item.plan.captionZh);
   const [anchorText, setAnchorText] = useState(item.plan.anchorText);
-  const [charTags, setCharTags] = useState(item.plan.charDynamicTags);
-  const [userTags, setUserTags] = useState(item.plan.userDynamicTags);
+  const [charTags, setCharTags] = useState(
+    () => item.plan.charDynamicTags || item.plan.presentCharacters?.[0]?.dynamicTags || '',
+  );
+  const [userTags, setUserTags] = useState(
+    () => item.plan.userDynamicTags || item.plan.presentCharacters?.[1]?.dynamicTags || '',
+  );
+  const [presentChars, setPresentChars] = useState<SceneCharacterAppearance[]>(
+    () => item.plan.presentCharacters?.map((c) => ({ ...c })) ?? [],
+  );
+  const [nlSummary, setNlSummary] = useState(() => item.plan.nlSummary ?? '');
   const [interTags, setInterTags] = useState(item.plan.interactionTags);
   const [sceneTags, setSceneTags] = useState(item.plan.sceneTags);
   const [busyAvatar, setBusyAvatar] = useState(false);
@@ -135,8 +147,10 @@ function IllustCard({
     setOrientation(item.plan.orientation ?? (item.width > item.height ? 'landscape' : 'portrait'));
     setCaptionZh(item.plan.captionZh);
     setAnchorText(item.plan.anchorText);
-    setCharTags(item.plan.charDynamicTags);
-    setUserTags(item.plan.userDynamicTags);
+    setCharTags(item.plan.charDynamicTags || item.plan.presentCharacters?.[0]?.dynamicTags || '');
+    setUserTags(item.plan.userDynamicTags || item.plan.presentCharacters?.[1]?.dynamicTags || '');
+    setPresentChars(item.plan.presentCharacters?.map((c) => ({ ...c })) ?? []);
+    setNlSummary(item.plan.nlSummary ?? '');
     setInterTags(item.plan.interactionTags);
     setSceneTags(item.plan.sceneTags);
   }, [item.activeVersionIndex, item.imageUrl]);
@@ -204,20 +218,80 @@ function IllustCard({
     illustErrors.value = next;
   };
 
-  const buildCurrentPlan = (): DirectorScenePlan => ({
+  const cardCharName = String(currentCharacter()?.name || ctx()?.chat?.[messageId]?.name || '');
+  const cardUserName = activeUserInfo().name;
+
+  const updatePresentCharsSynced = (nextList: SceneCharacterAppearance[], nextCastOverride?: CastKind) => {
+    setPresentChars(nextList);
+    if (nextList.length > 0) {
+      const synced = syncPlanSlotsFromPresentCharacters(
+        { cast: nextCastOverride ?? cast, charDynamicTags: charTags, userDynamicTags: userTags },
+        nextList,
+        { charName: cardCharName, userName: cardUserName },
+      );
+      setCharTags(synced.charDynamicTags);
+      setUserTags(synced.userDynamicTags);
+    }
+  };
+
+  const buildCurrentPlan = (): DirectorScenePlan => {
+    const cleanedPresent =
+      cast !== 'scenery'
+        ? presentChars
+            .map((c) => ({
+              name: c.name.trim(),
+              ...(c.dynamicTags?.trim() ? { dynamicTags: c.dynamicTags.trim() } : {}),
+              ...(c.nl?.trim() ? { nl: c.nl.trim() } : {}),
+            }))
+            .filter((c) => Boolean(c.name || c.dynamicTags))
+        : [];
+    const syncedSlots =
+      cleanedPresent.length > 0
+        ? syncPlanSlotsFromPresentCharacters(
+            { cast, charDynamicTags: charTags, userDynamicTags: userTags },
+            cleanedPresent,
+            { charName: cardCharName, userName: cardUserName },
+          )
+        : null;
+    const trimmedNl = nlSummary.trim();
+    return {
+      cast,
+      orientation,
+      captionZh: captionZh.trim() || item.plan.captionZh,
+      anchorText: anchorText.trim() || item.plan.anchorText,
+      charDynamicTags: syncedSlots ? syncedSlots.charDynamicTags : charTags,
+      userDynamicTags: syncedSlots ? syncedSlots.userDynamicTags : userTags,
+      interactionTags: interTags,
+      sceneTags: sceneTags,
+      ...(item.plan.directorModeId ? { directorModeId: item.plan.directorModeId } : {}),
+      ...(trimmedNl ? { nlSummary: trimmedNl } : {}),
+      ...(cleanedPresent.length > 0 ? { presentCharacters: cleanedPresent } : {}),
+    };
+  };
+
+  const liveAssembledPreview = useMemo(() => {
+    if (!editing) return null;
+    try {
+      const p = buildCurrentPlan();
+      return previewAssembledPromptForPlan(messageId, p, p.anchorText, p.directorModeId);
+    } catch {
+      return null;
+    }
+  }, [
+    editing,
+    messageId,
     cast,
     orientation,
-    captionZh: captionZh.trim() || item.plan.captionZh,
-    anchorText: anchorText.trim() || item.plan.anchorText,
-    charDynamicTags: charTags,
-    userDynamicTags: userTags,
-    interactionTags: interTags,
-    sceneTags: sceneTags,
-    ...(item.plan.nlSummary ? { nlSummary: item.plan.nlSummary } : {}),
-    ...(cast !== 'scenery' && item.plan.presentCharacters?.length
-      ? { presentCharacters: item.plan.presentCharacters }
-      : {}),
-  });
+    captionZh,
+    anchorText,
+    charTags,
+    userTags,
+    presentChars,
+    nlSummary,
+    interTags,
+    sceneTags,
+    illustTick.value,
+  ]);
 
   const onRedraw = () => {
     const nextPlan = buildCurrentPlan();
@@ -631,7 +705,17 @@ function IllustCard({
           <div class="stm-illust-editor-grid">
             <label class="stn-field">
               <span class="stn-field-head"><span class="stn-field-label">登场人物范围</span></span>
-              <select class="text_pole stn-select" value={cast} onChange={(e) => setCast((e.currentTarget as HTMLSelectElement).value as CastKind)}>
+              <select
+                class="text_pole stn-select"
+                value={cast}
+                onChange={(e) => {
+                  const nextCast = (e.currentTarget as HTMLSelectElement).value as CastKind;
+                  setCast(nextCast);
+                  if (presentChars.length > 0 && nextCast !== 'scenery') {
+                    updatePresentCharsSynced(presentChars, nextCast);
+                  }
+                }}
+              >
                 <option value="char">仅角色 (Char + solo)</option>
                 <option value="user">仅玩家 (User + solo)</option>
                 <option value="both">双人同框 (自动去 solo + 分区)</option>
@@ -650,13 +734,69 @@ function IllustCard({
             <span class="stn-field-head"><span class="stn-field-label">画面小标题</span></span>
             <input class="text_pole" value={captionZh} onInput={(e) => setCaptionZh((e.currentTarget as HTMLInputElement).value)} />
           </label>
-          {cast !== 'user' && cast !== 'scenery' && (
+          {cast !== 'scenery' && presentChars.length > 0 && (
+            <div class="stm-sel-chars-box" style={{ marginBottom: '6px' }}>
+              <div class="stm-sel-chars-head">
+                <span>出场人物与神态动作（直接写入对应角色分区）</span>
+                <button
+                  type="button"
+                  class="stm-subapi-cfg-btn"
+                  onClick={() => updatePresentCharsSynced([...presentChars, { name: '', dynamicTags: 'looking at viewer' }])}
+                >
+                  + 添加人物
+                </button>
+              </div>
+              <div class="stm-sel-char-rows">
+                {presentChars.map((ch, idx) => (
+                  <div key={idx} class="stm-sel-char-row">
+                    <input
+                      type="text"
+                      class="text_pole stn-input stm-sel-char-name"
+                      placeholder="角色真名"
+                      value={ch.name}
+                      onInput={(e) => {
+                        const val = (e.currentTarget as HTMLInputElement).value;
+                        updatePresentCharsSynced(
+                          presentChars.map((c, i) => (i === idx ? { ...c, name: val } : c)),
+                        );
+                      }}
+                    />
+                    <input
+                      type="text"
+                      class="text_pole stn-input stm-sel-char-tags"
+                      placeholder="本幕神态、动作、临时服饰（英文 Tag，逗号分隔）"
+                      value={ch.dynamicTags || ''}
+                      onInput={(e) => {
+                        const val = (e.currentTarget as HTMLInputElement).value;
+                        updatePresentCharsSynced(
+                          presentChars.map((c, i) => {
+                            if (i !== idx) return c;
+                            const { nl: _staleNl, ...rest } = c;
+                            return { ...rest, dynamicTags: val };
+                          }),
+                        );
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="stm-sel-char-del"
+                      title="移除此人物分槽"
+                      onClick={() => updatePresentCharsSynced(presentChars.filter((_, i) => i !== idx))}
+                    >
+                      <i class="fa-solid fa-xmark" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {cast !== 'user' && cast !== 'scenery' && presentChars.length === 0 && (
             <label class="stn-field">
               <span class="stn-field-head"><span class="stn-field-label">角色动态神态 / 动作 / 临时服饰 Tag</span></span>
               <input class="text_pole" value={charTags} placeholder="例如 smiling, looking at viewer, white dress" onInput={(e) => setCharTags((e.currentTarget as HTMLInputElement).value)} />
             </label>
           )}
-          {(cast === 'user' || cast === 'both') && (
+          {(cast === 'user' || cast === 'both') && presentChars.length === 0 && (
             <label class="stn-field">
               <span class="stn-field-head"><span class="stn-field-label">User 动态神态 / 动作 / 临时服饰 Tag</span></span>
               <input class="text_pole" value={userTags} placeholder="例如 surprised, holding umbrella" onInput={(e) => setUserTags((e.currentTarget as HTMLInputElement).value)} />
@@ -670,12 +810,46 @@ function IllustCard({
             <span class="stn-field-head"><span class="stn-field-label">场景环境与光影氛围 Tag</span></span>
             <input class="text_pole" value={sceneTags} placeholder="例如 night, rain, warm indoor lighting" onInput={(e) => setSceneTags((e.currentTarget as HTMLInputElement).value)} />
           </label>
+          {(Boolean(nlSummary.trim()) || (cfg.backend === 'novelai' && cfg.naiNaturalLanguage)) && (
+            <label class="stn-field">
+              <span class="stn-field-head"><span class="stn-field-label">英文自然语言画面补充（NAI 自然语言增强）</span></span>
+              <input
+                class="text_pole"
+                value={nlSummary}
+                placeholder="可留空；若与新改的 Tag 不符可直接清空或改写"
+                onInput={(e) => setNlSummary((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+          )}
           <label class="stn-field">
             <span class="stn-field-head"><span class="stn-field-label">锚定正文原句</span><small class="stn-field-hint">用于定位内嵌段落</small></span>
             <input class="text_pole" value={anchorText} onInput={(e) => setAnchorText((e.currentTarget as HTMLInputElement).value)} />
           </label>
+          {liveAssembledPreview && (
+            <details class="stm-illust-raw-preview">
+              <summary>查看重绘将发送给 {cfg.backend} 的实时合成提示词</summary>
+              {liveAssembledPreview.characterPrompts.length > 0 ? (
+                <div class="stm-sel-preview-box">
+                  <div>
+                    <b>全局底包 (Base Prompt)：</b>
+                    <code>{liveAssembledPreview.basePrompt}</code>
+                  </div>
+                  <div class="stm-sel-preview-parts">
+                    {liveAssembledPreview.characterPrompts.map((cp, idx) => (
+                      <div key={idx}>
+                        <b>角色分区 {idx + 1}：</b>
+                        <code>{cp.prompt}{cfg.naiNaturalLanguage && cp.nl ? `. ${cp.nl}` : ''}</code>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <code>{liveAssembledPreview.fullPrompt}</code>
+              )}
+            </details>
+          )}
           <details class="stm-illust-raw-preview">
-            <summary>查看上次发送给 {item.backend} 的完整提示词（Seed: {item.seed}）</summary>
+            <summary>查看上次出图记录（{item.backend} · Seed: {item.seed}）</summary>
             <code>{item.assembled.fullPrompt}</code>
           </details>
           <div class="stm-illust-editor-foot">

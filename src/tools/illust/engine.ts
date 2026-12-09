@@ -22,6 +22,7 @@ import {
   isHornedFantasyBonusTheme,
   isMultiPanelBonusTheme,
   normalizeBonusSettings,
+  parseBonusLibraryBackup,
   parseSameRoundBonusEntries,
   pickBonusBoxStyle,
   stripLeakedDirectorComicTags,
@@ -3378,6 +3379,24 @@ export async function refreshNaiSubscriptionQuota(opts?: { quiet?: boolean }): P
   return snap;
 }
 
+let stProxySupportsCharacterPromptsCache: boolean | null = null;
+
+async function detectStProxySupportsCharacterPrompts(): Promise<boolean> {
+  if (stProxySupportsCharacterPromptsCache !== null) return stProxySupportsCharacterPromptsCache;
+  try {
+    // Luker 后端在实现 characterPrompts 的同一路由模块中暴露了 POST /api/novelai/import-vibe（空体会返回 400）；原版上游 ST 无此路由会返回 404
+    const probe = await fetch('/api/novelai/import-vibe', {
+      method: 'POST',
+      headers: ctx().getRequestHeaders(),
+      body: '{}',
+    });
+    stProxySupportsCharacterPromptsCache = probe.status !== 404;
+  } catch {
+    stProxySupportsCharacterPromptsCache = true;
+  }
+  return stProxySupportsCharacterPromptsCache;
+}
+
 async function generateViaNovelAIStProxy(
   cfg: IllustConfig,
   assembled: AssembledPrompt,
@@ -3386,12 +3405,16 @@ async function generateViaNovelAIStProxy(
   signal?: AbortSignal,
 ): Promise<{ base64: string; mime: string; model: string }> {
   await syncNaiSecretIfProvided(cfg.naiApiKey);
+  const proxySupportsCharPartitions =
+    assembled.characterPrompts.length > 0 ? await detectStProxySupportsCharacterPrompts() : true;
+  // 若宿主为原版上游 SillyTavern（后端 /api/novelai/generate-image 不读取 characterPrompts 字段），自动回退发送含全部人物与微调词的 fullPrompt，杜绝人物分区词被静默丢弃！
+  const effectiveBasePrompt = proxySupportsCharPartitions ? assembled.basePrompt : assembled.fullPrompt;
   const res = await fetch('/api/novelai/generate-image', {
     method: 'POST',
     headers: ctx().getRequestHeaders(),
     signal,
     body: JSON.stringify({
-      prompt: assembled.basePrompt,
+      prompt: effectiveBasePrompt,
       negative_prompt: assembled.negativePrompt,
       model,
       width: cfg.width,
@@ -5896,7 +5919,26 @@ export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: 
     }
   }
 
-  if (shouldApplyConfig || importedStyles > 0 || matchedChars > 0) {
+  // 无损增量合入柏宝绘冬雪版自建番外特典与内置微调（不覆盖玩家本地触发模式与皮肤偏好）
+  let importedBonusCount = 0;
+  if (bundle.bonusLibrary) {
+    const curIllust = s.illust ?? getIllustConfig();
+    const curBonus = normalizeBonusSettings(curIllust.bonus);
+    const mergedBonus = applyBonusLibrarySelectiveImport(curBonus, bundle.bonusLibrary, {
+      mode: 'merge',
+      dupStrategy: opts.overwriteConfig ? 'overwrite' : 'skip',
+      categoryStrategy: 'keep',
+    });
+    if (mergedBonus.added > 0 || mergedBonus.overwritten > 0) {
+      s.illust = {
+        ...curIllust,
+        bonus: mergedBonus.next,
+      };
+      importedBonusCount = mergedBonus.added + mergedBonus.overwritten;
+    }
+  }
+
+  if (shouldApplyConfig || importedStyles > 0 || matchedChars > 0 || importedBonusCount > 0) {
     saveSettings();
     illustTick.value++;
   }
@@ -5916,6 +5958,7 @@ export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: 
       bundle.summary.activeEndpointName ? `接入点「${bundle.summary.activeEndpointName}」` : '',
       bundle.summary.directorChannelName ? `导演副 API「${bundle.summary.directorChannelName}」` : '',
       matchedChars > 0 ? `外貌锚点 ${matchedChars} 项` : '',
+      importedBonusCount > 0 ? `番外特典 ${importedBonusCount} 套` : '',
     ].filter(Boolean);
     toast('success', `已从柏宝绘同步：${parts.join(' · ')}`);
   }
@@ -6066,8 +6109,13 @@ export function syncPromptsFromBaiBaiImage(): number {
   const autoTag = bbi?.autoTag;
   const prompts = autoTag?.prompts;
   const bbiDirectorPresets = autoTag?.directorPresets;
-  if ((!prompts || typeof prompts !== 'object') && (!bbiDirectorPresets || typeof bbiDirectorPresets !== 'object')) {
-    toast('info', '未在柏宝绘设置中检测到自定义导演模式、思维链或破限记录');
+  const bbiBonus = autoTag?.bonus ?? bbi?.bonus;
+  if (
+    (!prompts || typeof prompts !== 'object') &&
+    (!bbiDirectorPresets || typeof bbiDirectorPresets !== 'object') &&
+    (!bbiBonus || typeof bbiBonus !== 'object')
+  ) {
+    toast('info', '未在柏宝绘设置中检测到自定义导演模式、思维链、番外特典或破限记录');
     return 0;
   }
   const patch: Partial<IllustConfig> = {};
@@ -6110,13 +6158,28 @@ export function syncPromptsFromBaiBaiImage(): number {
     }
   }
 
+  if (bbiBonus && typeof bbiBonus === 'object') {
+    try {
+      const parsedBonus = parseBonusLibraryBackup(JSON.stringify({ library: bbiBonus }));
+      const mergedBonus = applyBonusLibrarySelectiveImport(getBonusSettings(), parsedBonus, {
+        mode: 'merge',
+        dupStrategy: 'overwrite',
+        categoryStrategy: 'keep',
+      });
+      if (mergedBonus.added > 0 || mergedBonus.overwritten > 0) {
+        patch.bonus = mergedBonus.next;
+        count += mergedBonus.added + mergedBonus.overwritten;
+      }
+    } catch { /* ignore empty bonus */ }
+  }
+
   if (count === 0) {
-    toast('info', '柏宝绘当前均为内置默认提示词与默认导演模式，无需额外覆盖');
+    toast('info', '柏宝绘当前均为内置默认提示词与默认导演/番外词库，无需额外覆盖');
     return 0;
   }
   patch.directorPresets = normalizeDirectorPresets(nextDp);
   updateIllustConfig(patch);
-  toast('success', `已从柏宝绘同步 ${count} 项导演分镜模式、思维链与破限配置！`);
+  toast('success', `已从柏宝绘同步 ${count} 项导演分镜模式、思维链、番外特典与破限配置！`);
   return count;
 }
 
@@ -6375,12 +6438,14 @@ export interface BonusBoxDialogState {
   open: boolean;
   messageId: number;
   initialTab: 'draw' | 'library';
+  initialImportFile?: File | null;
 }
 
 export const bonusBoxDialogState = signal<BonusBoxDialogState>({
   open: false,
   messageId: -1,
   initialTab: 'draw',
+  initialImportFile: null,
 });
 
 export function getBonusSettings(): BonusSettings {
@@ -6408,12 +6473,17 @@ export function findLatestAiFloorId(): number {
   return -1;
 }
 
-export function openBonusBoxDialog(messageId?: number, initialTab: 'draw' | 'library' = 'draw'): void {
+export function openBonusBoxDialog(
+  messageId?: number,
+  initialTab: 'draw' | 'library' = 'draw',
+  initialImportFile?: File | null,
+): void {
   const targetId = typeof messageId === 'number' && messageId >= 0 ? messageId : findLatestAiFloorId();
   bonusBoxDialogState.value = {
     open: true,
     messageId: targetId,
     initialTab,
+    initialImportFile: initialImportFile ?? null,
   };
 }
 
@@ -6421,6 +6491,7 @@ export function closeBonusBoxDialog(): void {
   bonusBoxDialogState.value = {
     ...bonusBoxDialogState.value,
     open: false,
+    initialImportFile: null,
   };
 }
 

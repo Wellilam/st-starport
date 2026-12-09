@@ -204,6 +204,23 @@ export default function BonusBoxDialog() {
 
   // 勾选式备份导入导出弹窗请求
   const [backupReq, setBackupReq] = useState<LibraryBackupModalRequest | null>(null);
+  const quickImportInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (dialog.open && dialog.initialImportFile) {
+      const file = dialog.initialImportFile;
+      bonusBoxDialogState.value = { ...bonusBoxDialogState.value, initialImportFile: null };
+      setBackupReq({ kind: 'bonus', action: 'import', initialFile: file });
+    }
+  }, [dialog.open, dialog.initialImportFile]);
+
+  const triggerQuickFileImport = () => {
+    if (quickImportInputRef.current) {
+      quickImportInputRef.current.click();
+    } else {
+      setBackupReq({ kind: 'bonus', action: 'import' });
+    }
+  };
 
   useEffect(() => {
     if (!dialog.open) return;
@@ -589,6 +606,19 @@ export default function BonusBoxDialog() {
             title="星绘 · 番外特典盲盒工坊"
             onClose={closeBonusBoxDialog}
           />
+          <input
+            ref={quickImportInputRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={(e) => {
+              const f = (e.currentTarget as HTMLInputElement).files?.[0];
+              e.currentTarget.value = '';
+              if (f) {
+                setBackupReq({ kind: 'bonus', action: 'import', initialFile: f });
+              }
+            }}
+          />
 
           <div class="stm-bonus-top-tabs">
             <button
@@ -926,8 +956,26 @@ export default function BonusBoxDialog() {
 
               {/* 3. 特典主题抽取方式 */}
               <div class="stm-bonus-card">
-                <div class="stm-bonus-sec-head">
-                  <b>③ 特典企划抽取方式</b>
+                <div class="stm-bonus-sec-head" style={{ flexWrap: 'wrap', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <b>③ 特典企划抽取方式</b>
+                    <button
+                      type="button"
+                      class="stn-btn stn-btn-ghost stn-btn-small"
+                      title="一键导入你自己或群友分享的番外特典词库 .json（兼容星绘与冬雪版备份）"
+                      onClick={triggerQuickFileImport}
+                    >
+                      <i class="fa-solid fa-file-import" /> 导入番外
+                    </button>
+                    <button
+                      type="button"
+                      class="stn-btn stn-btn-ghost stn-btn-small"
+                      title="直接粘贴复制来的番外 JSON 文本导入"
+                      onClick={() => setBackupReq({ kind: 'bonus', action: 'import', initialPasteOpen: true })}
+                    >
+                      <i class="fa-solid fa-paste" /> 粘贴导入
+                    </button>
+                  </div>
                   <div class="stm-style-view-seg">
                     <button
                       type="button"
@@ -1162,9 +1210,18 @@ export default function BonusBoxDialog() {
                 <button
                   type="button"
                   class="stn-btn stn-btn-ghost stn-btn-small"
-                  onClick={() => setBackupReq({ kind: 'bonus', action: 'import' })}
+                  title="选择 .json 文件一键导入自建或群友分享的番外词库（兼容星绘与冬雪版）"
+                  onClick={triggerQuickFileImport}
                 >
-                  <i class="fa-solid fa-file-import" /> 导入
+                  <i class="fa-solid fa-file-import" /> 导入文件
+                </button>
+                <button
+                  type="button"
+                  class="stn-btn stn-btn-ghost stn-btn-small"
+                  title="直接粘贴番外词库 JSON 文本导入"
+                  onClick={() => setBackupReq({ kind: 'bonus', action: 'import', initialPasteOpen: true })}
+                >
+                  <i class="fa-solid fa-paste" /> 粘贴导入
                 </button>
                 <button
                   type="button"

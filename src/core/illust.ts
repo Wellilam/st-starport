@@ -31,7 +31,12 @@ export * from './directorTransport';
 export * from './comfyWorkflow';
 export * from './naiQuota';
 export * from './illustBonus';
-import { defaultBonusSettings, normalizeBonusSettings } from './illustBonus';
+import {
+  defaultBonusSettings,
+  normalizeBonusSettings,
+  parseBonusLibraryBackup,
+  type ParsedBonusLibraryBackup,
+} from './illustBonus';
 import { createDefaultDirectorTransport, normalizeDirectorTransport } from './directorTransport';
 import type { NaiGenerationSpend } from './naiQuota';
 import {
@@ -48,6 +53,7 @@ import {
   type RosterCharacterEntry,
   type SceneCharacterAppearance,
 } from './charRoster';
+export type { SceneCharacterAppearance };
 
 export type CastKind = 'char' | 'user' | 'both' | 'scenery';
 
@@ -950,6 +956,116 @@ function filterFallbackOutfitForFraming(outfitTags: string[], interactionTags: s
   return outfitTags.filter((t) => !OUT_OF_FRAME_LOWER_FOOTWEAR_RE.test(t));
 }
 
+/**
+ * 在微调面板（划线生词微调 / 插图卡微调重绘）中修改 `presentCharacters` 时，
+ * 同步回写 `charDynamicTags` 与 `userDynamicTags`：
+ * 既防止未建档角色回退读取旧槽位词，也避免双人模式下已删除的旧 Tag 残留复活。
+ */
+export function syncPlanSlotsFromPresentCharacters(
+  plan: Pick<DirectorScenePlan, 'cast' | 'charDynamicTags' | 'userDynamicTags'>,
+  nextPresent: SceneCharacterAppearance[],
+  opts?: { charName?: string; userName?: string },
+): Pick<DirectorScenePlan, 'presentCharacters' | 'charDynamicTags' | 'userDynamicTags'> {
+  const charNorm = normalizeRosterKeyName(opts?.charName || '');
+  const userNorm = normalizeRosterKeyName(opts?.userName || '');
+  const isUserItem = (pc: SceneCharacterAppearance): boolean => {
+    const k = normalizeRosterKeyName(pc.name || '');
+    return Boolean(
+      k &&
+        ((userNorm && (k === userNorm || k.includes(userNorm))) ||
+          k === 'user' ||
+          k === '玩家' ||
+          k === '你'),
+    );
+  };
+  const isMainCharItem = (pc: SceneCharacterAppearance): boolean => {
+    const k = normalizeRosterKeyName(pc.name || '');
+    return Boolean(k && charNorm && (k === charNorm || k.includes(charNorm) || charNorm.includes(k)));
+  };
+
+  if (nextPresent.length === 0) {
+    return {
+      presentCharacters: [],
+      charDynamicTags: plan.charDynamicTags,
+      userDynamicTags: plan.userDynamicTags,
+    };
+  }
+
+  if (plan.cast === 'user') {
+    const uHit = nextPresent.find(isUserItem) ?? nextPresent[0];
+    return {
+      presentCharacters: nextPresent,
+      charDynamicTags: '',
+      userDynamicTags: uHit?.dynamicTags ?? '',
+    };
+  }
+
+  const cHit =
+    nextPresent.find(isMainCharItem) ??
+    nextPresent.find((pc) => !isUserItem(pc)) ??
+    nextPresent[0];
+  const uHit =
+    nextPresent.find(isUserItem) ??
+    (plan.cast === 'both' && nextPresent.length >= 2
+      ? nextPresent.find((pc) => pc !== cHit)
+      : undefined);
+
+  return {
+    presentCharacters: nextPresent,
+    charDynamicTags: cHit ? (cHit.dynamicTags ?? '') : plan.charDynamicTags,
+    userDynamicTags: uHit ? (uHit.dynamicTags ?? '') : (plan.cast === 'char' ? '' : plan.userDynamicTags),
+  };
+}
+
+/**
+ * 在单槽输入框中直接修改 `charDynamicTags` 或 `userDynamicTags` 时，
+ * 若当前分镜带有 `presentCharacters`，同步更新对应角色的 `dynamicTags` 并清理过期的角色级 `nl`，
+ * 防止 `resolveSceneCharacters` 优先读取旧 `presentCharacters[i].dynamicTags` 吞掉玩家的微调。
+ */
+export function syncPresentCharactersFromLegacySlot(
+  present: readonly SceneCharacterAppearance[] | undefined,
+  role: 'char' | 'user',
+  nextTags: string,
+  opts?: { charName?: string; userName?: string; cast?: CastKind },
+): SceneCharacterAppearance[] | undefined {
+  if (!present || present.length === 0) return undefined;
+  const charNorm = normalizeRosterKeyName(opts?.charName || '');
+  const userNorm = normalizeRosterKeyName(opts?.userName || '');
+  const isUserItem = (pc: SceneCharacterAppearance): boolean => {
+    const k = normalizeRosterKeyName(pc.name || '');
+    return Boolean(
+      k &&
+        ((userNorm && (k === userNorm || k.includes(userNorm))) ||
+          k === 'user' ||
+          k === '玩家' ||
+          k === '你'),
+    );
+  };
+  const isMainCharItem = (pc: SceneCharacterAppearance): boolean => {
+    const k = normalizeRosterKeyName(pc.name || '');
+    return Boolean(k && charNorm && (k === charNorm || k.includes(charNorm) || charNorm.includes(k)));
+  };
+
+  let targetIdx = -1;
+  if (role === 'user') {
+    targetIdx = present.findIndex(isUserItem);
+    if (targetIdx < 0 && opts?.cast === 'user') targetIdx = 0;
+    else if (targetIdx < 0 && present.length >= 2) targetIdx = 1;
+  } else {
+    targetIdx = present.findIndex(isMainCharItem);
+    if (targetIdx < 0) targetIdx = present.findIndex((pc) => !isUserItem(pc));
+    if (targetIdx < 0) targetIdx = 0;
+  }
+
+  if (targetIdx < 0 || targetIdx >= present.length) return [...present];
+  return present.map((pc, idx) => {
+    if (idx !== targetIdx) return { ...pc };
+    const updated: SceneCharacterAppearance = { ...pc, dynamicTags: nextTags };
+    delete updated.nl;
+    return updated;
+  });
+}
+
 export function validateAndAssemblePrompts(opts: {
   plan: DirectorScenePlan;
   /** 本张插图采用的导演模式 ID（漫画模式下温和补齐 comic 锚点并自动剥离反分格负面词） */
@@ -1065,6 +1181,45 @@ export function validateAndAssemblePrompts(opts: {
           entry.aliases.some((al) => normalizeRosterKeyName(al) === targetNorm)),
     );
 
+  const presentChars = (plan.presentCharacters ?? []).filter((pc) =>
+    Boolean(pc && (pc.name?.trim() || pc.dynamicTags?.trim() || pc.nl?.trim())),
+  );
+  const isUserPresentChar = (pc: { name?: string }): boolean => {
+    const pcNorm = normalizeRosterKeyName(pc.name ?? '');
+    return Boolean(
+      pcNorm &&
+        ((userNorm && (pcNorm === userNorm || pcNorm.includes(userNorm))) ||
+          pcNorm === 'user' ||
+          pcNorm === '玩家' ||
+          pcNorm === '你'),
+    );
+  };
+  const isMainCharPresentChar = (pc: { name?: string }): boolean => {
+    const pcNorm = normalizeRosterKeyName(pc.name ?? '');
+    return Boolean(
+      pcNorm &&
+        charNorm &&
+        (pcNorm === charNorm || pcNorm.includes(charNorm) || charNorm.includes(pcNorm)),
+    );
+  };
+  const matchedCharPc =
+    presentChars.find((pc) => isMainCharPresentChar(pc)) ??
+    (plan.cast === 'char'
+      ? (presentChars.find((pc) => !isUserPresentChar(pc)) ?? presentChars[0])
+      : presentChars.find((pc) => !isUserPresentChar(pc)));
+  const matchedUserPc =
+    presentChars.find((pc) => isUserPresentChar(pc)) ??
+    (plan.cast === 'user' ? presentChars[0] : undefined);
+
+  const effectiveRawCharDyn =
+    matchedCharPc && typeof matchedCharPc.dynamicTags === 'string' && matchedCharPc.dynamicTags.trim()
+      ? matchedCharPc.dynamicTags
+      : plan.charDynamicTags;
+  const effectiveRawUserDyn =
+    matchedUserPc && typeof matchedUserPc.dynamicTags === 'string' && matchedUserPc.dynamicTags.trim()
+      ? matchedUserPc.dynamicTags
+      : plan.userDynamicTags;
+
   const rosterCharHit = charNorm ? effectiveRoster.find((e) => matchesEntryKey(e, charNorm)) : undefined;
   const rosterUserHit = userNorm ? effectiveRoster.find((e) => matchesEntryKey(e, userNorm)) : undefined;
   const explicitExtraHornRequest = Boolean(opts.allowFantasyHorns) || hasInnateHornedTrait(opts.extraPositiveTags ?? '');
@@ -1079,8 +1234,8 @@ export function validateAndAssemblePrompts(opts: {
     hasInnateHornedTrait(opts.userSexHint ?? '') ||
     Boolean(rosterUserHit && hasInnateHornedTrait(`${composeRosterStaticTags(rosterUserHit)} ${rosterUserHit.nlLock}`));
 
-  const cleanCharDynStr = charHasInnateHorns ? plan.charDynamicTags : sanitizeHumanDynamicHornTriggers(plan.charDynamicTags);
-  const cleanUserDynStr = userHasInnateHorns ? plan.userDynamicTags : sanitizeHumanDynamicHornTriggers(plan.userDynamicTags);
+  const cleanCharDynStr = charHasInnateHorns ? effectiveRawCharDyn : sanitizeHumanDynamicHornTriggers(effectiveRawCharDyn);
+  const cleanUserDynStr = userHasInnateHorns ? effectiveRawUserDyn : sanitizeHumanDynamicHornTriggers(effectiveRawUserDyn);
   const charDyn = cleanSlot(cleanCharDynStr);
   const userDyn = cleanSlot(cleanUserDynStr);
   let anyActorHasInnateHorns = explicitExtraHornRequest;
@@ -1089,8 +1244,8 @@ export function validateAndAssemblePrompts(opts: {
     ? normalizeSubjectTag(charAnchor.subjectTag, '1girl')
     : rosterCharHit
       ? composeRosterSubjectTag(rosterCharHit, '1girl')
-      : hasExplicitGenderClue(plan.charDynamicTags)
-        ? normalizeSubjectSex(plan.charDynamicTags, '1girl')
+      : hasExplicitGenderClue(effectiveRawCharDyn)
+        ? normalizeSubjectSex(effectiveRawCharDyn, '1girl')
         : '1girl';
 
   const defaultOppositeForUser: '1girl' | '1boy' = charSubj === '1boy' ? '1girl' : '1boy';
@@ -1098,8 +1253,8 @@ export function validateAndAssemblePrompts(opts: {
     ? normalizeSubjectTag(userAnchor.subjectTag, '1boy')
     : opts.userSexHint && hasExplicitGenderClue(opts.userSexHint)
       ? normalizeSubjectSex(opts.userSexHint, defaultOppositeForUser)
-      : hasExplicitGenderClue(plan.userDynamicTags)
-        ? normalizeSubjectSex(plan.userDynamicTags, defaultOppositeForUser)
+      : hasExplicitGenderClue(effectiveRawUserDyn)
+        ? normalizeSubjectSex(effectiveRawUserDyn, defaultOppositeForUser)
         : opts.userSexHint
           ? defaultOppositeForUser
           : '1boy';
@@ -1264,10 +1419,12 @@ export function validateAndAssemblePrompts(opts: {
           if (userHasInnateHorns) anyActorHasInnateHorns = true;
           const pcRawDyn = pc.dynamicTags ?? '';
           const pcIsFaceless = isFacelessObserverTags(pcRawDyn);
-          // 若 presentCharacters[1] 已显式建立无脸局部观察者块，严禁再把 userDynamicTags 拼接进来防泄漏五官表情！
+          // 若 presentCharacters 已给出该角色的 dynamicTags，直接使用（不再回拼旧 plan.userDynamicTags 防微调删词后死灰复燃）；仅当 pcRawDyn 为空时才回退 userDynamicTags
           const rawCombinedOrig = pcIsFaceless
             ? pcRawDyn
-            : [pcRawDyn, plan.userDynamicTags ?? ''].filter(Boolean).join(', ');
+            : pcRawDyn.trim()
+              ? pcRawDyn
+              : (plan.userDynamicTags ?? '');
           const rawCombined = userHasInnateHorns ? rawCombinedOrig : sanitizeHumanDynamicHornTriggers(rawCombinedOrig);
           const combinedDyn = cleanSlot(rawCombined);
           const pcFaceless = isFacelessObserverTags(rawCombined);
@@ -1321,24 +1478,71 @@ export function validateAndAssemblePrompts(opts: {
       }
     }
 
+    if (actors.length === 0 && presentChars.length >= 2) {
+      let attachedCharBase = false;
+      let attachedUserBase = false;
+      for (const pc of presentChars.slice(0, 4)) {
+        const isUserPc = isUserPresentChar(pc);
+        const isCharPc = !isUserPc && (!attachedCharBase || isMainCharPresentChar(pc));
+        const rawPcDynOrig = pc.dynamicTags?.trim() || (isUserPc ? effectiveRawUserDyn : isCharPc ? effectiveRawCharDyn : '');
+        const hasHorns = isUserPc ? userHasInnateHorns : isCharPc ? charHasInnateHorns : explicitExtraHornRequest;
+        if (hasHorns) anyActorHasInnateHorns = true;
+        const cleanPcDyn = hasHorns ? rawPcDynOrig : sanitizeHumanDynamicHornTriggers(rawPcDynOrig);
+        const pcFaceless = isFacelessObserverTags(cleanPcDyn);
+        let baseTags: string[] = [];
+        if (isUserPc && !attachedUserBase) {
+          attachedUserBase = true;
+          baseTags = pcFaceless
+            ? filterFacelessObserverStaticTags(userStaticOnly, /\bhair\b/i.test(cleanPcDyn))
+            : resolveAnchorBaseFor('user', cleanPcDyn);
+        } else if (isCharPc && !attachedCharBase) {
+          attachedCharBase = true;
+          baseTags = pcFaceless
+            ? filterFacelessObserverStaticTags(charStaticOnly, /\bhair\b/i.test(cleanPcDyn))
+            : resolveAnchorBaseFor('char', cleanPcDyn);
+        }
+        const subj: '1girl' | '1boy' | '1other' = isUserPc
+          ? (hasExplicitGenderClue(rawPcDynOrig)
+              ? normalizeSubjectSex(rawPcDynOrig, userSubj === '1other' ? '1boy' : userSubj)
+              : userSubj)
+          : isCharPc && !hasExplicitGenderClue(rawPcDynOrig)
+            ? charSubj
+            : normalizeSubjectSex(rawPcDynOrig, isCharPc && charSubj === '1boy' ? '1boy' : '1girl');
+        const rawPcNl = wantActorNl ? pc.nl?.trim() : undefined;
+        const pcNl = rawPcNl && !hasHorns ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
+        const strippedDyn = baseTags.length > 0 && !pcFaceless
+          ? stripConflictingLockedHairTags(cleanPcDyn, baseTags.join(', '))
+          : cleanPcDyn;
+        actors.push({
+          subj,
+          tags: [...baseTags, ...cleanSlot(strippedDyn)],
+          neg: isUserPc ? userNeg : isCharPc ? charNeg : [],
+          isUser: isUserPc,
+          ...(pcNl ? { nl: pcNl } : {}),
+        });
+      }
+    }
+
     if (actors.length < 2) {
       actors.length = 0;
       if (charHasInnateHorns || userHasInnateHorns) anyActorHasInnateHorns = true;
-      const rawNl0 = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
-      const rawNl1 = wantActorNl ? plan.presentCharacters?.[1]?.nl?.trim() : undefined;
+      const rawNl0 = wantActorNl ? (matchedCharPc?.nl?.trim() || plan.presentCharacters?.[0]?.nl?.trim()) : undefined;
+      const rawNl1 = wantActorNl ? (matchedUserPc?.nl?.trim() || plan.presentCharacters?.[1]?.nl?.trim()) : undefined;
       const nl0 = rawNl0 && !charHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl0) : rawNl0;
       const nl1 = rawNl1 && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl1) : rawNl1;
+      const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr);
+      const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr);
       actors.push(
         {
           subj: charSubj,
-          tags: [...resolveAnchorBaseFor('char', cleanCharDynStr), ...charDyn],
+          tags: [...fallbackCharBase, ...cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))],
           neg: charNeg,
           isUser: false,
           ...(nl0 ? { nl: nl0 } : {}),
         },
         {
           subj: userSubj,
-          tags: [...resolveAnchorBaseFor('user', cleanUserDynStr), ...userDyn],
+          tags: [...fallbackUserBase, ...cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))],
           neg: userNeg,
           isUser: true,
           ...(nl1 ? { nl: nl1 } : {}),
@@ -3055,6 +3259,7 @@ export interface BaiBaiMigrationBundle {
   illustPatch: Partial<IllustConfig>;
   charCandidates: BaiBaiCharCandidate[];
   vibes: BaiBaiVibeCandidate[];
+  bonusLibrary?: ParsedBonusLibraryBackup | null;
   summary: {
     artistCount: number;
     planCount: number;
@@ -3062,6 +3267,7 @@ export interface BaiBaiMigrationBundle {
     channelCount: number;
     charCount: number;
     vibeCount: number;
+    bonusCustomCount?: number;
     activeBackend: IllustBackendId;
     activePlanName: string;
     activeEndpointName: string;
@@ -3442,6 +3648,23 @@ export function extractBaiBaiMigrationData(input: {
   if (autoTagObj?.directorPresets && typeof autoTagObj.directorPresets === 'object') {
     illustPatch.directorPresets = normalizeDirectorPresets(autoTagObj.directorPresets);
   }
+  const rawBbiBonus =
+    autoTagObj?.bonus && typeof autoTagObj.bonus === 'object' && !Array.isArray(autoTagObj.bonus)
+      ? (autoTagObj.bonus as Record<string, unknown>)
+      : bbi.bonus && typeof bbi.bonus === 'object' && !Array.isArray(bbi.bonus)
+        ? (bbi.bonus as Record<string, unknown>)
+        : null;
+  let bonusLibrary: ParsedBonusLibraryBackup | null = null;
+  if (rawBbiBonus) {
+    try {
+      const parsedBonus = parseBonusLibraryBackup(JSON.stringify({ library: rawBbiBonus }));
+      if (parsedBonus.customThemes.length > 0 || Object.keys(parsedBonus.builtinOverrides).length > 0) {
+        bonusLibrary = parsedBonus;
+      }
+    } catch {
+      bonusLibrary = null;
+    }
+  }
 
   // 6) 柏宝绘 Vibe 库元数据提取（供运行时无损同步文件/本地编码缓存）
   const vibes: BaiBaiVibeCandidate[] = [];
@@ -3493,6 +3716,7 @@ export function extractBaiBaiMigrationData(input: {
     illustPatch,
     charCandidates,
     vibes,
+    ...(bonusLibrary ? { bonusLibrary } : {}),
     summary: {
       artistCount: userArtistCount,
       planCount: plans.length,
@@ -3500,6 +3724,7 @@ export function extractBaiBaiMigrationData(input: {
       channelCount: apiChannels.length,
       charCount: charCandidates.length,
       vibeCount: vibes.length,
+      ...(bonusLibrary ? { bonusCustomCount: bonusLibrary.customThemes.length + Object.keys(bonusLibrary.builtinOverrides).length } : {}),
       activeBackend,
       activePlanName: activePlan?.name ?? '',
       activeEndpointName: activePlan?.endpointName ?? '',
