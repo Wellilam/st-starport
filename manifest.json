@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.18.js",
-  "css": "dist/style-3.2.18.css",
+  "js": "dist/entry-3.2.19.js",
+  "css": "dist/style-3.2.19.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.18",
+  "version": "3.2.19",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘形态感知防污染加固（零比喻误判·零锁长发退化）：新增「文学比喻≠物理变身」硬护栏（防“像小猫/大狗/小孩”误出兽耳或变小）并清除思维链中的变身道具锚定词；加固形态自动识别，彻底排除毛领大衣（fur collar/trim）、浅蓝睡裙（baby blue/babydoll）、原生兽耳角色卡与常态长发防短发漂移的误判；纯动物形态仅继承干净瞳色与发色毛色，杜绝眼镜/胸疤重复污染。"
+  "stn_whats_new": "原生界面与第三方主题深度兼容：原版非三栏模式下右栏展开时，酒馆顶栏（#top-bar / #top-settings-holder）及顶部抽屉与聊天区同步居中对齐，消除顶栏右偏悬空；右栏改为无重阴影平齐分割，并支持按当前第三方主题或卡专属美化色板自动派生和谐强调色（可在主题美化中随时切回手动色点）；全面修复 320px~440px 窄右栏与 375px 手机端 7 标签碰撞、标题头像裁切、生图状态按钮撑破、更多菜单左溢与下拉双箭头问题。"
 }
