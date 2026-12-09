@@ -198,7 +198,7 @@ export function launchMultiSelectionIllust(
     toast(
       'info',
       valid.length >= 2
-        ? `正在单次调用 API 批量解析 ${valid.length} 段选区并逐段生图…`
+        ? `正在单次调用批量解析 ${valid.length} 段选区并逐段生图…`
         : '正在围绕框选段落拆解画面并生图…',
       APP_NAME,
       { timeOut: 3200 },
@@ -618,7 +618,7 @@ export function installParagraphQuickEdit(): void {
     if (res.switchedFloor) {
       toast('info', `已切换到第 #${mesId} 楼，重新加入第 1 段（继续框选本楼其他段落，完事点下方一次解析）`, APP_NAME, { timeOut: 2600 });
     } else if (res.count === 1) {
-      toast('info', `已加入第 1 段！继续在本楼框选其他段落点「+第2段」，选完一次调用 API 批量解析`, APP_NAME, { timeOut: 2800 });
+      toast('info', `已加入第 1 段！继续在本楼框选其他段落点「+第2段」，选完单次调用批量解析`, APP_NAME, { timeOut: 2800 });
     }
   };
 
@@ -712,7 +712,7 @@ export function installParagraphQuickEdit(): void {
     multiBtnEl = document.createElement('button');
     multiBtnEl.type = 'button';
     multiBtnEl.className = 'stm-sel-pill-act stm-sel-pill-multi';
-    multiBtnEl.title = '加入同楼多段选区篮（可在一层内连续选好几段，一次调用 API 解析出全部生图 Tag）';
+    multiBtnEl.title = '加入同楼多段选区篮（可在一层内连续选好几段，单次调用解析出全部生图 Tag）';
     multiBtnEl.innerHTML = '<i class="fa-solid fa-layer-group stm-sel-pill-layers" aria-hidden="true"></i><span data-sel-multi-label>+多段</span>';
     multiBtnEl.addEventListener('click', (ev) => {
       ev.preventDefault();
@@ -1019,7 +1019,7 @@ export function installParagraphQuickEdit(): void {
     const drawBtn = document.createElement('button');
     drawBtn.type = 'button';
     drawBtn.className = 'stn-btn stn-btn-small';
-    drawBtn.title = '跳过预览，单次调用 API 拆词后直接为每段生成插图';
+    drawBtn.title = '跳过预览，单次调用拆词后直接为每段生成插图';
     drawBtn.innerHTML = `<i class="fa-solid fa-palette" aria-hidden="true"></i> 直接出图`;
     drawBtn.addEventListener('click', () => {
       launchMultiSelectionIllust(q.mesId, q.charName, [...q.items], { forceDirectDraw: true });

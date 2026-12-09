@@ -43,3 +43,13 @@ export function buildPresetGroupingModel(
       }
   >;
 };
+export function attachPromptIdsToTargetBaibaiGroup(
+  presetData: unknown, promptIds: string[], groupName: string, groupId?: string, keepOrder?: boolean
+): { id: string; name: string } | null;
+export function detachPromptIdsFromTargetBaibaiGroup(presetData: unknown, promptIds: string[]): void;
+export function movePresetGroupBlock(
+  presetData: unknown, movingIds: string[], anchorIds: string[], side: 'before' | 'after'
+): boolean;
+export function dropPresetItemsIntoGroup(
+  presetData: unknown, movingIds: string[], groupKey: string, position?: { identifier: string; side: 'before' | 'after' } | null
+): { id: string; name: string } | null;

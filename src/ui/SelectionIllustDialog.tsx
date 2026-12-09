@@ -416,7 +416,7 @@ export function SelectionIllustDialog() {
             </label>
 
             {isMultiSegments ? (
-              <span class="stm-sel-multi-badge" title="同一楼多段一对一模式：单次调用 API 同步拆解出全部选中段落的生图 Tag">
+              <span class="stm-sel-multi-badge" title="同一楼多段一对一模式：单次调用同步拆解出全部选中段落的生图 Tag">
                 <i class="fa-solid fa-layer-group" /> {segments.length} 段一对一
               </span>
             ) : (
@@ -460,7 +460,7 @@ export function SelectionIllustDialog() {
           <div class="stm-sel-illust-quote" title={activeSegment?.text || st.selectedText}>
             <div class="stm-sel-quote-head">
               <span class="stm-sel-illust-quote-k">
-                {isMultiSegments ? `同楼多段选区（共 ${segments.length} 段 · 一次 API 批量出词）` : '选中片段'}
+                {isMultiSegments ? `同楼多段选区（共 ${segments.length} 段 · 单次调用批量出词）` : '选中片段'}
               </span>
               <div class="stm-sel-quote-acts">
                 {floorParagraphs.length > 1 && (
@@ -468,7 +468,7 @@ export function SelectionIllustDialog() {
                     type="button"
                     class="stm-subapi-cfg-btn"
                     disabled={loading}
-                    title="直接勾选本楼任意几段剧情，一次调用 API 批量生成多组出图 Tag"
+                    title="直接勾选本楼任意几段剧情，单次调用批量生成多组出图 Tag"
                     onClick={() => {
                       if (!pickerOpen) {
                         const matched = floorParagraphs.filter((fp) =>
@@ -672,7 +672,7 @@ export function SelectionIllustDialog() {
               <i class="fa-solid fa-spinner fa-spin" />
               <span>
                 正在通过 <b>{activeChannelOpt?.shortLabel || '副 API'}</b>
-                {isMultiSegments ? ` 单次批量拆解 ${segments.length} 段选区的生图 Tag…` : ' 拆解画面提示词…'}
+                {isMultiSegments ? ` 单次调用拆解 ${segments.length} 段选区的生图 Tag…` : ' 拆解画面提示词…'}
               </span>
             </div>
           )}
