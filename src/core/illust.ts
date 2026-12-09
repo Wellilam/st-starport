@@ -410,9 +410,9 @@ export const DEFAULT_NAI_PROMPT_SPEC = `[NovelAI V4.5 / V5 分区提示词规范
 4. 景别唯一性与可见部位一致性：
    - 每张图在 interactionTags 中只写唯一一个景别（close-up / upper body / medium shot / full body / wide shot 五选一，严禁同时写两个冲突景别），且景别必须完整容纳核心接触点（下半身互动选 medium shot 或 full body）。
    - 选定 close-up 或 upper body 时，严禁写 shoes, socks, legs 等框外下半身词，防止模型强行把脚塞进半身框导致畸变。
-5. 角色原名逐字对齐、框内人数与【形态感知重写（变身/兽化/幼年/Q版/换装）】铁律：
+5. 角色原名逐字对齐、框内人数与【真实变身按需重写（防比喻误判）】规则：
    - presentCharacters[].name 必须与【可用角色与外貌库】或正文中的原名逐字一致（中文名保持中文，严禁翻译或拼音化）；镜头外仅被对话提及的场外人物严禁写入 presentCharacters。
-   - 角色库仅提供常态基准，严禁无视当前剧情机械照抄冲突人设！当剧情发生换装/改发型（"form":"outfit_hair"）、幼年化/变老（"form":"age_shift"）、Q版化（"form":"chibi"）、半兽耳尾/人鱼/羽翼（"form":"kemonomimi"）或完全变成纯动物（"form":"full_animal"）时，必须在 presentCharacters[] 中标注对应 form，只保留适配当前形态的可继承识别点（如瞳色、由原发色转化的毛色与小饰物），彻底删除冲突的成人身高胸围/人类发型/旧常服（full_animal 严禁写 girl/boy 与人类发长衣服），并将脱落或过大的旧衣物/眼镜转化为场景道具或变身痕迹（如 oversized coat piled on floor, fallen eyeglasses beside paws）。
+   - 文学比喻（如“像小猫/大狗/狐狸/小孩一样”）严禁误判为变身，常态人类保持原性别与发长不变、不填 form！仅当正文真实发生物理/魔法变身或伪装改发型时，才在 presentCharacters[] 对应项按需附加 "form"（"outfit_hair" 剪发盘发假发 / "age_shift" 真实幼年化或变老 / "chibi" Q版 / "kemonomimi" 半兽人鱼羽翼 / "full_animal" 完全变成纯动物），只保留可继承识别点（如瞳色与原发色转化的毛色），彻底删除冲突的成人身高胸围、人类发长或旧常服（full_animal 严禁写 girl/boy 与人类衣服），现场刚变身时可将原本穿戴的不合身衣物自然转化为散落或披挂痕迹（勿编造原文未穿戴物件）。
 {{#nl}}6. 自然语言分层增强（防全局串色铁律）：顶层 nlSummary 仅用一句英文概括全局场景、光影、机位与共享空间关系（严禁写入单人发色、瞳色或衣服颜色）；每个角色的个人姿态、穿搭与站位用一句英文写入该角色自己的 presentCharacters[].nl。{{/nl}}{{^nl}}6. 当前为纯 Tag 模式：所有画面信息均通过精准英文 Danbooru Tag 承载，严禁输出 nlSummary 或 nl 键。{{/nl}}`;
 
 /** 内置默认 · NovelAI 三层输出前思维链（五步全局盘点 + 逐图槽位定死 + 落笔前零草稿快检） */
@@ -422,18 +422,18 @@ export const DEFAULT_NAI_THINKING_COT = `[NAI 三层输出前思维链协议]
 
 【第一层｜五步全局事实台账（A～E）】
 - A. 在场角色分层清点：逐一列出目标正文中实际在场人物，标注属于【已建档锁脸】（姓名逐字对齐库内原名）、【本楼首次具名新建档】或【一次性指称角色】，当场剔除仅在对话/回忆中被顺嘴提及的场外人物。
-- B. 当楼形态判定与穿搭视觉指纹：先逐人定死当前形态（normal 常态 / outfit_hair 换装改发型 / age_shift 年龄变化 / chibi Q版 / kemonomimi 半兽人外 / full_animal 完全兽化纯动物）！常态锁定具体颜色 + 版型衣物指纹；若发生兽化/幼年化/变身，当场剔除冲突的成人身高肌肉胸围、人类发长与旧常服，并将脱落不合身的旧外套/眼镜登记为场景变身痕迹道具。
+- B. 当楼实时穿搭视觉指纹（含真实变身核对）：结合【实时状态与穿搭台账】及正文动作，锁定每人当前上下半身真实衣物（具体颜色 + 版型部件；未换装不乱改，已换装/宽衣/褪衣绝不残留旧外套或框外鞋袜。注：仅正文真实发生物理兽化/幼年化/Q版/假发改发型时才标注对应 form 并剔除冲突成人人类设定，文学比喻一律记常态人形）。
 - C. 情绪温度与时代基调：核对本段世界观时代护栏（防古风现代穿帮）及真实情绪温度（常态冷峻/审视对峙严禁乱加 red ears / blush / flushed；仅正文实写耳热脸红或情动时才放行）。
 - D. 锚点选段与出图张数：在设定张数范围内只挑最具画面张力的独立瞬间并锁定原文锚点句，绝不把同一动作凑数拆成多张。
-- E. 新角色建档与持久外观变化判定：确认是否有首次出场具名角色需写入 newCharacters，以及非 [全局锁定] 角色是否发生剪发/染发/新伤疤等永久变化需写入 changes（临时变身/换装绝不写进 changes；无则直接记“无”）。
+- E. 新角色建档判定：确认是否有首次出场且具外貌线索的具名角色需写入 newCharacters（无则直接记“无”）。
 
 【第二层｜逐图槽位一次定死（按图编号）】
 对每张入选图按固定短行一次定死：
-- ■ 图<序号>｜Base：框内人数/动物计数 + 唯一景别 + 立体机位/景深 + 共担互动关系 + 场景与变身痕迹道具 + 光源时间色调 + 画幅方向（portrait / landscape）{{#nl}} + 全局英文 nlSummary（不含单人发色衣服）{{/nl}}；
-- ■ 图<序号>｜<角色原名>：形态 form + 适配当前形态的主体词（full_animal 禁写 girl/boy 与人类发长衣服，改为动物物种 + 继承毛色瞳色小饰物）+ 当前可见具体穿搭 + 1 个贴合情绪门控的标准表情词 + 1 个标准视线词 + 个人动作/施受标签（source#/target#）与框内可见身体部位（若为第一视角无脸观察者则定死 faceless + head out of frame + 入镜局部特征）{{#nl}} + 该角色独立英文 nl{{/nl}}。
+- ■ 图<序号>｜Base：框内人数计数 + 唯一景别 + 立体机位/景深 + 共担互动关系 + 场景道具 + 光源时间色调 + 画幅方向（portrait / landscape）{{#nl}} + 全局英文 nlSummary（不含单人发色衣服）{{/nl}}；
+- ■ 图<序号>｜<角色原名>：主体词（常态写 girl/boy；仅真实完全兽化 full_animal 时禁写 girl/boy 改写动物物种与继承毛色瞳色）+ 当前可见具体穿搭 + 1 个贴合情绪门控的标准表情词 + 1 个标准视线词 + 个人动作/施受标签（source#/target#）与框内可见身体部位（若为第一视角无脸观察者则定死 faceless + head out of frame + 入镜局部特征）{{#nl}} + 该角色独立英文 nl{{/nl}}。
 
 【第三层｜落笔前红线快检】
-- 逐项打钩：Base 零个人外貌衣服泄漏、角色原名零翻译零拼音、变身/兽化/幼年态零残留冲突成人人类设定、近半身零框外鞋腿词、常态零凭空红耳脸红{{#nl}}、nlSummary 与角色 nl 均为纯英文且边界清晰{{/nl}}{{^nl}}、全 JSON 零 nl/nlSummary 键{{/nl}}。立即闭合 </thinking> 输出纯 JSON。`;
+- 逐项打钩：Base 零个人外貌衣服泄漏、角色原名零翻译零拼音、常态发长与男女零颠倒（比喻零误判兽化，真变身零残留冲突旧设定）、近半身零框外鞋腿词、常态零凭空红耳脸红{{#nl}}、nlSummary 与角色 nl 均为纯英文且边界清晰{{/nl}}{{^nl}}、全 JSON 零 nl/nlSummary 键{{/nl}}。立即闭合 </thinking> 输出纯 JSON。`;
 
 export const COMMON_SIZES = [
   { label: '竖版立绘 832×1216（推荐）', width: 832, height: 1216 },
@@ -1172,12 +1172,14 @@ export function validateAndAssemblePrompts(opts: {
     explicitForm: CharacterFormMode | undefined,
     dyn: string,
     nl?: string,
+    baseEntry?: Pick<RosterCharacterEntry, 'fields' | 'rawTags' | 'nlLock'>,
   ): CharacterFormMode =>
     detectCharacterFormMode({
       explicitForm: explicitForm ?? opts.defaultActorForm,
       dynamicTags: dyn,
       nl,
       interactionTags: plan.interactionTags,
+      baseEntry,
     });
 
   // 完全兽化（full_animal）时不将人类肖像立绘垫入 GPT / image-2 图生图参考，防止把小猫小狗强行贴回成人人脸躯干
@@ -1186,7 +1188,7 @@ export function validateAndAssemblePrompts(opts: {
       (sc) =>
         Boolean(sc.entry.refImage?.trim()) &&
         !isFacelessObserverTags(sc.dynamicTags) &&
-        inferActorForm(sc.form, sc.dynamicTags, sc.nl) !== 'full_animal',
+        inferActorForm(sc.form, sc.dynamicTags, sc.nl, sc.entry) !== 'full_animal',
     )
     .map((sc) => ({ name: sc.entry.name, imageUrl: sc.entry.refImage!.trim() }));
 
@@ -1380,13 +1382,13 @@ export function validateAndAssemblePrompts(opts: {
       : (charSubj === '1other' ? '1girl' : charSubj);
     const rawActorDynOrig = sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : '');
     const rawActorNlOrig = sc.nl?.trim() || findPresentNlForEntry(sc.entry);
-    const formMode = inferActorForm(sc.form, rawActorDynOrig, rawActorNlOrig);
+    const formMode = inferActorForm(sc.form, rawActorDynOrig, rawActorNlOrig, sc.entry);
     const subj: SceneActorSlot['subj'] =
       formMode === 'full_animal' ? 'animal' : composeRosterSubjectTag(sc.entry, fallbackSex);
     const fullStaticRaw = composeRosterStaticTags(sc.entry);
     const entryHasHorns =
       explicitExtraHornRequest ||
-      (formMode === 'kemonomimi' && hasInnateHornedTrait(rawActorDynOrig)) ||
+      ((formMode === 'kemonomimi' || formMode === 'full_animal') && hasInnateHornedTrait(rawActorDynOrig)) ||
       hasInnateHornedTrait(`${fullStaticRaw} ${sc.entry.nlLock}`) ||
       (isUser && userHasInnateHorns) ||
       (isMainChar && charHasInnateHorns);
@@ -1399,11 +1401,15 @@ export function validateAndAssemblePrompts(opts: {
     const staticPart = facelessObserver
       ? filterFacelessObserverStaticTags(rawStaticPart, allowObserverHair)
       : rawStaticPart;
-    // 无脸局部观察者（head out of frame）、非人类/年龄变化/换装形态、番外换装或当图动态词已写出新衣/宽衣状态时，绝不强塞旧常驻服装
+    // 无脸观察者、完全兽化、幼年化、下肢异化（人鱼/蛇尾/半人马）、番外换装或当图已写出新衣/宽衣状态时剥离旧常服；仅改发型（outfit_hair）或原生兽耳未写新衣时仍保留默认常服！
+    const isLowerBodyNonhuman =
+      formMode === 'kemonomimi' && /\b(?:mermaid|merman|fish\s+tail|lamia|snake\s+tail|centaur)\b/i.test(rawActorDyn);
     const rawEntryOutfit = cleanSlot(sc.entry.fields.outfit);
     const outfitPart =
       facelessObserver ||
-      (formMode !== 'normal' && formMode !== 'chibi') ||
+      formMode === 'full_animal' ||
+      formMode === 'age_shift' ||
+      isLowerBodyNonhuman ||
       opts.suppressDefaultOutfit ||
       hasExplicitDynamicAttireOrUndress(rawActorDyn)
         ? []
@@ -2106,8 +2112,8 @@ export function buildDirectorPrompt(opts: {
 
   const presentCharItemLine =
     isNaiBackend && wantNl
-      ? '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "form": "normal|outfit_hair|age_shift|chibi|kemonomimi|full_animal（常态可省略，变身/兽化/幼年/Q版/换装改发型必填）", "dynamicTags": "适配该人物当前形态的表情、视线、动作与当前可见着装或动物毛色特征英文Tag", "nl": "一句英文描绘该角色当前形态下的姿态、穿搭/毛色与站位"}], // 若为纯空镜填 []'
-      : '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "form": "normal|outfit_hair|age_shift|chibi|kemonomimi|full_animal（常态可省略，变身/兽化/幼年/Q版/换装改发型必填）", "dynamicTags": "适配该人物当前形态的表情、视线、动作与当前可见着装或动物毛色特征英文Tag"}], // 若为纯空镜填 []';
+      ? '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "dynamicTags": "该人物本图的表情、视线、动作与当前可见着装英文Tag", "nl": "一句英文描绘该角色自己的姿态、穿搭与站位"}], // 若为纯空镜填 []；仅当该人物真实发生物理变身/兽化/幼年化/Q版/假发改发型时才额外加 "form": "outfit_hair|age_shift|chibi|kemonomimi|full_animal"'
+      : '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "dynamicTags": "该人物本图的表情、视线、动作与当前可见着装英文Tag"}], // 若为纯空镜填 []；仅当该人物真实发生物理变身/兽化/幼年化/Q版/假发改发型时才额外加 "form": "outfit_hair|age_shift|chibi|kemonomimi|full_animal"';
 
   const orientationSchemaLine = isGazeModeId(activeModeId)
     ? '  "orientation": "portrait" | "landscape", // 画幅构图：凝视近中景与局部触碰 POV 优先选 portrait（竖图）；仅平躺床榻/横卧沙发等横向舒展姿态或纯空镜选 landscape（横图）'
@@ -2134,20 +2140,14 @@ export function buildDirectorPrompt(opts: {
     '}',
   ].filter(Boolean).join('\n');
 
-  const permanentChangesSpec = [
-    '永久外观变更规则（changes，可选）：',
-    '- 若本楼正文明确发生了**不可逆或跨楼层长期持续**的外观变化（例如正式剪短头发、永久染发、留下永久伤疤、更换长期常驻制服），且该角色未标有 `[全局锁定]`，可在根 JSON 中附带 `"changes": [{"name": "人物原名", "field": "hair|outfit|extra", "value": "更新后的完整英文Tag"}]`；临时换装、宽衣、盘发散发、临时变身/兽化/幼年化/Q版严禁写入 `changes`。',
-  ].join('\n');
-
   const newCharSpec = enableAutoProfile
     ? [
         '角色自动建档锁脸规则（newCharacters）：',
         '- 请先对照下方<可用角色与外貌锁脸库>检查<最新剧情正文>里登场的具名人物。',
         '- 凡是尚未在锁脸库中建档、且正文中首次出场或有外貌线索的具名人物（不论是否入选某张分镜，但严禁把作品书名/世界书名/“路人”当成角色名，也严禁改动标有 [全局锁定] 的角色），请在根 JSON 中额外返回 `"newCharacters"` 数组为其永久锁脸（一旦建档后续楼层全程复用，不再跑脸）：',
         '  `"newCharacters": [{"name": "人物真名", "aliases": ["常用称呼"], "sex": "1boy|1girl", "hair": "发色+长度发型英文（必填）", "eyes": "瞳色+眼型英文（必填）", "skin": "肤色英文", "body": "身高体型英文", "extra": "泪痣/眼镜/耳钉等标志特征英文", "outfit": "常驻服饰英文", "nlLock": "1句完整英文自然语言五官肖像锁脸句"}]`；若无新角色需建档则填 `[]` 或省略。',
-        permanentChangesSpec,
       ].join('\n')
-    : permanentChangesSpec;
+    : '';
 
   const countGuide = focus
     ? clampedSelCount > 1
@@ -2223,7 +2223,7 @@ export function buildDirectorPrompt(opts: {
     modeSampleBlock,
     `硬性要求：1) 所有 *Tags 字段必须只写英文逗号分隔的绘画 Tag，严禁夹杂中文句子，严禁在双人或多人场景写 solo；${
       !wantNl ? '当前未开启自然语言，输出 JSON 中严禁出现任何 nl 或 nlSummary 键；' : ''
-    }2) 形态感知锁脸与情绪门控铁律：常态人形（form="normal"）下必须 100% 严格核对角色锁脸库、角色卡设定与玩家人设里的性别（1boy/1girl）与头发长短发色（long hair / short hair），严禁无故改短发或颠倒男女；但当剧情涉及变身、完全兽化（full_animal）、半兽人外（kemonomimi）、幼年化/年龄变化（age_shift）、Q版化（chibi）或换装伪装（outfit_hair）时，必须按当前真实形态重写角色提示词，只保留可继承识别点（瞳色、由发色转化的毛色、小饰物），彻底删除冲突的成人身高胸围/人类发型/旧常服（full_animal 严禁写 girl/boy 与人类衣服），并将脱落不合身的衣物眼镜转化为场景中的变身痕迹道具！常态未写耳热脸红时严禁凭空添加 red ears / blush / flushed，且严禁把场外只被提及名字的无关人物塞进 presentCharacters！`,
+    }2) 锁脸、防比喻误判与情绪门控铁律：常态人形下必须 100% 严格核对角色锁脸库、角色卡设定与玩家人设里的性别（1boy/1girl）与头发长短发色（long hair / short hair），严禁无故改短发、严禁颠倒男女、严禁把正文“像小猫/大狗/狐狸/小孩”等文学比喻误画成兽耳或变身！仅当正文真实发生魔法/物理变身、完全兽化（full_animal）、幼年化（age_shift）、Q版（chibi）或假发改发型（outfit_hair）时，才按当前真实形态重写提示词并剔除冲突的旧体态/旧常服（full_animal 禁写 girl/boy 与人类衣服）。正文未写耳热脸红时严禁凭空添加 red ears / blush / flushed，且严禁把场外只被提及名字的无关人物塞进 presentCharacters！`,
   ].filter(Boolean).join('\n\n');
 
   const mergedRoster = mergeEffectiveRoster({
@@ -4073,13 +4073,18 @@ export function composeGptIllustrationPrompt(opts: {
         dynamicTags: sc.dynamicTags,
         nl: sc.nl,
         interactionTags: plan.interactionTags,
+        baseEntry: sc.entry,
       });
       if (formMode !== 'normal') hasTransformedActor = true;
       const hasRef = formMode !== 'full_animal' && Boolean(sc.entry.refImage?.trim()) && refCounter < 3;
       const myRefIndex = hasRef ? ++refCounter : 0;
+      const isLowerBodyNonhumanGpt =
+        formMode === 'kemonomimi' && /\b(?:mermaid|merman|fish\s+tail|lamia|snake\s+tail|centaur)\b/i.test(sc.dynamicTags);
       const hasNewAttire =
         Boolean(opts.suppressDefaultOutfit) ||
-        (formMode !== 'normal' && formMode !== 'chibi') ||
+        formMode === 'full_animal' ||
+        formMode === 'age_shift' ||
+        isLowerBodyNonhumanGpt ||
         hasExplicitDynamicAttireOrUndress(sc.dynamicTags);
       const faceSpec = synthesizeNaturalFaceLock(sc.entry, {
         includeDefaultOutfit: !hasNewAttire,
@@ -4176,6 +4181,7 @@ export function composeGptIllustrationPrompt(opts: {
           dynamicTags: sc.dynamicTags,
           nl: sc.nl,
           interactionTags: plan.interactionTags,
+          baseEntry: sc.entry,
         }) !== 'normal',
     );
     sections.push(

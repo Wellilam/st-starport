@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.17.js",
-  "css": "dist/style-3.2.17.css",
+  "js": "dist/entry-3.2.18.js",
+  "css": "dist/style-3.2.18.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.17",
+  "version": "3.2.18",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘形态感知角色重写升级（变身/兽化/幼年/Q版/换装零冲突）：新增导演端 6 态形态识别（常态/换装改发型/年龄变化/Q版/半兽人外/完全兽化纯动物）与组装端按形态智能裁剪（NovelAI 分区与 GPT 自然语言/垫图双通道同步）——完全兽化时自动剥离人类性别躯体发长与旧常服、停止垫入人类肖像图、将原发色继承为毛色并保留瞳色与小饰物；幼年化/Q版自动剥离冲突成人身高胸围肌肉词；现场变身脱落衣物自动转化为场景痕迹道具，并支持永久外观变更 changes 台账记录。"
+  "stn_whats_new": "星绘形态感知防污染加固（零比喻误判·零锁长发退化）：新增「文学比喻≠物理变身」硬护栏（防“像小猫/大狗/小孩”误出兽耳或变小）并清除思维链中的变身道具锚定词；加固形态自动识别，彻底排除毛领大衣（fur collar/trim）、浅蓝睡裙（baby blue/babydoll）、原生兽耳角色卡与常态长发防短发漂移的误判；纯动物形态仅继承干净瞳色与发色毛色，杜绝眼镜/胸疤重复污染。"
 }

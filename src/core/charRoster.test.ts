@@ -902,4 +902,129 @@ describe('charRoster — card-shared face-lock library, cover direct lock, on-de
     expect(deltas[0].snap.hair).toBe('short black hair, bob cut');
     expect(deltas[0].snap.outfit).toContain('white shirt');
   });
+
+  it('guards strictly against new prompt pollution and false-positive form misfires on normal scenes (v3.5.19)', () => {
+    const heroine = makeEntry('林晚', {
+      fields: {
+        sex: '1girl',
+        hair: 'very long black hair, blunt bangs, hime cut',
+        eyes: 'emerald eyes, long eyelashes',
+        body: 'tall, mature female, large breasts, long legs',
+        extra: 'silver glasses, scar across chest',
+        outfit: 'navy office blazer, pencil skirt',
+      },
+      refImage: 'user/images/lin_human.png',
+    });
+
+    // 1) 常态防短发漂移零退化：未显式标 form="outfit_hair" 时，弱副 API 幻觉出的 short hair 仍被 100% 拦截，且刘海/姬发式/常服毫发无损
+    const normalAntiDrift = validateAndAssemblePrompts({
+      plan: {
+        cast: 'char',
+        anchorText: '林晚站在办公室窗前微笑',
+        captionZh: '窗前微笑',
+        charDynamicTags: 'short hair, bob cut, smile, looking at viewer',
+        userDynamicTags: '',
+        interactionTags: 'upper body',
+        sceneTags: 'office, window light',
+        presentCharacters: [{ name: '林晚', dynamicTags: 'short hair, bob cut, smile, looking at viewer' }],
+      },
+      roster: [heroine],
+      charName: '林晚',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+    });
+    expect(normalAntiDrift.fullPrompt).toContain('very long black hair');
+    expect(normalAntiDrift.fullPrompt).toContain('blunt bangs');
+    expect(normalAntiDrift.fullPrompt).toContain('hime cut');
+    expect(normalAntiDrift.fullPrompt).toContain('navy office blazer');
+    expect(normalAntiDrift.fullPrompt).not.toContain('short hair');
+
+    // 2) 毛领大衣（white fur collar / fur trim）与猫玩偶（cat plushie）绝不误判为 full_animal
+    expect(
+      detectCharacterFormMode({
+        dynamicTags: 'white fur collar, faux fur, fur trim, holding cat plushie, serious, looking at viewer',
+      }),
+    ).toBe('normal');
+
+    // 3) 浅蓝吊带睡裙（baby blue / babydoll）与“怀抱小孩”绝不误判为 age_shift（成人体态词完整保留）
+    expect(
+      detectCharacterFormMode({
+        dynamicTags: 'baby blue dress, babydoll, holding a young child, smile, looking down',
+        nl: 'She gently holds a baby in her arms while talking to an old man.',
+      }),
+    ).toBe('normal');
+    const babyBlueAssembled = validateAndAssemblePrompts({
+      plan: {
+        cast: 'char',
+        anchorText: '林晚穿着浅蓝色睡裙',
+        captionZh: '浅蓝睡裙',
+        charDynamicTags: 'baby blue dress, smile, looking at viewer',
+        userDynamicTags: '',
+        interactionTags: 'full body',
+        sceneTags: 'bedroom',
+        presentCharacters: [{ name: '林晚', dynamicTags: 'baby blue dress, smile, looking at viewer' }],
+      },
+      roster: [heroine],
+      charName: '林晚',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+    });
+    expect(babyBlueAssembled.fullPrompt).toContain('large breasts');
+    expect(babyBlueAssembled.fullPrompt).toContain('tall');
+
+    // 4) 原生狐耳/兽耳角色卡在日常楼层保持 normal，绝不丢默认常服、不断穿搭快照时间线
+    const innateFoxGirl = makeEntry('涂山铃', {
+      fields: {
+        sex: '1girl',
+        hair: 'long white hair',
+        eyes: 'amber eyes',
+        body: 'slender',
+        extra: 'fox ears, fluffy fox tail',
+        outfit: 'red miko kimono, white kosode',
+      },
+    });
+    expect(
+      detectCharacterFormMode({
+        dynamicTags: 'fox ears, fox tail, grin, looking at viewer',
+        baseEntry: innateFoxGirl,
+      }),
+    ).toBe('normal');
+    const foxAssembled = validateAndAssemblePrompts({
+      plan: {
+        cast: 'char',
+        anchorText: '涂山铃晃了晃狐狸耳朵',
+        captionZh: '狐耳少女',
+        charDynamicTags: 'fox ears, grin, looking at viewer',
+        userDynamicTags: '',
+        interactionTags: 'upper body',
+        sceneTags: 'shrine',
+        presentCharacters: [{ name: '涂山铃', dynamicTags: 'fox ears, grin, looking at viewer' }],
+      },
+      roster: [innateFoxGirl],
+      charName: '涂山铃',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+    });
+    expect(foxAssembled.fullPrompt).toContain('red miko kimono');
+
+    // 5) 完全兽化时不自动把 glasses / scar across chest / long eyelashes 硬塞到猫咪脸上（防与地上掉落眼镜重复成两副或诱发人类胸耳）
+    const catStatic = composeAdaptiveRosterStaticTags(heroine, 'full_animal', 'fluffy kitten, sitting');
+    expect(catStatic).toContain('emerald eyes');
+    expect(catStatic).toContain('black fur');
+    expect(catStatic).not.toMatch(/glasses|scar|eyelashes/i);
+
+    // 6) changes 台账防污染：拒绝把临时湿发/凌乱（wet hair, messy hair）写进永久快照，且漏写颜色的剪短发自动补回原发色
+    const wetHairJson = JSON.stringify({
+      scenes: [{ cast: 'char', presentCharacters: [{ name: '林晚', dynamicTags: 'wet hair, smile' }] }],
+      changes: [{ name: '林晚', field: 'hair', value: 'wet hair, messy hair' }],
+    });
+    expect(extractDirectorFloorSnapshots(wetHairJson, parseDirectorPlans(wetHairJson, '雨夜'), [heroine], 5)).toEqual([]);
+
+    const colorlessCutJson = JSON.stringify({
+      scenes: [{ cast: 'char', presentCharacters: [{ name: '林晚', form: 'outfit_hair', dynamicTags: 'short hair, smile' }] }],
+      changes: [{ name: '林晚', field: 'hair', value: 'short hair, bob cut' }],
+    });
+    const cutDeltas = extractDirectorFloorSnapshots(colorlessCutJson, parseDirectorPlans(colorlessCutJson, '断发'), [heroine], 6);
+    expect(cutDeltas[0].snap.hair).toBe('black hair, short hair, bob cut');
+  });
 });
