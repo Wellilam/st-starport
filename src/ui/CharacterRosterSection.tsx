@@ -852,6 +852,9 @@ function RosterChipCard({
   scope,
   overriddenByCard,
   overridesGlobal,
+  batchMode,
+  batchChecked,
+  onToggleBatch,
   onEdit,
   onToggleEnabled,
 }: {
@@ -859,6 +862,9 @@ function RosterChipCard({
   scope: RosterScope;
   overriddenByCard?: boolean;
   overridesGlobal?: boolean;
+  batchMode?: boolean;
+  batchChecked?: boolean;
+  onToggleBatch?: () => void;
   onEdit: () => void;
   onToggleEnabled: (next: boolean) => void;
 }) {
@@ -866,11 +872,41 @@ function RosterChipCard({
   const badge = entrySourceBadge(entry, scope);
   const isEnabled = entry.enabled !== false;
   const timelineCount = getCharacterTimelineSnapshots(entry).length;
+  const handlePrimaryClick = () => {
+    if (batchMode && onToggleBatch) onToggleBatch();
+    else onEdit();
+  };
 
   return (
-    <div class={`stm-bbi-char-card ${isEnabled ? '' : 'is-off'}`}>
+    <div
+      class={`stm-bbi-char-card ${isEnabled ? '' : 'is-off'} ${batchMode ? 'is-batch-mode' : ''} ${
+        batchMode && batchChecked ? 'is-batch-checked' : ''
+      }`}
+      onClick={batchMode ? handlePrimaryClick : undefined}
+    >
       <div class="stm-bbi-card-top">
-        <button type="button" class="stm-bbi-card-title-btn" onClick={onEdit} title="点击编辑角色外貌与参考图设定">
+        <button
+          type="button"
+          class="stm-bbi-card-title-btn"
+          onClick={(e) => {
+            if (batchMode) {
+              e.stopPropagation();
+              onToggleBatch?.();
+            } else {
+              onEdit();
+            }
+          }}
+          title={batchMode ? '点击勾选或取消勾选此角色' : '点击编辑角色外貌与参考图设定'}
+        >
+          {batchMode && (
+            <input
+              type="checkbox"
+              class="stm-roster-batch-chk"
+              checked={Boolean(batchChecked)}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => onToggleBatch?.()}
+            />
+          )}
           {entry.refImage ? (
             <img class="stm-bbi-mini-ava" src={resolveImgSrc(entry.refImage)} alt="" loading="lazy" />
           ) : null}
@@ -885,17 +921,30 @@ function RosterChipCard({
           {overridesGlobal && <Tag tone="accent">覆盖全局</Tag>}
           {timelineCount > 0 && <Tag tone="ok" title="当前聊天存档记录了按楼层换装时间线，重绘旧楼自动回溯">穿搭×{timelineCount}</Tag>}
           {entry.refImage && <Tag tone="accent">参考图</Tag>}
-          <span onClick={(e) => e.stopPropagation()}>
-            <Toggle
-              checked={isEnabled}
-              title={isEnabled ? '已启用此角色（点击可暂停）' : '已暂停此角色（点击启用）'}
-              onChange={onToggleEnabled}
-            />
-          </span>
+          {!batchMode && (
+            <span onClick={(e) => e.stopPropagation()}>
+              <Toggle
+                checked={isEnabled}
+                title={isEnabled ? '已启用此角色（点击可暂停）' : '已暂停此角色（点击启用）'}
+                onChange={onToggleEnabled}
+              />
+            </span>
+          )}
         </div>
       </div>
 
-      <button type="button" class="stm-bbi-card-body-btn" onClick={onEdit}>
+      <button
+        type="button"
+        class="stm-bbi-card-body-btn"
+        onClick={(e) => {
+          if (batchMode) {
+            e.stopPropagation();
+            onToggleBatch?.();
+          } else {
+            onEdit();
+          }
+        }}
+      >
         {chips.length > 0 ? (
           <div class="stm-bbi-chips">
             {chips.slice(0, 6).map((ch) => (
@@ -939,6 +988,8 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
   const [searchQuery, setSearchQuery] = useState('');
   const [matchNameDraft, setMatchNameDraft] = useState(prefs.cardAvatarMatchName || '');
   const [editingTarget, setEditingTarget] = useState<EditingModalTarget | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelectedKeys, setBatchSelectedKeys] = useState<Set<string>>(() => new Set());
   const imgCreateInputRef = useRef<HTMLInputElement>(null);
   const jsonImportInputRef = useRef<HTMLInputElement>(null);
   const bookOnline = hasBaiBaiBookAvailable();
@@ -946,6 +997,10 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
   useEffect(() => {
     setMatchNameDraft(prefs.cardAvatarMatchName || '');
   }, [cardKey, prefs.cardAvatarMatchName]);
+
+  useEffect(() => {
+    setBatchSelectedKeys(new Set());
+  }, [cardKey]);
 
   const toggleFold = (k: FoldSectionKey) => {
     if (k === 'ref') {
@@ -1177,12 +1232,110 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
     });
   };
 
+  const autoLockOn = cfg.autoLockCharacters !== false;
+  const totalRosterCount = globalList.length + dedupCardList.length;
+  const aiAutoCardEntries = filteredCardList.filter((e) => e.source === 'ai');
+  const allVisibleCardKeys = filteredCardList.map((e) => `card:${e.id}`);
+  const allVisibleGlobalKeys = filteredGlobalList.map((e) => `global:${e.id}`);
+  const allCardChecked = allVisibleCardKeys.length > 0 && allVisibleCardKeys.every((k) => batchSelectedKeys.has(k));
+  const allGlobalChecked =
+    allVisibleGlobalKeys.length > 0 && allVisibleGlobalKeys.every((k) => batchSelectedKeys.has(k));
+
+  const toggleBatchKey = (key: string) => {
+    setBatchSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleBatchKeyGroup = (keys: string[], forceSelectOnly?: boolean) => {
+    setBatchSelectedKeys((prev) => {
+      if (forceSelectOnly) return new Set(keys);
+      const next = new Set(prev);
+      const everySelected = keys.length > 0 && keys.every((k) => next.has(k));
+      for (const k of keys) {
+        if (everySelected) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const handleBatchDeleteSelected = async () => {
+    if (batchSelectedKeys.size === 0) return;
+    const globalById = new Map(globalList.map((e) => [`global:${e.id}`, e]));
+    const cardById = new Map(dedupCardList.map((e) => [`card:${e.id}`, e]));
+    const toDeleteGlobal: RosterCharacterEntry[] = [];
+    const toDeleteCard: RosterCharacterEntry[] = [];
+    for (const k of batchSelectedKeys) {
+      const gHit = globalById.get(k);
+      if (gHit) toDeleteGlobal.push(gHit);
+      const cHit = cardById.get(k);
+      if (cHit) toDeleteCard.push(cHit);
+    }
+    const total = toDeleteGlobal.length + toDeleteCard.length;
+    if (total === 0) {
+      setBatchSelectedKeys(new Set());
+      return;
+    }
+    const previewNames = [...toDeleteCard, ...toDeleteGlobal]
+      .map((e) => e.name)
+      .slice(0, 6)
+      .join('、');
+    const ok = await confirmText(
+      `批量删除 ${total} 个角色？`,
+      `即将删除：${previewNames}${total > 6 ? ` 等共 ${total} 人` : ''}${
+        toDeleteGlobal.length > 0 ? `（含全局角色 ${toDeleteGlobal.length} 个）` : ''
+      }。删除后不可恢复，确定继续吗？`,
+      `删除 (${total})`,
+    );
+    if (!ok) return;
+
+    for (const e of toDeleteGlobal) {
+      deleteGlobalRosterEntry(e.id);
+    }
+    for (const e of toDeleteCard) {
+      deleteCardRosterEntry(e.id, cardKey);
+    }
+    setBatchSelectedKeys(new Set());
+    if (globalList.length - toDeleteGlobal.length + (dedupCardList.length - toDeleteCard.length) <= 0) {
+      setBatchMode(false);
+    }
+    toast('success', `已批量删除 ${total} 个角色档案`);
+  };
+
   return (
     <Section
       title="角色库"
-      hint="全局库放常驻角色或固定 User（按需开关）；本卡库同卡所有存档共享、AI 自动建档"
+      hint={
+        autoLockOn
+          ? '全局库放常驻角色或固定 User；本卡库同卡共享，正文新登场人物自动建档（番外盲盒永不自动建人）'
+          : '已关闭自动生成新人物：生图仅锁定你手动保留的角色档案，不会再自动往库里加人'
+      }
       actions={
         <span class="stm-sec-act-group">
+          {totalRosterCount > 0 && (
+            <button
+              type="button"
+              class={`stn-btn stn-btn-small ${batchMode ? 'stn-btn-primary' : 'stn-btn-quiet'}`}
+              onClick={() => {
+                setBatchMode((v) => !v);
+                setBatchSelectedKeys(new Set());
+                if (!batchMode) {
+                  if (foldCard && dedupCardList.length > 0) {
+                    setFoldCard(false);
+                    writeFold('card', false);
+                  }
+                }
+              }}
+              title="批量勾选并一键删除不需要的自动建档或旧角色"
+            >
+              <i class="fa-solid fa-list-check" />
+              {batchMode ? '退出多选' : '多选删除'}
+            </button>
+          )}
           {hasCard && bookOnline && (
             <button
               type="button"
@@ -1225,6 +1378,84 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
         style={{ display: 'none' }}
         onChange={(e) => { void handleJsonPicked(e); }}
       />
+
+      <div class="stm-roster-ctrl-bar">
+        <div class="stm-roster-auto-lead">
+          <b>生图时自动生成新人物</b>
+          <small>
+            {autoLockOn
+              ? '正文首次画到新具名人物时自动建档存入本卡库（番外盲盒不触发）'
+              : '已关闭：后续生图不会再自动往角色库添加任何新人物'}
+          </small>
+        </div>
+        <Toggle
+          checked={autoLockOn}
+          title={autoLockOn ? '点击关闭自动生成新人物' : '点击开启正文新登场人物自动建档'}
+          onChange={(next) => {
+            updateIllustConfig({ autoLockCharacters: next });
+            toast(
+              'info',
+              next
+                ? '已开启正文新登场人物自动建档（番外盲盒永不自动建人）'
+                : '已关闭自动生成新人物：后续生图不再自动往角色库加人',
+            );
+          }}
+        />
+      </div>
+
+      {batchMode && totalRosterCount > 0 && (
+        <div class="stm-roster-batch-bar">
+          <span>
+            已勾选 <b>{batchSelectedKeys.size}</b> 人
+          </span>
+          {hasCard && allVisibleCardKeys.length > 0 && (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stn-btn-quiet"
+              onClick={() => toggleBatchKeyGroup(allVisibleCardKeys)}
+            >
+              {allCardChecked ? '取消本卡全选' : `全选本卡 (${allVisibleCardKeys.length})`}
+            </button>
+          )}
+          {hasCard && aiAutoCardEntries.length > 0 && (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stn-btn-quiet"
+              title="一键只勾选由 AI 自动生成的人物，保留你手动创建的角色"
+              onClick={() => toggleBatchKeyGroup(aiAutoCardEntries.map((e) => `card:${e.id}`), true)}
+            >
+              仅选 AI 生成 ({aiAutoCardEntries.length})
+            </button>
+          )}
+          {allVisibleGlobalKeys.length > 0 && (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stn-btn-quiet"
+              onClick={() => toggleBatchKeyGroup(allVisibleGlobalKeys)}
+            >
+              {allGlobalChecked ? '取消全局全选' : `全选全局 (${allVisibleGlobalKeys.length})`}
+            </button>
+          )}
+          {batchSelectedKeys.size > 0 && (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stn-btn-quiet"
+              onClick={() => setBatchSelectedKeys(new Set())}
+            >
+              清空
+            </button>
+          )}
+          <span style={{ flex: '1 1 auto' }} />
+          <button
+            type="button"
+            class="stn-btn stn-btn-small stn-btn-danger"
+            disabled={batchSelectedKeys.size === 0}
+            onClick={() => { void handleBatchDeleteSelected(); }}
+          >
+            <i class="fa-solid fa-trash-can" /> 删除所选 ({batchSelectedKeys.size})
+          </button>
+        </div>
+      )}
 
       {showSearchBar && (
         <input
@@ -1371,6 +1602,9 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
                         entry={entry}
                         scope="global"
                         overriddenByCard={hasCard && seenCardKeys.has(k)}
+                        batchMode={batchMode}
+                        batchChecked={batchSelectedKeys.has(`global:${entry.id}`)}
+                        onToggleBatch={() => toggleBatchKey(`global:${entry.id}`)}
                         onEdit={() =>
                           setEditingTarget({
                             entry,
@@ -1447,6 +1681,9 @@ export function CharacterRosterSection({ scope }: { scope: 'card' | 'global' }) 
                           entry={entry}
                           scope="card"
                           overridesGlobal={globalKeySet.has(k)}
+                          batchMode={batchMode}
+                          batchChecked={batchSelectedKeys.has(`card:${entry.id}`)}
+                          onToggleBatch={() => toggleBatchKey(`card:${entry.id}`)}
                           onEdit={() =>
                             setEditingTarget({
                               entry,

@@ -98,6 +98,7 @@ describe('illustBonus (R3 32-preset parity), dual-track parsing, selective backu
     expect(inst).toContain('陆沉 →');
     expect(inst).toContain('我 →');
     expect(inst).toContain('想要在壁炉地毯上打滚');
+    expect(inst).toContain('禁止输出 `newCharacters`');
 
     // Cast memory remembers explicit empty scenery selection and filters deleted characters
     saveBonusCastMemory('char1::chatA', [], []);
@@ -132,6 +133,7 @@ describe('illustBonus (R3 32-preset parity), dual-track parsing, selective backu
     expect(promptNote).toContain('"bonus"');
     expect(promptNote).toContain('bn_cinema_still');
     expect(promptNote).toContain('bn_purikura_4cut');
+    expect(promptNote).toContain('严禁因 `"bonus"` 番外');
 
     const rawLlm = JSON.stringify({
       scenes: [{ cast: 'char', captionZh: '正文分镜', interactionTags: '1.15::comic::', sceneTags: 'indoor' }],

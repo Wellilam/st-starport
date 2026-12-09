@@ -4181,6 +4181,68 @@
   opacity: 0.56;
 }
 
+.stm-bbi-char-card.is-batch-mode {
+  cursor: pointer;
+}
+
+.stm-bbi-char-card.is-batch-checked {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--accent, #5b8def) 68%, transparent);
+  background: color-mix(in srgb, var(--accent, #5b8def) 13%, var(--g2, rgba(20, 26, 36, 0.45)));
+}
+
+.stm-roster-batch-chk {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--accent, #5b8def);
+}
+
+.stm-roster-ctrl-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--hair, rgba(160, 176, 210, 0.16));
+  background: var(--g2, rgba(128, 138, 160, 0.06));
+}
+
+.stm-roster-auto-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stm-roster-auto-lead > b {
+  font-size: 12.5px;
+  color: var(--t1);
+}
+
+.stm-roster-auto-lead > small {
+  font-size: 11.5px;
+  color: var(--t3, #96a2b8);
+  line-height: 1.38;
+}
+
+.stm-roster-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #5b8def) 36%, transparent);
+  background: color-mix(in srgb, var(--accent, #5b8def) 10%, rgba(128, 138, 160, 0.08));
+  font-size: 12px;
+}
+
 .stm-bbi-card-top {
   display: flex;
   align-items: center;

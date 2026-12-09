@@ -825,6 +825,24 @@ export function IllustGlobalPage() {
               })()}
               <button
                 type="button"
+                class={`stm-quick-pill ${cfg.autoLockCharacters !== false ? 'on' : ''}`}
+                onClick={() => {
+                  const next = cfg.autoLockCharacters === false;
+                  updateIllustConfig({ autoLockCharacters: next });
+                  toast(
+                    'info',
+                    next
+                      ? '已开启正文新登场人物自动建档（番外盲盒永不自动生成人物）'
+                      : '已关闭自动生成新人物：后续生图不再自动往角色库加人',
+                  );
+                }}
+                title="控制正文生图遇到新具名角色时是否自动写入本卡角色库（番外盲盒永不自动生成人物；可在角色库内多选批量删除）"
+              >
+                <i class={`fa-solid ${cfg.autoLockCharacters !== false ? 'fa-check' : 'fa-user-slash'}`} />{' '}
+                {cfg.autoLockCharacters !== false ? '自动建人物：开' : '自动建人物：关'}
+              </button>
+              <button
+                type="button"
                 class={`stm-quick-pill ${cfg.selectionPillEnabled !== false ? 'on' : ''}`}
                 onClick={() => updateIllustConfig({ selectionPillEnabled: cfg.selectionPillEnabled === false })}
                 title="控制框选聊天正文时，悬浮胶囊里是否显示「🎨 生图」快捷按钮（会自动避让柏宝绘/书摘等第三方划线按钮；若只用其他插件划线也可关掉）"

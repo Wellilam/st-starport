@@ -1328,6 +1328,7 @@ export function buildBonusDirectorInstruction(params: {
     '- 【挂载与画册题记】：所有特典卡的 `anchorText` 统一输出空字符串 `""`；`captionZh` 请写一句 10～22 字优雅有温度的中文画册短题记（如实体特典明信片底部的一句题词）。',
     '- 【独立单帧画幅隔离】：除非下方某个特典主题本身要求「四连拍 / 拍贴机 / 多格连拍 / 剪贴簿 / 贴纸陈列」，否则**严禁**套用漫画分格词（禁用 `comic, multiple panels, diagonal split, overlapping panels, split screen, white border`），严禁宽泛 `warm colors`（防发黄），严禁真实商业品牌商标。',
     '- 【高精权重写法】：英文 Tag 请采用精细短语结合适度 NAI 权重语法（如 `((...))`、`1.3::...::`），细腻刻画景别、互动细节、服装剪裁材质、层次配饰与通透光影。',
+    '- 【角色库隔离铁律】：番外盲盒严禁自动生成或入库任何新角色档案（禁止输出 `newCharacters`，临时客串、童年版、毛绒小动物或背景生物一律只在本图提示词中一次性描绘）。',
   ];
 
   if (explicitEmptyCast) {
@@ -1427,6 +1428,7 @@ export function buildSameRoundBonusInstruction(params: {
     `"bonus": [${sampleItems.join(', ')}]`,
     `1. 正文 \`"scenes"\` 必须 100% 遵守主系统指令与当前导演模式；\`"bonus"\` 则完全独立于正文导演模式，仅忠实演绎下方抽中的特典样式。${comicScopeGuard}`,
     '2. 标记为「需换装/形态变身」的特典必须锁定角色库发色、瞳色与标志特征，彻底剥离原常服换上特典造型（未要求戴帽子的题材勿强行扣帽）；提示词严禁宽泛 `warm colors`、严禁 `split screen / white border`、严禁商业商标。',
+    '3. 【角色库隔离铁律】：严禁因 `"bonus"` 番外（如小动物变身、童年版、平行企划或背景猫咪等）而在 `"newCharacters"` 中新建任何角色档案！',
   ];
 
   themes.forEach((t, idx) => {

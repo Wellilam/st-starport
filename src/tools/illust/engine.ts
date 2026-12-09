@@ -4622,11 +4622,16 @@ export async function generateSelectionPlanDrafts(opts: {
 
   if (cfg.autoLockCharacters !== false) {
     const userNorm = normalizeRosterKeyName(user.name);
+    const storyCorpus = String(effectiveStoryText ?? '').trim();
     const autoCreated = parseDirectorNewCharacters(rawDirector, {
       existingEntries: rosterState.entries,
       lockedGlobalNames: rosterState.lockedGlobalNames,
       cardTitleToIgnore: charName,
-    }).filter((item) => lockPrefs.enableUserLock || !userNorm || normalizeRosterKeyName(item.name) !== userNorm);
+    }).filter((item) => {
+      if (!lockPrefs.enableUserLock && userNorm && normalizeRosterKeyName(item.name) === userNorm) return false;
+      if (storyCorpus && !storyCorpus.includes(item.name.trim())) return false;
+      return true;
+    });
 
     if (autoCreated.length > 0) {
       const cardKey = activeCardScopeKey();
@@ -5005,7 +5010,7 @@ export async function generateIllustrationForMessage(
         userSexHint,
         rosterEntries: rosterState.entries,
         lockedGlobalNames: rosterState.lockedGlobalNames,
-        autoLockCharacters: cfg.autoLockCharacters !== false,
+        autoLockCharacters: !isBonusDraw && cfg.autoLockCharacters !== false,
         extraThinkTags,
         minImages: effectiveRange.minImages,
         maxImages: effectiveRange.maxImages,
@@ -5033,14 +5038,19 @@ export async function generateIllustrationForMessage(
       });
       if (signal.aborted) throw makeUserAbortError();
 
-      // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」，同卡所有聊天存档共享且当楼即刻生效！
+      // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」（番外盲盒永不自动建档人物；同轮并出时也仅允许本楼真实正文里明确出场的人物入库）
       if (cfg.autoLockCharacters !== false && !isBonusDraw) {
         const userNorm = normalizeRosterKeyName(user.name);
+        const storyCorpus = String(effectiveStoryText ?? '').trim();
         const autoCreated = parseDirectorNewCharacters(rawDirector, {
           existingEntries: rosterState.entries,
           lockedGlobalNames: rosterState.lockedGlobalNames,
           cardTitleToIgnore: charName,
-        }).filter((item) => lockPrefs.enableUserLock || !userNorm || normalizeRosterKeyName(item.name) !== userNorm);
+        }).filter((item) => {
+          if (!lockPrefs.enableUserLock && userNorm && normalizeRosterKeyName(item.name) === userNorm) return false;
+          if (storyCorpus && !storyCorpus.includes(item.name.trim())) return false;
+          return true;
+        });
 
         if (autoCreated.length > 0) {
           const cardKey = activeCardScopeKey();

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.14.js",
-  "css": "dist/style-3.2.14.css",
+  "js": "dist/entry-3.2.15.js",
+  "css": "dist/style-3.2.15.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.14",
+  "version": "3.2.15",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘 · 番外特典盲盒全面升级：接入 32 套精雕内置特典词库与 25 种萌宠物种按人头轮盘、同轮/独立双轨副 API 调度、楼层三款真 3D 动态盲盒舞台与多卡同盒翻页/随时收起；修复移动端词库划不动问题，并将顶栏「番外自动：关/开」真实开关与「番外工坊」按钮拆清。"
+  "stn_whats_new": "角色库与番外盲盒体验优化：番外盲盒永不自动往角色库生成新人物；角色库顶部新增醒目的「生图时自动生成新人物」开关与「多选删除」（支持全选本卡、仅选 AI 生成角色、一键批量删除）；同步接入冬雪版 32 套番外词库、3D 多页盲盒舞台及手机端丝滑滚动修复。"
 }
