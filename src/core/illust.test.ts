@@ -5,6 +5,7 @@ import {
   buildDirectorPrompt,
   buildFallbackMinimalImagesBody,
   buildNaiEndpointUrl,
+  buildOpenAiImageEditsEndpointUrl,
   buildOpenAiImageEndpointUrl,
   buildOpenAiImagesRequestBody,
   buildOpenAiModelsEndpointUrl,
@@ -735,6 +736,88 @@ describe('GPT / Image-2 image generation protocol & prompt assembly', () => {
     expect(res.fullPrompt).toContain('black t-shirt');
     expect(res.fullPrompt).not.toContain('1boy');
     expect(res.fullPrompt).not.toContain('absurdres');
+
+    // Resolves /images/edits endpoint cleanly & routes nano-banana / gemini-flash-exp to multimodal chat
+    expect(buildOpenAiImageEditsEndpointUrl('https://img.pipiwangcom.com/api/v1/images/generations')).toBe(
+      'https://img.pipiwangcom.com/api/v1/images/edits',
+    );
+    expect(buildOpenAiImageEditsEndpointUrl('https://relay.example.com/api/v3')).toBe(
+      'https://relay.example.com/api/v3/images/edits',
+    );
+    expect(resolveOpenAiProtocol('https://relay.example.com/v1', 'nano-banana', 'auto')).toBe('chat');
+    expect(resolveOpenAiProtocol('https://relay.example.com/v1', 'gemini-2.0-flash-exp', 'auto')).toBe('chat');
+
+    // Binds Reference Portrait #1/#2 1-to-1 to characters and suppresses default outfit when dynamic attire overrides it
+    const withRefPrompt = validateAndAssemblePrompts({
+      backend: 'openai',
+      oaiModel: 'image-2',
+      oaiPromptMode: 'auto',
+      charName: '沈逸川',
+      userName: '林晚',
+      roster: [
+        {
+          id: 'rc_shen',
+          name: '沈逸川',
+          aliases: [],
+          fields: {
+            fandom: '',
+            sex: '1boy',
+            hair: 'short silver-blonde hair',
+            eyes: 'emerald eyes',
+            skin: 'fair skin',
+            body: 'tall athletic',
+            extra: 'mole under left eye',
+            outfit: 'tailored black business suit, necktie',
+          },
+          rawTags: '',
+          nlLock: '',
+          refImage: '/characters/shen.png',
+          source: 'manual',
+          enabled: true,
+          updatedAt: '2026-12-09T00:00:00Z',
+        },
+        {
+          id: 'rc_wan',
+          name: '林晚',
+          aliases: [],
+          fields: {
+            fandom: '',
+            sex: '1girl',
+            hair: 'long black hair',
+            eyes: 'amber eyes',
+            skin: 'fair skin',
+            body: 'slender',
+            extra: '',
+            outfit: 'white blouse',
+          },
+          rawTags: '',
+          nlLock: '',
+          refImage: '/user/images/wan.png',
+          source: 'manual',
+          enabled: true,
+          updatedAt: '2026-12-09T00:00:00Z',
+        },
+      ],
+      plan: {
+        cast: 'both',
+        anchorText: '烟火下并肩',
+        captionZh: '夏夜烟火',
+        charDynamicTags: 'navy yukata, gentle smile',
+        userDynamicTags: 'floral yukata, looking up',
+        interactionTags: 'standing side by side',
+        sceneTags: 'summer festival fireworks',
+        nlSummary: 'Under blooming summer fireworks, the two stand side by side.',
+        presentCharacters: [
+          { name: '沈逸川', dynamicTags: 'navy yukata, gentle smile' },
+          { name: '林晚', dynamicTags: 'floral yukata, looking up' },
+        ],
+      },
+    });
+    expect(withRefPrompt.refImages).toHaveLength(2);
+    expect(withRefPrompt.fullPrompt).toContain('[Bound to Reference Portrait #1:');
+    expect(withRefPrompt.fullPrompt).toContain('[Bound to Reference Portrait #2:');
+    expect(withRefPrompt.fullPrompt).toContain('navy yukata');
+    expect(withRefPrompt.fullPrompt).not.toContain('tailored black business suit');
 
     expect(
       resolveOpenAiImageSize(

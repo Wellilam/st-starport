@@ -1498,8 +1498,8 @@ export function IllustGlobalPage() {
                   </div>
                   <div class="stn-switch-row">
                     <div class="stn-switch-text">
-                      <span>对话式生图附带角色参考图垫图</span>
-                      <small>对 `gpt-4o-image` / `gemini-*-image` 自动发送角色参考立绘，不支持时无感回退纯文本外貌设定</small>
+                      <span>附带角色库参考图真垫图锁脸</span>
+                      <small>标准图像接口自动走 `/images/edits` 垫图、对话接口走多模态参考图（竖立绘自动放大五官特写），中转不支持时无感回退文字锁脸</small>
                     </div>
                     <Toggle
                       checked={cfg.oaiSendRefImages !== false}

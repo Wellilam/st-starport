@@ -3654,6 +3654,7 @@ export function composeGptIllustrationPrompt(opts: {
             sc.entry.aliases.some((a) => normalizeRosterKeyName(a) === userNorm),
         ),
     );
+    let refCounter = 0;
     const lockLines = sceneChars.map((sc) => {
       const aliasHint = sc.entry.aliases.length > 0 ? ` (aliases: ${sc.entry.aliases.slice(0, 3).join(', ')})` : '';
       if (isFacelessObserverTags(sc.dynamicTags)) {
@@ -3664,10 +3665,16 @@ export function composeGptIllustrationPrompt(opts: {
         const dynClean = stripDanbooruMetaNoise(sc.dynamicTags);
         return `- ${sc.entry.name}${aliasHint} (partial observer — head and face completely out of frame): ${limbMarks || 'only limbs/torso visible'}.${dynClean ? ` Visible partial action & attire in frame: ${dynClean}.` : ''}`;
       }
-      const faceSpec = synthesizeNaturalFaceLock(sc.entry, { includeDefaultOutfit: true });
+      const hasRef = Boolean(sc.entry.refImage?.trim()) && refCounter < 3;
+      const myRefIndex = hasRef ? ++refCounter : 0;
+      const hasNewAttire = hasExplicitDynamicAttireOrUndress(sc.dynamicTags);
+      const faceSpec = synthesizeNaturalFaceLock(sc.entry, { includeDefaultOutfit: !hasNewAttire });
       const safeDyn = stripConflictingLockedHairTags(sc.dynamicTags, composeRosterStaticTags(sc.entry));
       const dynClean = stripDanbooruMetaNoise(safeDyn);
-      return `- ${sc.entry.name}${aliasHint}: ${faceSpec}.${dynClean ? ` Current expression, pose & attire in this frame: ${dynClean}.` : ''}`;
+      const refBindingNote = myRefIndex > 0
+        ? ` [Bound to Reference Portrait #${myRefIndex}: MUST 1:1 replicate the exact facial features, eye shape/color, hair color, bangs/hairstyle silhouette, and distinguishing marks from Reference Portrait #${myRefIndex}; re-pose naturally for this scene instead of copying the static pose/background of the reference image${hasNewAttire ? ', and dress in the current scene attire below rather than the reference image outfit' : ''}]`
+        : '';
+      return `- ${sc.entry.name}${aliasHint}${refBindingNote}: ${faceSpec}.${dynClean ? ` Current expression, pose & attire in this frame: ${dynClean}.` : ''}`;
     });
     const userMentionedInPresent = Boolean(
       (plan.presentCharacters ?? []).some((pc) => {
@@ -3693,7 +3700,7 @@ export function composeGptIllustrationPrompt(opts: {
     }
     sections.push(
       [
-        '[CHARACTER IDENTITY LOCK — MUST MATCH EXACT GENDER, HAIR LENGTH/COLOR, EYES, BUILD & MARKS]:',
+        '[CHARACTER IDENTITY LOCK — MUST MATCH ATTACHED REFERENCE PORTRAIT(S) & EXACT GENDER, HAIR LENGTH/COLOR, EYES, BUILD & MARKS]:',
         ...lockLines,
       ].join('\n'),
     );
@@ -3728,14 +3735,14 @@ export function composeGptIllustrationPrompt(opts: {
   // 3. 尾部一致性收口护栏
   if (plan.cast !== 'scenery' && sceneChars.length > 0) {
     sections.push(
-      'Identity consistency rule: Keep every character\'s hair color, hairstyle, eye color, facial structure, and signature marks 100% faithful to [CHARACTER IDENTITY LOCK] above.',
+      'Identity consistency rule: Keep every character\'s facial structure, eye color/shape, hair color, bangs/hairstyle, and signature marks 100% faithful to their attached Reference Portrait and [CHARACTER IDENTITY LOCK] above while depicting the new scene action.',
     );
   }
 
   return sections.join('\n');
 }
 
-/** 自动判定走标准 `/images/generations` 还是中转站 `/chat/completions` */
+/** 自动判定走标准 `/images/generations`（含 `/images/edits` 垫图增强）还是多模态对话 `/chat/completions` */
 export function resolveOpenAiProtocol(
   rawUrl: string,
   model: string,
@@ -3744,15 +3751,17 @@ export function resolveOpenAiProtocol(
   if (mode === 'images' || mode === 'chat') return mode;
   const u = String(rawUrl || '').trim().toLowerCase();
   if (u.endsWith('/chat/completions')) return 'chat';
-  if (u.endsWith('/images/generations')) return 'images';
+  if (u.endsWith('/images/generations') || u.endsWith('/images/edits')) return 'images';
   const m = String(model || '').trim().toLowerCase();
-  if (/gpt-4o-image|gpt-4o-all|sora[_-]image|gemini-.*image|-chat\b/i.test(m)) return 'chat';
+  if (/gpt-4o-image|gpt-4o-all|chatgpt-4o|sora[_-]image|gemini-.*(?:image|flash-exp)|(?:^|[-_/])(?:nano-)?banana\b|-chat\b/i.test(m)) {
+    return 'chat';
+  }
   return 'images';
 }
 
 /**
  * 归一化任意 OpenAI 兼容服务商的 Base URL（同时适配火山方舟 `/api/v3`、`/api/coding/v3`、天翼云 `/ai/platform/v2/cp` 等自定义长路径）：
- * - 剥离末尾的 `/chat/completions`、`/images/generations`、`/models`、`/responses`；
+ * - 剥离末尾的 `/chat/completions`、`/images/generations`、`/images/edits`、`/models`、`/responses`；
  * - 若是纯裸域名（无路径），自动补 `/v1`（`pipiwangcom.com` 裸域名自动补 `/api/v1`）；
  * - 若已带自定义路径（无论结尾是不是 `/v1`），原样保留，绝不破坏长路由。
  */
@@ -3760,7 +3769,7 @@ export function normalizeOpenAiBaseUrl(rawUrl: string): string {
   const clean = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!clean) return '';
   const stripped = clean
-    .replace(/\/(?:chat\/completions|images\/generations|models|responses)$/i, '')
+    .replace(/\/(?:chat\/completions|images\/generations|images\/edits|models|responses)$/i, '')
     .replace(/\/+$/, '');
   if (/^https?:\/\/[^/?#]+$/i.test(stripped)) {
     if (/pipiwangcom\.com$/i.test(stripped)) return `${stripped}/api/v1`;
@@ -3780,6 +3789,13 @@ export function buildOpenAiImageEndpointUrl(rawUrl: string, protocol: 'images' |
   const base = normalizeOpenAiBaseUrl(String(rawUrl || '').trim() || fallback);
   const targetLeaf = protocol === 'chat' ? '/chat/completions' : '/images/generations';
   return `${base}${targetLeaf}`;
+}
+
+/** 构造标准 OpenAI 垫图参考生成端点 `<base>/images/edits`（供 `gpt-image-1` / `image-2` / `flux-kontext` 等走 `images` 协议时发送真实角色参考图） */
+export function buildOpenAiImageEditsEndpointUrl(rawUrl: string): string {
+  const fallback = 'https://img.pipiwangcom.com/api/v1/images/generations';
+  const base = normalizeOpenAiBaseUrl(String(rawUrl || '').trim() || fallback);
+  return `${base}/images/edits`;
 }
 
 export function buildOpenAiModelsEndpointUrl(rawUrl: string): string {

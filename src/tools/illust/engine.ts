@@ -39,6 +39,7 @@ import {
   buildFallbackMinimalImagesBody,
   buildNaiEndpointUrl,
   buildNaiRootUrl,
+  buildOpenAiImageEditsEndpointUrl,
   buildOpenAiImageEndpointUrl,
   buildOpenAiImagesRequestBody,
   buildOpenAiToolDefinition,
@@ -194,6 +195,7 @@ import {
 import { createPersona, currentPersona, personaDesc, personaIds, personaName, personaThumb, setPersonaAvatarFromBlob } from '../../st/personas';
 import { readRenderedStoryTextForFloor } from './domStory';
 import {
+  buildCompositeRefSheetBlob,
   ensureVibeEncodedForActiveModel,
   readChatu8ConfigImageDataUrl,
   resolveRefImageToDataUrl,
@@ -1925,49 +1927,78 @@ export async function extractVisualCharacterFieldsFromImage(
   extraText = '',
 ): Promise<RosterCharacterEntry | null> {
   const cfg = getIllustConfig();
+  const subEp = resolveSubApiEndpoint('auto-sub');
+  let rawBaseUrl = '';
   let endpoint = '';
   let apiKey = '';
   let model = '';
 
-  if (cfg.directorSource === 'custom' && cfg.directorApiUrl.trim()) {
-    const base = trimSlash(cfg.directorApiUrl);
-    endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
-    apiKey = cfg.directorApiKey.trim();
-    model = cfg.directorModel.trim() || 'gpt-4o-mini';
-  } else if (cfg.oaiApiUrl.trim() && cfg.oaiApiKey.trim() && resolveOpenAiProtocol(cfg.oaiApiUrl, cfg.oaiModel, cfg.oaiProtocol) === 'chat') {
+  if (subEp) {
+    rawBaseUrl = subEp.rawUrl;
+    endpoint = `${trimSlash(subEp.rawUrl)}/chat/completions`;
+    apiKey = subEp.apiKey.trim();
+    model = subEp.model.trim() || 'gpt-4o-mini';
+  } else if (cfg.oaiApiUrl.trim() && cfg.oaiApiKey.trim()) {
+    rawBaseUrl = normalizeOpenAiBaseUrl(cfg.oaiApiUrl);
     endpoint = buildOpenAiImageEndpointUrl(cfg.oaiApiUrl, 'chat');
     apiKey = cfg.oaiApiKey.trim();
-    model = 'gpt-4o-mini';
+    model = resolveOpenAiProtocol(cfg.oaiApiUrl, cfg.oaiModel, cfg.oaiProtocol) === 'chat'
+      ? (cfg.oaiModel.trim() || 'gpt-4o-mini')
+      : 'gpt-4o-mini';
   }
   if (!endpoint) return null;
 
   try {
-    const dataUrl = await resolveRefImageToDataUrl(imageSource, 512);
+    const dataUrl = await resolveRefImageToDataUrl(imageSource, 768, { enhanceFaceDetail: true });
     if (!dataUrl) return null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const sys = '你是角色视觉特征建档专家。请仔细观察提供的角色图片（若有补充文字一并参考），提取图中人物的性别(sex: 1girl/1boy)、发色与发型长短刘海(hair，必须含 long hair 或 short hair 等长度词)、瞳色与眼型(eyes)、肤色(skin)、身高体型气质(body)、泪痣/眼镜/耳饰/发饰/兽耳等标志物(extra)、图中代表穿搭(outfit)，以及一句完整的英文自然语言人物外貌描述(nlLock)。严格只输出 JSON：{"characters":[{"name":"...","sex":"...","hair":"...","eyes":"...","skin":"...","body":"...","extra":"...","outfit":"...","nlLock":"..."}]}';
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        temperature: 0.25,
-        messages: [
-          { role: 'system', content: sys },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: `目标角色姓名：${hintName || '角色'}\n补充设定：${extraText || '(以图像视觉特征为准)'}` },
-              { type: 'image_url', image_url: { url: dataUrl } },
-            ],
-          },
+    const sys = '你是角色视觉特征建档专家。请仔细观察提供的角色图片（若有补充文字一并参考），提取图中人物的性别(sex: 1girl/1boy)、发色与发型长短刘海(hair，必须含 long hair 或 short hair 等长度词)、瞳色与眼型(eyes)、肤色(skin)、身高体型气质(body)、泪痣/眼镜/耳饰/发饰/兽耳等真实物理标志物(extra)、图中代表穿搭(outfit)，以及一句完整的英文自然语言人物外貌肖像描述(nlLock)。严格只输出 JSON：{"characters":[{"name":"...","sex":"...","hair":"...","eyes":"...","skin":"...","body":"...","extra":"...","outfit":"...","nlLock":"..."}]}';
+    const messages = [
+      { role: 'system', content: sys },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: `目标角色姓名：${hintName || '角色'}\n补充设定：${extraText || '(以图像视觉特征为准)'}` },
+          { type: 'image_url', image_url: { url: dataUrl } },
         ],
-      }),
-    });
-    if (!res.ok) return null;
-    const j = await res.json();
-    const txt = String(j?.choices?.[0]?.message?.content ?? '');
+      },
+    ];
+
+    let txt = '';
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model, temperature: 0.25, messages }),
+      });
+      if (res.ok) {
+        const j = await res.json();
+        txt = String(j?.choices?.[0]?.message?.content ?? '');
+      }
+    } catch {
+      const c = ctx();
+      if (rawBaseUrl && typeof c?.getRequestHeaders === 'function') {
+        const proxyRes = await fetch('/api/backends/chat-completions/generate', {
+          method: 'POST',
+          headers: c.getRequestHeaders(),
+          body: JSON.stringify({
+            chat_completion_source: 'openai',
+            reverse_proxy: rawBaseUrl,
+            proxy_password: apiKey,
+            model,
+            temperature: 0.25,
+            tool_choice: 'none',
+            messages,
+          }),
+        });
+        if (proxyRes.ok) {
+          const j = await proxyRes.json();
+          txt = String(j?.choices?.[0]?.message?.content ?? '');
+        }
+      }
+    }
+    if (!txt.trim()) return null;
     const parsed = parseRosterAutoExtractResponse(txt);
     return parsed[0] ?? null;
   } catch {
@@ -4126,6 +4157,11 @@ export async function fetchOpenAiImageModels(rawUrl: string, apiKey: string): Pr
   return fetchModelsFromEndpoint(fallbackUrl, key, 'openai');
 }
 
+/** 记录当前会话中明确返回 404/405/501 不支持 `/images/edits` 垫图端点的网关，后续自动跳过免多余探测 */
+const unsupportedEditsEndpoints = new Set<string>();
+/** 记录当前会话已尝试过静默 AI 识图补齐五官文字的纯参考图 URL，避免重复请求 */
+const attemptedSilentRefExtractUrls = new Set<string>();
+
 async function generateViaOpenAIImage(
   cfg: IllustConfig,
   assembled: AssembledPrompt,
@@ -4141,41 +4177,115 @@ async function generateViaOpenAIImage(
 
   const textPromptForChat = `Please generate an illustration based on the following scene description. Output the generated image directly without extra commentary:\n\n${assembled.fullPrompt}\n\nTarget aspect size: ${sizeStr}`;
 
-  // 对话式生图接口（如 gpt-4o-image / gemini-*-image / Banana）开启参考图锁脸且出镜角色绑有参考图时，优先附带多模态参考立绘
-  let multimodalReqBody: Record<string, unknown> | null = null;
+  // 开启「附带角色库参考图真垫图锁脸」且本幕出镜角色绑有参考图时，统一提取 1024px 面部五官高清增强参考图（同时服务于 chat 与 images/edits 双协议）
+  const resolvedRefs: Array<{ name: string; dataUrl: string }> = [];
   if (
-    protocol === 'chat' &&
     cfg.oaiSendRefImages !== false &&
     Array.isArray(assembled.refImages) &&
     assembled.refImages.length > 0
   ) {
-    const resolvedRefs: Array<{ name: string; dataUrl: string }> = [];
     for (const ref of assembled.refImages.slice(0, 3)) {
       if (signal?.aborted) throw makeUserAbortError();
-      const dataUrl = await resolveRefImageToDataUrl(ref.imageUrl, 640);
+      const dataUrl = await resolveRefImageToDataUrl(ref.imageUrl, 1024, { enhanceFaceDetail: true });
       if (dataUrl) resolvedRefs.push({ name: ref.name, dataUrl });
     }
-    if (resolvedRefs.length > 0) {
-      const contentParts: Array<Record<string, unknown>> = [];
-      for (const r of resolvedRefs) {
-        contentParts.push({
-          type: 'text',
-          text: `[Reference Portrait for "${r.name}" — strictly keep this character's face, hairstyle, hair color, and eye color identical to this reference image]:`,
-        });
-        contentParts.push({
-          type: 'image_url',
-          image_url: { url: r.dataUrl },
-        });
-      }
+  }
+
+  let multimodalReqBody: Record<string, unknown> | null = null;
+  if (protocol === 'chat' && resolvedRefs.length > 0) {
+    const contentParts: Array<Record<string, unknown>> = [];
+    resolvedRefs.forEach((r, idx) => {
       contentParts.push({
         type: 'text',
-        text: `Please generate a new illustration based on the following scene description while keeping the referenced character(s)' facial identity 100% consistent with their reference portrait(s) above. Output the generated image directly without extra commentary:\n\n${assembled.fullPrompt}\n\nTarget aspect size: ${sizeStr}`,
+        text: `[Reference Portrait #${idx + 1} for "${r.name}" — MANDATORY FACE & HAIR LOCK: strictly replicate this character's exact facial structure, eye shape/color, hair color, bangs/hairstyle silhouette, and signature marks from this reference portrait (if the reference shows a close-up on the left and full figure on the right, both depict "${r.name}")]:`,
       });
-      multimodalReqBody = {
-        model,
-        stream: false,
-        messages: [{ role: 'user', content: contentParts }],
-      };
+      contentParts.push({
+        type: 'image_url',
+        image_url: { url: r.dataUrl },
+      });
+    });
+    contentParts.push({
+      type: 'text',
+      text: `Generate a brand-new illustration for the scene below. Keep each referenced character's facial identity, eye color/shape, and hairstyle 100% consistent with their Reference Portrait # above, while freely re-posing them into the new camera angle, expression, and scene lighting (do NOT copy the static standing pose or background of the reference portrait). Output the generated image directly without extra commentary:\n\n${assembled.fullPrompt}\n\nTarget aspect size: ${sizeStr}`,
+    });
+    multimodalReqBody = {
+      model,
+      stream: false,
+      messages: [{ role: 'user', content: contentParts }],
+    };
+  }
+
+  // 标准图像接口（如 gpt-image-1 / image-2 / flux-kontext）存在角色参考垫图时，优先尝试标准 `/images/edits` multipart 真垫图生成；中转网关不支持时自动无感降级回 `/images/generations`
+  const isDalleLegacy = /^dall-e-[23]$/i.test(model);
+  if (protocol === 'images' && resolvedRefs.length > 0 && !isDalleLegacy) {
+    const editsEndpoint = buildOpenAiImageEditsEndpointUrl(cfg.oaiApiUrl);
+    const editsCacheKey = `${editsEndpoint}::${model.toLowerCase()}`;
+    if (!unsupportedEditsEndpoints.has(editsCacheKey)) {
+      const refBlob = await buildCompositeRefSheetBlob(resolvedRefs, 1280);
+      if (refBlob) {
+        const panelMapDesc =
+          resolvedRefs.length === 1
+            ? `[ATTACHED CHARACTER REFERENCE PORTRAIT = "${resolvedRefs[0].name}": Strictly preserve this character's exact face, eye shape/color, hair color, bangs/hairstyle, and signature marks from the attached reference image, while re-posing naturally into the new scene below (do NOT copy the static standing pose or background of the reference card).]`
+            : `[ATTACHED MULTI-CHARACTER REFERENCE SHEET (${resolvedRefs.length} equal columns from left to right: ${resolvedRefs
+                .map((r, idx) => `Column #${idx + 1} = "${r.name}"`)
+                .join('; ')}): Strictly preserve each character's exact face, eye color/shape, hair color, and hairstyle from their assigned column while composing a brand-new unified scene below (do NOT render a split reference sheet in the output).]`;
+        const form = new FormData();
+        form.append('model', model);
+        form.append('prompt', `${panelMapDesc}\n\n${assembled.fullPrompt}`);
+        form.append('n', '1');
+        form.append('size', sizeStr);
+        const q = String(cfg.oaiQuality ?? '').trim();
+        if (q && q !== 'none' && /^gpt-image-1/i.test(model)) {
+          form.append('quality', /^1k$/i.test(q) ? 'medium' : /^\d+k$/i.test(q) ? 'high' : q);
+        }
+        form.append('image', refBlob, 'character_reference.jpg');
+
+        let editsHttpResponded = false;
+        try {
+          const editsRes = await fetch(editsEndpoint, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${key}` },
+            body: form,
+            signal,
+          });
+          editsHttpResponded = true;
+          const editsRaw = await editsRes.text();
+          if (editsRes.ok) {
+            const editsExtracted = extractGeneratedImageFromApiPayload(editsRaw);
+            if (editsExtracted?.base64) {
+              return { base64: editsExtracted.base64, mime: editsExtracted.mime || 'image/png', model };
+            }
+            if (editsExtracted?.url) {
+              const eUrl = String(editsExtracted.url);
+              try {
+                const imgRes = await fetch(eUrl, { signal });
+                if (imgRes.ok) {
+                  const bytes = new Uint8Array(await imgRes.arrayBuffer());
+                  return { base64: uint8ToBase64(bytes), mime: imgRes.headers.get('content-type') || 'image/png', model };
+                }
+              } catch (e) {
+                if (signal?.aborted || isAbortError(e)) throw e;
+              }
+              return { remoteUrl: eUrl, mime: 'image/png', model };
+            }
+          } else if (editsRes.status === 404 || editsRes.status === 405 || editsRes.status === 501) {
+            unsupportedEditsEndpoints.add(editsCacheKey);
+          } else if (editsRes.status === 401 || editsRes.status === 402 || editsRes.status === 403 || editsRes.status === 429) {
+            throw new IllustHttpError(
+              `生图垫图接口返回 HTTP ${editsRes.status}${editsRaw ? `：${editsRaw.slice(0, 200)}` : ''}`,
+              editsRes.status,
+              parseRetryHintMs(editsRes.headers.get('retry-after'), editsRaw),
+            );
+          }
+          console.info(`[StarPort] 当前网关 /images/edits 未接受垫图请求 (HTTP ${editsRes.status})，自动无感回退 /images/generations 文字硬锁脸`);
+        } catch (err) {
+          if (signal?.aborted || isAbortError(err) || err instanceof IllustHttpError) throw err;
+          console.info('[StarPort] 当前网关 /images/edits 跨域或未开放，自动无感回退 /images/generations 文字硬锁脸');
+        }
+        if (editsHttpResponded) {
+          await raceWithAbort(new Promise((r) => setTimeout(r, 1200)), signal);
+        }
+      }
     }
   }
 
@@ -4700,6 +4810,79 @@ export async function generateIllustrationForMessage(
 
   setErr(null);
   try {
+    // GPT 通道双保险：若角色库内某角色仅绑定了参考垫图（如只勾了「直接用角色卡封面锁脸」或只传了立绘没点 AI 识图），首次出图自动静默补齐一次五官文字锚点，兼顾真垫图与文字硬锁脸！
+    if (cfg.backend === 'openai') {
+      const refOnlyEntries = rosterState.entries.filter(
+        (e) =>
+          e.enabled !== false &&
+          Boolean(e.refImage?.trim()) &&
+          !e.fields.hair.trim() &&
+          !e.fields.eyes.trim() &&
+          !e.nlLock.trim() &&
+          !e.rawTags.trim() &&
+          !attemptedSilentRefExtractUrls.has(`${e.name}::${e.refImage}`),
+      );
+      if (refOnlyEntries.length > 0) {
+        let enrichedAny = false;
+        const cardKey = activeCardScopeKey();
+        const cardTextHint = [char?.description, char?.personality, char?.data?.description].filter(Boolean).join('\n').slice(0, 1800);
+        for (const entry of refOnlyEntries.slice(0, 2)) {
+          if (signal.aborted) throw makeUserAbortError();
+          const cacheMark = `${entry.name}::${entry.refImage}`;
+          attemptedSilentRefExtractUrls.add(cacheMark);
+          setStatus(`正在从参考图提炼「${entry.name}」的五官特征…`);
+          const isUserEntry = normalizeRosterKeyName(entry.name) === normalizeRosterKeyName(user.name);
+          const extraDesc = isUserEntry ? (user.description || '') : cardTextHint;
+          const visualHit = await extractVisualCharacterFieldsFromImage(entry.refImage!, entry.name, extraDesc);
+          if (visualHit && (visualHit.fields.hair || visualHit.fields.eyes || visualHit.nlLock)) {
+            const payload = {
+              ...entry,
+              fields: {
+                ...entry.fields,
+                ...visualHit.fields,
+                sex: visualHit.fields.sex || entry.fields.sex,
+              },
+              nlLock: visualHit.nlLock || entry.nlLock,
+              rawTags: visualHit.rawTags || entry.rawTags,
+              refImage: entry.refImage,
+            };
+            if (cardKey) upsertCardRosterEntry(payload, cardKey);
+            else if (c.chatMetadata && typeof c.chatMetadata === 'object') upsertChatRosterEntry(payload);
+            enrichedAny = true;
+          } else if (extraDesc.trim()) {
+            try {
+              const fromText = await extractAppearanceTagsWithAI(entry.name, extraDesc);
+              const converted = anchorToRosterEntry(
+                {
+                  name: entry.name,
+                  subjectTag: fromText.subjectTag,
+                  tags: fromText.tags,
+                  outfitTags: fromText.outfitTags,
+                  updatedAt: new Date().toISOString(),
+                },
+                isUserEntry ? 'user' : 'char',
+                entry.name,
+              );
+              if (converted) {
+                const payload = {
+                  ...entry,
+                  fields: converted.fields,
+                  rawTags: fromText.tags,
+                  refImage: entry.refImage,
+                };
+                if (cardKey) upsertCardRosterEntry(payload, cardKey);
+                else if (c.chatMetadata && typeof c.chatMetadata === 'object') upsertChatRosterEntry(payload);
+                enrichedAny = true;
+              }
+            } catch { /* ignore fallback error */ }
+          }
+        }
+        if (enrichedAny) {
+          rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
+        }
+      }
+    }
+
     let plans: DirectorScenePlan[];
     const dp = normalizeDirectorPresets(cfg.directorPresets);
     const bonusThemes = opts.bonusDraw?.themes ?? [];
