@@ -191,6 +191,7 @@ const GAZE_SHARED_ENGINE = `2. 摄影景深、立体机位轮换与适量物理�
      ① **常态审视 / 清冷克制 / 威压对视（日常交谈、冷峻博弈、上位睨视等正文未写脸红耳热时的默认首选！）**：\`sharp gaze, narrowed eyes, half-closed eyes, serious, expressionless, furrowed brows, slight frown, smirk, parted lips\` —— **硬禁令：只要正文未明确描写角色耳根泛红、脸红羞窘、发热出汗或情动喘息，严禁凭空添加 \`red ears\`, \`blush\`, \`flushed\`, \`full-face blush\`, \`sweat\`, \`heavy breathing\`**！
      ② **隐忍动情 / 紧绷失控（仅当正文明确描写强忍情欲、呼吸急促、咬唇隐忍或亲密肢体压制时选用，优先保持男性/强势人设的硬朗张力）**：\`furrowed brows, clenched teeth, biting lip, half-closed eyes, narrowed eyes, parted lips, heavy breathing, sweat, grimace\`（**仅在正文明确写到耳根/脸颊发红发热时，才可如实加入 \`red ears\` 或 \`blush\` / \`flushed\`**）。
      ③ **委屈示弱 / 动情泪眼（仅当正文明确描写眼眶湿润、落泪祈求或柔美失神时选用）**：\`upturned eyes, watery eyes, tearing up, unfocused eyes, sideways glance\`（严禁无脑堆给冷静或硬朗男角色）。
+     ④ **防恶魔角幻觉硬禁令（重中之重）**：正文中“像小恶魔一样坏笑 / 恶魔般的低语 / 魔鬼般的欲念”纯属文学修辞，除非角色卡本身明确设定为有角魔族/魅魔/龙族，否则**人类角色严禁写 \`horns\`, \`demon horns\`, \`demon\`, \`devil\`, \`devilish\`, \`demonic\`, \`imp\`, \`impish\`, \`succubus\`，且严禁写非 Danbooru 伪词 \`horny\`**（动情与挑逗坏笑请用标准词 \`aroused\`, \`seductive smile\`, \`smirk\`, \`evil smile\`，否则 NAI T5 编码器会直接往人类头顶画出一对恶魔角）！
    - **上下半身衣着状态独立账本（严禁把半脱暧昧一刀切压成全裸或严实全穿）**：
      • 衣着完整 SFW：保留完整穿搭视觉指纹，聚焦原文支撑的领口/腕颈细节（\`collarbone, nape, loosened tie, unbuttoned collar, clothing creases\`）；
      • 暧昧前戏 / 半脱反差：分别核对上下半身，精准写出不对称穿脱词（\`open shirt, unbuttoned, off shoulder, shirt lift, dress pull, unzipped pants, clothes pulled down, wet clothes\`）与感官细节（\`sweat, shiny skin, collarbone, torso grab, waist grab\`）。
@@ -1501,10 +1502,13 @@ export function hasExplicitComicPositiveTags(positivePrompt: string): boolean {
   );
 }
 
-/** 检测正向提示词是否使用了 CG 微距浮窗（multiple views + zoom layer，但并非漫画页） */
+/** 检测正向提示词是否使用了 CG 微距浮窗或多格连拍/贴纸集盲盒（如 photobooth / photo strip / sticker sheet / collage / scrapbook） */
 export function hasExplicitZoomInsetPositiveTags(positivePrompt: string): boolean {
   const t = String(positivePrompt ?? '').toLowerCase();
-  return /\bmultiple\s+views\b/.test(t) && /\bzoom\s+layer\b/.test(t);
+  if (/\bmultiple\s+views\b/.test(t) && /\bzoom\s+layer\b/.test(t)) return true;
+  return /\b(?:photo\s*(?:booth|strip)|photobooth|4-shot|contact\s+strip|purikura|sticker\s+sheet|collage|scrapbook)\b/.test(
+    t,
+  );
 }
 
 /** 检测正向提示词（含画师串或角色分区）是否显式请求了 Q 版 chibi */

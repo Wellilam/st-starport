@@ -474,5 +474,76 @@ describe('negative prompt conflict stripping & faceless observer trait isolation
       8,
     );
     expect(snaps).toHaveLength(0);
+
+    // 7. Demon-horn guard: human cast sanitizes fake 'horny' / 'devilish grin' & injects negative 'horns, demon horns', while real horned fantasy chars keep horns
+    const humanRes = validateAndAssemblePrompts({
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-5-full',
+      naiUseCharPrompts: true,
+      naiNaturalLanguage: true,
+      roster: [demonChar], // demonChar has only 'scar on chest', zero horns!
+      charName: '沈执',
+      userName: '未锁主控',
+      plan: {
+        cast: 'char',
+        anchorText: '他露出小恶魔般的坏笑。',
+        captionZh: '坏笑',
+        charDynamicTags: 'black shirt, horny, devilish grin, demon horns, looking at viewer',
+        userDynamicTags: '',
+        interactionTags: 'upper body',
+        sceneTags: 'night',
+        nlSummary: 'He leans close like a demon with a devilish grin.',
+        presentCharacters: [
+          {
+            name: '沈执',
+            dynamicTags: 'black shirt, horny, devilish grin, demon horns, looking at viewer',
+            nl: 'He looks horny with an impish smile.',
+          },
+        ],
+      },
+    });
+    expect(humanRes.characterPrompts[0].prompt).toContain('aroused');
+    expect(humanRes.characterPrompts[0].prompt).toContain('smirk');
+    expect(humanRes.characterPrompts[0].prompt).not.toMatch(/\b(?:horny|devilish|demon|horns)\b/i);
+    expect(humanRes.characterPrompts[0].nl).toContain('aroused');
+    expect(humanRes.characterPrompts[0].nl).not.toMatch(/\b(?:horny|impish)\b/i);
+    expect(humanRes.basePrompt).not.toMatch(/\blike a demon\b/i);
+    expect(humanRes.negativePrompt).toContain('horns, demon horns');
+
+    const realHornedChar = normalizeRosterEntry({
+      name: '魅魔莉莉丝',
+      sex: '1girl',
+      hair: 'long pink hair',
+      eyes: 'purple eyes',
+      extra: 'curved demon horns, heart tail',
+      outfit: 'black dress',
+    })!;
+    const fantasyRes = validateAndAssemblePrompts({
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-5-full',
+      naiUseCharPrompts: true,
+      roster: [realHornedChar],
+      charName: '魅魔莉莉丝',
+      userName: '主控',
+      plan: {
+        cast: 'char',
+        anchorText: '她歪了歪头顶的魔角。',
+        captionZh: '歪头',
+        charDynamicTags: 'black dress, seductive smile, looking at viewer',
+        userDynamicTags: '',
+        interactionTags: 'upper body',
+        sceneTags: 'castle',
+      },
+    });
+    expect(fantasyRes.characterPrompts[0].prompt).toContain('curved demon horns');
+    expect(fantasyRes.negativePrompt).not.toContain('demon horns');
+
+    // 8. Multi-view photobooth / sticker-sheet bonus cards strip conflicting 'multiple views' negative tag without injecting 'comic'
+    expect(
+      stripConflictingNegativeTags(heavyNeg, {
+        directorModeId: 'default',
+        positiveCorpus: '1girl, photobooth, 4-shot contact strip, multiple views',
+      }),
+    ).not.toMatch(/\bmultiple views\b/i);
   });
 });

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.10.js",
-  "css": "dist/style-3.2.10.css",
+  "js": "dist/entry-3.2.11.js",
+  "css": "dist/style-3.2.11.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.10",
+  "version": "3.2.11",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘导演提示词与分区引擎深度除污升级：凝视模式引入微表情情绪温度门控（杜绝常态乱画红耳朵/脸红）与三档物理隔离防翻转、同构 JSON 示例、单角色独立自然语言分区、换装/宽衣自动避开旧常服叠穿、番外盲盒与漫剧/凝视模式自动隔离。"
+  "stn_whats_new": "星绘提示词深度除污与防恶魔角三层防护：凝视模式情绪门控根治无故红耳朵、人类角色自动拦截 horny/devilish 伪词并注入防长角负面保护（有角奇幻角色原样保留）、番外盲盒彻底隔离漫剧分格、API 保险箱支持同站多密钥精准高亮。"
 }

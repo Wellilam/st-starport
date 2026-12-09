@@ -13,6 +13,27 @@ import { withoutModelGuard } from '../model';
 import { idbGet, idbSet } from './idb';
 
 const VAULT_KEY = 'starmap_api_vault_v1';
+const ACTIVE_VAULT_ID_KEY = 'starmap_api_active_id_v1';
+
+function loadSavedActiveVaultId(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return String(window.localStorage.getItem(ACTIVE_VAULT_ID_KEY) || '').trim();
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+export function setSavedActiveVaultId(id: string): void {
+  const clean = String(id || '').trim();
+  activeVaultId.value = clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (clean) window.localStorage.setItem(ACTIVE_VAULT_ID_KEY, clean);
+      else window.localStorage.removeItem(ACTIVE_VAULT_ID_KEY);
+    }
+  } catch { /* ignore */ }
+}
 
 export interface ApiSourceDef {
   value: string;
@@ -58,7 +79,7 @@ export interface NativeConnProfile {
 
 export const apiVaultEntries = signal<ApiVaultEntry[]>([]);
 export const apiVaultLoaded = signal(false);
-export const activeVaultId = signal<string>('');
+export const activeVaultId = signal<string>(loadSavedActiveVaultId());
 export const apiLiveTick = signal<number>(0);
 
 let liveEventsBound = false;
@@ -127,7 +148,7 @@ export async function ensureApiVaultLoaded(): Promise<void> {
           return sameUrl;
         });
         if (hit) {
-          activeVaultId.value = hit.id;
+          setSavedActiveVaultId(hit.id);
           void syncVaultEntryToNativeProfile(hit);
         }
       }
@@ -188,7 +209,7 @@ export async function deleteApiVaultEntry(id: string): Promise<void> {
   await ensureApiVaultLoaded();
   const next = apiVaultEntries.value.filter((x) => x.id !== id);
   apiVaultEntries.value = next;
-  if (activeVaultId.value === id) activeVaultId.value = '';
+  if (activeVaultId.value === id) setSavedActiveVaultId('');
   await idbSet(VAULT_KEY, next);
 }
 
@@ -197,6 +218,7 @@ export function getLiveApiState(): {
   meta: ApiSourceDef;
   url: string;
   model: string;
+  apiKey: string;
 } {
   const c = ctx();
   const oai: Any = c.chatCompletionSettings ?? {};
@@ -213,7 +235,75 @@ export function getLiveApiState(): {
   if (!model && source === 'custom') {
     model = String(document.querySelector<HTMLSelectElement>('#model_custom_select')?.value || '').trim();
   }
-  return { source, meta, url, model };
+
+  let apiKey = '';
+  try {
+    if (meta.keySel) {
+      apiKey = String(document.querySelector<HTMLInputElement>(meta.keySel)?.value || '').trim();
+    }
+  } catch { /* ignore */ }
+
+  return { source, meta, url, model, apiKey };
+}
+
+/**
+ * 精准匹配当前生效的 API 保险箱条目（对齐 SidebarStudio v1.1 多密钥防全亮修复）：
+ * 1. 若当前选中了酒馆原生连接预设，优先精确命中绑定了该 `nativeProfileId` 的唯一卡片；
+ * 2. 多条卡片共享同渠道 + 同反代地址 + 同模型名但填写了不同 API Key 时：
+ *    优先按当前实时可见密钥或上次持久化切换的 `activeId` 唯一命中；若均无法区分不同密钥，绝不把多张不同密钥卡片全部误标为「当前」。
+ */
+export function findMatchedActiveVaultEntry(
+  vault: readonly ApiVaultEntry[],
+  live: { source: string; url: string; model: string; apiKey?: string },
+  activeId: string,
+  activeNative?: NativeConnProfile | null,
+): ApiVaultEntry | null {
+  if (!Array.isArray(vault) || vault.length === 0) return null;
+
+  if (activeNative?.id) {
+    const nativeHit = vault.find((r) => r.nativeProfileId === activeNative.id);
+    if (nativeHit) return nativeHit;
+  }
+
+  const basicMatches = vault.filter((rec) => {
+    if (activeNative?.id && rec.nativeProfileId && rec.nativeProfileId !== activeNative.id) return false;
+    if (!rec.model && !rec.url) return false;
+    if (live.source !== rec.source) return false;
+    if (rec.model && live.model !== rec.model) return false;
+    const sameUrl = rec.url
+      ? normalizeOpenAiBaseUrl(live.url) === normalizeOpenAiBaseUrl(rec.url)
+      : !live.url;
+    return sameUrl;
+  });
+
+  if (basicMatches.length === 0) {
+    return !activeNative && activeId ? (vault.find((r) => r.id === activeId) ?? null) : null;
+  }
+
+  let candidates = basicMatches;
+  const liveKey = String(live.apiKey || '').trim();
+  if (liveKey) {
+    const exactKeyHits = basicMatches.filter((r) => r.apiKey.trim() === liveKey);
+    if (exactKeyHits.length > 0) {
+      candidates = exactKeyHits;
+    } else {
+      const keylessHits = basicMatches.filter((r) => !r.apiKey.trim());
+      if (keylessHits.length > 0) candidates = keylessHits;
+      else return null;
+    }
+  }
+
+  if (activeId) {
+    const hitActive = candidates.find((r) => r.id === activeId);
+    if (hitActive) return hitActive;
+  }
+
+  if (candidates.length === 1) return candidates[0];
+
+  const distinctKeys = new Set(candidates.map((r) => r.apiKey.trim()));
+  if (distinctKeys.size > 1) return null;
+
+  return candidates[0];
 }
 
 export function getNativeConnectionProfiles(): NativeConnProfile[] {
@@ -290,7 +380,7 @@ export async function switchNativeProfile(profileId: string): Promise<boolean> {
       const profileName = String(profile?.name || profileId);
 
       const linkedVault = apiVaultEntries.value.find((e) => e.nativeProfileId === String(profileId));
-      activeVaultId.value = linkedVault?.id ?? '';
+      setSavedActiveVaultId(linkedVault?.id ?? '');
       apiLiveTick.value++;
 
       const waitLoaded = () => new Promise<void>((resolve) => {
@@ -559,7 +649,7 @@ export async function applyApiVaultEntry(rec: ApiVaultEntry): Promise<boolean> {
       const connBtn = document.querySelector<HTMLElement>('#api_button_openai');
       if (connBtn) setTimeout(() => { try { connBtn.click(); } catch { /* ignore */ } }, 100);
 
-      activeVaultId.value = rec.id;
+      setSavedActiveVaultId(rec.id);
       apiLiveTick.value++;
       toast('success', `已切换至 API「${rec.name}」并同步酒馆连接预设`);
       return true;

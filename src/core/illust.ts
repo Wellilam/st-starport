@@ -885,6 +885,55 @@ const DYNAMIC_ATTIRE_OR_UNDRESS_RE =
 const OUT_OF_FRAME_LOWER_FOOTWEAR_RE =
   /\b(?:shoes|boots|loafers|sneakers|high\s+heels|heels|sandals|slippers|socks|kneehighs|thighhighs|footwear|barefoot)\b/i;
 
+const INNATE_HORNED_SPECIES_RE =
+  /\b(?:horns?|antlers?|demon(?:s|ic)?|devil(?:s)?|succubus|incubus|dragon|draconic|oni|tiefling|satyr|minotaur|ram\s+horns|goat\s+horns)\b|恶魔|魅魔|魔族|龙族|龙人|龙角|魔角|犄角|羊角|牛角|鬼角|独角/i;
+
+/** 判断角色的固定设定（锁脸库静态词、锁脸句、角色卡/玩家人设）中是否原本就属于有角/恶魔/魅魔/龙族等奇幻种族 */
+export function hasInnateHornedTrait(corpus: string): boolean {
+  return INNATE_HORNED_SPECIES_RE.test(String(corpus ?? ''));
+}
+
+/**
+ * 为纯人类角色清洗当楼动态 Tag 中容易诱发 NovelAI V4.5 / V5 头顶长「恶魔角」的伪词与文学比喻直译词：
+ * - 将非 Danbooru 伪表情词 `horny` 无损转为标准 Danbooru 动情词 `aroused`（防 T5 子词关联 `horn / horns`）；
+ * - 将“小恶魔般坏笑 / 恶魔眼神”直译出的 `devilish grin / demonic gaze` 转为标准微表情词 `smirk` / `sharp gaze`；
+ * - 剔除因比喻或酒馆预设人设串味混入人类角色动态词的 `horns, demon horns, demon, devil, imp, succubus`。
+ * （注：原本就有角设定的奇幻种族角色绝不调用此清洗，100% 保留其固有种族特征！）
+ */
+export function sanitizeHumanDynamicHornTriggers(rawTags: string): string {
+  if (!rawTags || !rawTags.trim()) return rawTags;
+  return splitCleanTags(rawTags)
+    .map((tag) => {
+      const t = tag.trim();
+      if (/^(?:[-+]?\d*(?:\.\d+)?::)?\s*horny(?:\s+expression|\s+look)?\s*(?:::)?$/i.test(t)) {
+        return 'aroused';
+      }
+      if (/\b(?:devilish|impish|demonic)\s+(?:smile|grin|smirk)\b/i.test(t)) {
+        return 'smirk';
+      }
+      if (/\b(?:demonic|devilish)\s+(?:gaze|eyes|look|aura)\b/i.test(t)) {
+        return 'sharp gaze';
+      }
+      return t;
+    })
+    .filter((tag) => {
+      const clean = tag.replace(/^[\[{(\s]+|[\]})\s]+$/g, '').trim();
+      return !/^(?:[-+]?\d*(?:\.\d+)?::)?\s*(?:(?:demon|devil|small|tiny|mini|curved|ram|goat)\s+horns?|horns?|demon(?:\s+girl|\s+boy)?|devil(?:\s+girl|\s+boy)?|imp|succubus|incubus)\s*(?:::)?$/i.test(
+        clean,
+      );
+    })
+    .join(', ');
+}
+
+export function sanitizeHumanNaturalHornTriggers(rawNl: string): string {
+  if (!rawNl || !rawNl.trim()) return rawNl;
+  return rawNl
+    .replace(/\bhorny\b/gi, 'aroused')
+    .replace(/\b(?:devilish|impish)\s+(smile|grin|smirk)\b/gi, 'teasing $1')
+    .replace(/\b(?:demonic|devilish)\s+(gaze|eyes|look|aura|expression)\b/gi, 'intense $1')
+    .replace(/\blike\s+a\s+(?:little\s+)?(?:demon|devil|imp|succubus)\b/gi, 'with teasing intensity');
+}
+
 function hasExplicitDynamicAttireOrUndress(rawDyn: string): boolean {
   return DYNAMIC_ATTIRE_OR_UNDRESS_RE.test(rawDyn);
 }
@@ -992,8 +1041,6 @@ export function validateAndAssemblePrompts(opts: {
   };
 
   const effectiveModeId = normalizeLegacyBuiltinModeId(opts.directorModeId || plan.directorModeId || '');
-  const charDyn = cleanSlot(plan.charDynamicTags);
-  const userDyn = cleanSlot(plan.userDynamicTags);
   const rawInterWithModeAnchor =
     effectiveModeId === 'comic' && plan.cast !== 'scenery' && !/\bcomic\b/i.test(`${plan.interactionTags} ${plan.sceneTags}`)
       ? ensureComicPanelPositiveAnchor(plan.interactionTags)
@@ -1011,6 +1058,25 @@ export function validateAndAssemblePrompts(opts: {
     );
 
   const rosterCharHit = charNorm ? effectiveRoster.find((e) => matchesEntryKey(e, charNorm)) : undefined;
+  const rosterUserHit = userNorm ? effectiveRoster.find((e) => matchesEntryKey(e, userNorm)) : undefined;
+  const explicitExtraHornRequest = hasInnateHornedTrait(opts.extraPositiveTags ?? '');
+  const charHasInnateHorns =
+    explicitExtraHornRequest ||
+    hasInnateHornedTrait(charStaticOnly.join(', ')) ||
+    Boolean(rosterCharHit && hasInnateHornedTrait(`${composeRosterStaticTags(rosterCharHit)} ${rosterCharHit.nlLock}`));
+  const userHasInnateHorns =
+    explicitExtraHornRequest ||
+    hasInnateHornedTrait(userStaticOnly.join(', ')) ||
+    hasInnateHornedTrait(opts.userPersonaDesc ?? '') ||
+    hasInnateHornedTrait(opts.userSexHint ?? '') ||
+    Boolean(rosterUserHit && hasInnateHornedTrait(`${composeRosterStaticTags(rosterUserHit)} ${rosterUserHit.nlLock}`));
+
+  const cleanCharDynStr = charHasInnateHorns ? plan.charDynamicTags : sanitizeHumanDynamicHornTriggers(plan.charDynamicTags);
+  const cleanUserDynStr = userHasInnateHorns ? plan.userDynamicTags : sanitizeHumanDynamicHornTriggers(plan.userDynamicTags);
+  const charDyn = cleanSlot(cleanCharDynStr);
+  const userDyn = cleanSlot(cleanUserDynStr);
+  let anyActorHasInnateHorns = explicitExtraHornRequest;
+
   const charSubj: '1girl' | '1boy' | '1other' = charAnchor?.subjectTag
     ? normalizeSubjectTag(charAnchor.subjectTag, '1girl')
     : rosterCharHit
@@ -1066,10 +1132,17 @@ export function validateAndAssemblePrompts(opts: {
       ? (userSubj === '1other' ? '1boy' : userSubj)
       : (charSubj === '1other' ? '1girl' : charSubj);
     const subj = composeRosterSubjectTag(sc.entry, fallbackSex);
-    const rawActorDyn = sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : '');
+    const staticRaw = composeRosterStaticTags(sc.entry);
+    const entryHasHorns =
+      explicitExtraHornRequest ||
+      hasInnateHornedTrait(`${staticRaw} ${sc.entry.nlLock}`) ||
+      (isUser && userHasInnateHorns) ||
+      (isMainChar && charHasInnateHorns);
+    if (entryHasHorns) anyActorHasInnateHorns = true;
+    const rawActorDynOrig = sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : '');
+    const rawActorDyn = entryHasHorns ? rawActorDynOrig : sanitizeHumanDynamicHornTriggers(rawActorDynOrig);
     const facelessObserver = isFacelessObserverTags(rawActorDyn);
     const allowObserverHair = /\bhair\b/i.test(rawActorDyn);
-    const staticRaw = composeRosterStaticTags(sc.entry);
     const rawStaticPart = cleanSlot(staticRaw);
     const staticPart = facelessObserver
       ? filterFacelessObserverStaticTags(rawStaticPart, allowObserverHair)
@@ -1092,7 +1165,8 @@ export function validateAndAssemblePrompts(opts: {
       ? rawActorDyn
       : stripConflictingLockedHairTags(rawActorDyn, lockedHairSource);
     const dynPart = cleanSlot(dynRaw);
-    const actorNl = wantActorNl ? (sc.nl?.trim() || findPresentNlForEntry(sc.entry)) : undefined;
+    const rawActorNl = wantActorNl ? (sc.nl?.trim() || findPresentNlForEntry(sc.entry)) : undefined;
+    const actorNl = rawActorNl && !entryHasHorns ? sanitizeHumanNaturalHornTriggers(rawActorNl) : rawActorNl;
     return {
       subj,
       tags: [...staticPart, ...outfitPart, ...legacyFallback, ...dynPart],
@@ -1105,14 +1179,16 @@ export function validateAndAssemblePrompts(opts: {
   if (plan.cast === 'scenery') {
     countHeader = ['no humans', 'scenery'];
   } else if (plan.cast === 'char') {
-    const fallbackCharBase = resolveAnchorBaseFor('char', plan.charDynamicTags);
-    const fallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+    if (charHasInnateHorns) anyActorHasInnateHorns = true;
+    const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr);
+    const rawFallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+    const fallbackNl = rawFallbackNl && !charHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawFallbackNl) : rawFallbackNl;
     const soloSlot: SceneActorSlot =
       opts.roster && opts.roster.length > 0 && sceneChars.length > 0
         ? buildLockedActorSlot(sceneChars[0])
         : {
           subj: charSubj,
-          tags: [...fallbackCharBase, ...cleanSlot(stripConflictingLockedHairTags(plan.charDynamicTags, fallbackCharBase.join(', ')))],
+          tags: [...fallbackCharBase, ...cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))],
           neg: charNeg,
           isUser: false,
           ...(fallbackNl ? { nl: fallbackNl } : {}),
@@ -1128,16 +1204,18 @@ export function validateAndAssemblePrompts(opts: {
       });
     }
   } else if (plan.cast === 'user') {
+    if (userHasInnateHorns) anyActorHasInnateHorns = true;
     const lockedUser = opts.roster && opts.roster.length > 0
       ? sceneChars.find((sc) => matchesEntryKey(sc.entry, userNorm))
       : undefined;
-    const fallbackUserBase = resolveAnchorBaseFor('user', plan.userDynamicTags);
-    const fallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+    const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr);
+    const rawFallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+    const fallbackNl = rawFallbackNl && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawFallbackNl) : rawFallbackNl;
     const soloUserSlot: SceneActorSlot = lockedUser
       ? buildLockedActorSlot(lockedUser)
       : {
           subj: userSubj,
-          tags: [...fallbackUserBase, ...cleanSlot(stripConflictingLockedHairTags(plan.userDynamicTags, fallbackUserBase.join(', ')))],
+          tags: [...fallbackUserBase, ...cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))],
           neg: userNeg,
           isUser: true,
           ...(fallbackNl ? { nl: fallbackNl } : {}),
@@ -1172,15 +1250,17 @@ export function validateAndAssemblePrompts(opts: {
             pcNorm === '玩家' ||
             pcNorm === '你',
         );
-        const pcNl = wantActorNl ? pc.nl?.trim() : undefined;
+        const rawPcNl = wantActorNl ? pc.nl?.trim() : undefined;
         if (isUserPc) {
           if (actors.some((a) => a.isUser)) continue;
+          if (userHasInnateHorns) anyActorHasInnateHorns = true;
           const pcRawDyn = pc.dynamicTags ?? '';
           const pcIsFaceless = isFacelessObserverTags(pcRawDyn);
           // 若 presentCharacters[1] 已显式建立无脸局部观察者块，严禁再把 userDynamicTags 拼接进来防泄漏五官表情！
-          const rawCombined = pcIsFaceless
+          const rawCombinedOrig = pcIsFaceless
             ? pcRawDyn
             : [pcRawDyn, plan.userDynamicTags ?? ''].filter(Boolean).join(', ');
+          const rawCombined = userHasInnateHorns ? rawCombinedOrig : sanitizeHumanDynamicHornTriggers(rawCombinedOrig);
           const combinedDyn = cleanSlot(rawCombined);
           const pcFaceless = isFacelessObserverTags(rawCombined);
           const filteredUserBase = pcFaceless
@@ -1189,6 +1269,7 @@ export function validateAndAssemblePrompts(opts: {
           const pcSubj = hasExplicitGenderClue(pc.dynamicTags)
             ? normalizeSubjectSex(pc.dynamicTags, userSubj === '1other' ? '1boy' : userSubj)
             : userSubj;
+          const pcNl = rawPcNl && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
           actors.push({
             subj: pcSubj,
             tags: [...filteredUserBase, ...combinedDyn],
@@ -1197,8 +1278,10 @@ export function validateAndAssemblePrompts(opts: {
             ...(pcNl ? { nl: pcNl } : {}),
           });
         } else {
-          const pcDyn = cleanSlot(pc.dynamicTags ?? '');
+          const pcCleanDynStr = explicitExtraHornRequest ? (pc.dynamicTags ?? '') : sanitizeHumanDynamicHornTriggers(pc.dynamicTags ?? '');
+          const pcDyn = cleanSlot(pcCleanDynStr);
           const pcSubj = normalizeSubjectSex(pc.dynamicTags, '1girl');
+          const pcNl = rawPcNl && !explicitExtraHornRequest ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
           actors.push({
             subj: pcSubj,
             tags: pcDyn,
@@ -1211,16 +1294,18 @@ export function validateAndAssemblePrompts(opts: {
       // 保底：若为双人同框 (cast === 'both') 但目前只命中了 1 名已锁脸角色（最常见：只锁了 char 没锁 User），自动补齐另一人槽位！
       if (actors.length === 1) {
         if (actors[0].isUser) {
+          if (charHasInnateHorns) anyActorHasInnateHorns = true;
           actors.unshift({
             subj: charSubj,
-            tags: [...resolveAnchorBaseFor('char', plan.charDynamicTags), ...charDyn],
+            tags: [...resolveAnchorBaseFor('char', cleanCharDynStr), ...charDyn],
             neg: charNeg,
             isUser: false,
           });
         } else {
+          if (userHasInnateHorns) anyActorHasInnateHorns = true;
           actors.push({
             subj: userSubj,
-            tags: [...resolveAnchorBaseFor('user', plan.userDynamicTags), ...userDyn],
+            tags: [...resolveAnchorBaseFor('user', cleanUserDynStr), ...userDyn],
             neg: userNeg,
             isUser: true,
           });
@@ -1230,19 +1315,22 @@ export function validateAndAssemblePrompts(opts: {
 
     if (actors.length < 2) {
       actors.length = 0;
-      const nl0 = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
-      const nl1 = wantActorNl ? plan.presentCharacters?.[1]?.nl?.trim() : undefined;
+      if (charHasInnateHorns || userHasInnateHorns) anyActorHasInnateHorns = true;
+      const rawNl0 = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+      const rawNl1 = wantActorNl ? plan.presentCharacters?.[1]?.nl?.trim() : undefined;
+      const nl0 = rawNl0 && !charHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl0) : rawNl0;
+      const nl1 = rawNl1 && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl1) : rawNl1;
       actors.push(
         {
           subj: charSubj,
-          tags: [...resolveAnchorBaseFor('char', plan.charDynamicTags), ...charDyn],
+          tags: [...resolveAnchorBaseFor('char', cleanCharDynStr), ...charDyn],
           neg: charNeg,
           isUser: false,
           ...(nl0 ? { nl: nl0 } : {}),
         },
         {
           subj: userSubj,
-          tags: [...resolveAnchorBaseFor('user', plan.userDynamicTags), ...userDyn],
+          tags: [...resolveAnchorBaseFor('user', cleanUserDynStr), ...userDyn],
           neg: userNeg,
           isUser: true,
           ...(nl1 ? { nl: nl1 } : {}),
@@ -1276,11 +1364,17 @@ export function validateAndAssemblePrompts(opts: {
     : [...prefix, ...countHeader, ...mergedPeopleTags, ...inter, ...scene, ...extraPos, ...effectiveSuffixList];
 
   const fullParts = [...prefix, ...countHeader, ...mergedPeopleTags, ...inter, ...scene, ...extraPos, ...effectiveSuffixList];
+  // 当画面出镜角色全为无角人类且未显式关闭官方 UC (ucPreset !== 'none') 时，自动补入 horns, demon horns 防护负面词，从底模侧封死翘发/比喻/暗光诱发的恶魔角幻觉（真有角奇幻角色绝不注入）
+  const humanAntiHornNeg =
+    backend === 'novelai' && ucPreset !== 'none' && plan.cast !== 'scenery' && !anyActorHasInnateHorns
+      ? ['horns', 'demon horns']
+      : [];
   const negParts = usePartition && characterPrompts.length > 0
-    ? baseNeg
-    : [...baseNeg, ...charNeg, ...userNeg];
+    ? [...baseNeg, ...humanAntiHornNeg]
+    : [...baseNeg, ...humanAntiHornNeg, ...charNeg, ...userNeg];
 
-  const nlSentence = String(plan.nlSummary ?? '').trim();
+  const rawNlSentence = String(plan.nlSummary ?? '').trim();
+  const nlSentence = !anyActorHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNlSentence) : rawNlSentence;
   const baseTagStr = splitCleanTags(baseParts.join(', ')).join(', ');
   const fullTagStr = splitCleanTags(fullParts.join(', ')).join(', ');
   const positiveCorpus = [baseTagStr, fullTagStr, ...characterPrompts.map((cp) => cp.prompt), nlSentence]
