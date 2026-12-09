@@ -72,6 +72,7 @@ import {
   isNaiV5Medium,
   isStoryChatMessage,
   isValidDirectorModeId,
+  MAX_MULTI_SELECTION_PASSAGES,
   mergeDirectorPresetsImport,
   naiSkipCfgAboveSigma,
   normalizeDirectorPresets,
@@ -113,6 +114,7 @@ import {
   type BaiBaiApiChannelOption,
   type BaiBaiMigrationBundle,
   type BaiBaiPlanOption,
+  type SelectionPassageItem,
   type DirectorPresetsConfig,
   type DirectorScenePlan,
   type IllustrationVersion,
@@ -550,8 +552,8 @@ export function exportDirectorPresetsToJsonFile(): void {
   a.download = `星绘-导演分镜与思维链-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  setTimeout(() => a.remove(), 1200);
+  setTimeout(() => URL.revokeObjectURL(url), 300_000);
   toast('success', '已导出导演分镜模式与思维链 JSON 备份');
 }
 
@@ -863,8 +865,8 @@ export async function exportSelectedStylePresetsToFile(selectedIds?: ReadonlySet
     a.download = `星绘-画师串画风包-${dateTag}.zip`;
     document.body.appendChild(a);
     a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    setTimeout(() => a.remove(), 1200);
+    setTimeout(() => URL.revokeObjectURL(url), 300_000);
     toast('success', `已导出 ${list.length} 条画师串预设（含 ${imageEntries.length} 张封面样图 ZIP 包）`);
     return;
   }
@@ -877,8 +879,8 @@ export async function exportSelectedStylePresetsToFile(selectedIds?: ReadonlySet
   a.download = `星绘-画师串预设库-${dateTag}.json`;
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  setTimeout(() => a.remove(), 1200);
+  setTimeout(() => URL.revokeObjectURL(url), 300_000);
   toast('success', `已导出 ${list.length} 条画师串预设`);
 }
 
@@ -2522,8 +2524,8 @@ export function exportRosterToJsonFile(scope: 'global' | 'card' | 'all' = 'all')
   a.download = `星港-${tag.replace(/[\\/:*?"<>|]+/g, '_')}-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  setTimeout(() => a.remove(), 1200);
+  setTimeout(() => URL.revokeObjectURL(url), 300_000);
   toast('success', `已导出 ${list.length} 位角色档案`);
 }
 
@@ -4035,8 +4037,8 @@ export function exportDirectorTransportToJsonFile(): void {
   a.download = `starport-director-tool-tail-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => a.remove(), 1200);
+  setTimeout(() => URL.revokeObjectURL(url), 300_000);
 }
 
 export function importDirectorTransportFromJsonText(rawText: string): { kind: 'both' | 'tool' | 'tail' } {
@@ -4546,6 +4548,8 @@ export async function generateSelectionPlanDrafts(opts: {
   messageId: number;
   selectedText: string;
   anchorText?: string;
+  /** 同楼多段划线选区列表（>= 2 段时单次 API 一对一拆解出对应数量的出图方案） */
+  passages?: readonly SelectionPassageItem[];
   count?: number;
   instruction?: string;
   existingDrafts?: DirectorScenePlan[];
@@ -4558,12 +4562,23 @@ export async function generateSelectionPlanDrafts(opts: {
   if (!message || typeof message.mes !== 'string' || !message.mes.trim()) {
     throw new Error('这条消息还没有正文内容，无法生成生图词');
   }
-  const focusPassage = String(opts.selectedText ?? '').trim();
-  if (!focusPassage) {
+  const multiPassages = Array.isArray(opts.passages)
+    ? opts.passages
+        .map((p) => ({ text: String(p?.text ?? '').trim(), anchorText: String(p?.anchorText ?? '').trim() }))
+        .filter((p) => p.text.length > 0)
+        .slice(0, MAX_MULTI_SELECTION_PASSAGES)
+    : [];
+  const isMultiPassage = multiPassages.length >= 2;
+  const focusPassage = isMultiPassage
+    ? ''
+    : (multiPassages[0]?.text || String(opts.selectedText ?? '').trim());
+  if (!isMultiPassage && !focusPassage) {
     throw new Error('未检测到选中的正文片段');
   }
 
-  const count = Math.max(1, Math.min(4, Math.round(opts.count ?? 1)));
+  const count = isMultiPassage
+    ? multiPassages.length
+    : Math.max(1, Math.min(4, Math.round(opts.count ?? 1)));
   const cfg = getIllustConfig();
   const char = currentCharacter();
   const user = activeUserInfo();
@@ -4617,7 +4632,8 @@ export async function generateSelectionPlanDrafts(opts: {
     lockedGlobalNames: rosterState.lockedGlobalNames,
     autoLockCharacters: cfg.autoLockCharacters !== false,
     extraThinkTags,
-    focusPassage,
+    focusPassage: isMultiPassage ? undefined : focusPassage,
+    focusPassages: isMultiPassage ? multiPassages.map((p) => p.text) : undefined,
     selectionCount: count,
     selectionInstruction: opts.instruction,
     existingDraftPlans: opts.existingDrafts,
@@ -4671,10 +4687,18 @@ export async function generateSelectionPlanDrafts(opts: {
     minImages: count,
     maxImages: count,
     extraThinkTags,
-    focusAnchor: (opts.anchorText || focusPassage).trim() || undefined,
+    focusAnchor: isMultiPassage
+      ? undefined
+      : ((multiPassages[0]?.anchorText || opts.anchorText || focusPassage).trim() || undefined),
+    focusAnchors: isMultiPassage
+      ? multiPassages.map((p) => (p.anchorText || p.text).trim())
+      : undefined,
     defaultModeId: effectiveDirectorModeId,
-  }).map((p) => ({
+  }).map((p, idx) => ({
     ...p,
+    ...(isMultiPassage && multiPassages[idx]
+      ? { anchorText: p.anchorText?.trim() || (multiPassages[idx].anchorText || multiPassages[idx].text).trim().slice(0, 48) }
+      : {}),
     directorModeId: effectiveDirectorModeId,
   }));
 }
@@ -4740,6 +4764,8 @@ export async function generateIllustrationForMessage(
     isAutoTrigger?: boolean;
     /** 玩家框选「🎨 划线生图」时指定的原文片段（专门围绕该段生成插图） */
     focusPassage?: string;
+    /** 玩家在同一楼中分别选中的多段原文列表（单次 API 批量解析并逐段生图挂载） */
+    focusPassages?: readonly SelectionPassageItem[];
     /** 划线生图锁定的自然段原文（确保插图精准挂载在框选段落正下方） */
     anchorOverride?: string;
     /** 显式覆盖本次拆词渠道 ID（如划线一键直出时优先走副 API） */
@@ -4930,16 +4956,27 @@ export async function generateIllustrationForMessage(
     const sameRoundThemes = !isBonusDraw && Array.isArray(opts.sameRoundBonusThemes) ? opts.sameRoundBonusThemes : [];
     const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || (isBonusDraw ? 'default' : dp.activeModeId));
     const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
-    const focusPassage = String(opts.focusPassage ?? '').trim();
+    const multiFocusList = Array.isArray(opts.focusPassages)
+      ? opts.focusPassages
+          .map((p) => ({ text: String(p?.text ?? '').trim(), anchorText: String(p?.anchorText ?? '').trim() }))
+          .filter((p) => p.text.length > 0)
+          .slice(0, MAX_MULTI_SELECTION_PASSAGES)
+      : [];
+    const isMultiFocus = multiFocusList.length >= 2;
+    const focusPassage = isMultiFocus
+      ? ''
+      : (multiFocusList[0]?.text || String(opts.focusPassage ?? '').trim());
     const rawRange = normalizeImageCountRange(cfg.minImages, cfg.maxImages);
     const effectiveRange = isBonusDraw
       ? { minImages: bonusThemes.length, maxImages: bonusThemes.length }
-      : focusPassage || opts.replaceIllustId
-        ? { minImages: 1, maxImages: 1 }
-        : {
-            minImages: opts.isAutoTrigger ? rawRange.minImages : Math.max(1, rawRange.minImages),
-            maxImages: rawRange.maxImages,
-          };
+      : isMultiFocus
+        ? { minImages: multiFocusList.length, maxImages: multiFocusList.length }
+        : focusPassage || opts.replaceIllustId
+          ? { minImages: 1, maxImages: 1 }
+          : {
+              minImages: opts.isAutoTrigger ? rawRange.minImages : Math.max(1, rawRange.minImages),
+              maxImages: rawRange.maxImages,
+            };
 
     if (Array.isArray(opts.overridePlans) && opts.overridePlans.length > 0) {
       plans = opts.overridePlans;
@@ -4951,9 +4988,11 @@ export async function generateIllustrationForMessage(
       setStatus(
         isBonusDraw
           ? `🎁 正在构思番外特典企划（${bonusThemes.map((t) => t.name).join(' / ')}）…`
-          : focusPassage
-            ? '正在解析框选段落画面…'
-            : '导演拆解画面中…',
+          : isMultiFocus
+            ? `正在单次批量解析 ${multiFocusList.length} 段划线画面…`
+            : focusPassage
+              ? '正在解析框选段落画面…'
+              : '导演拆解画面中…',
       );
       const extraThinkTags = settings().thinkTags;
       const useBonusStoryMood = !isBonusDraw || opts.bonusDraw?.useStoryMood !== false;
@@ -4974,7 +5013,7 @@ export async function generateIllustrationForMessage(
         : undefined;
       const effectiveExplicitChannel = opts.channelChoiceId !== undefined ? opts.channelChoiceId : effectiveBonusChannel;
 
-      const bypassPresetNow = effectiveExplicitChannel !== undefined || Boolean(focusPassage);
+      const bypassPresetNow = effectiveExplicitChannel !== undefined || Boolean(focusPassage) || isMultiFocus;
       const usingStPreset =
         !bypassPresetNow && (cfg.directorPresetMode === 'current-preset' || cfg.directorPresetMode === 'named-preset');
       const hasThPresetEngine = typeof (globalThis as { TavernHelper?: { generate?: unknown } }).TavernHelper?.generate === 'function';
@@ -5039,6 +5078,7 @@ export async function generateIllustrationForMessage(
         minImages: effectiveRange.minImages,
         maxImages: effectiveRange.maxImages,
         focusPassage: focusPassage || undefined,
+        focusPassages: isMultiFocus ? multiFocusList.map((p) => p.text) : undefined,
         directorCustomPrompt: combinedCustomPrompt,
         backend: cfg.backend,
         enableJailbreak: usingStPreset ? false : cfg.enableJailbreak !== false,
@@ -5056,7 +5096,7 @@ export async function generateIllustrationForMessage(
         signal,
         ...(effectiveExplicitChannel !== undefined
           ? { channelChoiceId: effectiveExplicitChannel, bypassPreset: true }
-          : focusPassage
+          : focusPassage || isMultiFocus
             ? { channelChoiceId: cfg.selectionChannelId || 'auto-sub', bypassPreset: true }
             : {}),
       });
@@ -5091,7 +5131,12 @@ export async function generateIllustrationForMessage(
         minImages: effectiveRange.minImages,
         maxImages: effectiveRange.maxImages,
         extraThinkTags,
-        focusAnchor: isBonusDraw ? undefined : ((opts.anchorOverride || focusPassage || '').trim() || undefined),
+        focusAnchor: isBonusDraw || isMultiFocus
+          ? undefined
+          : ((multiFocusList[0]?.anchorText || opts.anchorOverride || focusPassage || '').trim() || undefined),
+        focusAnchors: !isBonusDraw && isMultiFocus
+          ? multiFocusList.map((p) => (p.anchorText || p.text).trim())
+          : undefined,
         defaultModeId: effectiveDirectorModeId,
       }).map((p, idx) => {
         const bTheme = isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null;

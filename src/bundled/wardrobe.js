@@ -4394,8 +4394,8 @@ function triggerJsonDownload(filename, dataObj) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  // 适配 TauriTavern download-bridge：保留 Blob URL 足够时长供异步原生文件落盘
-  setTimeout(() => URL.revokeObjectURL(url), 15_000);
+  // 适配 Android DocumentsUI「选择保存位置」与 TauriTavern：保留 Blob URL 5 分钟防过早回收报「无法保存文档」
+  setTimeout(() => URL.revokeObjectURL(url), 300_000);
 }
 
 function blobToDataUri(blob) {
