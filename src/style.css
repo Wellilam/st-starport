@@ -6164,21 +6164,6 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
   color: var(--ps-danger, #b42318);
 }
 
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-async-dialog::backdrop {
-  background: var(--ps-overlay);
-}
-
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-dialog-card {
-  background: var(--ps-bg-surface-raised, var(--g2, #ffffff));
-  color: var(--ps-text-main, var(--t1, #262421));
-  border-color: var(--ps-border-strong, var(--stnd-line, rgba(40, 38, 34, 0.18)));
-  box-shadow: 0 24px 56px var(--ps-dialog-shadow, rgba(30, 27, 22, 0.22));
-}
-
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-dialog-body {
-  color: var(--ps-text-dim, var(--t2, rgba(38, 36, 33, 0.78)));
-}
-
 /* 审查补充：浅色/暖色下 stitcher.css 里仍写死的浅色字、深色底与「选中态」反色，统一改为浅底深字（深色主题完全不受影响） */
 :is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window {
   /* 选中态用「深底浅字」：背景取 --ps-text-main（深色），文字必须是浅色，否则会深底深字 */
@@ -6243,12 +6228,6 @@ html.stn-look.stn-look-warm :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-na
 
 :is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) #stm_ps_workbench_modal.stm-embedded-stitcher .st-ps-window :is(.st-ps-inline-unsew-btn, .st-ps-inline-unsew-btn:hover, .st-ps-icon-act.is-del:hover, .st-ps-beam-btn.is-danger, .st-ps-beam-btn.is-danger:hover, .st-ps-btn-danger) {
   color: var(--ps-danger, #b42318) !important;
-}
-
-:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-async-dialog .st-ps-dialog-input {
-  background: var(--g2, #ffffff) !important;
-  color: var(--t1, #262421) !important;
-  border-color: var(--hair, rgba(40, 38, 34, 0.18)) !important;
 }
 
 /* 写死的深色底：序号框、代码框、编辑标题、下拉触发器悬停 */
@@ -8741,4 +8720,187 @@ html.stn-look:not(.stn-look-light):not(.stn-look-warm) .stn-bgshade {
   font-size: 11.5px;
   color: var(--t2, rgba(150, 158, 175, 0.88));
   line-height: 1.35;
+}
+
+/* 工作台弹窗的实底和对比色；第三方主题在下方复用星航台已经生成的面板色。 */
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-async-dialog {
+  color-scheme: light;
+  --ps-bg-surface-raised: #ffffff;
+  --ps-bg-input: #f4f4f8;
+  --ps-bg-button: #ffffff;
+  --ps-bg-button-hover: #eceef2;
+  --ps-border-subtle: var(--hair, rgba(40, 38, 34, 0.1));
+  --ps-border-strong: var(--stnd-line, rgba(40, 38, 34, 0.18));
+  --ps-border-input: var(--hair, rgba(40, 38, 34, 0.16));
+  --ps-text-main: #1a1d24;
+  --ps-text-button: var(--ps-text-main);
+  --ps-text-bright: var(--ps-text-main);
+  --ps-text-on-bright: var(--ps-bg-surface-raised);
+  --ps-text-dim: #46505d;
+  --ps-text-muted: #59616e;
+  --ps-ice: var(--accent, #3d68b8);
+  --ps-dialog-shadow: rgba(30, 27, 22, 0.22);
+  --ps-overlay-soft: rgba(32, 36, 45, 0.35);
+  --ps-danger: #a22120;
+  --ps-danger-bg: #fbe9e7;
+}
+
+html.stn-look.stn-look-warm .st-ps-async-dialog {
+  --ps-bg-surface-raised: #faf6ec;
+  --ps-bg-input: #f4eedf;
+  --ps-bg-button: #faf6ec;
+  --ps-bg-button-hover: #f2ead8;
+  --ps-text-main: #2c241b;
+  --ps-text-dim: #594c3d;
+  --ps-text-muted: #6c5c4b;
+  --ps-border-strong: rgba(82, 60, 30, 0.22);
+  --ps-overlay-soft: rgba(49, 36, 21, 0.36);
+}
+
+:is(html[data-stm-surface="dark"]:not(.stn-look), html.stn-look:not(.stn-look-light, .stn-look-warm)) .st-ps-async-dialog {
+  --ps-bg-surface-raised: #161d2b;
+  --ps-bg-input: #101620;
+  --ps-bg-button: #222b3a;
+  --ps-bg-button-hover: #2d384c;
+  --ps-text-main: #edf1f8;
+  --ps-text-dim: #b9c4d3;
+  --ps-text-muted: #9babc2;
+  --ps-text-on-bright: #121824;
+  --ps-ice: var(--accent, #a3b8d2);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog :is(.st-ps-grp-head, .st-ps-grp-foot, .st-ps-grp-divider) {
+  border-color: var(--hair, rgba(40, 38, 34, 0.1));
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-divider {
+  background: var(--hair, rgba(40, 38, 34, 0.1));
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-count-pill {
+  background: var(--g3, rgba(60, 66, 87, 0.075));
+  color: var(--t2, #4b5563);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog :is(.st-ps-grp-section-label, .st-ps-grp-section-count, .st-ps-grp-option-meta, .st-ps-grp-hint, .st-ps-grp-empty, .st-ps-grp-close) {
+  color: var(--t3, #7c8594);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-option {
+  border-color: var(--hair, rgba(40, 38, 34, 0.1));
+  color: var(--t1, #181a1f);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-option:hover {
+  background: var(--g2h, #f2ead8);
+  border-color: var(--stnd-line, rgba(40, 38, 34, 0.18));
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-option.is-selected {
+  background: color-mix(in srgb, var(--ps-ice) 11%, transparent);
+  border-color: color-mix(in srgb, var(--ps-ice) 34%, transparent);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-option.is-selected .st-ps-grp-radio,
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-create-card.is-active .st-ps-grp-plus {
+  background: var(--accent, #3d68b8);
+  border-color: var(--accent, #3d68b8);
+  color: #ffffff;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-create-card {
+  background: var(--g3, rgba(82, 60, 30, 0.065));
+  border-color: var(--hair, rgba(40, 38, 34, 0.1));
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-create-card.is-active {
+  background: var(--g2, #ffffff);
+  border-color: rgba(61, 104, 184, 0.34);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-create-trigger {
+  color: var(--t1, #2c241b);
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog :is(.st-ps-grp-search-input, .st-ps-grp-new-input) {
+  background: var(--ps-bg-input) !important;
+  color: var(--ps-text-main) !important;
+  border-color: var(--stnd-line, rgba(82, 60, 30, 0.18)) !important;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog :is(.st-ps-grp-search-input, .st-ps-grp-new-input):focus {
+  background: #ffffff !important;
+  border-color: var(--accent, #3d68b8) !important;
+}
+
+:is(html[data-stm-surface="light"], html.stn-look:is(.stn-look-light, .stn-look-warm)) .st-ps-group-picker-dialog .st-ps-grp-hint.is-warn {
+  background: rgba(180, 118, 20, 0.1);
+  color: #8c5a08;
+}
+
+/* 使用星港从第三方主题生成的卡片色。强制 alpha 为 1，
+   即使颜色被第三方改成半透明，也不会露出工作台内容。 */
+@supports (color: rgb(from #fff r g b / 1)) {
+  html[data-stm-surface="light"]:not(.stn-look) .st-ps-async-dialog {
+    --ps-host-panel-solid: rgb(from var(--stm-surface-2, #ffffff) r g b / 1);
+    --ps-bg-surface-raised: color-mix(in srgb, var(--ps-host-panel-solid) 93%, #ffffff);
+    --ps-bg-input: color-mix(in srgb, var(--ps-host-panel-solid) 92%, #eef0f4);
+    --ps-bg-button: var(--ps-bg-surface-raised);
+    --ps-bg-button-hover: color-mix(in srgb, var(--ps-host-panel-solid) 91%, #262b34);
+  }
+
+  html[data-stm-surface="dark"]:not(.stn-look) .st-ps-async-dialog {
+    --ps-host-panel-solid: rgb(from var(--stm-surface-2, #161d2b) r g b / 1);
+    --ps-bg-surface-raised: color-mix(in srgb, var(--ps-host-panel-solid) 70%, #101620);
+    --ps-bg-input: color-mix(in srgb, var(--ps-bg-surface-raised) 82%, #070b12);
+    --ps-bg-button: color-mix(in srgb, var(--ps-bg-surface-raised) 92%, #f4f6f9);
+    --ps-bg-button-hover: color-mix(in srgb, var(--ps-bg-surface-raised) 86%, #f4f6f9);
+  }
+
+  html[data-stm-surface="light"]:not(.stn-look) .st-ps-group-picker-dialog :is(.st-ps-grp-search-input, .st-ps-grp-new-input):focus {
+    background: var(--ps-bg-surface-raised) !important;
+  }
+}
+
+/* The circle is a quiet inline hint; keep the actual hit area larger. */
+.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"] {
+  width: 30px !important;
+  min-width: 30px !important;
+  height: 30px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 50% !important;
+  box-shadow: none;
+  background: transparent !important;
+  color: var(--ps-text-muted) !important;
+  font-size: 0;
+}
+
+.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"]::before {
+  content: "?";
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font: 600 10px/1 system-ui, sans-serif;
+}
+
+.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"]:is(:hover, [aria-expanded="true"]) {
+  color: var(--ps-text-main) !important;
+}
+
+.st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"]:focus-visible {
+  outline: 2px solid var(--ps-ice);
+  outline-offset: 0;
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .st-ps-group-picker-dialog .st-ps-grp-order .menu_button[data-grp-action="order-help"] {
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px;
+  }
 }

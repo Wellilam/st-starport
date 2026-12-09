@@ -492,7 +492,7 @@ function dismissBaibaiGroupPicker() {
   return Boolean(button);
 }
 
-function promptBaibaiGroupPicker({ selectedCount, groups }) {
+function promptBaibaiGroupPicker({ selectedItems, groups }) {
   if (document.getElementById(GROUP_PICKER_DIALOG_ID)) return Promise.resolve(null);
   return new Promise((resolve) => {
     const dialog = document.createElement('dialog');
@@ -504,12 +504,13 @@ function promptBaibaiGroupPicker({ selectedCount, groups }) {
         <div class="st-ps-grp-head">
           <div class="st-ps-grp-head-left">
             <div class="st-ps-dialog-title" id="stm_ps_group_picker_title">归入分组</div>
-            <span class="st-ps-grp-count-pill">已选 ${selectedCount} 项</span>
+            <span class="st-ps-grp-count-pill">已选 ${selectedItems.length} 项</span>
           </div>
           <button type="button" class="st-ps-grp-close" data-grp-action="cancel" aria-label="关闭">×</button>
         </div>
 
         <div class="st-ps-grp-body">
+          <div class="st-ps-grp-hint">本次：${selectedItems.slice(0, 3).map((item) => escapeHtml(item.name)).join('、')}${selectedItems.length > 3 ? ` 等 ${selectedItems.length} 项` : ''}</div>
           <div class="st-ps-grp-section">
             <div class="st-ps-grp-section-head">
               <span class="st-ps-grp-section-label">选择已有分组</span>
@@ -537,6 +538,11 @@ function promptBaibaiGroupPicker({ selectedCount, groups }) {
           </div>
         </div>
 
+        <div class="st-ps-grp-order">
+          <label><input type="checkbox" data-grp-keep-order /> 不调整条目顺序</label>
+          <button type="button" class="menu_button" data-grp-action="order-help" aria-label="查看排序说明" aria-expanded="false" aria-controls="stm_ps_group_order_help">?</button>
+          <div id="stm_ps_group_order_help" class="st-ps-grp-hint" hidden>只改分组，条目留在原位。相隔的条目可能显示成几段同名分组。</div>
+        </div>
         <div class="st-ps-dialog-actions st-ps-grp-foot">
           <button type="button" class="menu_button interactable" data-grp-action="cancel">取消</button>
           <button type="button" class="menu_button interactable st-ps-btn-accent st-ps-grp-confirm-btn" data-grp-action="confirm" disabled>请选择或新建分组</button>
@@ -622,7 +628,7 @@ function promptBaibaiGroupPicker({ selectedCount, groups }) {
 
     const submitSelection = () => {
       const selection = getSelection();
-      if (selection) finish(selection);
+      if (selection) finish({ ...selection, keepOrder: dialog.querySelector('[data-grp-keep-order]').checked });
     };
 
     dialog.addEventListener('cancel', (ev) => {
@@ -666,6 +672,10 @@ function promptBaibaiGroupPicker({ selectedCount, groups }) {
       const act = actBtn.getAttribute('data-grp-action');
       if (act === 'cancel') {
         finish(null);
+      } else if (act === 'order-help') {
+        const help = dialog.querySelector('#stm_ps_group_order_help');
+        help.hidden = !help.hidden;
+        actBtn.setAttribute('aria-expanded', String(!help.hidden));
       } else if (act === 'activate-create') {
         creating = true;
         if (!newInputEl.value.trim()) newInputEl.value = searchEl?.value.trim() ?? '';
@@ -2710,7 +2720,8 @@ function extractExplicitPresetGroupingState(presetData, list) {
       groupById.set(gid, grpObj);
       orderedGroups.push(grpObj);
     });
-    if (!orderedGroups.length) continue;
+    const authoritative = cand.native && ppg.starportExplicitGroups === true;
+    if (!orderedGroups.length && !authoritative) continue;
 
     const promptsMap = {};
     const rawPrompts = ppg.prompts && typeof ppg.prompts === 'object' ? ppg.prompts : null;
@@ -2728,7 +2739,7 @@ function extractExplicitPresetGroupingState(presetData, list) {
     }
 
     // 兼容部分预设直接把条目 ID 列表或起止锚点写在 group 对象内
-    for (const grpObj of orderedGroups) {
+    for (const grpObj of authoritative ? [] : orderedGroups) {
       const g = grpObj.rawGroup;
       const directList =
         g.promptIds ?? g.identifiers ?? g.memberIdentifiers ?? g.items ?? g.prompts;
@@ -2757,11 +2768,12 @@ function extractExplicitPresetGroupingState(presetData, list) {
       }
     }
 
-    if (Object.keys(promptsMap).length > 0) {
+    if (authoritative || Object.keys(promptsMap).length > 0) {
       return {
         groups: orderedGroups,
         prompts: promptsMap,
         isNativeBaibai: cand.native,
+        authoritative,
       };
     }
   }
@@ -3020,7 +3032,7 @@ function buildPresetGroupingModel(items, presetData) {
 
   // 2) 对未被显式分组的连续区段，智能识别 ┏…┓/┗…┛ 成对框线或零字数分隔标题
   let i = 0;
-  while (i < list.length) {
+  while (!bbt?.authoritative && i < list.length) {
     if (assigned[i] || list[i].isPureMarker) {
       i += 1;
       continue;
@@ -3155,38 +3167,76 @@ function resolvePromptGroupNameMapForPreset(presetData) {
   return map;
 }
 
-function attachPromptIdsToTargetBaibaiGroup(draftData, promptIds, groupName, groupId) {
-  const cleanName = String(groupName || '').trim();
-  if (!cleanName || !Array.isArray(promptIds) || promptIds.length === 0) return;
-  if (!draftData.extensions || typeof draftData.extensions !== 'object') {
-    draftData.extensions = {};
-  }
-  if (
-    !draftData.extensions.baibaiToolkit ||
-    typeof draftData.extensions.baibaiToolkit !== 'object'
-  ) {
-    draftData.extensions.baibaiToolkit = {};
-  }
-  const bbt = draftData.extensions.baibaiToolkit;
-  if (!bbt.presetPromptGroups || typeof bbt.presetPromptGroups !== 'object') {
-    bbt.presetPromptGroups = {
-      version: 1,
-      groups: [],
-      prompts: {},
-    };
-  }
-  const ppg = bbt.presetPromptGroups;
-  if (!Array.isArray(ppg.groups)) ppg.groups = [];
-  if (!ppg.prompts || typeof ppg.prompts !== 'object') ppg.prompts = {};
+function getBaibaiGroupId(meta) {
+  return (typeof meta === 'string' ? meta : String(meta?.groupId ?? meta?.group_id ?? meta?.id ?? '')).trim();
+}
 
+function planPresetGroupMove(order, movingIds, targetId, prompts) {
+  const moving = order.filter((entry) => movingIds.has(String(entry?.identifier || '')));
+  if (!moving.length) return order;
+  const lookup = (entry) => getBaibaiGroupId(prompts[String(entry?.identifier || '')]);
+  const rest = order.filter((entry) => !movingIds.has(String(entry?.identifier || '')));
+  const firstMovedAt = order.findIndex((entry) => movingIds.has(String(entry?.identifier || '')));
+  let insertion = firstMovedAt; // No earlier item was removed.
+  if (targetId) {
+    for (let idx = rest.length - 1; idx >= 0; idx--) {
+      if (lookup(rest[idx]) === targetId) {
+        insertion = idx + 1;
+        break;
+      }
+    }
+  }
+  // Never insert between two remaining members of an unrelated group.
+  const enclosing = insertion > 0 ? lookup(rest[insertion - 1]) : '';
+  if (enclosing && enclosing !== targetId) {
+    while (insertion < rest.length && lookup(rest[insertion]) === enclosing) insertion++;
+  }
+  rest.splice(insertion, 0, ...moving);
+  return rest;
+}
+
+// A group drop is an order-only edit. Each order bucket keeps its own
+// rows and enabled flags, rather than copying the global bucket's flags.
+function movePresetGroupBlock(presetData, movingIds, anchorIds, side) {
+  const movingSet = new Set(movingIds);
+  const anchorSet = new Set(anchorIds);
+  if (!movingSet.size || !anchorSet.size || [...anchorSet].some((id) => movingSet.has(id))) return false;
+  const primary = getPrimaryOrderListFromPreset(presetData);
+  const plans = [];
+  for (const bucket of presetData?.prompt_order || []) {
+    const order = bucket?.order;
+    if (!Array.isArray(order)) continue;
+    const moving = order.filter((row) => movingSet.has(String(row?.identifier || '')));
+    if (!moving.length) continue;
+    const rest = order.filter((row) => !movingSet.has(String(row?.identifier || '')));
+    const boundary = side === 'after'
+      ? rest.findLastIndex((row) => anchorSet.has(String(row?.identifier || '')))
+      : rest.findIndex((row) => anchorSet.has(String(row?.identifier || '')));
+    if (boundary < 0) continue;
+    rest.splice(boundary + (side === 'after' ? 1 : 0), 0, ...moving);
+    if (rest.some((row, i) => row !== order[i])) plans.push({ bucket, order, next: rest });
+  }
+  if (!plans.some((plan) => plan.order === primary)) return false;
+  // Preserve inferred groups before moving their visual separators to new positions.
+  const items = extractPresetInspectItems(presetData).filter((item) => item.inOrder);
+  if (buildPresetGroupingModel(items, presetData).entries.some((entry) => entry.kind === 'group' && !entry.isBaibaiGroup)) {
+    ensureWritableBaibaiGroupContainer(presetData);
+  }
+  for (const plan of plans) plan.bucket.order = plan.next;
+  return true;
+}
+
+function attachPromptIdsToTargetBaibaiGroup(draftData, promptIds, groupName, groupId, keepOrder = false) {
+  const cleanName = String(groupName || '').trim();
+  if (!cleanName || !Array.isArray(promptIds) || !promptIds.length) return null;
+  const ppg = ensureWritableBaibaiGroupContainer(draftData);
   let hitGroup = groupId
     ? ppg.groups.find((g) => String(g?.id ?? '') === groupId)
     : ppg.groups.find((g) => String(g?.name || '').trim().toLowerCase() === cleanName.toLowerCase());
-  if (groupId && !hitGroup) return;
+  if (groupId && !hitGroup) return null;
   if (!hitGroup) {
-    const newGid = `st_ps_grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     hitGroup = {
-      id: newGid,
+      id: `st_ps_grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       name: cleanName,
       order: ppg.groups.length,
       collapsed: true,
@@ -3194,9 +3244,43 @@ function attachPromptIdsToTargetBaibaiGroup(draftData, promptIds, groupName, gro
     };
     ppg.groups.push(hitGroup);
   }
-  for (const pid of promptIds) {
-    ppg.prompts[pid] = { groupId: hitGroup.id };
+  if (!keepOrder) {
+    const ids = new Set(promptIds);
+    for (const bucket of draftData.prompt_order || []) {
+      if (Array.isArray(bucket?.order)) {
+        bucket.order = planPresetGroupMove(bucket.order, ids, hitGroup.id, ppg.prompts);
+      }
+    }
   }
+  for (const pid of promptIds) {
+    const oldMeta = Object.hasOwn(ppg.prompts, pid) ? ppg.prompts[pid] : null;
+    Object.defineProperty(ppg.prompts, pid, {
+      value: { ...(oldMeta && typeof oldMeta === 'object' ? oldMeta : {}), groupId: hitGroup.id },
+      enumerable: true, configurable: true, writable: true,
+    });
+  }
+  return hitGroup;
+}
+
+function dropPresetItemsIntoGroup(presetData, movingIds, groupKey, position = null) {
+  const ordered = extractPresetInspectItems(presetData).filter((item) => item.inOrder);
+  const ids = new Set(movingIds);
+  const selected = ordered.filter((item) => ids.has(item.identifier)).map((item) => item.identifier);
+  const target = buildPresetGroupingModel(ordered, presetData).entries.find((entry) => entry.kind === 'group' && entry.groupKey === groupKey);
+  if (!selected.length || !target?.items.some((item) => !ids.has(item.identifier))) return null;
+  const grouping = getCanonicalPresetGrouping(presetData);
+  const targetId = getBaibaiGroupId(grouping.prompts[target.items[0].identifier]);
+  const group = grouping.groups.find((item) => item.id === targetId);
+  if (!group) return null;
+  if (position) {
+    const { identifier, side } = position;
+    if (ids.has(identifier) || !target.items.some((item) => item.identifier === identifier) ||
+      (side !== 'before' && side !== 'after')) return null;
+    movePresetGroupBlock(presetData, selected, [identifier], side);
+  }
+  // A no-op spatial move can still repair membership (the row was between
+  // target rows already, but belonged to a different group).
+  return attachPromptIdsToTargetBaibaiGroup(presetData, selected, group.name, targetId, Boolean(position));
 }
 
 function ensureTargetGroupsExpandedForIds(targetIds) {
@@ -3216,36 +3300,51 @@ function ensureTargetGroupsExpandedForIds(targetIds) {
   }
 }
 
-function ensureWritableBaibaiGroupContainer(draftData) {
-  if (!draftData.extensions || typeof draftData.extensions !== 'object') {
-    draftData.extensions = {};
+function getCanonicalPresetGrouping(presetData) {
+  const existing = presetData?.extensions?.baibaiToolkit?.presetPromptGroups;
+  if (existing?.starportExplicitGroups === true && Array.isArray(existing.groups)) return existing;
+  const all = extractPresetInspectItems(presetData);
+  const explicit = extractExplicitPresetGroupingState(presetData, all);
+  const groups = (explicit?.groups || []).map((group, idx) => ({
+    ...group.rawGroup,
+    id: group.id,
+    name: group.name,
+    order: idx,
+    collapsed: group.collapsed !== false,
+    enabled: group.enabled !== false,
+  }));
+  for (const group of Array.isArray(existing?.groups) ? existing.groups : []) {
+    const id = String(group?.id ?? '').trim();
+    if (id && !groups.some((current) => current.id === id)) groups.push({ ...group, id, order: groups.length });
   }
+  const nativeMetadata = existing?.prompts || {};
+  const prompts = Object.fromEntries(Object.entries(explicit?.prompts || {}).map(([id, meta]) => [
+    id, { ...(nativeMetadata[id] && typeof nativeMetadata[id] === 'object' ? nativeMetadata[id] : {}), ...meta },
+  ]));
+  // Snapshot existing visual groups before the first write, so a later move cannot
+  // make a nearby separator pull unrelated or explicitly detached entries back in.
+  const ordered = all.filter((item) => item.inOrder);
+  for (const entry of buildPresetGroupingModel(ordered, presetData).entries) {
+    if (entry.kind !== 'group' || entry.isBaibaiGroup) continue;
+    const anchor = entry.items[0]?.identifier;
+    let id = `st_ps_vis_${anchor}`;
+    while (groups.some((group) => group.id === id)) id += '_';
+    groups.push({ id, name: entry.groupName, order: groups.length, collapsed: true, enabled: true });
+    for (const item of entry.items) if (!Object.hasOwn(prompts, item.identifier)) {
+      Object.defineProperty(prompts, item.identifier, { value: { groupId: id }, writable: true, configurable: true, enumerable: true });
+    }
+  }
+  return { ...existing, version: existing?.version ?? 1, starportExplicitGroups: true, groups, prompts };
+}
+
+function ensureWritableBaibaiGroupContainer(draftData) {
+  const canonical = getCanonicalPresetGrouping(draftData);
+  if (!draftData.extensions || typeof draftData.extensions !== 'object') draftData.extensions = {};
   if (!draftData.extensions.baibaiToolkit || typeof draftData.extensions.baibaiToolkit !== 'object') {
     draftData.extensions.baibaiToolkit = {};
   }
-  const bbt = draftData.extensions.baibaiToolkit;
-  if (!bbt.presetPromptGroups || typeof bbt.presetPromptGroups !== 'object') {
-    // 若原先使用 luker.prompt_groups / baibai_toolkit / entryGrouping，首次编辑时无损升格为标准可写分组结构
-    const ordered = extractPresetInspectItems(draftData).filter((x) => x.inOrder);
-    const explicit = extractExplicitPresetGroupingState(draftData, ordered);
-    bbt.presetPromptGroups = explicit
-      ? {
-          version: 1,
-          groups: explicit.groups.map((g, idx) => ({
-            id: g.id,
-            name: g.name,
-            order: idx,
-            collapsed: g.collapsed !== false,
-            enabled: g.enabled !== false,
-          })),
-          prompts: deepClone(explicit.prompts),
-        }
-      : { version: 1, groups: [], prompts: {} };
-  }
-  const ppg = bbt.presetPromptGroups;
-  if (!Array.isArray(ppg.groups)) ppg.groups = [];
-  if (!ppg.prompts || typeof ppg.prompts !== 'object') ppg.prompts = {};
-  return ppg;
+  draftData.extensions.baibaiToolkit.presetPromptGroups = canonical;
+  return canonical;
 }
 
 function detachPromptIdsFromTargetBaibaiGroup(draftData, promptIds) {
@@ -3253,8 +3352,6 @@ function detachPromptIdsFromTargetBaibaiGroup(draftData, promptIds) {
   for (const pid of promptIds) {
     delete ppg.prompts[pid];
   }
-  const usedIds = new Set(Object.values(ppg.prompts).map((v) => String(v?.groupId || '')).filter(Boolean));
-  ppg.groups = ppg.groups.filter((g) => usedIds.has(String(g?.id || ''))).map((g, idx) => ({ ...g, order: idx }));
 }
 
 function toggleBaibaiGroupEnabledOnDraft(draftData, groupId) {
@@ -8920,7 +9017,7 @@ function renderStandaloneManagePaneHtml() {
             ) ?? 0) + 1;
 
           return `
-            <div class="st-ps-group-card ${isOpen ? 'is-open' : ''} ${selInGrp > 0 ? 'has-checked' : ''}">
+            <div class="st-ps-group-card ${isOpen ? 'is-open' : ''} ${selInGrp > 0 ? 'has-checked' : ''}" ${state.managePresetFilter === 'all_ordered' && !isSearching ? `data-preset-group-block="${escapeAttr(entry.groupKey)}"` : ''}>
               <div class="st-ps-group-head" data-action="toggle-target-preset-group" data-group-key="${escapeAttr(entry.groupKey)}">
                 <input type="checkbox"
                        class="st-ps-cb st-ps-manage-cb"
@@ -11097,9 +11194,9 @@ function executeManageBatchMoveToRow(targetRowNum) {
 function bindUniversalPointerDragEvents(modal) {
   const clearVisualDropClasses = () => {
     modal
-      .querySelectorAll('.is-drop-before, .is-drop-after, .is-dragging')
+      .querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-into, .is-dragging')
       .forEach((el) =>
-        el.classList.remove('is-drop-before', 'is-drop-after', 'is-dragging')
+        el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into', 'is-dragging')
       );
   };
 
@@ -11117,12 +11214,81 @@ function bindUniversalPointerDragEvents(modal) {
     positionGhostAt(pd.ghostEl, clientX, clientY);
 
     modal
-      .querySelectorAll('.is-drop-before, .is-drop-after')
-      .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after'));
+      .querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-into')
+      .forEach((el) => el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into'));
     pd.dropTargetId = null;
+    pd.dropGroupKey = null;
+    pd.dropGroupPosition = null;
 
     const hitEl = document.elementFromPoint(clientX, clientY);
     if (!hitEl) return;
+    if (pd.presetGroupDrag) {
+      let block = hitEl.closest('[data-preset-group-block]');
+      let row = block || hitEl.closest('[data-drag-kind="preset"]');
+      // A narrow gap between collapsed cards is also a valid drop position.
+      if (!row && pd.listEl?.contains(hitEl)) {
+        let nearest = 13;
+        for (const child of pd.listEl.children) {
+          if (!child.matches('[data-preset-group-block], [data-drag-kind="preset"]')) continue;
+          const rect = child.getBoundingClientRect();
+          const distance = Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
+          if (clientX >= rect.left && clientX <= rect.right && distance < nearest) {
+            nearest = distance;
+            row = child;
+          }
+        }
+        if (row?.hasAttribute('data-preset-group-block')) block = row;
+      }
+      if (!row || row.closest('.st-ps-list') !== pd.listEl) return;
+      // Reject rows inside a group card that is not a drop block.
+      if (!block && row.closest('.st-ps-group-card')) return;
+      const target = block ? pd.presetGroupDrag.blocks.get(block.dataset.presetGroupBlock) : null;
+      const ids = block ? target?.items.map((item) => item.identifier) : [row.dataset.targetPresetId];
+      if (!ids?.length || ids.some((id) => !id || pd.movingSet.has(id))) return;
+      const rect = row.getBoundingClientRect();
+      const isAfter = clientY > rect.top + rect.height / 2;
+      row.classList.add(isAfter ? 'is-drop-after' : 'is-drop-before');
+      pd.dropTargetId = ids;
+      pd.dropPos = isAfter ? 'after' : 'before';
+      return;
+    }
+    if (pd.itemGroupTargets) {
+      const block = hitEl.closest('[data-preset-group-block]');
+      const header = hitEl.closest('.st-ps-group-head');
+      const key = block?.dataset.presetGroupBlock;
+      const target = key && pd.itemGroupTargets.get(key);
+      if (target && block.closest('.st-ps-list') === pd.listEl &&
+          target.items.some((item) => !pd.movingSet.has(item.identifier))) {
+        if (!header) {
+          let row = hitEl.closest('[data-drag-kind="preset"]');
+          // Between rows, use the nearest edge inside this same group.
+          if (!row) {
+            let nearest = Infinity;
+            for (const candidate of block.querySelectorAll('[data-drag-kind="preset"]')) {
+              const rect = candidate.getBoundingClientRect();
+              const distance = Math.min(Math.abs(clientY - rect.top), Math.abs(clientY - rect.bottom));
+              if (distance < nearest) {
+                nearest = distance;
+                row = candidate;
+              }
+            }
+          }
+          const identifier = row?.dataset.targetPresetId;
+          if (!identifier || pd.movingSet.has(identifier) || !target.items.some((item) => item.identifier === identifier)) return;
+          const rect = row.getBoundingClientRect();
+          const side = clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+          row.classList.add(side === 'after' ? 'is-drop-after' : 'is-drop-before');
+          pd.dropGroupPosition = { identifier, side };
+        } else {
+          block.classList.add('is-drop-into');
+        }
+        pd.dropGroupKey = key;
+        const label = `归入：${target.groupName.slice(0, 26)}`;
+        if (pd.ghostEl.textContent !== label) pd.ghostEl.textContent = label;
+        return;
+      }
+      if (pd.ghostEl.textContent !== pd.originalGhostLabel) pd.ghostEl.textContent = pd.originalGhostLabel;
+    }
     const candRow = hitEl.closest(`[data-drag-kind="${pd.kind}"]`);
     if (!candRow || (pd.listEl && !pd.listEl.contains(candRow))) return;
 
@@ -11141,20 +11307,44 @@ function bindUniversalPointerDragEvents(modal) {
   };
 
   let pendingMouseDrag = null;
+  let pendingGroupDrag = null;
   let suppressClickUntil = 0;
 
-  const startPointerDragForRow = (row, captureEl, ev) => {
-    const kind = row.getAttribute('data-drag-kind');
+  const clearPendingGroupDrag = () => {
+    if (pendingGroupDrag?.timer) clearTimeout(pendingGroupDrag.timer);
+    pendingGroupDrag = null;
+  };
+  const startGroupDrag = (hint, ev) => {
+    if (!hint?.block.isConnected || state.pointerDrag || state.presetDraft !== hint.draft) return false;
+    const ordered = extractPresetInspectItems(hint.draft.data).filter((item) => item.inOrder);
+    const model = buildPresetGroupingModel(ordered, hint.draft.data);
+    const blocks = new Map(model.entries.filter((e) => e.kind === 'group').map((entry) => [entry.groupKey, entry]));
+    const source = blocks.get(hint.block.dataset.presetGroupBlock);
+    if (!source) return false;
+    const entries = source.sourceGroupId
+      ? [...blocks.values()].filter((entry) => entry.sourceGroupId === source.sourceGroupId)
+      : [source];
+    const movingIds = [...new Set(entries.flatMap((entry) => entry.items.map((item) => item.identifier)))];
+    if (!movingIds.length) return false;
+    const presetGroupDrag = { draft: hint.draft, blocks, entries, title: source.groupName };
+    if (!startPointerDragForRow(hint.block, hint.handle, ev, presetGroupDrag, movingIds)) return false;
+    suppressClickUntil = Date.now() + 320;
+    try { window.getSelection?.()?.removeAllRanges?.(); } catch (_e) {}
+    return true;
+  };
+
+  const startPointerDragForRow = (row, captureEl, ev, presetGroupDrag = null, groupMovingIds = []) => {
+    const kind = presetGroupDrag ? 'preset' : row.getAttribute('data-drag-kind');
     const primaryId =
-      kind === 'preset'
+      presetGroupDrag ? groupMovingIds[0] : kind === 'preset'
         ? row.getAttribute('data-target-preset-id')
         : Number(row.getAttribute('data-target-wb-uid'));
     if (primaryId === null || primaryId === '' || Number.isNaN(primaryId)) return false;
 
     cleanupPointerDragState();
 
-    let movingIds = [primaryId];
-    if (state.workspaceView === 'manage') {
+    let movingIds = presetGroupDrag ? groupMovingIds : [primaryId];
+    if (!presetGroupDrag && state.workspaceView === 'manage') {
       if (
         kind === 'preset' &&
         state.manageSelectedPresetIds.has(primaryId) &&
@@ -11185,7 +11375,7 @@ function bindUniversalPointerDragEvents(modal) {
 
     const ghostEl = document.createElement('div');
     ghostEl.className = 'st-ps-drag-ghost';
-    ghostEl.textContent =
+    ghostEl.textContent = presetGroupDrag ? `整组：${presetGroupDrag.title.slice(0, 26)}` :
       movingIds.length > 1
         ? `拖动已选 ${movingIds.length} 项`
         : `拖动：${titleText.slice(0, 26)}`;
@@ -11200,12 +11390,28 @@ function bindUniversalPointerDragEvents(modal) {
       if (movingSet.has(rid)) rEl.classList.add('is-dragging');
     });
 
+    if (presetGroupDrag) {
+      const sourceKeys = new Set(presetGroupDrag.entries.map((entry) => entry.groupKey));
+      listEl?.querySelectorAll('[data-preset-group-block]').forEach((block) => {
+        if (sourceKeys.has(block.dataset.presetGroupBlock)) block.classList.add('is-dragging');
+      });
+    }
     try {
       captureEl?.setPointerCapture?.(ev.pointerId);
     } catch (_e) {}
 
+    const groupDraft = !presetGroupDrag && kind === 'preset' && state.workspaceView === 'manage' &&
+      listEl?.querySelector('[data-preset-group-block]') ? state.presetDraft : null;
+    const itemGroupTargets = groupDraft ? new Map(buildPresetGroupingModel(
+      extractPresetInspectItems(groupDraft.data).filter((item) => item.inOrder), groupDraft.data,
+    ).entries.filter((entry) => entry.kind === 'group').map((entry) => [entry.groupKey, entry])) : null;
     const pd = {
       kind,
+      presetGroupDrag,
+      groupDraft,
+      itemGroupTargets,
+      originalGhostLabel: ghostEl.textContent,
+      dropGroupKey: null,
       movingIds,
       movingSet,
       listEl,
@@ -11243,6 +11449,25 @@ function bindUniversalPointerDragEvents(modal) {
 
   modal.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    if (!ev.isPrimary || state.pointerDrag) return;
+    clearPendingGroupDrag();
+    const groupTitle = ev.target.closest('.st-ps-group-main');
+    const block = groupTitle?.closest('[data-preset-group-block]');
+    if (block && state.presetDraft && !ev.target.closest('button, input, select, textarea, label, a')) {
+      const hint = {
+        block, handle: groupTitle, draft: state.presetDraft, pointerId: ev.pointerId,
+        pointerType: ev.pointerType, startX: ev.clientX, startY: ev.clientY, timer: 0,
+      };
+      pendingGroupDrag = hint;
+      if (ev.pointerType !== 'mouse') {
+        hint.timer = setTimeout(() => {
+          if (pendingGroupDrag !== hint) return;
+          clearPendingGroupDrag();
+          startGroupDrag(hint, ev);
+        }, 360);
+      }
+      return;
+    }
     const handle = ev.target.closest('.st-ps-drag-handle');
     if (handle) {
       const row = handle.closest('[data-drag-kind]');
@@ -11274,7 +11499,21 @@ function bindUniversalPointerDragEvents(modal) {
     }
   });
 
+  // Cancel a pending hold when the finger starts scrolling. Only interrupt
+  // native touch scrolling once the group is actually picked up.
+  modal.addEventListener('touchmove', (ev) => {
+    if (state.pointerDrag?.presetGroupDrag && ev.cancelable) ev.preventDefault();
+  }, { passive: false });
+  modal.addEventListener('contextmenu', (ev) => {
+    if ((pendingGroupDrag || state.pointerDrag?.presetGroupDrag) && ev.target.closest('.st-ps-group-main')) ev.preventDefault();
+  });
   modal.addEventListener('pointermove', (ev) => {
+    const groupHint = pendingGroupDrag;
+    if (groupHint && groupHint.pointerId === ev.pointerId &&
+        Math.hypot(ev.clientX - groupHint.startX, ev.clientY - groupHint.startY) >= 6) {
+      clearPendingGroupDrag();
+      if (groupHint.pointerType === 'mouse') startGroupDrag(groupHint, ev);
+    }
     if (pendingMouseDrag && ev.pointerId === pendingMouseDrag.pointerId && !state.pointerDrag) {
       if (
         Math.hypot(
@@ -11301,18 +11540,37 @@ function bindUniversalPointerDragEvents(modal) {
   });
 
   const finishPointerDrag = (ev, commitDrop) => {
+    if (pendingGroupDrag?.pointerId === ev.pointerId) clearPendingGroupDrag();
     if (pendingMouseDrag && ev.pointerId === pendingMouseDrag.pointerId) {
       pendingMouseDrag = null;
     }
     const pd = state.pointerDrag;
     if (!pd || ev.pointerId !== pd.pointerId) return;
     suppressClickUntil = Date.now() + 260;
-    const { kind, movingIds, dropTargetId, dropPos } = pd;
+    const { kind, movingIds, dropTargetId, dropPos, presetGroupDrag, dropGroupKey, dropGroupPosition, groupDraft } = pd;
     cleanupPointerDragState();
     clearVisualDropClasses();
 
+    if (commitDrop && dropGroupKey && state.presetDraft === groupDraft) {
+      const group = dropPresetItemsIntoGroup(groupDraft.data, movingIds, dropGroupKey, dropGroupPosition);
+      if (group) {
+        groupDraft.dirty = true;
+        state.manageSelectedPresetIds.clear();
+        state.manageLastClickedPresetId = '';
+        state.justInsertedPresetIds = new Set(movingIds);
+        ensureTargetGroupsExpandedForIds(movingIds);
+        renderWorkbenchModal();
+      }
+      return;
+    }
     if (commitDrop && dropTargetId !== null && dropTargetId !== undefined) {
-      if (kind === 'preset') {
+      if (presetGroupDrag) {
+        const draft = presetGroupDrag.draft;
+        if (state.presetDraft === draft && movePresetGroupBlock(draft.data, movingIds, dropTargetId, dropPos)) {
+          draft.dirty = true;
+          renderWorkbenchModal();
+        }
+      } else if (kind === 'preset') {
         const moved = reorderPresetDraftItemsRelative(movingIds, dropTargetId, dropPos);
         if (moved.length > 0) {
           state.justInsertedPresetIds = new Set(moved);
@@ -12115,7 +12373,7 @@ function bindModalDelegatedEvents(modal) {
       resetPresetDraftFromHost(false);
       const draft = state.presetDraft;
       if (!draft || state.manageSelectedPresetIds.size === 0) return;
-      const ppg = draft.data?.extensions?.baibaiToolkit?.presetPromptGroups;
+      const ppg = getCanonicalPresetGrouping(draft.data);
       const rawGroups = Array.isArray(ppg?.groups) ? ppg.groups : [];
       const rawPrompts = ppg?.prompts && typeof ppg.prompts === 'object' ? ppg.prompts : {};
       const countByGid = new Map();
@@ -12133,15 +12391,18 @@ function bindModalDelegatedEvents(modal) {
         }))
         .filter((g) => g.id && g.name);
 
-      const ids = [...state.manageSelectedPresetIds];
-      const picked = await promptBaibaiGroupPicker({
-        selectedCount: ids.length,
-        groups: existingGroups,
-      });
+      const selectedItems = extractPresetInspectItems(draft.data)
+        .filter((item) => item.inOrder && state.manageSelectedPresetIds.has(item.identifier));
+      if (!selectedItems.length) return;
+      const ids = selectedItems.map((item) => item.identifier);
+      const picked = await promptBaibaiGroupPicker({ selectedItems, groups: existingGroups });
       if (!picked || state.presetDraft !== draft || !modal.isConnected || modal.hidden) return;
-      attachPromptIdsToTargetBaibaiGroup(draft.data, ids, picked.name, picked.id);
+      if (!attachPromptIdsToTargetBaibaiGroup(draft.data, ids, picked.name, picked.id, picked.keepOrder)) return;
+      state.manageSelectedPresetIds.clear();
+      state.manageLastClickedPresetId = '';
       draft.dirty = true;
       state.presetTargetGroupMode = 'grouped';
+      ensureTargetGroupsExpandedForIds(ids);
       notifyToast(
         'success',
         picked.id
@@ -12157,6 +12418,8 @@ function bindModalDelegatedEvents(modal) {
       if (!state.presetDraft || state.manageSelectedPresetIds.size === 0) return;
       const ids = [...state.manageSelectedPresetIds];
       detachPromptIdsFromTargetBaibaiGroup(state.presetDraft.data, ids);
+      state.manageSelectedPresetIds.clear();
+      state.manageLastClickedPresetId = '';
       state.presetDraft.dirty = true;
       notifyToast('info', `已将 ${ids.length} 条预设条目移出所属分组`);
       renderWorkbenchModal();
@@ -13738,4 +14001,4 @@ export async function openStandaloneStitcherModal(initialMode = 'preset', target
   await openWorkbenchModal(initialMode);
 }
 
-export { buildPresetGroupingModel, extractPresetInspectItems };
+export { attachPromptIdsToTargetBaibaiGroup, buildPresetGroupingModel, detachPromptIdsFromTargetBaibaiGroup, dropPresetItemsIntoGroup, extractPresetInspectItems, movePresetGroupBlock };
