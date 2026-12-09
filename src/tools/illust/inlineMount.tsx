@@ -240,6 +240,7 @@ function IllustCard({
         ? presentChars
             .map((c) => ({
               name: c.name.trim(),
+              ...(c.form ? { form: c.form } : {}),
               ...(c.dynamicTags?.trim() ? { dynamicTags: c.dynamicTags.trim() } : {}),
               ...(c.nl?.trim() ? { nl: c.nl.trim() } : {}),
             }))

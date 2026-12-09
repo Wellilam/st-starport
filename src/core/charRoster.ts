@@ -83,17 +83,28 @@ export interface RosterCharacterEntry {
   updatedAt: string;
 }
 
+export type CharacterFormMode =
+  | 'normal'
+  | 'outfit_hair'
+  | 'age_shift'
+  | 'chibi'
+  | 'kemonomimi'
+  | 'full_animal';
+
 export interface SceneCharacterAppearance {
   name: string;
   dynamicTags?: string;
   /** 该角色分区专属的英文自然语言动作/站位/局部描述句（NAI V4.5 / V5 开启自然语言时拼入 char_caption） */
   nl?: string;
+  /** 当幕形态状态（常态 / 换装改发型 / 年龄变化 / Q版 / 半兽耳尾人外 / 完全兽化纯动物） */
+  form?: CharacterFormMode;
 }
 
 export interface ResolvedSceneCharacter {
   entry: RosterCharacterEntry;
   dynamicTags: string;
   nl?: string;
+  form?: CharacterFormMode;
 }
 
 const GENERIC_NON_CHARACTER_NAMES = new Set([
@@ -341,6 +352,224 @@ export function normalizeRosterEntry(raw: unknown, defaultSource: RosterEntrySou
   };
 }
 
+const VALID_FORM_MODES = new Set<CharacterFormMode>([
+  'normal',
+  'outfit_hair',
+  'age_shift',
+  'chibi',
+  'kemonomimi',
+  'full_animal',
+]);
+
+export function normalizeCharacterFormMode(raw: unknown): CharacterFormMode | undefined {
+  const s = cleanSingleLine(raw).toLowerCase();
+  if (!s) return undefined;
+  if (VALID_FORM_MODES.has(s as CharacterFormMode)) return s as CharacterFormMode;
+  if (s === 'animal' || s === 'feral' || s === 'beast' || s === 'nonhuman_full') return 'full_animal';
+  if (s === 'child' || s === 'kid' || s === 'young' || s === 'age' || s === 'loli' || s === 'shota') return 'age_shift';
+  if (s === 'sd' || s === 'super_deformed') return 'chibi';
+  if (s === 'half_animal' || s === 'anthro' || s === 'mermaid' || s === 'fantasy') return 'kemonomimi';
+  if (s === 'outfit' || s === 'restyle' || s === 'hair_change' || s === 'disguise') return 'outfit_hair';
+  return undefined;
+}
+
+const ADULT_PHYSIQUE_CONFLICT_RE =
+  /\b(?:tall|very\s+tall|towering|muscular|toned|abs|pectorals|broad\s+shoulders|wide\s+hips|curvy|voluptuous|mature|mature\s+female|mature\s+male|milf|large\s+breasts|huge\s+breasts|gigantic\s+breasts|medium\s+breasts|small\s+breasts|flat\s+chest|long\s+legs|slender\s+legs|thick\s+thighs|stubble|beard|mustache|facial\s+hair)\b/i;
+
+const LOWER_BODY_HUMAN_LEG_RE =
+  /\b(?:tall|very\s+tall|long\s+legs|slender\s+legs|thick\s+thighs|wide\s+hips)\b/i;
+
+const EXPLICIT_HAIRSTYLE_OVERRIDE_RE =
+  /\b(?:hair\s+up|updo|hair\s+bun|single\s+bun|double\s+bun|braid|braided\s+hair|twin\s+braids|french\s+braid|ponytail|high\s+ponytail|low\s+ponytail|side\s+ponytail|twintails|low\s+twintails|half\s+updo|wig|bob\s+cut|pixie\s+cut|buzz\s+cut|crew\s+cut|shaved\s+head|bald|short\s+hair|very\s+short\s+hair|medium\s+hair|long\s+hair|very\s+long\s+hair)\b/i;
+
+const HUMAN_OR_KEMONOMIMI_INDICATOR_RE =
+  /\b(?:1?girls?|1?boys?|woman|women|man|men|female|male|lady|gentleman|kemonomimi|animal\s+ears|cat\s+ears|fox\s+ears|wolf\s+ears|dog\s+ears|rabbit\s+ears|bunny\s+ears|bear\s+ears|mouse\s+ears|horse\s+ears|deer\s+ears|finned\s+ears|cat\s+girl|cat\s+boy|fox\s+girl|fox\s+boy|wolf\s+girl|wolf\s+boy|bunny\s+girl|dog\s+girl|mermaid|merman|long\s+hair|short\s+hair|twintails|ponytail|sweater|cardigan|blouse|skirt|jeans|trousers|high\s+heels|blazer|school\s+uniform|hoodie|bikini|swimsuit|(?:holding|hugging|carrying|petting|feeding|stroking|cuddling|cradling|playing\s+with)\s+(?:[a-z-]+\s+){0,4}(?:cat|kitten|puppy|dog|wolf|fox|bunny|rabbit|hamster|bird|owl|otter|panda|ferret|animal|pet)s?)\b/i;
+
+const EXPLICIT_FULL_ANIMAL_TRANSFORM_RE =
+  /\b(?:no\s+humans|animal\s+focus|feral|quadruped|full\s+animal|animal\s+form|(?:turned|transformed|reimagined|morphed|shapeshifted)\s+(?:into|as)\s+(?:a\s+|an\s+|the\s+)?(?:fluffy\s+|cute\s+|chubby\s+|little\s+|small\s+|baby\s+)?(?:cat|kitten|dog|puppy|wolf|wolf\s+cub|fox|fennec|red\s+panda|panda|bunny|rabbit|otter|sea\s+otter|ferret|stoat|samoyed|shiba|ragdoll|leopard|snow\s+leopard|bear|polar\s+bear|corgi|alpaca|hamster|chinchilla|raccoon|seal|owl|hedgehog|quokka|lamb|sheep|capybara|squirrel|bird|crow|raven|swan|dragon|snake|serpent|slime))\b/i;
+
+const STANDALONE_ANIMAL_BODY_RE =
+  /\b(?:wolf\s+cub|seal\s+pup|harp\s+seal|red\s+panda|sea\s+otter|snow\s+leopard\s+cub|polar\s+bear\s+cub|brown\s+bear\s+cub|baby\s+owl|baby\s+raccoon|baby\s+alpaca|baby\s+lamb|golden\s+hamster|shiba\s+inu(?:\s+puppy)?|samoyed\s+puppy|corgi\s+puppy|ragdoll\s+kitten|lop-eared\s+bunny|fennec\s+fox|four-legged|quadruped|furry\s+body|plush\s+fur|(?:white|black|silver|grey|gray|orange|brown|golden|red|pink|blue|cream)\s+fur|paws|whiskers|snout|muzzle|\b(?:kitten|puppy|hamster|chinchilla|capybara|hedgehog|quokka|ferret|stoat)\b)\b/i;
+
+const HAIR_COLOR_WORD_RE =
+  /\b(platinum\s+blonde|strawberry\s+blonde|dark\s+blue|light\s+blue|dark\s+brown|light\s+brown|dark\s+green|light\s+green|dark\s+purple|light\s+purple|silver|white|black|blonde|golden|red|crimson|pink|blue|cyan|aqua|green|purple|violet|lavender|brown|chestnut|auburn|orange|ginger|grey|gray)\b/i;
+
+const ANIMAL_INHERITABLE_EXTRA_RE =
+  /\b(?:glasses|eyeglasses|spectacles|monocle|eyepatch|scar|ribbon|bow|hair\s+ribbon|collar|choker|bell|scarf|bandana|cape|cloak|necklace|pendant|earrings?|crown|tiara|hat|beret|flower|heterochromia)\b/i;
+
+function extractPrimaryHairColorWord(hairRaw: string): string {
+  const m = HAIR_COLOR_WORD_RE.exec(hairRaw);
+  if (!m) return '';
+  const c = m[1].toLowerCase().replace(/\s+/g, ' ');
+  if (c.includes('blonde')) return 'golden';
+  return c;
+}
+
+/**
+ * 综合导演显式标注的 `form` 与当幕 `dynamicTags` / `nl` / `interactionTags` 自动识别角色当前形态：
+ * 即使较弱的副 API 漏填 `form` 或玩家手动在微调框输入 `no humans, kitten` / `chibi` / `young child`，也能 100% 精准识别。
+ */
+export function detectCharacterFormMode(opts: {
+  explicitForm?: CharacterFormMode;
+  dynamicTags?: string;
+  nl?: string;
+  interactionTags?: string;
+}): CharacterFormMode {
+  const dyn = String(opts.dynamicTags ?? '').trim();
+  const nl = String(opts.nl ?? '').trim();
+  const inter = String(opts.interactionTags ?? '').trim();
+  const combined = `${dyn}, ${nl}`;
+
+  if (opts.explicitForm && opts.explicitForm !== 'normal') {
+    return opts.explicitForm;
+  }
+
+  // 1) 完全兽化 / 非人纯动物形态（排除含 1girl/1boy/兽耳娘或“抱着小猫”的人类互动）
+  if (
+    EXPLICIT_FULL_ANIMAL_TRANSFORM_RE.test(combined) ||
+    (STANDALONE_ANIMAL_BODY_RE.test(dyn) && !HUMAN_OR_KEMONOMIMI_INDICATOR_RE.test(combined))
+  ) {
+    return 'full_animal';
+  }
+
+  // 2) Q版化（排除漫画模式里仅局部小窗的 chibi inset）
+  if (
+    /\b(?:chibi|super\s+deformed)\b/i.test(dyn) ||
+    (/\b(?:chibi|super\s+deformed)\b/i.test(inter) && !/\bchibi\s+inset\b/i.test(inter))
+  ) {
+    return 'chibi';
+  }
+
+  // 3) 年龄变化（幼年化 / 年龄回溯 / 老年化）
+  if (
+    /\b(?:loli|shota|toddler|young\s+child|small\s+child|little\s+girl|little\s+boy|child\s+version|kid\s+version|younger\s+version|childhood|infant|baby|age\s+regression|de-aged|elderly|old\s+man|old\s+woman|aged\s+up)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'age_shift';
+  }
+
+  // 4) 半兽化 / 兽耳兽尾 / 人鱼 / 羽翼角冠奇幻态
+  if (
+    /\b(?:kemonomimi|animal\s+ears|cat\s+ears|fox\s+ears|wolf\s+ears|dog\s+ears|rabbit\s+ears|bunny\s+ears|bear\s+ears|mouse\s+ears|horse\s+ears|deer\s+ears|finned\s+ears|mermaid|merman|fish\s+tail|centaur|harpy|lamia|dragon\s+tail|fox\s+tail|cat\s+tail|wolf\s+tail|tiger\s+tail|feathered\s+wings|bat\s+wings|demon\s+wings|angel\s+wings|dragon\s+horns)\b/i.test(
+      dyn,
+    )
+  ) {
+    return 'kemonomimi';
+  }
+
+  // 5) 显式改发型（盘发/马尾/剪发/假发）
+  if (EXPLICIT_HAIRSTYLE_OVERRIDE_RE.test(dyn)) {
+    return 'outfit_hair';
+  }
+
+  return opts.explicitForm ?? 'normal';
+}
+
+/**
+ * 按角色当幕真实形态智能裁剪角色库静态外貌 Tag（解决“固定人设整包硬塞”与变身/兽化/幼年/Q版/改发型冲突）：
+ * - `normal`：完整保留全部静态锁脸特征；
+ * - `outfit_hair`：若当幕已明确改写新发型（盘发/剪短/假发），仅保留原发色兜底，不硬塞旧发长与旧发型；
+ * - `kemonomimi`：人鱼/蛇尾/半人马等下肢异化态自动剥离人类长腿身高词，保留五官发色瞳色；
+ * - `age_shift` / `chibi`：保留五官发色瞳色与标志物，自动剥离 `tall / muscular / mature / large breasts` 等冲突成人躯体比例词；
+ * - `full_animal`：完全剥离人类身份词、人类发长发型、人类肤色体型；仅保留可继承的瞳色、由原发色映射的毛色（若当幕未写毛色且非鳞羽物种）与眼镜/丝带/伤疤等小标志饰物。
+ */
+export function composeAdaptiveRosterStaticTags(
+  entry: Pick<RosterCharacterEntry, 'fields' | 'rawTags'>,
+  formMode: CharacterFormMode,
+  dynamicTags = '',
+): string {
+  if (formMode === 'normal') {
+    return composeRosterStaticTags(entry);
+  }
+
+  const dynLow = dynamicTags.toLowerCase();
+
+  if (formMode === 'full_animal') {
+    const inherited: string[] = [];
+    const eyes = entry.fields.eyes?.trim() ?? '';
+    if (eyes && !/\beyes?\b/i.test(dynLow)) {
+      inherited.push(eyes);
+    }
+    const hairSource = `${entry.fields.hair ?? ''} ${entry.rawTags ?? ''}`;
+    const colorWord = extractPrimaryHairColorWord(hairSource);
+    const hasExplicitCoatColor = /\b(?:fur|feathers|plumage|scales)\b/i.test(dynLow);
+    const isNonFurryCreature = /\b(?:owl|bird|crow|raven|swan|eagle|dragon|snake|serpent|lizard|fish|shark|dolphin|frog|turtle|slime|octopus|jellyfish)\b/i.test(
+      dynLow,
+    );
+    if (colorWord && !hasExplicitCoatColor && !isNonFurryCreature) {
+      inherited.push(`${colorWord} fur`);
+    }
+    for (const tag of splitCommaClean(`${entry.fields.extra ?? ''}, ${entry.rawTags ?? ''}`)) {
+      if (ANIMAL_INHERITABLE_EXTRA_RE.test(tag) && !dynLow.includes(tag.toLowerCase())) {
+        inherited.push(tag.replace(/\bhair\s+ribbon\b/i, 'ribbon'));
+      }
+    }
+    return splitCommaClean(inherited.join(', '))
+      .filter((t) => !COUNT_TAGS.has(t.toLowerCase()))
+      .join(', ');
+  }
+
+  const dynamicOverridesHair = EXPLICIT_HAIRSTYLE_OVERRIDE_RE.test(dynamicTags);
+  const dynamicHasHairColor = splitCommaClean(dynamicTags).some(
+    (t) => HAIR_COLOR_WORD_RE.test(t) && /\bhair\b/i.test(t) && !/\b(?:ribbon|ornament|clip|pin|band)\b/i.test(t),
+  );
+  const rawHair = entry.fields.hair?.trim() ?? '';
+  let adaptedHair = '';
+  if (rawHair) {
+    if (dynamicOverridesHair) {
+      const c = extractPrimaryHairColorWord(rawHair);
+      adaptedHair = !dynamicHasHairColor && c ? `${c} hair` : '';
+    } else {
+      adaptedHair = reinforceHairLengthTags(rawHair);
+    }
+  }
+
+  const stripAdultBody = formMode === 'age_shift' || formMode === 'chibi';
+  const stripLowerLegs =
+    formMode === 'kemonomimi' &&
+    /\b(?:mermaid|merman|fish\s+tail|lamia|snake\s+tail|centaur|harpy)\b/i.test(dynamicTags);
+
+  const filterTagByForm = (tag: string): boolean => {
+    const low = tag.toLowerCase();
+    if (COUNT_TAGS.has(low)) return false;
+    if (stripAdultBody && ADULT_PHYSIQUE_CONFLICT_RE.test(tag)) return false;
+    if (stripLowerLegs && LOWER_BODY_HUMAN_LEG_RE.test(tag)) return false;
+    if (
+      dynamicOverridesHair &&
+      !/\b(?:ribbon|ornament|clip|pin|band|flower)\b/i.test(low) &&
+      /\bhair\b|\b(?:hime\s+cut|twintails|ponytail|braid|bob\s+cut|pixie\s+cut)\b/i.test(low)
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const parts: string[] = [];
+  if (entry.fields.fandom?.trim()) parts.push(entry.fields.fandom.trim());
+  if (adaptedHair) parts.push(adaptedHair);
+  if (entry.fields.eyes?.trim()) parts.push(entry.fields.eyes.trim());
+  if (entry.fields.skin?.trim()) parts.push(entry.fields.skin.trim());
+  if (!stripAdultBody && entry.fields.body?.trim()) {
+    const cleanBody = splitCommaClean(entry.fields.body).filter(filterTagByForm).join(', ');
+    if (cleanBody) parts.push(cleanBody);
+  }
+  if (entry.fields.extra?.trim()) {
+    const cleanExtra = splitCommaClean(entry.fields.extra).filter(filterTagByForm).join(', ');
+    if (cleanExtra) parts.push(cleanExtra);
+  }
+  const filteredRaw = entry.rawTags
+    ? splitCommaClean(entry.rawTags).filter(filterTagByForm).join(', ')
+    : '';
+  const merged = parts.length > 0
+    ? [...parts, ...(filteredRaw ? [filteredRaw] : [])].join(', ')
+    : filteredRaw;
+
+  return splitCommaClean(merged)
+    .filter((t) => !COUNT_TAGS.has(t.toLowerCase()))
+    .join(', ');
+}
+
 /** 合成该角色的固定静态英文 Tag（不含人数词与服装，供 NovelAI / SD / ComfyUI 分区或底包使用） */
 export function composeRosterStaticTags(entry: Pick<RosterCharacterEntry, 'fields' | 'rawTags'>): string {
   const parts = (['fandom', 'hair', 'eyes', 'skin', 'body', 'extra'] as const)
@@ -371,8 +600,13 @@ export function composeRosterSubjectTag(
  */
 export function synthesizeNaturalFaceLock(
   entry: Pick<RosterCharacterEntry, 'name' | 'fields' | 'rawTags' | 'nlLock'>,
-  opts?: { includeDefaultOutfit?: boolean },
+  opts?: {
+    includeDefaultOutfit?: boolean;
+    formMode?: CharacterFormMode;
+    dynamicTags?: string;
+  },
 ): string {
+  const formMode = opts?.formMode ?? 'normal';
   const sexTag = composeRosterSubjectTag(entry);
   const genderWord = sexTag === '1boy' ? 'male' : sexTag === '1other' ? 'androgynous character' : 'female';
 
@@ -383,10 +617,34 @@ export function synthesizeNaturalFaceLock(
   const body = stripMetaForNatural(entry.fields.body);
   const extra = stripMetaForNatural(entry.fields.extra);
   const fandom = stripMetaForNatural(entry.fields.fandom);
-  const outfit = opts?.includeDefaultOutfit !== false ? stripMetaForNatural(entry.fields.outfit) : '';
+  const allowOutfit =
+    opts?.includeDefaultOutfit !== false &&
+    (formMode === 'normal' || formMode === 'chibi');
+  const outfit = allowOutfit ? stripMetaForNatural(entry.fields.outfit) : '';
   const cleanRaw = stripMetaForNatural(entry.rawTags);
 
-  if (nl) {
+  if (formMode === 'full_animal') {
+    const colorWord = extractPrimaryHairColorWord(`${hair} ${cleanRaw}`);
+    const animalMarks = splitCommaClean(`${extra}, ${cleanRaw}`)
+      .filter((t) => ANIMAL_INHERITABLE_EXTRA_RE.test(t))
+      .join(', ');
+    const cues = [
+      eyes ? `eye color: ${eyes}` : '',
+      colorWord ? `fur/coat color palette inspired by original ${colorWord} hair` : '',
+      animalMarks ? `recognizable small accessories/marks: ${animalMarks}` : '',
+    ].filter(Boolean);
+    return cues.length > 0
+      ? `Transformed non-human animal form (do NOT draw a human body; inherit ${cues.join('; ')})`
+      : 'Transformed non-human animal form (do NOT draw a human body)';
+  }
+
+  const stripAdultProportions = formMode === 'age_shift' || formMode === 'chibi';
+  const dynamicOverridesHair = EXPLICIT_HAIRSTYLE_OVERRIDE_RE.test(opts?.dynamicTags ?? '');
+  const hairForLock = dynamicOverridesHair
+    ? (extractPrimaryHairColorWord(hair) ? `${extractPrimaryHairColorWord(hair)} hair color (styled as described in current scene)` : '')
+    : hair;
+
+  if (nl && !stripAdultProportions && !dynamicOverridesHair) {
     const lowNl = nl.toLowerCase();
     const supplements: string[] = [];
     if (hair && !splitCommaClean(hair).some((t) => lowNl.includes(t.toLowerCase()))) {
@@ -405,20 +663,34 @@ export function synthesizeNaturalFaceLock(
     return supplements.length > 0 ? `${baseSentence} (${supplements.join('; ')})` : baseSentence;
   }
 
-  const labeled: string[] = [genderWord];
+  const labeled: string[] = [
+    formMode === 'age_shift'
+      ? `${genderWord} (age-shifted / childhood proportions as specified in current scene)`
+      : formMode === 'chibi'
+        ? `${genderWord} (stylized super-deformed chibi proportions)`
+        : genderWord,
+  ];
   if (fandom) labeled.push(`character identity: ${fandom}`);
-  if (hair) labeled.push(`hair: ${hair}`);
+  if (hairForLock) labeled.push(`hair: ${hairForLock}`);
   if (eyes) labeled.push(`eyes: ${eyes}`);
   if (skin) labeled.push(`skin tone: ${skin}`);
-  if (body) labeled.push(`build/physique: ${body}`);
-  if (extra) labeled.push(`signature facial/body marks: ${extra}`);
-  if (!hair && !eyes && !body && !extra && cleanRaw) {
-    labeled.push(`appearance traits: ${cleanRaw}`);
-  } else if (cleanRaw) {
+  if (!stripAdultProportions && body) labeled.push(`build/physique: ${body}`);
+  if (extra) {
+    const filteredExtra = stripAdultProportions
+      ? splitCommaClean(extra).filter((t) => !ADULT_PHYSIQUE_CONFLICT_RE.test(t)).join(', ')
+      : extra;
+    if (filteredExtra) labeled.push(`signature facial/body marks: ${filteredExtra}`);
+  }
+  const filteredRaw = stripAdultProportions
+    ? splitCommaClean(cleanRaw).filter((t) => !ADULT_PHYSIQUE_CONFLICT_RE.test(t)).join(', ')
+    : cleanRaw;
+  if (!hairForLock && !eyes && !body && !extra && filteredRaw) {
+    labeled.push(`appearance traits: ${filteredRaw}`);
+  } else if (filteredRaw) {
     const covered = new Set(
       splitCommaClean([fandom, hair, eyes, skin, body, extra].join(', ')).map((x) => x.toLowerCase()),
     );
-    const remain = splitCommaClean(cleanRaw).filter((t) => !covered.has(t.toLowerCase()));
+    const remain = splitCommaClean(filteredRaw).filter((t) => !covered.has(t.toLowerCase()));
     if (remain.length > 0) labeled.push(`additional traits: ${remain.join(', ')}`);
   }
   if (outfit) labeled.push(`default attire (unless overridden by current scene): ${outfit}`);
@@ -906,9 +1178,11 @@ export function normalizePresentCharacters(raw: unknown): SceneCharacterAppearan
       seen.add(k);
       const dyn = cleanSingleLine(obj.dynamicTags ?? obj.dynamic ?? obj.tags ?? obj.tag ?? obj.attire);
       const nl = cleanSingleLine(obj.nl ?? obj.nlSummary);
+      const form = normalizeCharacterFormMode(obj.form ?? obj.formMode ?? obj.morphState);
       const entryObj: SceneCharacterAppearance = { name };
       if (dyn) entryObj.dynamicTags = dyn;
       if (nl) entryObj.nl = nl;
+      if (form) entryObj.form = form;
       out.push(entryObj);
     }
   }
@@ -984,7 +1258,12 @@ export function resolveSceneCharacters(opts: {
     const dyn = pc.dynamicTags?.trim() || fallbackDynamicFor(hit);
     if (!isUserEntryFn(hit) && pc.dynamicTags?.trim()) assignedPrimaryCharDyn = true;
     const cleanNl = pc.nl?.trim();
-    picked.set(hit.id, { entry: hit, dynamicTags: dyn, ...(cleanNl ? { nl: cleanNl } : {}) });
+    picked.set(hit.id, {
+      entry: hit,
+      dynamicTags: dyn,
+      ...(cleanNl ? { nl: cleanNl } : {}),
+      ...(pc.form ? { form: pc.form } : {}),
+    });
   }
 
   // 2) 原句与画面摘要文本中的角色名/别名确定性扫描：
@@ -1473,14 +1752,21 @@ function isSubsetOfExistingOutfit(detectedOutfit: string, existingOutfit: string
  */
 export function extractDirectorFloorSnapshots(
   rawTextOrObj: unknown,
-  plans: ReadonlyArray<{ captionZh?: string; presentCharacters?: SceneCharacterAppearance[] }>,
+  plans: ReadonlyArray<{ captionZh?: string; presentCharacters?: SceneCharacterAppearance[]; interactionTags?: string }>,
   resolvedRosterAtFloor: RosterCharacterEntry[],
   mesId: number,
+  lockedGlobalNames?: ReadonlySet<string>,
 ): Array<{ name: string; snap: Omit<CharacterFloorSnapshot, 'updatedAt'> }> {
   if (!Number.isInteger(mesId) || mesId < 0 || !resolvedRosterAtFloor.length) return [];
   const updates = new Map<string, { name: string; snap: Omit<CharacterFloorSnapshot, 'updatedAt'> }>();
+  const isLockedGlobal = (entry: RosterCharacterEntry): boolean =>
+    Boolean(
+      lockedGlobalNames &&
+        (lockedGlobalNames.has(entry.name) ||
+          lockedGlobalNames.has(normalizeRosterKeyName(entry.name))),
+    );
 
-  // 1) 兼容显式 changes / outfitChanges 指令
+  // 1) 兼容显式 changes / outfitChanges 指令（对齐柏宝绘永久变化回写，全局锁定档案免疫修改）
   let rootObj: Record<string, unknown> | null = null;
   if (typeof rawTextOrObj === 'string') {
     const stripped = rawTextOrObj
@@ -1506,45 +1792,72 @@ export function extractDirectorFloorSnapshots(
     : Array.isArray(rootObj?.changes)
       ? rootObj!.changes
       : [];
+  const explicitOutfitChangedIds = new Set<string>();
   for (const rawCh of rawChanges) {
     if (!rawCh || typeof rawCh !== 'object') continue;
     const ch = rawCh as Record<string, unknown>;
-    if (ch.kind === 'new') continue;
+    if (ch.kind === 'new' || ch.field === 'new') continue;
     const hit = findEntryByNameOrAlias(resolvedRosterAtFloor, String(ch.name ?? ''));
-    if (!hit) continue;
+    if (!hit || isLockedGlobal(hit)) continue;
     const field = String(ch.field ?? 'outfit');
     const val = splitCommaClean(cleanSingleLine(ch.outfit ?? ch.value)).join(', ');
     if (!val) continue;
+    const prevUpdate = updates.get(hit.id)?.snap;
+    const note = cleanSingleLine(ch.note ?? ch.reason) || prevUpdate?.note || undefined;
     if (field === 'outfit' && val.toLowerCase() !== hit.fields.outfit.trim().toLowerCase()) {
+      explicitOutfitChangedIds.add(hit.id);
       updates.set(hit.id, {
         name: hit.name,
-        snap: { mesId, outfit: val, note: cleanSingleLine(ch.note) || undefined },
+        snap: { mesId, outfit: val, ...(prevUpdate?.hair ? { hair: prevUpdate.hair } : {}), ...(prevUpdate?.extra ? { extra: prevUpdate.extra } : {}), note },
       });
     } else if (field === 'hair' && val.toLowerCase() !== hit.fields.hair.trim().toLowerCase()) {
       updates.set(hit.id, {
         name: hit.name,
-        snap: { mesId, outfit: hit.fields.outfit, hair: val, note: cleanSingleLine(ch.note) || undefined },
+        snap: { mesId, outfit: prevUpdate?.outfit ?? hit.fields.outfit, hair: val, ...(prevUpdate?.extra ? { extra: prevUpdate.extra } : {}), note },
+      });
+    } else if (field === 'extra' && val.toLowerCase() !== hit.fields.extra.trim().toLowerCase()) {
+      updates.set(hit.id, {
+        name: hit.name,
+        snap: { mesId, outfit: prevUpdate?.outfit ?? hit.fields.outfit, ...(prevUpdate?.hair ? { hair: prevUpdate.hair } : {}), extra: val, note },
       });
     }
   }
 
-  // 2) 从本楼分镜 `presentCharacters[].dynamicTags` 中提取明确换装词（过滤半身特写子集裁剪与浴巾/内衣等临时私密物，防止误抹常驻下装或常服）
+  // 2) 从本楼分镜 `presentCharacters[].dynamicTags` 中提取明确换装词（跳过兽化/幼年/Q版/人外等临时变形，防止临时变身服饰覆盖主线人形常服！）
   for (const plan of plans) {
     for (const pc of plan.presentCharacters ?? []) {
       const hit = findEntryByNameOrAlias(resolvedRosterAtFloor, pc.name);
-      if (!hit || updates.has(hit.id)) continue;
+      if (!hit || explicitOutfitChangedIds.has(hit.id) || isLockedGlobal(hit)) continue;
+      const detectedForm = detectCharacterFormMode({
+        explicitForm: pc.form,
+        dynamicTags: pc.dynamicTags,
+        nl: pc.nl,
+        interactionTags: plan.interactionTags,
+      });
+      if (
+        detectedForm === 'full_animal' ||
+        detectedForm === 'age_shift' ||
+        detectedForm === 'chibi' ||
+        detectedForm === 'kemonomimi'
+      ) {
+        continue;
+      }
       const detectedOutfit = extractClothingTagsFromDynamic(pc.dynamicTags ?? '');
       if (!detectedOutfit) continue;
       if (detectedOutfit.toLowerCase() === hit.fields.outfit.trim().toLowerCase()) continue;
       if (isSubsetOfExistingOutfit(detectedOutfit, hit.fields.outfit)) continue;
       const onlyTemporaryIntimate = splitCommaClean(detectedOutfit).every((t) => TEMPORARY_INTIMATE_GARMENT_RE.test(t));
       if (onlyTemporaryIntimate && hit.fields.outfit.trim()) continue;
+      const prevSnap = updates.get(hit.id)?.snap;
+      explicitOutfitChangedIds.add(hit.id);
       updates.set(hit.id, {
         name: hit.name,
         snap: {
           mesId,
           outfit: detectedOutfit,
-          ...(plan.captionZh ? { note: cleanSingleLine(plan.captionZh).slice(0, 36) } : {}),
+          ...(prevSnap?.hair ? { hair: prevSnap.hair } : {}),
+          ...(prevSnap?.extra ? { extra: prevSnap.extra } : {}),
+          note: prevSnap?.note || (plan.captionZh ? cleanSingleLine(plan.captionZh).slice(0, 36) : undefined),
         },
       });
     }

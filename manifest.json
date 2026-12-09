@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.16.js",
-  "css": "dist/style-3.2.16.css",
+  "js": "dist/entry-3.2.17.js",
+  "css": "dist/style-3.2.17.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.16",
+  "version": "3.2.17",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "微调生词直达 NovelAI 与番外自导入全入口升级：修复划线生词微调（含未建档/空角色库场景与直接点确认生图时的未应用修改想法）及插图卡「微调重绘」修改人物动作/服饰 Tag 后未同步送往 NovelAI 角色分区的问题，微调重绘支持按角色分槽编辑与实时预览合成词；番外工坊（双标签页一键选文件 + 直接粘贴 JSON 文本）、星港全局「导入文件」拖拽及柏宝绘迁移同步全面支持导入玩家自建与群友分享的番外特典词库。"
+  "stn_whats_new": "星绘形态感知角色重写升级（变身/兽化/幼年/Q版/换装零冲突）：新增导演端 6 态形态识别（常态/换装改发型/年龄变化/Q版/半兽人外/完全兽化纯动物）与组装端按形态智能裁剪（NovelAI 分区与 GPT 自然语言/垫图双通道同步）——完全兽化时自动剥离人类性别躯体发长与旧常服、停止垫入人类肖像图、将原发色继承为毛色并保留瞳色与小饰物；幼年化/Q版自动剥离冲突成人身高胸围肌肉词；现场变身脱落衣物自动转化为场景痕迹道具，并支持永久外观变更 changes 台账记录。"
 }

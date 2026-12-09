@@ -12,6 +12,7 @@ import {
   FLUFFY_ANIMAL_SPECIES_POOL,
   hasIncomingCustomBonusCategories,
   isBuiltinBonusEdited,
+  isFullAnimalBonusTheme,
   isHornedFantasyBonusTheme,
   isMultiPanelBonusTheme,
   listBonusBackupSelectableItems,
@@ -465,5 +466,55 @@ describe('illustBonus (R3 32-preset parity), dual-track parsing, selective backu
     expect(migrated.bonusLibrary?.customThemes).toHaveLength(1);
     expect(migrated.bonusLibrary?.customThemes[0].name).toBe('中秋灯会夜游');
     expect(migrated.summary.bonusCustomCount).toBe(1);
+
+    // 5) 纯动物变身特典（bn_fluffy_animal）自动启用 full_animal 形态裁剪，而幻兽耳尾（bn_kemonomimi_plush）保持人形兽耳态
+    const fluffyAnimalTheme = BUILTIN_BONUS_THEMES.find((t) => t.id === 'bn_fluffy_animal')!;
+    const kemonomimiTheme = BUILTIN_BONUS_THEMES.find((t) => t.id === 'bn_kemonomimi_plush')!;
+    expect(isFullAnimalBonusTheme(fluffyAnimalTheme)).toBe(true);
+    expect(isFullAnimalBonusTheme(kemonomimiTheme)).toBe(false);
+    expect(buildBonusDirectorInstruction({ themes: [fluffyAnimalTheme] })).toContain('"form": "full_animal"');
+
+    const rosterEntry: RosterCharacterEntry = {
+      id: 'r_lu',
+      name: '陆沉',
+      aliases: [],
+      fields: {
+        fandom: '',
+        sex: '1boy',
+        hair: 'short black hair',
+        eyes: 'crimson eyes',
+        skin: 'pale skin',
+        body: 'tall, muscular, broad shoulders',
+        extra: 'monocle',
+        outfit: 'tailored black suit, red necktie',
+      },
+      rawTags: '',
+      nlLock: '',
+      enabled: true,
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    };
+    const animalBonusAssembled = validateAndAssemblePrompts({
+      plan: {
+        cast: 'char',
+        anchorText: '',
+        captionZh: '毛绒黑豹幼崽',
+        charDynamicTags: 'boy, baby black panther cub, fluffy paws, tilted head',
+        userDynamicTags: '',
+        interactionTags: 'close-up, depth of field',
+        sceneTags: 'velvet cushion, warm sunlight',
+        presentCharacters: [{ name: '陆沉', dynamicTags: 'boy, baby black panther cub, fluffy paws, tilted head' }],
+      },
+      roster: [rosterEntry],
+      charName: '陆沉',
+      backend: 'novelai',
+      naiModel: 'nai-diffusion-4-5-full',
+      suppressDefaultOutfit: fluffyAnimalTheme.restyleOutfit,
+      defaultActorForm: 'full_animal',
+    });
+    expect(animalBonusAssembled.basePrompt).toContain('no humans, animal focus');
+    expect(animalBonusAssembled.basePrompt).not.toContain('1boy');
+    expect(animalBonusAssembled.fullPrompt).toContain('crimson eyes');
+    expect(animalBonusAssembled.fullPrompt).toContain('black fur');
+    expect(animalBonusAssembled.fullPrompt).not.toMatch(/\b(?:1boy|boy|tall|muscular|tailored black suit)\b/i);
   });
 });

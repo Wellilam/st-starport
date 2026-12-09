@@ -12,6 +12,10 @@
  * 6. 纯词库勾选式导入导出（永不覆盖玩家本地触发开关/概率/外观设置），双向无损兼容星港与柏宝绘冬雪版 `baibai-bonus-presets` v1/v2 JSON，
  *    内置分类防爆收口策略（收口归入单一合集分类 / 归回四大基础类 / 保留原分类）。
  */
+import {
+  normalizeCharacterFormMode,
+  type CharacterFormMode,
+} from './charRoster';
 import type { LibraryDuplicateStrategy, LibraryImportMode } from './directorModes';
 
 export type BonusBuiltinCategoryId = 'editorial' | 'daily' | 'au' | 'intimate';
@@ -1257,6 +1261,24 @@ export function isHornedFantasyBonusTheme(
 }
 
 /**
+ * 判断某套番外特典主题是否为「完全小动物化 / 纯动物变身」（而非兽耳娘半兽化）：
+ * 命中时默认将参演角色按 `full_animal` 形态裁剪，自动撤掉 `1girl/1boy` 人类主体词、人类发长与成人身材词，只继承瞳色、映射毛色与标志小配饰。
+ */
+export function isFullAnimalBonusTheme(
+  theme: Pick<BonusThemePreset, 'id' | 'name' | 'prompt'> | null | undefined,
+): boolean {
+  if (!theme) return false;
+  if (resolveBuiltinBonusId(theme.id) === 'bn_fluffy_animal') return true;
+  const text = `${theme.name ?? ''} ${theme.prompt ?? ''}`;
+  if (/兽耳|猫耳|狐耳|兔女郎|kemonomimi|animal[\s-]*ears?|cat[\s-]*ears?|fox[\s-]*ears?|bunny[\s-]*girl/i.test(text)) {
+    return false;
+  }
+  return /(?:变成.*小动物|小动物化|完全兽化|纯动物形态|animal\s+transformation\s+AU|reimagined\s+as\s+the\s+assigned\s+cute\s+fluffy\s+animal)/i.test(
+    text,
+  );
+}
+
+/**
  * 为单帧番外特典卡剥离可能从正文漫剧/浮窗模式残留泄漏的多格排版词，同时保留 `comic sweatdrop` 等非版式情绪符号。
  */
 export function stripLeakedDirectorComicTags(rawTags: string): string {
@@ -1352,9 +1374,12 @@ export function buildBonusDirectorInstruction(params: {
   themes.forEach((t, idx) => {
     const catLabel = getBonusCategoryLabel(cfg, t.category);
     const fluffyLine = buildFluffyAssignmentLine(t, actorNames, rng);
-    const outfitRule = t.restyleOutfit
-      ? '【需换装/形态变身】：100% 锁死角色固有发色、瞳色、脸型泪痣等核心辨识度，**彻底剥离原常服**，替换为本主题专属服饰或变身形态，并自然搭配耳饰、发饰、围巾、手套等层次细节（未明确要求戴帽子的题材请保留自然发型，勿无脑扣帽）！'
-      : '【保留当下穿搭】：保留角色当前着装与核心形象，围绕本主题重构画报媒介、镜头构图与光影质感。';
+    const fullAnimal = isFullAnimalBonusTheme(t);
+    const outfitRule = fullAnimal
+      ? '【完全小动物化形态重写（form: "full_animal"）】：必须在 `presentCharacters` 每项标注 `"form": "full_animal"`！**严禁写入 `girl / boy` 人类性别词、人类长短发型或成人高矮胸围肌肉词**，直接将角色重写为指定毛绒小动物物种 + 由原发色转化的蓬松毛色 + 原瞳色 + 迷你小领结/小眼镜/丝带等标志小配饰！'
+      : t.restyleOutfit
+        ? '【需换装/形态变身】：锁死角色固有发色、瞳色与核心辨识度，**彻底剥离原常服**（若涉及人鱼/幼年/Q版等形态变化，同步在 `presentCharacters` 标注对应 `"form"` 并剔除不适配的原体态词），替换为本主题专属服饰或变身形态，并自然搭配耳饰、发饰、围巾、手套等层次细节（未明确要求戴帽子的题材请保留自然发型，勿无脑扣帽）！'
+        : '【保留当下穿搭】：保留角色当前着装与核心形象，围绕本主题重构画报媒介、镜头构图与光影质感。';
     const orientRule =
       t.orientation === 'portrait'
         ? '强制竖屏构图 (`orientation: "portrait"`)'
@@ -1427,7 +1452,7 @@ export function buildSameRoundBonusInstruction(params: {
     `请在本轮输出的同一个 JSON 对象中，除原有 \`"scenes"\` 数组之外，额外附带一个顶层 \`"bonus"\` 数组（恰好 ${themes.length} 项，按顺序一一对应下方抽中的特典主题）：`,
     `"bonus": [${sampleItems.join(', ')}]`,
     `1. 正文 \`"scenes"\` 必须 100% 遵守主系统指令与当前导演模式；\`"bonus"\` 则完全独立于正文导演模式，仅忠实演绎下方抽中的特典样式。${comicScopeGuard}`,
-    '2. 标记为「需换装/形态变身」的特典必须锁定角色库发色、瞳色与标志特征，彻底剥离原常服换上特典造型（未要求戴帽子的题材勿强行扣帽）；提示词严禁宽泛 `warm colors`、严禁 `split screen / white border`、严禁商业商标。',
+    '2. 标记为「需换装/形态变身」的特典必须锁定角色库核心辨识度，彻底剥离原常服换上特典造型（若为毛绒小动物化，必须在 `presentCharacters` 标注 `"form": "full_animal"`，禁写 `girl/boy` 与人类躯体发长词，只写动物物种 + 映射毛色 + 原瞳色 + 迷你配饰；未要求戴帽子的题材勿强行扣帽）；提示词严禁宽泛 `warm colors`、严禁 `split screen / white border`、严禁商业商标。',
     '3. 【角色库隔离铁律】：严禁因 `"bonus"` 番外（如小动物变身、童年版、平行企划或背景猫咪等）而在 `"newCharacters"` 中新建任何角色档案！',
   ];
 
@@ -1462,7 +1487,7 @@ export interface ParsedSameRoundBonusEntry {
   interactionTags: string;
   sceneTags: string;
   nlSummary?: string;
-  presentCharacters?: Array<{ name: string; dynamicTags: string; nl?: string }>;
+  presentCharacters?: Array<{ name: string; dynamicTags: string; nl?: string; form?: CharacterFormMode }>;
 }
 
 function extractLooseJsonObject(raw: string): Record<string, unknown> | null {
@@ -1578,18 +1603,21 @@ export function parseSameRoundBonusEntries(
       : Array.isArray(item.characters)
         ? item.characters
         : [];
-    const presentCharacters: Array<{ name: string; dynamicTags: string; nl?: string }> = [];
+    const presentCharacters: Array<{ name: string; dynamicTags: string; nl?: string; form?: CharacterFormMode }> = [];
+    const defaultForm: CharacterFormMode | undefined = isFullAnimalBonusTheme(theme) ? 'full_animal' : undefined;
     for (const rc of rawChars.slice(0, 8)) {
       if (!rc || typeof rc !== 'object') continue;
       const cObj = rc as Record<string, unknown>;
       const name = String(cObj.name ?? '').trim();
       const dynamicTags = String(cObj.dynamicTags ?? cObj.tag ?? cObj.prompt ?? '').trim();
       const nl = opts?.wantNaturalLanguage === false ? '' : String(cObj.nl ?? '').trim();
+      const form = normalizeCharacterFormMode(cObj.form ?? cObj.formMode) ?? defaultForm;
       if (name) {
         presentCharacters.push({
           name,
           dynamicTags,
           ...(nl ? { nl } : {}),
+          ...(form ? { form } : {}),
         });
       }
     }

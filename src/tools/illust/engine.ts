@@ -19,6 +19,7 @@ import {
   BUILTIN_STYLE_PRESETS,
   drawRandomBonusThemes,
   getBonusCategoryLabel,
+  isFullAnimalBonusTheme,
   isHornedFantasyBonusTheme,
   isMultiPanelBonusTheme,
   normalizeBonusSettings,
@@ -5114,9 +5115,15 @@ export async function generateIllustrationForMessage(
         isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null,
       );
 
-      // 自动记录本楼发生的人物穿搭演进增量快照（特典盲盒平行企划换装不污染主线穿搭时间线！）
+      // 自动记录本楼发生的人物穿搭演进增量快照（特典盲盒平行企划换装与临时变身不污染主线穿搭时间线，全局锁定角色自动保护！）
       if (!isBonusDraw) {
-        const floorDeltas = extractDirectorFloorSnapshots(rawDirector, plans, rosterState.entries, messageId);
+        const floorDeltas = extractDirectorFloorSnapshots(
+          rawDirector,
+          plans,
+          rosterState.entries,
+          messageId,
+          rosterState.lockedGlobalNames,
+        );
         if (floorDeltas.length > 0) {
           recordChatFloorSnapshots(floorDeltas);
           rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
@@ -5243,6 +5250,16 @@ export async function generateIllustrationForMessage(
                 prompt: '',
               }),
       );
+      const isFullAnimalBonus = Boolean(
+        bTheme
+          ? isFullAnimalBonusTheme(bTheme)
+          : existingReplacingTarget?.bonusMeta &&
+              isFullAnimalBonusTheme({
+                id: existingReplacingTarget.bonusMeta.themeId,
+                name: existingReplacingTarget.bonusMeta.themeName,
+                prompt: '',
+              }),
+      );
       const assembled = validateAndAssemblePrompts({
         plan,
         directorModeId: plan.directorModeId,
@@ -5267,6 +5284,7 @@ export async function generateIllustrationForMessage(
         userName: user.name,
         suppressDefaultOutfit,
         allowFantasyHorns,
+        ...(isFullAnimalBonus ? { defaultActorForm: 'full_animal' as const } : {}),
       });
 
       const oaiResolved = cfg.backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : null;

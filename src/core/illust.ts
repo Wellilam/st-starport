@@ -40,20 +40,30 @@ import {
 import { createDefaultDirectorTransport, normalizeDirectorTransport } from './directorTransport';
 import type { NaiGenerationSpend } from './naiQuota';
 import {
+  anchorToRosterEntry,
+  composeAdaptiveRosterStaticTags,
   composeRosterStaticTags,
   composeRosterSubjectTag,
+  detectCharacterFormMode,
   formatRosterForDirectorPrompt,
   mergeEffectiveRoster,
+  normalizeCharacterFormMode,
   normalizePresentCharacters,
   normalizeRosterKeyName,
   normalizeSubjectSex,
   resolveSceneCharacters,
   stripConflictingLockedHairTags,
   synthesizeNaturalFaceLock,
+  type CharacterFormMode,
   type RosterCharacterEntry,
   type SceneCharacterAppearance,
 } from './charRoster';
-export type { SceneCharacterAppearance };
+export {
+  composeAdaptiveRosterStaticTags,
+  detectCharacterFormMode,
+  normalizeCharacterFormMode,
+};
+export type { CharacterFormMode, SceneCharacterAppearance };
 
 export type CastKind = 'char' | 'user' | 'both' | 'scenery';
 
@@ -400,8 +410,9 @@ export const DEFAULT_NAI_PROMPT_SPEC = `[NovelAI V4.5 / V5 分区提示词规范
 4. 景别唯一性与可见部位一致性：
    - 每张图在 interactionTags 中只写唯一一个景别（close-up / upper body / medium shot / full body / wide shot 五选一，严禁同时写两个冲突景别），且景别必须完整容纳核心接触点（下半身互动选 medium shot 或 full body）。
    - 选定 close-up 或 upper body 时，严禁写 shoes, socks, legs 等框外下半身词，防止模型强行把脚塞进半身框导致畸变。
-5. 角色原名逐字对齐与框内人数：
+5. 角色原名逐字对齐、框内人数与【形态感知重写（变身/兽化/幼年/Q版/换装）】铁律：
    - presentCharacters[].name 必须与【可用角色与外貌库】或正文中的原名逐字一致（中文名保持中文，严禁翻译或拼音化）；镜头外仅被对话提及的场外人物严禁写入 presentCharacters。
+   - 角色库仅提供常态基准，严禁无视当前剧情机械照抄冲突人设！当剧情发生换装/改发型（"form":"outfit_hair"）、幼年化/变老（"form":"age_shift"）、Q版化（"form":"chibi"）、半兽耳尾/人鱼/羽翼（"form":"kemonomimi"）或完全变成纯动物（"form":"full_animal"）时，必须在 presentCharacters[] 中标注对应 form，只保留适配当前形态的可继承识别点（如瞳色、由原发色转化的毛色与小饰物），彻底删除冲突的成人身高胸围/人类发型/旧常服（full_animal 严禁写 girl/boy 与人类发长衣服），并将脱落或过大的旧衣物/眼镜转化为场景道具或变身痕迹（如 oversized coat piled on floor, fallen eyeglasses beside paws）。
 {{#nl}}6. 自然语言分层增强（防全局串色铁律）：顶层 nlSummary 仅用一句英文概括全局场景、光影、机位与共享空间关系（严禁写入单人发色、瞳色或衣服颜色）；每个角色的个人姿态、穿搭与站位用一句英文写入该角色自己的 presentCharacters[].nl。{{/nl}}{{^nl}}6. 当前为纯 Tag 模式：所有画面信息均通过精准英文 Danbooru Tag 承载，严禁输出 nlSummary 或 nl 键。{{/nl}}`;
 
 /** 内置默认 · NovelAI 三层输出前思维链（五步全局盘点 + 逐图槽位定死 + 落笔前零草稿快检） */
@@ -411,18 +422,18 @@ export const DEFAULT_NAI_THINKING_COT = `[NAI 三层输出前思维链协议]
 
 【第一层｜五步全局事实台账（A～E）】
 - A. 在场角色分层清点：逐一列出目标正文中实际在场人物，标注属于【已建档锁脸】（姓名逐字对齐库内原名）、【本楼首次具名新建档】或【一次性指称角色】，当场剔除仅在对话/回忆中被顺嘴提及的场外人物。
-- B. 当楼实时穿搭视觉指纹：结合【实时状态与穿搭台账】及正文动作，锁定每人当前上下半身真实衣物（具体颜色 + 版型部件；未换装不乱改，已换装/宽衣/褪衣绝不残留旧外套或框外鞋袜）。
+- B. 当楼形态判定与穿搭视觉指纹：先逐人定死当前形态（normal 常态 / outfit_hair 换装改发型 / age_shift 年龄变化 / chibi Q版 / kemonomimi 半兽人外 / full_animal 完全兽化纯动物）！常态锁定具体颜色 + 版型衣物指纹；若发生兽化/幼年化/变身，当场剔除冲突的成人身高肌肉胸围、人类发长与旧常服，并将脱落不合身的旧外套/眼镜登记为场景变身痕迹道具。
 - C. 情绪温度与时代基调：核对本段世界观时代护栏（防古风现代穿帮）及真实情绪温度（常态冷峻/审视对峙严禁乱加 red ears / blush / flushed；仅正文实写耳热脸红或情动时才放行）。
 - D. 锚点选段与出图张数：在设定张数范围内只挑最具画面张力的独立瞬间并锁定原文锚点句，绝不把同一动作凑数拆成多张。
-- E. 新角色建档判定：确认是否有首次出场且具外貌线索的具名角色需写入 newCharacters（无则直接记“无”）。
+- E. 新角色建档与持久外观变化判定：确认是否有首次出场具名角色需写入 newCharacters，以及非 [全局锁定] 角色是否发生剪发/染发/新伤疤等永久变化需写入 changes（临时变身/换装绝不写进 changes；无则直接记“无”）。
 
 【第二层｜逐图槽位一次定死（按图编号）】
 对每张入选图按固定短行一次定死：
-- ■ 图<序号>｜Base：框内人数计数 + 唯一景别 + 立体机位/景深 + 共担互动关系 + 场景道具 + 光源时间色调 + 画幅方向（portrait / landscape）{{#nl}} + 全局英文 nlSummary（不含单人发色衣服）{{/nl}}；
-- ■ 图<序号>｜<角色原名>：主体性别词（girl/boy）+ 当前可见具体穿搭 + 1 个贴合情绪门控的标准表情词 + 1 个标准视线词 + 个人动作/施受标签（source#/target#）与框内可见身体部位（若为第一视角无脸观察者则定死 faceless + head out of frame + 入镜局部特征）{{#nl}} + 该角色独立英文 nl{{/nl}}。
+- ■ 图<序号>｜Base：框内人数/动物计数 + 唯一景别 + 立体机位/景深 + 共担互动关系 + 场景与变身痕迹道具 + 光源时间色调 + 画幅方向（portrait / landscape）{{#nl}} + 全局英文 nlSummary（不含单人发色衣服）{{/nl}}；
+- ■ 图<序号>｜<角色原名>：形态 form + 适配当前形态的主体词（full_animal 禁写 girl/boy 与人类发长衣服，改为动物物种 + 继承毛色瞳色小饰物）+ 当前可见具体穿搭 + 1 个贴合情绪门控的标准表情词 + 1 个标准视线词 + 个人动作/施受标签（source#/target#）与框内可见身体部位（若为第一视角无脸观察者则定死 faceless + head out of frame + 入镜局部特征）{{#nl}} + 该角色独立英文 nl{{/nl}}。
 
 【第三层｜落笔前红线快检】
-- 逐项打钩：Base 零个人外貌衣服泄漏、角色原名零翻译零拼音、发长与男女零颠倒、近半身零框外鞋腿词、常态零凭空红耳脸红{{#nl}}、nlSummary 与角色 nl 均为纯英文且边界清晰{{/nl}}{{^nl}}、全 JSON 零 nl/nlSummary 键{{/nl}}。立即闭合 </thinking> 输出纯 JSON。`;
+- 逐项打钩：Base 零个人外貌衣服泄漏、角色原名零翻译零拼音、变身/兽化/幼年态零残留冲突成人人类设定、近半身零框外鞋腿词、常态零凭空红耳脸红{{#nl}}、nlSummary 与角色 nl 均为纯英文且边界清晰{{/nl}}{{^nl}}、全 JSON 零 nl/nlSummary 键{{/nl}}。立即闭合 </thinking> 输出纯 JSON。`;
 
 export const COMMON_SIZES = [
   { label: '竖版立绘 832×1216（推荐）', width: 832, height: 1216 },
@@ -1066,6 +1077,13 @@ export function syncPresentCharactersFromLegacySlot(
   });
 }
 
+const FULL_ANIMAL_HUMAN_SUBJECT_NOISE_RE =
+  /^(?:1?(?:girl|boy|other)s?|woman|women|man|men|female|male|human|person|lady|gentleman|guy)$/i;
+
+function stripHumanSubjectWordsForFullAnimal(tags: string[]): string[] {
+  return tags.filter((t) => !FULL_ANIMAL_HUMAN_SUBJECT_NOISE_RE.test(t.trim()));
+}
+
 export function validateAndAssemblePrompts(opts: {
   plan: DirectorScenePlan;
   /** 本张插图采用的导演模式 ID（漫画模式下温和补齐 comic 锚点并自动剥离反分格负面词） */
@@ -1095,6 +1113,8 @@ export function validateAndAssemblePrompts(opts: {
   suppressDefaultOutfit?: boolean;
   /** 番外人外角冠企划等显式允许角饰的场景，豁免纯人类防恶魔角剥离与负面词 */
   allowFantasyHorns?: boolean;
+  /** 番外纯动物变身等场景赋予出镜角色的默认形态（如 `'full_animal'`），即使副 API 漏标 form 也能自动剥离人类躯体词 */
+  defaultActorForm?: CharacterFormMode;
 }): AssembledPrompt {
   const { plan, charAnchor, userAnchor, style, backend } = opts;
   const warnings: string[] = [];
@@ -1148,8 +1168,26 @@ export function validateAndAssemblePrompts(opts: {
     userName: opts.userName,
   });
 
+  const inferActorForm = (
+    explicitForm: CharacterFormMode | undefined,
+    dyn: string,
+    nl?: string,
+  ): CharacterFormMode =>
+    detectCharacterFormMode({
+      explicitForm: explicitForm ?? opts.defaultActorForm,
+      dynamicTags: dyn,
+      nl,
+      interactionTags: plan.interactionTags,
+    });
+
+  // 完全兽化（full_animal）时不将人类肖像立绘垫入 GPT / image-2 图生图参考，防止把小猫小狗强行贴回成人人脸躯干
   const refImages = sceneChars
-    .filter((sc) => Boolean(sc.entry.refImage?.trim()) && !isFacelessObserverTags(sc.dynamicTags))
+    .filter(
+      (sc) =>
+        Boolean(sc.entry.refImage?.trim()) &&
+        !isFacelessObserverTags(sc.dynamicTags) &&
+        inferActorForm(sc.form, sc.dynamicTags, sc.nl) !== 'full_animal',
+    )
     .map((sc) => ({ name: sc.entry.name, imageUrl: sc.entry.refImage!.trim() }));
 
   const charStaticOnly = charAnchor && charAnchor.enabled !== false ? cleanSlot(charAnchor.tags) : [];
@@ -1157,9 +1195,32 @@ export function validateAndAssemblePrompts(opts: {
   const userStaticOnly = userAnchor && userAnchor.enabled !== false ? cleanSlot(userAnchor.tags) : [];
   const userOutfitOnly = userAnchor && userAnchor.enabled !== false ? cleanSlot(userAnchor.outfitTags ?? '') : [];
 
-  const resolveAnchorBaseFor = (role: 'char' | 'user', rawDyn: string): string[] => {
-    const st = role === 'char' ? charStaticOnly : userStaticOnly;
+  const resolveAnchorBaseFor = (
+    role: 'char' | 'user',
+    rawDyn: string,
+    formMode: CharacterFormMode = 'normal',
+  ): string[] => {
+    const rawAnchor = role === 'char' ? charAnchor : userAnchor;
     const of = role === 'char' ? charOutfitOnly : userOutfitOnly;
+    if (formMode !== 'normal') {
+      const tempEntry = anchorToRosterEntry(
+        rawAnchor,
+        role,
+        (role === 'char' ? opts.charName : opts.userName) || role,
+      );
+      const adapted = tempEntry
+        ? cleanSlot(composeAdaptiveRosterStaticTags(tempEntry, formMode, rawDyn))
+        : [];
+      if (
+        formMode !== 'chibi' ||
+        opts.suppressDefaultOutfit ||
+        hasExplicitDynamicAttireOrUndress(rawDyn)
+      ) {
+        return adapted;
+      }
+      return [...adapted, ...filterFallbackOutfitForFraming(of, plan.interactionTags)];
+    }
+    const st = role === 'char' ? charStaticOnly : userStaticOnly;
     if (opts.suppressDefaultOutfit || hasExplicitDynamicAttireOrUndress(rawDyn)) return st;
     return [...st, ...filterFallbackOutfitForFraming(of, plan.interactionTags)];
   };
@@ -1273,11 +1334,34 @@ export function validateAndAssemblePrompts(opts: {
   let mergedPeopleTags: string[] = [];
 
   type SceneActorSlot = {
-    subj: '1girl' | '1boy' | '1other';
+    subj: '1girl' | '1boy' | '1other' | 'animal';
     tags: string[];
     neg: string[];
     isUser: boolean;
     nl?: string;
+  };
+
+  const buildActorPartitionPrompt = (actor: SceneActorSlot): string => {
+    const rawList = actor.subj === 'animal' ? actor.tags : [actor.subj, ...actor.tags];
+    return splitCleanTags(rawList.join(', ')).join(', ') || (actor.subj === 'animal' ? 'animal' : actor.subj);
+  };
+
+  const resolveMultiActorCountHeader = (actors: readonly SceneActorSlot[]): string[] => {
+    const humanSubjs = actors
+      .map((a) => a.subj)
+      .filter((s): s is '1girl' | '1boy' | '1other' => s !== 'animal');
+    const animalCount = actors.length - humanSubjs.length;
+    if (humanSubjs.length === 0) {
+      return animalCount >= 2 ? ['no humans', 'animals'] : ['no humans', 'animal focus'];
+    }
+    if (animalCount > 0) {
+      const animalTag = animalCount >= 2 ? 'animals' : 'animal';
+      if (humanSubjs.length === 1) {
+        return [humanSubjs[0], animalTag];
+      }
+      return [...multiCountTags(humanSubjs), animalTag];
+    }
+    return multiCountTags(humanSubjs);
   };
 
   const findPresentNlForEntry = (entry: RosterCharacterEntry): string | undefined => {
@@ -1294,41 +1378,55 @@ export function validateAndAssemblePrompts(opts: {
     const fallbackSex: '1girl' | '1boy' = isUser
       ? (userSubj === '1other' ? '1boy' : userSubj)
       : (charSubj === '1other' ? '1girl' : charSubj);
-    const subj = composeRosterSubjectTag(sc.entry, fallbackSex);
-    const staticRaw = composeRosterStaticTags(sc.entry);
+    const rawActorDynOrig = sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : '');
+    const rawActorNlOrig = sc.nl?.trim() || findPresentNlForEntry(sc.entry);
+    const formMode = inferActorForm(sc.form, rawActorDynOrig, rawActorNlOrig);
+    const subj: SceneActorSlot['subj'] =
+      formMode === 'full_animal' ? 'animal' : composeRosterSubjectTag(sc.entry, fallbackSex);
+    const fullStaticRaw = composeRosterStaticTags(sc.entry);
     const entryHasHorns =
       explicitExtraHornRequest ||
-      hasInnateHornedTrait(`${staticRaw} ${sc.entry.nlLock}`) ||
+      (formMode === 'kemonomimi' && hasInnateHornedTrait(rawActorDynOrig)) ||
+      hasInnateHornedTrait(`${fullStaticRaw} ${sc.entry.nlLock}`) ||
       (isUser && userHasInnateHorns) ||
       (isMainChar && charHasInnateHorns);
     if (entryHasHorns) anyActorHasInnateHorns = true;
-    const rawActorDynOrig = sc.dynamicTags || (isUser ? plan.userDynamicTags : isMainChar ? plan.charDynamicTags : '');
     const rawActorDyn = entryHasHorns ? rawActorDynOrig : sanitizeHumanDynamicHornTriggers(rawActorDynOrig);
+    const staticRaw = composeAdaptiveRosterStaticTags(sc.entry, formMode, rawActorDyn);
     const facelessObserver = isFacelessObserverTags(rawActorDyn);
     const allowObserverHair = /\bhair\b/i.test(rawActorDyn);
     const rawStaticPart = cleanSlot(staticRaw);
     const staticPart = facelessObserver
       ? filterFacelessObserverStaticTags(rawStaticPart, allowObserverHair)
       : rawStaticPart;
-    // 无脸局部观察者（head out of frame）、番外换装/AU变身或当图动态词已明确写出新服装/宽衣解带状态时，绝不强塞旧常驻服装（防止换装叠穿双套衣服或脱衣失效）；回退常驻服装时近景自动滤除框外鞋袜
+    // 无脸局部观察者（head out of frame）、非人类/年龄变化/换装形态、番外换装或当图动态词已写出新衣/宽衣状态时，绝不强塞旧常驻服装
     const rawEntryOutfit = cleanSlot(sc.entry.fields.outfit);
     const outfitPart =
-      facelessObserver || opts.suppressDefaultOutfit || hasExplicitDynamicAttireOrUndress(rawActorDyn)
+      facelessObserver ||
+      (formMode !== 'normal' && formMode !== 'chibi') ||
+      opts.suppressDefaultOutfit ||
+      hasExplicitDynamicAttireOrUndress(rawActorDyn)
         ? []
         : filterFallbackOutfitForFraming(rawEntryOutfit, plan.interactionTags);
-    // 若角色库条目仅开启了「直接用卡面原图锁脸」尚未填文字特征，回退复用单槽外貌锚点 Tag，避免 NAI/SD 丢失静态发色瞳色
-    const rawLegacyFallback = rawStaticPart.length === 0 && rawEntryOutfit.length === 0
-      ? (isUser ? resolveAnchorBaseFor('user', rawActorDyn) : isMainChar ? resolveAnchorBaseFor('char', rawActorDyn) : [])
+    // 若角色库条目仅开启了「直接用卡面原图锁脸」尚未填文字特征，回退复用单槽外貌锚点 Tag（同样经过形态智能裁剪）
+    const rawLegacyFallback = splitCleanTags(fullStaticRaw).length === 0 && rawEntryOutfit.length === 0
+      ? (isUser
+          ? resolveAnchorBaseFor('user', rawActorDyn, formMode)
+          : isMainChar
+            ? resolveAnchorBaseFor('char', rawActorDyn, formMode)
+            : [])
       : [];
     const legacyFallback = facelessObserver
       ? filterFacelessObserverStaticTags(rawLegacyFallback, allowObserverHair)
       : rawLegacyFallback;
     const lockedHairSource = staticRaw || rawLegacyFallback.join(', ');
-    const dynRaw = facelessObserver
+    const dynRaw = facelessObserver || formMode !== 'normal'
       ? rawActorDyn
       : stripConflictingLockedHairTags(rawActorDyn, lockedHairSource);
-    const dynPart = cleanSlot(dynRaw);
-    const rawActorNl = wantActorNl ? (sc.nl?.trim() || findPresentNlForEntry(sc.entry)) : undefined;
+    const rawDynCleaned = cleanSlot(dynRaw);
+    const dynPart =
+      formMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawDynCleaned) : rawDynCleaned;
+    const rawActorNl = wantActorNl ? rawActorNlOrig : undefined;
     const actorNl = rawActorNl && !entryHasHorns ? sanitizeHumanNaturalHornTriggers(rawActorNl) : rawActorNl;
     return {
       subj,
@@ -1343,24 +1441,33 @@ export function validateAndAssemblePrompts(opts: {
     countHeader = ['no humans', 'scenery'];
   } else if (plan.cast === 'char') {
     if (charHasInnateHorns) anyActorHasInnateHorns = true;
-    const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr);
-    const rawFallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+    const rawFallbackNlOrig = plan.presentCharacters?.[0]?.nl?.trim();
+    const charFormMode = inferActorForm(matchedCharPc?.form, cleanCharDynStr, rawFallbackNlOrig);
+    const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr, charFormMode);
+    const rawFallbackNl = wantActorNl ? rawFallbackNlOrig : undefined;
     const fallbackNl = rawFallbackNl && !charHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawFallbackNl) : rawFallbackNl;
+    const rawFallbackDyn =
+      charFormMode === 'normal'
+        ? cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))
+        : cleanSlot(cleanCharDynStr);
     const soloSlot: SceneActorSlot =
       opts.roster && opts.roster.length > 0 && sceneChars.length > 0
         ? buildLockedActorSlot(sceneChars[0])
         : {
-          subj: charSubj,
-          tags: [...fallbackCharBase, ...cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))],
+          subj: charFormMode === 'full_animal' ? 'animal' : charSubj,
+          tags: [
+            ...fallbackCharBase,
+            ...(charFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawFallbackDyn) : rawFallbackDyn),
+          ],
           neg: charNeg,
           isUser: false,
           ...(fallbackNl ? { nl: fallbackNl } : {}),
         };
-    countHeader = [soloSlot.subj, 'solo'];
+    countHeader = soloSlot.subj === 'animal' ? ['no humans', 'animal focus'] : [soloSlot.subj, 'solo'];
     mergedPeopleTags = [...soloSlot.tags];
     if (usePartition && mergedPeopleTags.length > 0) {
       characterPrompts.push({
-        prompt: splitCleanTags([soloSlot.subj, ...soloSlot.tags].join(', ')).join(', '),
+        prompt: buildActorPartitionPrompt(soloSlot),
         negativePrompt: soloSlot.neg.join(', '),
         center: { x: 0.5, y: 0.5 },
         ...(soloSlot.nl ? { nl: soloSlot.nl } : {}),
@@ -1371,23 +1478,32 @@ export function validateAndAssemblePrompts(opts: {
     const lockedUser = opts.roster && opts.roster.length > 0
       ? sceneChars.find((sc) => matchesEntryKey(sc.entry, userNorm))
       : undefined;
-    const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr);
-    const rawFallbackNl = wantActorNl ? plan.presentCharacters?.[0]?.nl?.trim() : undefined;
+    const rawFallbackNlOrig = plan.presentCharacters?.[0]?.nl?.trim();
+    const userFormMode = inferActorForm(matchedUserPc?.form, cleanUserDynStr, rawFallbackNlOrig);
+    const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr, userFormMode);
+    const rawFallbackNl = wantActorNl ? rawFallbackNlOrig : undefined;
     const fallbackNl = rawFallbackNl && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawFallbackNl) : rawFallbackNl;
+    const rawFallbackDyn =
+      userFormMode === 'normal'
+        ? cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))
+        : cleanSlot(cleanUserDynStr);
     const soloUserSlot: SceneActorSlot = lockedUser
       ? buildLockedActorSlot(lockedUser)
       : {
-          subj: userSubj,
-          tags: [...fallbackUserBase, ...cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))],
+          subj: userFormMode === 'full_animal' ? 'animal' : userSubj,
+          tags: [
+            ...fallbackUserBase,
+            ...(userFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawFallbackDyn) : rawFallbackDyn),
+          ],
           neg: userNeg,
           isUser: true,
           ...(fallbackNl ? { nl: fallbackNl } : {}),
         };
-    countHeader = [soloUserSlot.subj, 'solo'];
+    countHeader = soloUserSlot.subj === 'animal' ? ['no humans', 'animal focus'] : [soloUserSlot.subj, 'solo'];
     mergedPeopleTags = [...soloUserSlot.tags];
     if (usePartition && mergedPeopleTags.length > 0) {
       characterPrompts.push({
-        prompt: splitCleanTags([soloUserSlot.subj, ...soloUserSlot.tags].join(', ')).join(', '),
+        prompt: buildActorPartitionPrompt(soloUserSlot),
         negativePrompt: soloUserSlot.neg.join(', '),
         center: { x: 0.5, y: 0.5 },
         ...(soloUserSlot.nl ? { nl: soloUserSlot.nl } : {}),
@@ -1425,15 +1541,21 @@ export function validateAndAssemblePrompts(opts: {
             : pcRawDyn.trim()
               ? pcRawDyn
               : (plan.userDynamicTags ?? '');
+          const pcFormMode = inferActorForm(pc.form, rawCombinedOrig, pc.nl);
           const rawCombined = userHasInnateHorns ? rawCombinedOrig : sanitizeHumanDynamicHornTriggers(rawCombinedOrig);
-          const combinedDyn = cleanSlot(rawCombined);
+          const rawCombinedDyn = cleanSlot(rawCombined);
+          const combinedDyn =
+            pcFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawCombinedDyn) : rawCombinedDyn;
           const pcFaceless = isFacelessObserverTags(rawCombined);
           const filteredUserBase = pcFaceless
             ? filterFacelessObserverStaticTags(userStaticOnly, /\bhair\b/i.test(rawCombined))
-            : resolveAnchorBaseFor('user', rawCombined);
-          const pcSubj = hasExplicitGenderClue(pc.dynamicTags)
-            ? normalizeSubjectSex(pc.dynamicTags, userSubj === '1other' ? '1boy' : userSubj)
-            : userSubj;
+            : resolveAnchorBaseFor('user', rawCombined, pcFormMode);
+          const pcSubj: SceneActorSlot['subj'] =
+            pcFormMode === 'full_animal'
+              ? 'animal'
+              : hasExplicitGenderClue(pc.dynamicTags)
+                ? normalizeSubjectSex(pc.dynamicTags, userSubj === '1other' ? '1boy' : userSubj)
+                : userSubj;
           const pcNl = rawPcNl && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
           actors.push({
             subj: pcSubj,
@@ -1443,9 +1565,12 @@ export function validateAndAssemblePrompts(opts: {
             ...(pcNl ? { nl: pcNl } : {}),
           });
         } else {
+          const pcFormMode = inferActorForm(pc.form, pc.dynamicTags ?? '', pc.nl);
           const pcCleanDynStr = explicitExtraHornRequest ? (pc.dynamicTags ?? '') : sanitizeHumanDynamicHornTriggers(pc.dynamicTags ?? '');
-          const pcDyn = cleanSlot(pcCleanDynStr);
-          const pcSubj = normalizeSubjectSex(pc.dynamicTags, '1girl');
+          const rawPcDyn = cleanSlot(pcCleanDynStr);
+          const pcDyn = pcFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawPcDyn) : rawPcDyn;
+          const pcSubj: SceneActorSlot['subj'] =
+            pcFormMode === 'full_animal' ? 'animal' : normalizeSubjectSex(pc.dynamicTags, '1girl');
           const pcNl = rawPcNl && !explicitExtraHornRequest ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
           actors.push({
             subj: pcSubj,
@@ -1460,17 +1585,25 @@ export function validateAndAssemblePrompts(opts: {
       if (actors.length === 1) {
         if (actors[0].isUser) {
           if (charHasInnateHorns) anyActorHasInnateHorns = true;
+          const fbForm = inferActorForm(matchedCharPc?.form, cleanCharDynStr, matchedCharPc?.nl);
           actors.unshift({
-            subj: charSubj,
-            tags: [...resolveAnchorBaseFor('char', cleanCharDynStr), ...charDyn],
+            subj: fbForm === 'full_animal' ? 'animal' : charSubj,
+            tags: [
+              ...resolveAnchorBaseFor('char', cleanCharDynStr, fbForm),
+              ...(fbForm === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(charDyn) : charDyn),
+            ],
             neg: charNeg,
             isUser: false,
           });
         } else {
           if (userHasInnateHorns) anyActorHasInnateHorns = true;
+          const fbForm = inferActorForm(matchedUserPc?.form, cleanUserDynStr, matchedUserPc?.nl);
           actors.push({
-            subj: userSubj,
-            tags: [...resolveAnchorBaseFor('user', cleanUserDynStr), ...userDyn],
+            subj: fbForm === 'full_animal' ? 'animal' : userSubj,
+            tags: [
+              ...resolveAnchorBaseFor('user', cleanUserDynStr, fbForm),
+              ...(fbForm === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(userDyn) : userDyn),
+            ],
             neg: userNeg,
             isUser: true,
           });
@@ -1485,6 +1618,7 @@ export function validateAndAssemblePrompts(opts: {
         const isUserPc = isUserPresentChar(pc);
         const isCharPc = !isUserPc && (!attachedCharBase || isMainCharPresentChar(pc));
         const rawPcDynOrig = pc.dynamicTags?.trim() || (isUserPc ? effectiveRawUserDyn : isCharPc ? effectiveRawCharDyn : '');
+        const pcFormMode = inferActorForm(pc.form, rawPcDynOrig, pc.nl);
         const hasHorns = isUserPc ? userHasInnateHorns : isCharPc ? charHasInnateHorns : explicitExtraHornRequest;
         if (hasHorns) anyActorHasInnateHorns = true;
         const cleanPcDyn = hasHorns ? rawPcDynOrig : sanitizeHumanDynamicHornTriggers(rawPcDynOrig);
@@ -1494,28 +1628,35 @@ export function validateAndAssemblePrompts(opts: {
           attachedUserBase = true;
           baseTags = pcFaceless
             ? filterFacelessObserverStaticTags(userStaticOnly, /\bhair\b/i.test(cleanPcDyn))
-            : resolveAnchorBaseFor('user', cleanPcDyn);
+            : resolveAnchorBaseFor('user', cleanPcDyn, pcFormMode);
         } else if (isCharPc && !attachedCharBase) {
           attachedCharBase = true;
           baseTags = pcFaceless
             ? filterFacelessObserverStaticTags(charStaticOnly, /\bhair\b/i.test(cleanPcDyn))
-            : resolveAnchorBaseFor('char', cleanPcDyn);
+            : resolveAnchorBaseFor('char', cleanPcDyn, pcFormMode);
         }
-        const subj: '1girl' | '1boy' | '1other' = isUserPc
-          ? (hasExplicitGenderClue(rawPcDynOrig)
-              ? normalizeSubjectSex(rawPcDynOrig, userSubj === '1other' ? '1boy' : userSubj)
-              : userSubj)
-          : isCharPc && !hasExplicitGenderClue(rawPcDynOrig)
-            ? charSubj
-            : normalizeSubjectSex(rawPcDynOrig, isCharPc && charSubj === '1boy' ? '1boy' : '1girl');
+        const subj: SceneActorSlot['subj'] =
+          pcFormMode === 'full_animal'
+            ? 'animal'
+            : isUserPc
+              ? (hasExplicitGenderClue(rawPcDynOrig)
+                  ? normalizeSubjectSex(rawPcDynOrig, userSubj === '1other' ? '1boy' : userSubj)
+                  : userSubj)
+              : isCharPc && !hasExplicitGenderClue(rawPcDynOrig)
+                ? charSubj
+                : normalizeSubjectSex(rawPcDynOrig, isCharPc && charSubj === '1boy' ? '1boy' : '1girl');
         const rawPcNl = wantActorNl ? pc.nl?.trim() : undefined;
         const pcNl = rawPcNl && !hasHorns ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
-        const strippedDyn = baseTags.length > 0 && !pcFaceless
+        const strippedDyn = baseTags.length > 0 && !pcFaceless && pcFormMode === 'normal'
           ? stripConflictingLockedHairTags(cleanPcDyn, baseTags.join(', '))
           : cleanPcDyn;
+        const cleanedPcTags = cleanSlot(strippedDyn);
         actors.push({
           subj,
-          tags: [...baseTags, ...cleanSlot(strippedDyn)],
+          tags: [
+            ...baseTags,
+            ...(pcFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(cleanedPcTags) : cleanedPcTags),
+          ],
           neg: isUserPc ? userNeg : isCharPc ? charNeg : [],
           isUser: isUserPc,
           ...(pcNl ? { nl: pcNl } : {}),
@@ -1526,23 +1667,41 @@ export function validateAndAssemblePrompts(opts: {
     if (actors.length < 2) {
       actors.length = 0;
       if (charHasInnateHorns || userHasInnateHorns) anyActorHasInnateHorns = true;
-      const rawNl0 = wantActorNl ? (matchedCharPc?.nl?.trim() || plan.presentCharacters?.[0]?.nl?.trim()) : undefined;
-      const rawNl1 = wantActorNl ? (matchedUserPc?.nl?.trim() || plan.presentCharacters?.[1]?.nl?.trim()) : undefined;
+      const rawNl0Orig = matchedCharPc?.nl?.trim() || plan.presentCharacters?.[0]?.nl?.trim();
+      const rawNl1Orig = matchedUserPc?.nl?.trim() || plan.presentCharacters?.[1]?.nl?.trim();
+      const charForm0 = inferActorForm(matchedCharPc?.form, cleanCharDynStr, rawNl0Orig);
+      const userForm1 = inferActorForm(matchedUserPc?.form, cleanUserDynStr, rawNl1Orig);
+      const rawNl0 = wantActorNl ? rawNl0Orig : undefined;
+      const rawNl1 = wantActorNl ? rawNl1Orig : undefined;
       const nl0 = rawNl0 && !charHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl0) : rawNl0;
       const nl1 = rawNl1 && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl1) : rawNl1;
-      const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr);
-      const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr);
+      const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr, charForm0);
+      const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr, userForm1);
+      const dyn0 =
+        charForm0 === 'normal'
+          ? cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))
+          : cleanSlot(cleanCharDynStr);
+      const dyn1 =
+        userForm1 === 'normal'
+          ? cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))
+          : cleanSlot(cleanUserDynStr);
       actors.push(
         {
-          subj: charSubj,
-          tags: [...fallbackCharBase, ...cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))],
+          subj: charForm0 === 'full_animal' ? 'animal' : charSubj,
+          tags: [
+            ...fallbackCharBase,
+            ...(charForm0 === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(dyn0) : dyn0),
+          ],
           neg: charNeg,
           isUser: false,
           ...(nl0 ? { nl: nl0 } : {}),
         },
         {
-          subj: userSubj,
-          tags: [...fallbackUserBase, ...cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))],
+          subj: userForm1 === 'full_animal' ? 'animal' : userSubj,
+          tags: [
+            ...fallbackUserBase,
+            ...(userForm1 === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(dyn1) : dyn1),
+          ],
           neg: userNeg,
           isUser: true,
           ...(nl1 ? { nl: nl1 } : {}),
@@ -1550,12 +1709,12 @@ export function validateAndAssemblePrompts(opts: {
       );
     }
 
-    countHeader = multiCountTags(actors.map((a) => a.subj));
+    countHeader = resolveMultiActorCountHeader(actors);
     for (const actor of actors) {
       mergedPeopleTags.push(...actor.tags);
       if (usePartition) {
         characterPrompts.push({
-          prompt: splitCleanTags([actor.subj, ...actor.tags].join(', ')).join(', '),
+          prompt: buildActorPartitionPrompt(actor),
           negativePrompt: actor.neg.join(', '),
           center: { x: 0.5, y: 0.5 },
           ...(actor.nl ? { nl: actor.nl } : {}),
@@ -1618,6 +1777,7 @@ export function validateAndAssemblePrompts(opts: {
       charName: opts.charName,
       userName: opts.userName,
       suppressDefaultOutfit: opts.suppressDefaultOutfit,
+      defaultActorForm: opts.defaultActorForm,
     });
     const cleanedExtraNeg = stripConflictingNegativeTags(extraNeg.join(', '), {
       directorModeId: effectiveModeId,
@@ -1946,8 +2106,8 @@ export function buildDirectorPrompt(opts: {
 
   const presentCharItemLine =
     isNaiBackend && wantNl
-      ? '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "dynamicTags": "该人物本图的表情、视线、动作与当前可见着装英文Tag", "nl": "一句英文描绘该角色自己的姿态、穿搭与站位"}], // 若为纯空镜填 []'
-      : '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "dynamicTags": "该人物本图的表情、视线、动作与当前可见着装英文Tag"}], // 若为纯空镜填 []';
+      ? '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "form": "normal|outfit_hair|age_shift|chibi|kemonomimi|full_animal（常态可省略，变身/兽化/幼年/Q版/换装改发型必填）", "dynamicTags": "适配该人物当前形态的表情、视线、动作与当前可见着装或动物毛色特征英文Tag", "nl": "一句英文描绘该角色当前形态下的姿态、穿搭/毛色与站位"}], // 若为纯空镜填 []'
+      : '  "presentCharacters": [{"name": "本张画面出镜的人物原名（与角色锁脸库逐字一致）", "form": "normal|outfit_hair|age_shift|chibi|kemonomimi|full_animal（常态可省略，变身/兽化/幼年/Q版/换装改发型必填）", "dynamicTags": "适配该人物当前形态的表情、视线、动作与当前可见着装或动物毛色特征英文Tag"}], // 若为纯空镜填 []';
 
   const orientationSchemaLine = isGazeModeId(activeModeId)
     ? '  "orientation": "portrait" | "landscape", // 画幅构图：凝视近中景与局部触碰 POV 优先选 portrait（竖图）；仅平躺床榻/横卧沙发等横向舒展姿态或纯空镜选 landscape（横图）'
@@ -1974,14 +2134,20 @@ export function buildDirectorPrompt(opts: {
     '}',
   ].filter(Boolean).join('\n');
 
+  const permanentChangesSpec = [
+    '永久外观变更规则（changes，可选）：',
+    '- 若本楼正文明确发生了**不可逆或跨楼层长期持续**的外观变化（例如正式剪短头发、永久染发、留下永久伤疤、更换长期常驻制服），且该角色未标有 `[全局锁定]`，可在根 JSON 中附带 `"changes": [{"name": "人物原名", "field": "hair|outfit|extra", "value": "更新后的完整英文Tag"}]`；临时换装、宽衣、盘发散发、临时变身/兽化/幼年化/Q版严禁写入 `changes`。',
+  ].join('\n');
+
   const newCharSpec = enableAutoProfile
     ? [
         '角色自动建档锁脸规则（newCharacters）：',
         '- 请先对照下方<可用角色与外貌锁脸库>检查<最新剧情正文>里登场的具名人物。',
         '- 凡是尚未在锁脸库中建档、且正文中首次出场或有外貌线索的具名人物（不论是否入选某张分镜，但严禁把作品书名/世界书名/“路人”当成角色名，也严禁改动标有 [全局锁定] 的角色），请在根 JSON 中额外返回 `"newCharacters"` 数组为其永久锁脸（一旦建档后续楼层全程复用，不再跑脸）：',
         '  `"newCharacters": [{"name": "人物真名", "aliases": ["常用称呼"], "sex": "1boy|1girl", "hair": "发色+长度发型英文（必填）", "eyes": "瞳色+眼型英文（必填）", "skin": "肤色英文", "body": "身高体型英文", "extra": "泪痣/眼镜/耳钉等标志特征英文", "outfit": "常驻服饰英文", "nlLock": "1句完整英文自然语言五官肖像锁脸句"}]`；若无新角色需建档则填 `[]` 或省略。',
+        permanentChangesSpec,
       ].join('\n')
-    : '';
+    : permanentChangesSpec;
 
   const countGuide = focus
     ? clampedSelCount > 1
@@ -2057,7 +2223,7 @@ export function buildDirectorPrompt(opts: {
     modeSampleBlock,
     `硬性要求：1) 所有 *Tags 字段必须只写英文逗号分隔的绘画 Tag，严禁夹杂中文句子，严禁在双人或多人场景写 solo；${
       !wantNl ? '当前未开启自然语言，输出 JSON 中严禁出现任何 nl 或 nlSummary 键；' : ''
-    }2) 性别、发长与情绪门控铁律：必须 100% 严格核对角色锁脸库、角色卡设定与玩家人设里每个出镜人物的性别（1boy/1girl）与头发长短发色（long hair / short hair），严禁把长发写成短发、严禁颠倒男女、严禁在正文未写耳热脸红时凭空机械添加 red ears / blush / flushed，且严禁把场外只被提及名字的无关人物塞进 presentCharacters！`,
+    }2) 形态感知锁脸与情绪门控铁律：常态人形（form="normal"）下必须 100% 严格核对角色锁脸库、角色卡设定与玩家人设里的性别（1boy/1girl）与头发长短发色（long hair / short hair），严禁无故改短发或颠倒男女；但当剧情涉及变身、完全兽化（full_animal）、半兽人外（kemonomimi）、幼年化/年龄变化（age_shift）、Q版化（chibi）或换装伪装（outfit_hair）时，必须按当前真实形态重写角色提示词，只保留可继承识别点（瞳色、由发色转化的毛色、小饰物），彻底删除冲突的成人身高胸围/人类发型/旧常服（full_animal 严禁写 girl/boy 与人类衣服），并将脱落不合身的衣物眼镜转化为场景中的变身痕迹道具！常态未写耳热脸红时严禁凭空添加 red ears / blush / flushed，且严禁把场外只被提及名字的无关人物塞进 presentCharacters！`,
   ].filter(Boolean).join('\n\n');
 
   const mergedRoster = mergeEffectiveRoster({
@@ -3831,6 +3997,7 @@ export function composeGptIllustrationPrompt(opts: {
   charName?: string;
   userName?: string;
   suppressDefaultOutfit?: boolean;
+  defaultActorForm?: CharacterFormMode;
 }): string {
   const { plan, charAnchor, userAnchor, style } = opts;
   const sections: string[] = [];
@@ -3890,6 +4057,7 @@ export function composeGptIllustrationPrompt(opts: {
         ),
     );
     let refCounter = 0;
+    let hasTransformedActor = false;
     const lockLines = sceneChars.map((sc) => {
       const aliasHint = sc.entry.aliases.length > 0 ? ` (aliases: ${sc.entry.aliases.slice(0, 3).join(', ')})` : '';
       if (isFacelessObserverTags(sc.dynamicTags)) {
@@ -3900,16 +4068,46 @@ export function composeGptIllustrationPrompt(opts: {
         const dynClean = stripDanbooruMetaNoise(sc.dynamicTags);
         return `- ${sc.entry.name}${aliasHint} (partial observer — head and face completely out of frame): ${limbMarks || 'only limbs/torso visible'}.${dynClean ? ` Visible partial action & attire in frame: ${dynClean}.` : ''}`;
       }
-      const hasRef = Boolean(sc.entry.refImage?.trim()) && refCounter < 3;
+      const formMode = detectCharacterFormMode({
+        explicitForm: sc.form ?? opts.defaultActorForm,
+        dynamicTags: sc.dynamicTags,
+        nl: sc.nl,
+        interactionTags: plan.interactionTags,
+      });
+      if (formMode !== 'normal') hasTransformedActor = true;
+      const hasRef = formMode !== 'full_animal' && Boolean(sc.entry.refImage?.trim()) && refCounter < 3;
       const myRefIndex = hasRef ? ++refCounter : 0;
-      const hasNewAttire = Boolean(opts.suppressDefaultOutfit) || hasExplicitDynamicAttireOrUndress(sc.dynamicTags);
-      const faceSpec = synthesizeNaturalFaceLock(sc.entry, { includeDefaultOutfit: !hasNewAttire });
-      const safeDyn = stripConflictingLockedHairTags(sc.dynamicTags, composeRosterStaticTags(sc.entry));
-      const dynClean = stripDanbooruMetaNoise(safeDyn);
-      const refBindingNote = myRefIndex > 0
-        ? ` [Bound to Reference Portrait #${myRefIndex}: MUST 1:1 replicate the exact facial features, eye shape/color, hair color, bangs/hairstyle silhouette, and distinguishing marks from Reference Portrait #${myRefIndex}; re-pose naturally for this scene instead of copying the static pose/background of the reference image${hasNewAttire ? ', and dress in the current scene attire below rather than the reference image outfit' : ''}]`
-        : '';
-      return `- ${sc.entry.name}${aliasHint}${refBindingNote}: ${faceSpec}.${dynClean ? ` Current expression, pose & attire in this frame: ${dynClean}.` : ''}`;
+      const hasNewAttire =
+        Boolean(opts.suppressDefaultOutfit) ||
+        (formMode !== 'normal' && formMode !== 'chibi') ||
+        hasExplicitDynamicAttireOrUndress(sc.dynamicTags);
+      const faceSpec = synthesizeNaturalFaceLock(sc.entry, {
+        includeDefaultOutfit: !hasNewAttire,
+        formMode,
+        dynamicTags: sc.dynamicTags,
+      });
+      const safeDyn =
+        formMode === 'normal'
+          ? stripConflictingLockedHairTags(sc.dynamicTags, composeRosterStaticTags(sc.entry))
+          : sc.dynamicTags;
+      const dynClean = stripDanbooruMetaNoise(
+        formMode === 'full_animal'
+          ? stripHumanSubjectWordsForFullAnimal(splitCleanTags(safeDyn)).join(', ')
+          : safeDyn,
+      );
+      const refBindingNote =
+        myRefIndex > 0
+          ? formMode === 'age_shift' || formMode === 'chibi'
+            ? ` [Bound to Reference Portrait #${myRefIndex}: preserve the eye color/shape, hair color, and signature facial identity cues from Reference Portrait #${myRefIndex}, while strictly adapting body proportions, height, and attire to the ${formMode === 'chibi' ? 'chibi' : 'age-shifted'} form described below — do NOT copy adult body proportions or the reference outfit]`
+            : formMode === 'kemonomimi'
+              ? ` [Bound to Reference Portrait #${myRefIndex}: preserve the facial features, eye color/shape, and hair color from Reference Portrait #${myRefIndex}, while seamlessly integrating the fantasy transformation traits and current attire below]`
+              : ` [Bound to Reference Portrait #${myRefIndex}: MUST 1:1 replicate the exact facial features, eye shape/color, hair color, ${formMode === 'outfit_hair' ? 'signature marks' : 'bangs/hairstyle silhouette, and distinguishing marks'} from Reference Portrait #${myRefIndex}; re-pose naturally for this scene instead of copying the static pose/background of the reference image${hasNewAttire ? ', and dress in the current scene attire below rather than the reference image outfit' : ''}]`
+          : '';
+      const dynLabel =
+        formMode === 'full_animal'
+          ? 'Current animal species, coat/fur & pose in this frame'
+          : 'Current expression, pose & attire in this frame';
+      return `- ${sc.entry.name}${aliasHint}${refBindingNote}: ${faceSpec}.${dynClean ? ` ${dynLabel}: ${dynClean}.` : ''}`;
     });
     const userMentionedInPresent = Boolean(
       (plan.presentCharacters ?? []).some((pc) => {
@@ -3935,7 +4133,9 @@ export function composeGptIllustrationPrompt(opts: {
     }
     sections.push(
       [
-        '[CHARACTER IDENTITY LOCK — MUST MATCH ATTACHED REFERENCE PORTRAIT(S) & EXACT GENDER, HAIR LENGTH/COLOR, EYES, BUILD & MARKS]:',
+        hasTransformedActor
+          ? '[CHARACTER IDENTITY & MORPHOLOGICAL STATE LOCK — FOLLOW CURRENT FORM & INHERITED IDENTITY CUES]:'
+          : '[CHARACTER IDENTITY LOCK — MUST MATCH ATTACHED REFERENCE PORTRAIT(S) & EXACT GENDER, HAIR LENGTH/COLOR, EYES, BUILD & MARKS]:',
         ...lockLines,
       ].join('\n'),
     );
@@ -3969,8 +4169,19 @@ export function composeGptIllustrationPrompt(opts: {
 
   // 3. 尾部一致性收口护栏
   if (plan.cast !== 'scenery' && sceneChars.length > 0) {
+    const anyTransformed = sceneChars.some(
+      (sc) =>
+        detectCharacterFormMode({
+          explicitForm: sc.form ?? opts.defaultActorForm,
+          dynamicTags: sc.dynamicTags,
+          nl: sc.nl,
+          interactionTags: plan.interactionTags,
+        }) !== 'normal',
+    );
     sections.push(
-      'Identity consistency rule: Keep every character\'s facial structure, eye color/shape, hair color, bangs/hairstyle, and signature marks 100% faithful to their attached Reference Portrait and [CHARACTER IDENTITY LOCK] above while depicting the new scene action.',
+      anyTransformed
+        ? 'Identity & transformation consistency rule: Faithfully depict each character\'s current morphological form (such as animal transformation, age shift, chibi, or new hairstyle/attire) while preserving only the inherited eye color, coat/hair palette, and signature marks specified in [CHARACTER IDENTITY & MORPHOLOGICAL STATE LOCK] above; never force incompatible default human/adult bodies or old outfits onto transformed characters.'
+        : 'Identity consistency rule: Keep every character\'s facial structure, eye color/shape, hair color, bangs/hairstyle, and signature marks 100% faithful to their attached Reference Portrait and [CHARACTER IDENTITY LOCK] above while depicting the new scene action.',
     );
   }
 
