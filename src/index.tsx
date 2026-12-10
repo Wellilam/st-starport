@@ -15,6 +15,7 @@ import './look/thoughtLook.css';
 import { installThoughtLook } from './look/thoughtLook';
 import './shell/drawerPolish.css';
 import './ui/illust.css';
+import './ui/navigationRefresh.css';
 import { LOOK_COPY } from './ui/copy';
 import { installLongTaskLog, slow, withTimeout } from './st/perf';
 import { applyLook, lookOn, setLook, useBuiltInLook, watchStThemeSwitch, watchSurface } from './look/look';

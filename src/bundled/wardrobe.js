@@ -6701,6 +6701,7 @@ function renderWardrobeModalContent({ force = false } = {}) {
               <span data-pw-scan-label role="status"></span><strong data-pw-scan-count></strong>
             </div><progress aria-label="扫描使用统计进度"></progress>
           </div></div>` : ''}
+          ${isEmbedded && !reordering ? '<div class="st-pw-mobile-band" aria-hidden="true"></div>' : ''}
           ${reordering ? '' : compactPrefs}
           ${reordering || isEmbedded ? '' : renderMultiSelectToolbarHtml(settings, hostChars, currentCharName, availableBooks)}`}
 
