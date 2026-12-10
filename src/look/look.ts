@@ -175,11 +175,24 @@ export function rgba(css: string): [number, number, number, number] | null {
  * 别人的主题常把「模糊色调」设成半透明：酒馆原版在它后面加模糊，看起来是毛玻璃。
  * 三栏界面的左栏、顶栏、面板用这个颜色当底色，后面没有模糊，就成了透明的，字压在聊天上看不清。
  * 所以没开自带美化时，把它垫在一层实色上（浅色字垫黑、深色字垫白），颜色还是主题的，只是不透明。
- * 聊天区背后的背景图不受影响（那是 --stnd-canvas）。
+ * 星港的界面使用派生的实色，聊天区域继续使用酒馆原有的色调。
  */
 let lastSolid = '';
 /** 主题的关键颜色：正文、模糊色调（左栏、顶栏和面板），以及用于自动派生和谐强调色的对白/下划线/斜体色。 */
 export interface SurfaceVars { body?: string; tint?: string; quote?: string; underline?: string; em?: string }
+const SURFACE_INPUTS = {
+  body: '--SmartThemeBodyColor',
+  tint: '--SmartThemeBlurTintColor',
+  quote: '--SmartThemeQuoteColor',
+  underline: '--SmartThemeUnderlineColor',
+  em: '--SmartThemeEmColor',
+} as const;
+
+// Inline reads don't force style/layout. Use them only as a change signal;
+// actual theme colors still come from the cascade (surfaceVars).
+function inlineSurfaceKey(style: CSSStyleDeclaration): string {
+  return Object.values(SURFACE_INPUTS).map(k => style.getPropertyValue(k)).join('\0');
+}
 /** 卡的美化盖着时，用它的颜色，不用酒馆全局主题的（见 cardLook.ts）。 */
 let override: SurfaceVars | null = null;
 /**
@@ -191,11 +204,11 @@ function surfaceVars(): Required<SurfaceVars> {
   let cs: CSSStyleDeclaration | null = null;
   const read = (k: string, o?: string) => o?.trim() || (cs ??= getComputedStyle(root)).getPropertyValue(k).trim();
   return {
-    body: read('--SmartThemeBodyColor', override?.body),
-    tint: read('--SmartThemeBlurTintColor', override?.tint),
-    quote: read('--SmartThemeQuoteColor', override?.quote),
-    underline: read('--SmartThemeUnderlineColor', override?.underline),
-    em: read('--SmartThemeEmColor', override?.em),
+    body: read(SURFACE_INPUTS.body, override?.body),
+    tint: read(SURFACE_INPUTS.tint, override?.tint),
+    quote: read(SURFACE_INPUTS.quote, override?.quote),
+    underline: read(SURFACE_INPUTS.underline, override?.underline),
+    em: read(SURFACE_INPUTS.em, override?.em),
   };
 }
 function solidSurface(): void {
@@ -213,8 +226,6 @@ function solidSurface(): void {
     }
   };
   const clearKeys: [string, string][] = [
-    ['--stnd-bg1', ''],
-    ['--stnd-canvas-solid', ''],
     ['--stn-t2', ''],
     ['--stn-t3', ''],
     ['--stm-surface-1', ''],
@@ -240,16 +251,13 @@ function solidSurface(): void {
   const lightText = !text || (0.299 * text[0] + 0.587 * text[1] + 0.114 * text[2]) > 128;
   const base = lightText ? 0 : 255;
   const rawTint = rgba(v.tint);
+  const alpha = Math.min(1, Math.max(0, rawTint?.[3] ?? 1));
+  const onBase = (channel: number) =>
+    Math.round(Math.min(255, Math.max(0, channel)) * alpha + base * (1 - alpha));
   const bgRgb: [number, number, number] = rawTint
-    ? (rawTint[3] >= 0.95
-        ? [Math.round(rawTint[0]), Math.round(rawTint[1]), Math.round(rawTint[2])]
-        : [
-            Math.round(rawTint[0] * rawTint[3] + base * (1 - rawTint[3])),
-            Math.round(rawTint[1] * rawTint[3] + base * (1 - rawTint[3])),
-            Math.round(rawTint[2] * rawTint[3] + base * (1 - rawTint[3])),
-          ])
+    ? [onBase(rawTint[0]), onBase(rawTint[1]), onBase(rawTint[2])]
     : (lightText ? [18, 23, 32] : [242, 239, 233]);
-  const panel = rawTint && rawTint[3] < 0.95 ? `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})` : '';
+  const surface = `rgb(${bgRgb.join(', ')})`;
   const isLightSurface = luminance(bgRgb) > 0.42;
 
   const fix = (bg: [number, number, number]): '' | 'dark' | 'light' => {
@@ -264,7 +272,7 @@ function solidSurface(): void {
     ? INK[panelInk]
     : (text ? [Math.round(text[0]), Math.round(text[1]), Math.round(text[2])] : (isLightSurface ? INK.dark : INK.light));
 
-  const t3 = grayNeed([[`rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`, fgRgb]]);
+  const t3 = grayNeed([[surface, fgRgb]]);
   const mixRgb = (a: readonly number[], b: readonly number[], wb: number) => [
     Math.round(a[0] * (1 - wb) + b[0] * wb),
     Math.round(a[1] * (1 - wb) + b[1] * wb),
@@ -278,11 +286,9 @@ function solidSurface(): void {
 
   setVars([
     ['--stnd-accent', nextAccent],
-    ['--stnd-bg1', panel],
-    ['--stnd-canvas-solid', panel || v.tint],
     ['--stn-t2', t3 > T3 ? `${Math.round(Math.max(T2, Math.min(1, t3 + 0.14)) * 100)}%` : ''],
     ['--stn-t3', t3 > T3 ? `${Math.round(t3 * 100)}%` : ''],
-    ['--stm-surface-1', `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`],
+    ['--stm-surface-1', surface],
     ['--stm-surface-2', `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`],
     ['--stm-surface-2h', `rgb(${hoverRgb[0]}, ${hoverRgb[1]}, ${hoverRgb[2]})`],
     ['--stm-surface-3', `rgba(${fgRgb[0]}, ${fgRgb[1]}, ${fgRgb[2]}, ${isLightSurface ? '0.068' : '0.10'})`],
@@ -342,11 +348,25 @@ export function refreshSurface(vars?: SurfaceVars | null): void {
   solidSurface();
 }
 
-/** 酒馆换主题、改颜色时把颜色写在 <html style> 上：跟着重新算。 */
+/** Install once: native color inputs write inline, but geometry props also
+ * change on the same element during mobile keyboard resize. */
+let surfaceWatching = false;
+let surfaceTimer: number | undefined;
+function queueSurfaceRefresh(): void {
+  clearTimeout(surfaceTimer);
+  surfaceTimer = window.setTimeout(solidSurface, 100);
+}
 export function watchSurface(): void {
-  let t = 0;
-  new MutationObserver(() => { clearTimeout(t); t = window.setTimeout(solidSurface, 100); })
-    .observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  if (surfaceWatching) return;
+  surfaceWatching = true;
+  const root = document.documentElement;
+  let colors = inlineSurfaceKey(root.style);
+  new MutationObserver(() => {
+    const next = inlineSurfaceKey(root.style);
+    if (next === colors) return;
+    colors = next;
+    queueSurfaceRefresh();
+  }).observe(root, { attributes: true, attributeFilter: ['style'] });
   solidSurface();
 }
 
@@ -478,6 +498,8 @@ export function watchStThemeSwitch(): void {
   $(document).on('change', '#themes', () => {
     if (switching) return;
     themeTick.value++;
+    // A preset can change the stylesheet without touching inline colors.
+    queueSurfaceRefresh();
     if (!lookOn.value) return;
     setLook(false);
     const name = String($('#themes').val() ?? '');

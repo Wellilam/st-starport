@@ -46,17 +46,20 @@ export function isTextEntryTarget(target: unknown): boolean {
   return false;
 }
 
-/** 包装只关心视口宽度变化的 `resize` 回调，软键盘弹收仅改变高度时直接零开销跳过。 */
-export function createWidthOnlyResizeHandler(
-  getWidth: () => number,
-  onWidthChange: (width: number) => void,
-): () => void {
-  let lastWidth = getWidth();
-  return () => {
-    const width = getWidth();
-    if (width <= 0 || width === lastWidth) return;
-    lastWidth = width;
-    onWidthChange(width);
+/** Publish observed layout width only when it actually changes. */
+export function createViewportWidthChanges(initial: number) {
+  let lastWidth = initial;
+  const listeners = new Set<(width: number) => void>();
+  return {
+    subscribe(listener: (width: number) => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(width: number): void {
+      if (!(width > 0) || width === lastWidth) return;
+      lastWidth = width;
+      for (const listener of listeners) listener(width);
+    },
   };
 }
 
@@ -73,6 +76,7 @@ export interface ViewportFreezeController {
   onFocusIn: (target: unknown) => void;
   onFocusOut: (nextFocusedTarget: unknown) => void;
   onViewportResize: () => void;
+  onVisualViewportResize: () => void;
   scheduleAfterSettle: (task: () => void) => void;
   flushPendingNow: () => void;
   getFullHeight: () => number;
@@ -238,6 +242,14 @@ export function createViewportFreezeController(adapter: ViewportGuardAdapter): V
       armSettleWait(SETTLE_QUIET_MS);
     },
 
+    onVisualViewportResize(): void {
+      // The soft keyboard may resize only the visual viewport. Its event is
+      // enough to extend settling; querying geometry here can force layout.
+      if (editing || (!heightAnimating && now() >= closingUntil && !pendingTasks.size)) return;
+      heightAnimating = true;
+      armSettleWait(SETTLE_QUIET_MS);
+    },
+
     scheduleAfterSettle(task: () => void): void {
       pendingTasks.add(task);
       const inClosingWindow = heightAnimating || now() < closingUntil;
@@ -255,6 +267,7 @@ export function createViewportFreezeController(adapter: ViewportGuardAdapter): V
 }
 
 let activeController: ViewportFreezeController | null = null;
+let widthChanges: ReturnType<typeof createViewportWidthChanges> | undefined;
 
 function readBrowserViewportSize(): { width: number; height: number } {
   const width = Math.round(window.innerWidth || document.documentElement.clientWidth || 0);
@@ -266,40 +279,96 @@ function readBrowserViewportSize(): { width: number; height: number } {
 export function installMobileViewportGuard(): ViewportFreezeController {
   if (activeController) return activeController;
   const root = document.documentElement;
+  let viewportSize = readBrowserViewportSize();
+  const widths = widthChanges = createViewportWidthChanges(viewportSize.width);
+  const canObserveViewport = typeof ResizeObserver === 'function';
+  // Mark only the StarPort surfaces that contain the focused editor. A class
+  // on <html> makes even a native or third-party input invalidate page styles.
+  const keyboardSurfaces = '.stn-sheet, .stn-panel, .stn-dock';
+  let editingSurfaces = new Set<Element>();
+  const updateEditingSurfaces = (target: unknown) => {
+    const next = new Set<Element>();
+    if (target instanceof Element && isTextEntryTarget(target)) {
+      for (let el = target.closest(keyboardSurfaces); el; el = el.parentElement?.closest(keyboardSurfaces) ?? null) {
+        // The role table puts search at the top; the keyboard may cover its
+        // lower half without resizing the table or exposing the backdrop.
+        if (!el.classList.contains('stn-ct-stable')) next.add(el);
+      }
+    }
+    for (const el of editingSurfaces) if (!next.has(el)) el.classList.remove('stn-kb-editing');
+    for (const el of next) if (!editingSurfaces.has(el)) el.classList.add('stn-kb-editing');
+    editingSurfaces = next;
+  };
   const ctrl = createViewportFreezeController({
-    getViewportSize: readBrowserViewportSize,
+    getViewportSize: () => viewportSize,
     setFullVhPx: (px) => {
       const val = `${px}px`;
       if (root.style.getPropertyValue('--stn-full-vh') !== val) {
         root.style.setProperty('--stn-full-vh', val);
       }
     },
-    setKeyboardEditingClass: (on) => {
-      root.classList.toggle('stn-kb-editing', on);
-    },
+    setKeyboardEditingClass: () => {}, // Global timing is independent of local panel styling.
   });
   activeController = ctrl;
 
   if (isTextEntryTarget(document.activeElement)) {
     ctrl.onFocusIn(document.activeElement);
+    updateEditingSurfaces(document.activeElement);
   }
 
-  document.addEventListener('focusin', (e) => ctrl.onFocusIn(e.target), true);
+  document.addEventListener('focusin', (e) => {
+    ctrl.onFocusIn(e.target);
+    updateEditingSurfaces(e.target);
+  }, true);
   document.addEventListener('focusout', (e) => {
     const related = (e as FocusEvent).relatedTarget;
     if (related) {
       ctrl.onFocusOut(related);
+      updateEditingSurfaces(related);
       return;
     }
     // 部分 Android WebView 在切换输入框或点空白时 relatedTarget 为 null，微任务后再核对 activeElement
     queueMicrotask(() => {
       const active = document.activeElement;
       ctrl.onFocusOut(active && active !== document.body ? active : null);
+      updateEditingSurfaces(active);
     });
   }, true);
 
-  window.addEventListener('resize', () => ctrl.onViewportResize(), { passive: true });
-  window.visualViewport?.addEventListener('resize', () => ctrl.onViewportResize(), { passive: true });
+  const syncViewportSize = (width: number, height: number) => {
+    width = Math.round(width);
+    height = Math.round(height);
+    if (!(width > 0 && height > 0) || (width === viewportSize.width && height === viewportSize.height)) return;
+    viewportSize = { width, height };
+    ctrl.onViewportResize();
+    widths.update(width);
+  };
+
+  if (canObserveViewport) {
+    // Use dimensions already delivered by the browser after layout instead of
+    // reading window.innerHeight in the synchronous resize event chain.
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;'
+      + 'box-sizing:content-box;padding:0;border:0;contain:strict;visibility:hidden;pointer-events:none;';
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) syncViewportSize(entry.contentRect.width, entry.contentRect.height);
+    });
+    (document.body ?? root).append(probe);
+    observer.observe(probe);
+  } else {
+    let pending = false;
+    window.addEventListener('resize', () => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        const { width, height } = readBrowserViewportSize();
+        syncViewportSize(width, height);
+      });
+    }, { passive: true });
+  }
+  window.visualViewport?.addEventListener('resize', () => ctrl.onVisualViewportResize(), { passive: true });
 
   window.addEventListener('pagehide', () => ctrl.flushPendingNow());
   document.addEventListener('visibilitychange', () => {
@@ -307,6 +376,12 @@ export function installMobileViewportGuard(): ViewportFreezeController {
   });
 
   return ctrl;
+}
+
+/** Reuse the guard's post-layout measurement instead of reading width inside resize events. */
+export function observeViewportWidth(listener: (width: number) => void): () => void {
+  installMobileViewportGuard();
+  return widthChanges!.subscribe(listener);
 }
 
 /** 将非紧急副作用（如 `#bg1` 遮罩重绘、酒馆 `saveSettingsDebounced` 序列化）排到软键盘收起动画稳定之后执行。 */

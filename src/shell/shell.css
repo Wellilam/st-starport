@@ -244,7 +244,16 @@ body :is(
 ) {
   z-index: 2147483645 !important;
 }
+/* Tavern Helper teleports its dialog wrapper directly to body. Raising the
+   inner .popup cannot lift it out of the wrapper's z-index: 10000 context. */
+body.stn-shell > .TH-popup {
+  z-index: 2147483645 !important;
+}
 body #completion_prompt_manager_popup {
+  pointer-events: auto !important;
+}
+body.stn-shell.stn-open-modal #character_popup.open {
+  z-index: 2147483645 !important;
   pointer-events: auto !important;
 }
 body .select2-container--open,
@@ -488,8 +497,7 @@ body.stn-shell .stn-nav {
   padding: 0 var(--stnd-s-4);
   box-sizing: border-box;
   color: var(--SmartThemeBodyColor);
-  /* 别人的美化：look.ts 给 --stnd-canvas-solid（垫成实色的模糊色调，和左栏、面板同色）；自带美化：聊天区的颜色 */
-  background: var(--stnd-canvas-solid, var(--stnd-canvas, var(--SmartThemeBlurTintColor, #0f1013)));
+  background: var(--stnd-canvas-solid, #0f1013);
   border-bottom: 1px solid var(--stnd-hairline, color-mix(in srgb, var(--stnd-text1) 6%, transparent));
   font-family: var(--stnd-font, inherit);
   font-size: 13px;
@@ -880,7 +888,7 @@ body.stn-shell.stn-home #sheld { visibility: hidden; }
   overflow-y: auto;
   padding: var(--stnd-s-6) var(--stnd-inset) var(--stnd-s-6);
   box-sizing: border-box;
-  background: var(--stnd-canvas, #0f1012);
+  background: var(--stnd-canvas-solid, #0f1012);
   color: var(--SmartThemeBodyColor);
 }
 
@@ -1066,21 +1074,22 @@ body.stn-shell.stn-home #sheld { visibility: hidden; }
 }
 .stn-hcard-act:hover { background: rgba(12, 16, 26, 0.9); }
 .stn-hcard-act.on { color: #ffd45e; }
-/* 「⋯」菜单：贴在按钮下面，毛玻璃，和右上角按钮同一个语言 */
+/* 「⋯」菜单使用同主题的实底，保证覆盖卡面和书架时文字清楚。 */
 .stn-hcard-menu {
   position: absolute; top: 48px; right: 12px; z-index: 3;
   display: flex; flex-direction: column; min-width: 140px; padding: var(--stnd-s-1);
   border-radius: var(--stnd-r-m);
-  background: rgba(20, 20, 24, 0.82);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3);
+  background: var(--stm-surface-2, var(--stnd-bg1, #1e1e21));
+  border: 1px solid var(--stnd-hairline);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.2);
 }
 .stn-hcard-menu button {
   display: flex; align-items: center; gap: var(--stnd-s-2); height: 32px; padding: 0 var(--stnd-s-2);
-  border: 0; border-radius: var(--stnd-r-s); background: none; color: #fff; font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+  border: 0; border-radius: var(--stnd-r-s); background: none; color: var(--stm-ink-1, var(--stnd-text1, #fff)); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
 }
-.stn-hcard-menu button:hover { background: rgba(255, 255, 255, 0.12); }
+.stn-hcard-menu button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .stn-hcard-menu button i { font-size: 12px; opacity: 0.8; }
-.stn-hcard-menu button.danger { color: #ff8a80; }
+.stn-hcard-menu button.danger { color: color-mix(in srgb, #d54b48 70%, var(--stm-ink-1, var(--stnd-text1, #fff))); }
 /* 管理模式：卡片不再浮起，点一下是选择；左上角一个圆形勾选 */
 .stn-hcard.managing:hover { transform: none; }
 .stn-hcard.managing:hover .stn-hcard-img { transform: none; }
@@ -1266,14 +1275,30 @@ body.stn-shell #top-settings-holder .menu_button { white-space: nowrap; }
     width: min(86dvw, 330px);
     z-index: 3200;
     transform: translateX(-102%);
-    transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+    visibility: hidden;
+    content-visibility: hidden;
+    transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.24s;
     /* 单独一层、内容和外面互不影响：滑进滑出只移动这一层，不重新排版、重画整页 */
     will-change: transform;
     contain: layout paint style;
     border-right: 0;
     font-size: 14px;
   }
-  body.stn-shell.stn-nav-open .stn-left { transform: none; }
+  body.stn-shell.stn-nav-open .stn-left {
+    transform: none;
+    visibility: visible;
+    content-visibility: visible;
+    transition-delay: 0s;
+  }
+  /* Keep the slide-out animation where discrete transitions are supported,
+     then stop laying out closed sidebar contents without unmounting them. */
+  @supports (transition-behavior: allow-discrete) {
+    body.stn-shell .stn-left {
+      transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1),
+        visibility 0s linear 0.24s, content-visibility 0.24s allow-discrete;
+    }
+    body.stn-shell.stn-nav-open .stn-left { transition-delay: 0s; }
+  }
   .stn-left-scrim { position: fixed; top: 0; left: 0; width: 100dvw; height: 100dvh; z-index: 3150; background: rgba(0, 0, 0, 0.5); animation: stn-fade-in 0.2s ease-out; }
   .stn-left-head { height: 52px; }
   .stn-left .stn-icon-btn { width: 40px; height: 40px; font-size: 17px; }
@@ -1343,15 +1368,22 @@ body.stn-shell #top-settings-holder .menu_button { white-space: nowrap; }
     contain: layout style;
   }
   /* 失焦收键盘瞬间一步恢复静止全屏高度，避免 Android 软键盘下滑 ~250ms 逐帧触发 100dvh 全面板重排；输入聚焦期仍用 100dvh 保证键盘上方自由滚动 */
-  html:not(.stn-kb-editing) .stn-sheet:not(.stn-imp):not(.stm-nai-sheet) {
+  .stn-sheet:not(.stn-kb-editing):not(.stn-imp):not(.stm-nai-sheet) {
     height: var(--stn-full-vh, 100dvh);
   }
-  /* 手机全屏打开星航台或工具箱面板时（非拖动滑块透视状态），冻结背面被完全遮挡的 #sheld / 画廊 / 侧栏高度为静止高度，彻底消除收键盘时背面聊天区陪跑重排 */
+  /* 手机全屏打开星航台或工具箱时，先固定背后聊天、画廊和侧栏的高度。 */
   html:not(.stm-slider-peeking) body.stn-shell:is(.stn-sheet-open, .stn-docked) #sheld {
     height: calc(var(--stn-full-vh, 100dvh) - var(--stn-nav-h)) !important;
     max-height: calc(var(--stn-full-vh, 100dvh) - var(--stn-nav-h)) !important;
     contain: layout style;
     pointer-events: none !important;
+  }
+  /* Only the fullscreen sheet is opaque over the entire chat. Lock rendering
+     on its underlying container, not on #chat itself: the nested scroller
+     keeps its position and the composer/message DOM remain mounted. The
+     slider's live preview deliberately removes this optimization. */
+  html:not(.stm-slider-peeking) body.stn-shell.stn-sheet-open #sheld {
+    content-visibility: hidden;
   }
   html:not(.stm-slider-peeking) body.stn-shell:is(.stn-sheet-open, .stn-docked) .stn-home-gallery {
     height: calc(var(--stn-full-vh, 100dvh) - var(--stn-nav-h));
@@ -1883,14 +1915,13 @@ body.stn-shell:has(#completion_prompt_manager_popup[style*="block"]) #left-nav-p
    每张卡底部、左上角标签、右上角按钮各有一层背景模糊。手机显卡每一帧都要把它们重算一遍，
    侧边栏滑过、页面滚动时会掉帧。手机上换成半透明底色（卡片底部本来就有图片颜色的渐变托着名字）。 */
 @media (max-width: 1000px) {
-  .stn-hcard-shade, .stn-hcard-pill, .stn-hcard-act, .stn-hcard-menu { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .stn-hcard-shade, .stn-hcard-pill, .stn-hcard-act { -webkit-backdrop-filter: none; backdrop-filter: none; }
   .stn-hcard-shade { background: linear-gradient(to bottom, transparent 38%, color-mix(in srgb, var(--tint) 78%, transparent) 66%, var(--tint) 100%); }
   .stn-hcard-pill { background: rgba(20, 20, 24, 0.6); }
   .stn-hcard-act { background: rgba(20, 20, 24, 0.68); }
-  .stn-hcard-menu { background: rgba(20, 20, 24, 0.94); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .stn-hcard-shade, .stn-hcard-pill, .stn-hcard-act, .stn-hcard-menu { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .stn-hcard-shade, .stn-hcard-pill, .stn-hcard-act { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 /* ============================================================ 换卡时：正在换预设 ===
