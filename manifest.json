@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.3.0.js",
-  "css": "dist/style-3.3.0.css",
+  "js": "dist/entry-3.3.1.js",
+  "css": "dist/style-3.3.1.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新功能「星声」剧情配音：① 新增独立配音工坊（顶栏「星声」、星航台、右栏均可打开），支持 OpenAI 兼容 /v1/audio/speech（中转站、OpenAI、硅基流动 CosyVoice2）与系统内置免费语音，默认经酒馆服务端代发免跨域，可从 API 保险箱一键带入地址密钥；② 朗读范围三档可切：仅读引号台词 / 旁白+对话分音色 / 全文朗读，句间预合成无缝衔接；③ 本卡配套新增「角色配音」，进卡自动换音色；群像卡可按角色名与称呼分别绑定音色，自动识别“某某冷笑道：……”等说话人；④ 楼层右上角喇叭一键朗读、划词胶囊「朗读」、AI 回复后自动播报，底部悬浮播放条可随时暂停 / 上下句 / 停止。"
+  "stn_whats_new": "合入 PR #10（预设与世界书工作台整理 + 手机性能与弹窗层级修复）：① 预设/世界书默认进排序管理，缝合改为「选来源 A → 放进目标 B」独立页签并保留草稿、支持全选批量移动与底部固定保存区；② 减轻手机键盘弹起/收回时的重排卡顿，手机端角色总表按可视区窗口化渲染；③ 修复酒馆助手导入脚本、角色高级定义与原生预设条目弹窗被星港遮挡的问题，并修复第三方主题下衣柜弹窗透明穿透。"
 }

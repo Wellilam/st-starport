@@ -590,16 +590,20 @@ function AvatarStack({ cards }: { cards: { avatar: string; name: string }[] }) {
 
 // ----------------------------------------------------------- presets ---
 
+let stitcherTargetSeq = 0;
+
 function PresetsPage() {
   void archiveVersion.value;
   void sourcesTick.value;
   const presetRequest = requestedPreset.value;
-  const [tabMode, setTabMode] = useState<'workbench' | 'library'>('workbench');
-  const [focusPreset, setFocusPreset] = useState(presetRequest ?? '');
+  const [tabMode, setTabMode] = useState<'manage' | 'stitch' | 'library'>('manage');
+  const [focusReq, setFocusReq] = useState<{ name: string; seq: number } | null>(() =>
+    presetRequest ? { name: presetRequest, seq: ++stitcherTargetSeq } : null,
+  );
   useEffect(() => {
     if (presetRequest === null) return;
-    setFocusPreset(presetRequest);
-    setTabMode('workbench');
+    if (presetRequest) setFocusReq({ name: presetRequest, seq: ++stitcherTargetSeq });
+    setTabMode('manage');
     requestedPreset.value = null;
   }, [presetRequest]);
   const report = envReport.value;
@@ -612,23 +616,22 @@ function PresetsPage() {
   const back = GLOBAL_TAB_LABELS.presets;
   const org = organizing.value === 'preset';
   return (
-    <div class="stn-page">
+    <div class={`stn-page${tabMode !== 'library' ? ' stm-resource-workbench-page' : ''}`}>
       <CompanionTakeoverBanner />
-      <div class="stm-workbench-top-row">
-        <div class="stm-workbench-mode-bar" role="tablist">
-          <button type="button" class={tabMode === 'workbench' ? 'active' : ''} onClick={() => setTabMode('workbench')}>
-            排序与缝合
-          </button>
-          <button type="button" class={tabMode === 'library' ? 'active' : ''} onClick={() => setTabMode('library')}>
-            全局与预设库 ({names.length})
+      <div class="stm-resource-tabs" role="group" aria-label="预设工作台">
+        <button type="button" aria-pressed={tabMode === 'manage'} onClick={() => setTabMode('manage')}>排序管理</button>
+        <button type="button" aria-pressed={tabMode === 'stitch'} onClick={() => setTabMode('stitch')}>预设缝合</button>
+        <button type="button" aria-pressed={tabMode === 'library'} onClick={() => setTabMode('library')}>全局与预设库</button>
+      </div>
+      {tabMode === 'library' && (
+        <div class="stm-resource-library-actions">
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => void openImport()}>
+            <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
           </button>
         </div>
-        <button type="button" class="stn-btn stn-btn-small stm-workbench-import-btn" onClick={() => void openImport()} title="导入预设、世界书、正则或角色卡">
-          <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
-        </button>
-      </div>
-      {tabMode === 'workbench' ? (
-        <EmbeddedStitcherView domain="preset" targetName={focusPreset || undefined} />
+      )}
+      {tabMode !== 'library' ? (
+        <EmbeddedStitcherView domain="preset" view={tabMode} targetRequest={focusReq} />
       ) : (
         <div class={`stn-page-cols ${org ? 'one' : ''}`}>
           {!org && (
@@ -960,12 +963,14 @@ function WorldsPage() {
   void archiveVersion.value;
   void sourcesTick.value;
   const requestedBook = requestedWorldBook.value;
-  const [tabMode, setTabMode] = useState<'workbench' | 'library'>('workbench');
-  const [focusBook, setFocusBook] = useState(requestedBook ?? '');
+  const [tabMode, setTabMode] = useState<'manage' | 'stitch' | 'library'>('manage');
+  const [focusReq, setFocusReq] = useState<{ name: string; seq: number } | null>(() =>
+    requestedBook ? { name: requestedBook, seq: ++stitcherTargetSeq } : null,
+  );
   useEffect(() => {
     if (requestedBook === null) return;
-    setFocusBook(requestedBook);
-    setTabMode('workbench');
+    if (requestedBook) setFocusReq({ name: requestedBook, seq: ++stitcherTargetSeq });
+    setTabMode('manage');
     requestedWorldBook.value = null;
   }, [requestedBook]);
   const report = envReport.value;
@@ -988,7 +993,7 @@ function WorldsPage() {
     '';
   const org = organizing.value === 'world';
   return (
-    <div class="stn-page">
+    <div class={`stn-page${tabMode !== 'library' ? ' stm-resource-workbench-page' : ''}`}>
       <CompanionTakeoverBanner />
       {!org && missing.length > 0 && (
         <div class="stn-warn stn-row-between">
@@ -996,21 +1001,20 @@ function WorldsPage() {
           <button type="button" class="stn-btn stn-btn-primary stn-btn-small" disabled={busy} onClick={async () => { setBusy(true); try { await importAllMissingWorlds(); } finally { setBusy(false); } }}>全部导入</button>
         </div>
       )}
-      <div class="stm-workbench-top-row">
-        <div class="stm-workbench-mode-bar" role="tablist">
-          <button type="button" class={tabMode === 'workbench' ? 'active' : ''} onClick={() => setTabMode('workbench')}>
-            排序与缝合
-          </button>
-          <button type="button" class={tabMode === 'library' ? 'active' : ''} onClick={() => setTabMode('library')}>
-            全局与书库 ({names.length})
+      <div class="stm-resource-tabs" role="group" aria-label="世界书工作台">
+        <button type="button" aria-pressed={tabMode === 'manage'} onClick={() => setTabMode('manage')}>排序管理</button>
+        <button type="button" aria-pressed={tabMode === 'stitch'} onClick={() => setTabMode('stitch')}>世界书缝合</button>
+        <button type="button" aria-pressed={tabMode === 'library'} onClick={() => setTabMode('library')}>全局与书库</button>
+      </div>
+      {tabMode === 'library' && (
+        <div class="stm-resource-library-actions">
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => void openImport()}>
+            <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
           </button>
         </div>
-        <button type="button" class="stn-btn stn-btn-small stm-workbench-import-btn" onClick={() => void openImport()} title="导入世界书、预设或带世界书的角色卡">
-          <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
-        </button>
-      </div>
-      {tabMode === 'workbench' ? (
-        <EmbeddedStitcherView domain="worldbook" targetName={focusBook || activeCardBook || undefined} />
+      )}
+      {tabMode !== 'library' ? (
+        <EmbeddedStitcherView domain="worldbook" view={tabMode} targetRequest={focusReq} defaultTargetName={activeCardBook || undefined} />
       ) : (
         <div class={`stn-page-cols ${org ? 'one' : ''}`}>
           {!org && (
