@@ -89,6 +89,7 @@ import { mesLayoutOn, setMesLayout } from '../../shell/mesActions';
 import { compact, shellOn } from '../../shell/Shell';
 import { PresetScriptsSection, ScriptsPage } from './ScriptsPage';
 import { IllustGlobalPage } from './IllustGlobalPage';
+import { VoiceStudioPage } from './VoiceStudioPage';
 import { WishPoolPage } from './WishPoolPage';
 import { NotebookView } from '../NotebookView';
 import { AvatarRotationPage, AvatarRotationWorkspace } from './AvatarRotationPage';
@@ -1797,6 +1798,7 @@ const HORIZONTAL_GLOBAL_TABS: GlobalTab[] = [
   'cards',
   'personas',
   'illust',
+  'voice',
   'presets',
   'worlds',
   'models',
@@ -2070,6 +2072,7 @@ export function GlobalToolbox() {
   if (t === 'models') return <ModelsPage />;
   if (t === 'personas') return <PersonasPage />;
   if (t === 'illust') return <IllustGlobalPage />;
+  if (t === 'voice') return <VoiceStudioPage />;
   if (t === 'worlds') return <WorldsPage />;
   if (t === 'regex') return <RegexPage />;
   if (t === 'scripts') return <ScriptsPage />;
