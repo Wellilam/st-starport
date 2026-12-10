@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.2.22.js",
-  "css": "dist/style-3.2.22.css",
+  "js": "dist/entry-3.2.23.js",
+  "css": "dist/style-3.2.23.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.2.22",
+  "version": "3.2.23",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "GPT / CPA 生图改走服务端代发与落盘修复 + 预设全屏编辑与跨组箭头（PR #8）：① 星绘 GPT / OpenAI 生图默认改走酒馆与 Luker 服务端代转发（对话生图走 /api/sd/chat-image/generate 与 /api/backends/chat-completions/generate，标准图像走 /api/openai/generate-image，独立隔离 secret_id 绝不干扰主聊天密钥），全面支持服务端本机/内网 CPA 地址，并在服务端直接拉取外链图片转存进本地相册（彻底解决海外图床灰底裂图与画廊看不到图的问题，不可达外链明确弹出报错提示）；② 合入 PR #8，修复预设分组视图上下箭头跨组移动，并新增预设长条目一键全屏编辑。"
+  "stn_whats_new": "导演提示词与思维链纯净去污染 + 重生成楼层画廊历史图保留 + 人设衣柜与角色书架优化（PR #9）：① 移除凝视模式与五套 JSON 示例中的现代单品和手臂配饰点名清单，对齐正向「时代与视觉体系自洽」定调，保留星港三层极简思维链与情绪门控；② 修复重新生成该楼、右滑 Roll 或单卡重绘后此前生成的插图从「当前对话」画廊消失的问题（正文依旧严格隔离零残影，主动删除同步清理）；③ 合入 PR #9，全面优化人设衣柜、角色书架、角色卡就地编辑与切换人设时的历史头像轮换显示。"
 }

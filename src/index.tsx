@@ -57,6 +57,7 @@ import {
   collectCurrentChatGalleryRefs,
   installBaiBaiAutoTakeover,
   pruneChatIllustrationsByImagePaths,
+  readGalleryMessageIllustrations,
   readMessageIllustrations,
   reconcileMissingChatIllustrations,
 } from './tools/illust/engine';
@@ -514,6 +515,7 @@ async function init(): Promise<void> {
     },
     openStarPaint,
     readMessageIllustrations,
+    readGalleryMessageIllustrations,
     getChatGalleryImages: collectCurrentChatGalleryRefs,
     notifyImagesDeleted: pruneChatIllustrationsByImagePaths,
     reconcileMissingImages: reconcileMissingChatIllustrations,
