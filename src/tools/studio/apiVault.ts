@@ -660,6 +660,89 @@ export async function applyApiVaultEntry(rec: ApiVaultEntry): Promise<boolean> {
   });
 }
 
+/**
+ * 直接应用并连接当前填写的实时接口（不强制创建保险箱预设卡片；若填写了名称或带有 id 则一并保存至保险箱）。
+ */
+export async function applyLiveDirectApiConnection(draft: {
+  id?: string;
+  name?: string;
+  group?: string;
+  source: string;
+  url: string;
+  apiKey?: string;
+  model: string;
+}): Promise<boolean> {
+  const cleanName = String(draft.name ?? '').trim();
+  if (draft.id || cleanName) {
+    const saved = await saveApiVaultEntry({
+      id: draft.id,
+      name: cleanName || `${getApiSourceMeta(draft.source || 'custom').short} · ${draft.model || '直连接口'}`,
+      group: String(draft.group ?? '').trim(),
+      source: draft.source || 'custom',
+      url: draft.url || '',
+      apiKey: draft.apiKey || '',
+      model: draft.model || '',
+    });
+    return applyApiVaultEntry(saved);
+  }
+
+  ensureApiLiveEventsBound();
+  return withoutModelGuard(async () => {
+    const c = ctx();
+    const oai: Any = c.chatCompletionSettings ?? null;
+    const meta = getApiSourceMeta(draft.source || 'custom');
+    try {
+      detachNativeConnectionProfile();
+
+      const mainApiEl = document.querySelector<HTMLSelectElement>('#main_api');
+      if (mainApiEl && mainApiEl.value !== 'openai') dispatchValue(mainApiEl, 'openai');
+
+      const srcEl = document.querySelector<HTMLSelectElement>('#chat_completion_source');
+      if (srcEl && srcEl.value !== meta.value) dispatchValue(srcEl, meta.value);
+      if (oai) oai.chat_completion_source = meta.value;
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      const cleanUrl = String(draft.url ?? '').trim();
+      if (cleanUrl) {
+        if (meta.value === 'custom') {
+          dispatchValue(document.querySelector<HTMLElement>('#custom_api_url_text'), cleanUrl);
+          if (oai) oai.custom_url = cleanUrl;
+        } else {
+          dispatchValue(document.querySelector<HTMLElement>('#openai_reverse_proxy'), cleanUrl);
+          if (oai) oai.reverse_proxy = cleanUrl;
+        }
+      }
+
+      const cleanKey = String(draft.apiKey ?? '').trim();
+      if (cleanKey) {
+        await writeSecretKey(meta.secretKey, meta.keySel, cleanKey);
+      }
+
+      const cleanModel = String(draft.model ?? '').trim();
+      if (cleanModel) {
+        dispatchValue(document.querySelector<HTMLElement>(meta.modelSel), cleanModel);
+        if (meta.value === 'custom') {
+          dispatchValue(document.querySelector<HTMLElement>('#model_custom_select'), cleanModel);
+        }
+        if (oai && meta.modelField) oai[meta.modelField] = cleanModel;
+      }
+
+      c.saveSettingsDebounced?.();
+      const connBtn = document.querySelector<HTMLElement>('#api_button_openai');
+      if (connBtn) setTimeout(() => { try { connBtn.click(); } catch { /* ignore */ } }, 100);
+
+      setSavedActiveVaultId('');
+      apiLiveTick.value++;
+      toast('success', `已应用并连接 ${meta.short}${cleanModel ? ` · ${cleanModel}` : ''}`);
+      return true;
+    } catch (err) {
+      toast('warning', `连接接口失败：${(err as Error)?.message ?? '未知错误'}`);
+      return false;
+    }
+  });
+}
+
 function extractModelIds(payload: Any): string[] {
   const list = Array.isArray(payload?.data)
     ? payload.data

@@ -2,14 +2,16 @@
  * 全局工具箱各标签共用的零件：一行开关、全局正则列表、加全局世界书、切预设、插件开关。
  */
 import { trash } from '../../tools/trash';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { RegexOwner } from '../../core/cards';
 import { APP_NAME, confirmText, loaded, settings, toast } from '../../st/st';
 import { allCharacters, archiveVersion, currentPresetName, globalRegexScripts, installedExtensions, loose, moveRegex, presetNames, thumbnailUrl, worldNames } from '../../tools/cards/cards';
 import { bookOwners, globalValue, heldByCard, keepForOwner, setGlobal, trueGlobalWorlds } from '../../tools/env/setup';
 import { currentBookScopes } from '../../tools/flow/capture';
 import { extButtonHandlers, extDrawers, openDrawer } from '../../shell/drawers';
-import { envReport, refreshEnv, type EnvItem, type EnvSubItem } from '../../tools/env/env';
+import { nativeDrawersOn } from '../../shell/nativeMode';
+import { openGlobal, openStarPortExtensionSettings, openStarPortPreset, requestedRegex } from '../views';
+import { envReport, globalRegexItem, refreshEnv, type EnvItem, type EnvSubItem } from '../../tools/env/env';
 import { Chip, CheckMark, Toggle } from '../common';
 import { sourceFor } from '../../tools/sources';
 import { NotesSection, OK, Section, useOrganize } from './parts';
@@ -17,7 +19,9 @@ import { checkPluginUpdates, deletePlugin, pluginStates, updatePlugins } from '.
 import { ensurePluginsProbed, getProbedPluginSummary, pluginProbeTick } from '../../tools/pluginProbe';
 import { Popup, type Opt } from './setupParts';
 import { MoreMenu } from '../Menu';
+import { regexHubTick } from '../../tools/studio/regexHub';
 import { openPromptStitcher, stitcherAvailable } from '../../tools/ecosystem';
+import { ImeSearchInput } from './LibraryWorkbench';
 import type { ComponentChildren } from 'preact';
 
 const KIND_LABEL: Record<EnvItem['kind'], string> = {
@@ -112,7 +116,7 @@ export function SubItemList({ items, groupOff }: { items: EnvSubItem[]; groupOff
       {groupOff && <div class="stn-hint">上面的总开关关着，所以下面这些都不会运行。</div>}
       {items.length > 10 && (
         <div class="stn-sub-tools">
-          <input class="text_pole stn-input" placeholder="搜索正则…" value={filter} onInput={(e) => setFilter((e.currentTarget as HTMLInputElement).value)} />
+          <ImeSearchInput value={filter} onSearch={setFilter} placeholder="搜索正则…" />
           <label class="stn-check-row stn-check-inline"><CheckMark checked={onlyOn} onChange={setOnlyOn} /><span class="stn-check-text"><span>只看开着的</span></span></label>
         </div>
       )}
@@ -147,19 +151,23 @@ function RegexMore({ id, name, busy, onMove }: { id: string; name: string; busy:
  * 「全局正则」卡片：一行一条，开关和 ⋯（编辑、移到角色卡或预设）。
  * 标题右边「管理」：每行变成勾选框，底部一条「删除」（和预设、世界书、美化的库一样）；页面上只留这一块（RegexPage）。
  */
-export function GlobalRegexList({ items, footer }: { items: EnvItem[]; footer?: ComponentChildren }) {
+export function GlobalRegexList({ footer }: { footer?: ComponentChildren }) {
   void archiveVersion.value;
+  void envReport.value;
+  void regexHubTick.value;
   const scripts = globalRegexScripts();
-  const byId = new Map(items.map((i) => [i.id, i]));
+  const [limit, setLimit] = useState(40);
+  const visible = scripts.slice(0, limit);
   const [moving, setMoving] = useState(false);
   const move = async (list: Parameters<typeof moveRegex>[0]) => { setMoving(true); try { await moveRegex(list); } finally { setMoving(false); } };
   const org = useOrganize('regex');
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const allOn = scripts.length > 0 && scripts.every((r) => picked.includes(r.id));
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const allOn = scripts.length > 0 && scripts.every((r) => pickedSet.has(r.id));
   const done = () => { org.stop(); setPicked([]); };
   const del = async () => {
-    const list = scripts.filter((r) => picked.includes(r.id));
+    const list = scripts.filter((r) => pickedSet.has(r.id));
     if (!list.length) return;
     const shown = list.length <= 6 ? list.map((r) => `「${r.scriptName}」`).join('') : `${list.slice(0, 6).map((r) => `「${r.scriptName}」`).join('')} 等 ${list.length} 条`;
     if (!(await confirmText(`删除 ${list.length} 条全局正则？`, `${shown}　删除前自动备份。删除后 15 秒内可撤销。`, '删除'))) return;
@@ -175,23 +183,29 @@ export function GlobalRegexList({ items, footer }: { items: EnvItem[]; footer?: 
   return (
     <Section title="全局正则" hint={org.on ? undefined : '对所有卡生效'} actions={actions}>
       <div ref={org.ref} class="stn-folder-list">
-        {org.on ? scripts.map((r) => (
-          <label key={r.id} class={`stn-pickrow ${picked.includes(r.id) ? 'on' : ''}`}>
-            <input type="checkbox" checked={picked.includes(r.id)} onChange={() => setPicked((cur) => (cur.includes(r.id) ? cur.filter((x) => x !== r.id) : [...cur, r.id]))} />
+        {org.on ? visible.map((r) => (
+          <label key={r.id} class={`stn-pickrow ${pickedSet.has(r.id) ? 'on' : ''}`}>
+            <input type="checkbox" checked={pickedSet.has(r.id)} onChange={() => setPicked((cur) => (cur.includes(r.id) ? cur.filter((x) => x !== r.id) : [...cur, r.id]))} />
             <span class="stn-navrow-main"><span class="stn-navrow-title">{r.scriptName || '(未命名正则)'}</span><span class="stn-navrow-sub">{r.disabled ? '关着' : '开着'}</span></span>
           </label>
-        )) : scripts.map((r) => {
-          const live = byId.get(`rx:g:${r.id ?? r.scriptName}`);
-          // 显示、修改真正的全局：正在聊的卡单独停用 / 启用的，按进卡前的算，改了等离开这张卡再换上
-          const item = live && { ...live, enabled: !!globalValue(`r:${r.id}`), toggle: (on: boolean) => setGlobal(`r:${r.id}`, on) };
-          const name = r.scriptName || '(未命名正则)';
-          const more = <RegexMore id={String(r.id)} name={name} busy={moving} onMove={(id, to) => { void move([{ id, to }]); }} />;
+        )) : visible.map((r) => {
+          const item = globalRegexItem(r);
+          // Show the global value even while the active card is using its own override.
+          if (r.id) {
+            item.enabled = (globalValue(`r:${r.id}`) as boolean | undefined) ?? item.enabled;
+            item.toggle = (on) => setGlobal(`r:${r.id}`, on);
+          } else {
+            item.toggle = undefined;
+          }
           return (
-            <div key={r.id} class="stn-owner-row">
-              {item ? <ItemRow item={item} more={more} /> : <div class="stn-env-item"><span class="stn-env-name">{name}</span>{more}</div>}
+            <div key={item.id} class="stn-owner-row">
+              <ItemRow item={item} more={<RegexMore id={String(r.id)} name={item.name} busy={moving} onMove={(id, to) => { void move([{ id, to }]); }} />} />
             </div>
           );
         })}
+        {scripts.length > limit && <button type="button" class="stn-btn stn-btn-small" onClick={() => setLimit(limit + 40)}>
+          显示更多（还有 {scripts.length - limit} 条）
+        </button>}
         {!scripts.length && <small class="stn-muted">没有全局正则。</small>}
       </div>
       {org.on ? (
@@ -204,9 +218,18 @@ export function GlobalRegexList({ items, footer }: { items: EnvItem[]; footer?: 
   );
 }
 
-/** Open ST's own regex manager (create / edit / import) inside the 扩展·正则 panel. */
-/** Open an extension's section in 扩展 (expand it and scroll to it). */
+/** Open ST's own regex manager (create / edit / import) inside the 扩展·正则 panel, or StarPort's inline host by default. */
 function openExtensionSection(selector: string | HTMLElement, then?: (box: HTMLElement) => void): void {
+  if (!nativeDrawersOn.value) {
+    openStarPortExtensionSettings(selector, { asSheet: true });
+    if (then) {
+      setTimeout(() => {
+        const box = typeof selector === 'string' ? document.querySelector<HTMLElement>(selector) : selector;
+        if (box) then(box);
+      }, 220);
+    }
+    return;
+  }
   openDrawer('extensions');
   setTimeout(() => {
     const box = typeof selector === 'string' ? document.querySelector<HTMLElement>(selector) : selector;
@@ -221,14 +244,30 @@ function openExtensionSection(selector: string | HTMLElement, then?: (box: HTMLE
   }, 350);
 }
 
-/** 酒馆的「正则」面板；`list` 指定滚到全局 / 这张卡 / 预设哪一组。 */
+/** 正则工作台；未开启原生抽屉模式时直接进入星航台正则页，否则回退酒馆原生正则区。 */
 export function openRegexManager(list?: 'global' | 'scoped' | 'preset'): void {
+  if (!nativeDrawersOn.value) {
+    const scope = list === 'scoped' ? 'character' : list === 'preset' ? 'preset' : list === 'global' ? 'global' : 'all';
+    requestedRegex.value = { scope };
+    openGlobal('regex', { asSheet: true });
+    return;
+  }
   const id = list === 'scoped' ? '#saved_scoped_scripts' : list === 'preset' ? '#saved_preset_scripts' : list === 'global' ? '#saved_regex_scripts' : '';
   openExtensionSection('.regex_settings', () => { if (id) document.querySelector<HTMLElement>(id)?.scrollIntoView({ block: 'start' }); });
 }
 
-/** Open ST's own editor for one regex script (the same as its ✎ in 扩展 › 正则); falls back to the regex panel. */
+/** Open editor for one regex script: defaults to StarPort's inline RegexHub editor unless native mode is on. */
 export function editRegex(id: string): void {
+  if (!nativeDrawersOn.value) {
+    const scope = document.querySelector(`#saved_scoped_scripts [id="${CSS.escape(id)}"]`)
+      ? 'character'
+      : document.querySelector(`#saved_preset_scripts [id="${CSS.escape(id)}"]`)
+        ? 'preset'
+        : 'global';
+    requestedRegex.value = { scope, id };
+    openGlobal('regex', { asSheet: true });
+    return;
+  }
   for (const list of ['#saved_regex_scripts', '#saved_scoped_scripts', '#saved_preset_scripts']) {
     const btn = document.querySelector<HTMLElement>(`${list} [id="${CSS.escape(id)}"] .edit_existing_regex`);
     if (btn) { btn.click(); return; }
@@ -236,8 +275,12 @@ export function editRegex(id: string): void {
   openRegexManager();
 }
 
-/** 酒馆助手的面板（脚本库在里面）。 */
+/** 脚本面板：默认直达星航台脚本页，开启原生模式时打开酒馆助手折叠块。 */
 export function openScriptManager(): void {
+  if (!nativeDrawersOn.value) {
+    openGlobal('scripts', { asSheet: true });
+    return;
+  }
   openExtensionSection('#tavern_helper');
 }
 
@@ -325,9 +368,9 @@ export function PresetPicker() {
         {!names.includes(global) && <option value={global}>{global}</option>}
         {names.map((n) => <option key={n} value={n}>{n}</option>)}
       </select>
-      <button class="stn-btn" onClick={() => openDrawer('preset')}>编辑预设</button>
+      <button class="stn-btn" onClick={() => (nativeDrawersOn.value ? openDrawer('preset') : openStarPortPreset(global))}>编辑预设</button>
     </div>
-    {hasStitcher && (
+    {nativeDrawersOn.value && hasStitcher && (
       <div class="stn-row stm-stitcher-row">
         <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('manage')}><i class="fa-solid fa-up-down-left-right" /> 自由拖排条目 ↗</button>
         <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('preset')}><i class="fa-solid fa-scissors" /> 双栏拆解缝合 ↗</button>

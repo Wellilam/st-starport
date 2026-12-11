@@ -10,7 +10,8 @@ import { useEffect } from 'preact/hooks';
 import type { RegexScope } from '../tools/studio/regexHub';
 
 export type ViewId = 'flow' | 'vars' | 'card' | 'greetings' | 'illust' | 'voice' | 'notebook' | 'global';
-export type GlobalTab = 'cards' | 'presets' | 'models' | 'personas' | 'illust' | 'voice' | 'worlds' | 'regex' | 'scripts' | 'plugins' | 'looks' | 'notebook' | 'backup' | 'wishes';
+export type GlobalTab = 'cards' | 'presets' | 'models' | 'personas' | 'illust' | 'voice' | 'worlds' | 'regex' | 'scripts' | 'plugins' | 'looks' | 'settings' | 'notebook' | 'backup' | 'wishes';
+export type LooksSubMode = 'lib' | 'backgrounds' | 'fonts' | 'lab' | 'palette' | 'assets';
 
 export const VIEW_LABELS: Record<ViewId, string> = {
   card: '本卡配套',
@@ -43,13 +44,13 @@ export interface GlobalTabGroup {
 }
 
 export const GLOBAL_TAB_GROUPS: GlobalTabGroup[] = [
-  { id: 'create', label: '角色与生图', shortLabel: '角色与生图', icon: 'fa-wand-magic-sparkles', tabs: ['cards', 'personas', 'illust', 'voice'] },
-  { id: 'prompt', label: '预设与世界', shortLabel: '预设与世界', icon: 'fa-book-atlas', tabs: ['presets', 'worlds', 'models', 'regex'] },
-  { id: 'ext', label: '美化与插件', shortLabel: '美化与插件', icon: 'fa-compass', tabs: ['looks', 'plugins', 'scripts'] },
-  { id: 'data', label: '手账与备份', shortLabel: '手账与备份', icon: 'fa-box-archive', tabs: ['notebook', 'backup', 'wishes'] },
+  { id: 'create', label: '角色与视听', shortLabel: '角色与视听', icon: 'fa-wand-magic-sparkles', tabs: ['cards', 'personas', 'illust', 'voice'] },
+  { id: 'prompt', label: '核心配置', shortLabel: '核心配置', icon: 'fa-book-atlas', tabs: ['presets', 'worlds', 'models', 'regex'] },
+  { id: 'ext', label: '外观与扩展', shortLabel: '外观与扩展', icon: 'fa-compass', tabs: ['looks', 'plugins', 'scripts'] },
+  { id: 'data', label: '记录与工具', shortLabel: '记录与工具', icon: 'fa-box-archive', tabs: ['settings', 'notebook', 'backup', 'wishes'] },
 ];
 
-export const GLOBAL_TABS: GlobalTab[] = ['cards', 'presets', 'models', 'personas', 'illust', 'voice', 'worlds', 'regex', 'looks', 'plugins', 'scripts', 'notebook', 'backup', 'wishes'];
+export const GLOBAL_TABS: GlobalTab[] = ['cards', 'presets', 'models', 'personas', 'illust', 'voice', 'worlds', 'regex', 'looks', 'plugins', 'scripts', 'settings', 'notebook', 'backup', 'wishes'];
 export const GLOBAL_TAB_LABELS: Record<GlobalTab, string> = {
   cards: '角色总表',
   presets: '预设',
@@ -62,6 +63,7 @@ export const GLOBAL_TAB_LABELS: Record<GlobalTab, string> = {
   scripts: '脚本',
   plugins: '扩展',
   looks: '主题美化',
+  settings: '常规设置',
   notebook: '手账',
   backup: '备份',
   wishes: '许愿池',
@@ -79,6 +81,7 @@ export const GLOBAL_TAB_ICONS: Record<GlobalTab, string> = {
   scripts: 'fa-scroll',
   plugins: 'fa-puzzle-piece',
   looks: 'fa-palette',
+  settings: 'fa-user-cog',
   notebook: 'fa-book-open',
   backup: 'fa-box-archive',
   wishes: 'fa-paper-plane',
@@ -98,7 +101,7 @@ export type VoiceStudioTab = 'conn' | 'voices' | 'cast' | 'read';
 export const sheetStandaloneVoice = signal(false);
 /** 「星声」当前激活的子分页。 */
 export const voiceStudioTab = signal<VoiceStudioTab>('conn');
-export const globalTab = signal<GlobalTab>('cards');
+export const globalTab = signal<GlobalTab>('personas');
 /** True when the three-column shell is active (desktop and switched on). Kept in sync by Shell. */
 export const shellActive = signal(false);
 /** 顶栏点人设头像时置 true，由「角色档案 › 用户人设」接住并展开人设选择框。 */
@@ -135,7 +138,8 @@ const LEGACY: Record<string, { view: ViewId; tab?: GlobalTab }> = {
   bindings: { view: 'global', tab: 'cards' }, table: { view: 'global', tab: 'cards' },
   presets: { view: 'global', tab: 'presets' }, models: { view: 'global', tab: 'models' }, worlds: { view: 'global', tab: 'worlds' },
   regex: { view: 'global', tab: 'regex' }, scripts: { view: 'global', tab: 'scripts' }, plugins: { view: 'global', tab: 'plugins' }, backup: { view: 'global', tab: 'backup' },
-  looks: { view: 'global', tab: 'looks' }, themes: { view: 'global', tab: 'looks' },
+  looks: { view: 'global', tab: 'looks' }, themes: { view: 'global', tab: 'looks' }, backgrounds: { view: 'global', tab: 'looks' },
+  settings: { view: 'global', tab: 'settings' },
   memo: { view: 'notebook' }, memos: { view: 'notebook' }, quotes: { view: 'notebook' }, scrapbook: { view: 'notebook' },
   wish: { view: 'global', tab: 'wishes' }, wishes: { view: 'global', tab: 'wishes' }, feedback: { view: 'global', tab: 'wishes' },
 };
@@ -148,7 +152,13 @@ export function resolveView(name: string): { view: ViewId; tab?: GlobalTab } | n
 /** 外部（如酒馆世界书抽屉或世界书详情）指定直达「星航台 › 世界书工作台」并自动选中的世界书名。 */
 export const requestedWorldBook = signal<string | null>(null);
 export const requestedPreset = signal<string | null>(null);
+export const requestedPresetParamField = signal<'context' | 'reply' | null>(null);
 export const requestedRegex = signal<{ scope: 'all' | RegexScope; id?: string } | null>(null);
+export const activeLooksSubMode = signal<LooksSubMode>('lib');
+export const requestedLooksSubMode = signal<LooksSubMode | null>(null);
+export const requestedPluginFocus = signal<{ target: string | HTMLElement; seq: number } | null>(null);
+export const requestedSettingsFocus = signal<'formatting' | null>(null);
+let pluginFocusSeq = 0;
 
 export const requestedWardrobeTarget = signal<{ avatarId: string } | null>(null);
 interface GlobalOpenOptions { asSheet?: boolean; wardrobeAvatarId?: string }
@@ -165,6 +175,27 @@ export function openStarPortWorldbook(bookName?: string, options?: GlobalOpenOpt
 export function openStarPortPreset(presetName?: string, options?: GlobalOpenOptions): void {
   requestedPreset.value = presetName?.trim() ?? '';
   openGlobal('presets', options);
+}
+
+export function openStarPortPresetParams(field: 'context' | 'reply' = 'context', options?: GlobalOpenOptions): void {
+  requestedPresetParamField.value = field;
+  openGlobal('presets', options);
+}
+
+export function openStarPortBackgrounds(options?: GlobalOpenOptions): void {
+  activeLooksSubMode.value = 'backgrounds';
+  requestedLooksSubMode.value = 'backgrounds';
+  openGlobal('looks', options);
+}
+
+export function openStarPortExtensionSettings(target?: string | HTMLElement, options?: GlobalOpenOptions): void {
+  requestedPluginFocus.value = { target: target ?? '', seq: ++pluginFocusSeq };
+  openGlobal('plugins', options);
+}
+
+export function openStarPortSettings(focus?: 'formatting', options?: GlobalOpenOptions): void {
+  requestedSettingsFocus.value = focus ?? null;
+  openGlobal('settings', options);
 }
 
 export function openGlobal(tab?: GlobalTab, { asSheet = false, wardrobeAvatarId }: GlobalOpenOptions = {}): void {

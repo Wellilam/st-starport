@@ -28,7 +28,7 @@ export const ACCENTS: { id: string; label: string; color: string }[] = [
 /** 工具箱自带的三套美化。preview 只用来在「美化」标签里画小样。 */
 export const LOOKS: { id: string; label: string; desc: string; preview: { canvas: string; panel: string; text: string; sub: string } }[] = [
   { id: 'dark', label: '午夜深海', desc: '苹果风冷调午夜深色，干净克制不刺眼', preview: { canvas: '#0d1117', panel: '#181f2c', text: '#edf0f6', sub: '#8e9bb2' } },
-  { id: 'light', label: '纯净浅昼', desc: '米白书页浅色，白天读长文清爽', preview: { canvas: '#f8f7f3', panel: '#ffffff', text: '#1a1d24', sub: '#6f7685' } },
+  { id: 'light', label: '纯净浅昼', desc: '浅灰衬白，层次清晰', preview: { canvas: '#f5f5f5', panel: '#ffffff', text: '#1a1a1a', sub: '#606060' } },
   { id: 'warm', label: '护眼暖纸', desc: '暖黄纸色，长篇久看不累', preview: { canvas: '#f4ecd8', panel: '#faf4e4', text: '#3b2f22', sub: '#8d7c63' } },
 ];
 export const lookId = signal('dark');
@@ -443,18 +443,23 @@ export const stThemes = signal<StTheme[]>([]);
 export const themesLoading = signal(false);
 
 /** All theme files, read the same way ST reads them on start-up (no side effects). */
+let themeListRequest = 0;
+
 export async function loadThemes(): Promise<void> {
+  const request = ++themeListRequest;
   themesLoading.value = true;
   try {
     const res = await fetch('/api/settings/get', { method: 'POST', headers: ctx().getRequestHeaders(), body: '{}' });
     const j = await res.json();
     const list: StTheme[] = Array.isArray(j?.themes) ? j.themes : [];
+    if (request !== themeListRequest) return;
     stThemes.value = list.filter((t) => t && typeof t.name === 'string').sort((a, b) => a.name.localeCompare(b.name, 'zh'));
   } catch {
     // Fall back to the names in ST's own dropdown.
+    if (request !== themeListRequest) return;
     stThemes.value = [...document.querySelectorAll<HTMLOptionElement>('#themes option')].map((o) => ({ name: o.value }));
   } finally {
-    themesLoading.value = false;
+    if (request === themeListRequest) themesLoading.value = false;
   }
 }
 

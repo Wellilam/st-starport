@@ -6701,6 +6701,7 @@ function renderWardrobeModalContent({ force = false } = {}) {
               <span data-pw-scan-label role="status"></span><strong data-pw-scan-count></strong>
             </div><progress aria-label="扫描使用统计进度"></progress>
           </div></div>` : ''}
+          ${isEmbedded && !reordering ? '<div class="st-pw-mobile-band" aria-hidden="true"></div>' : ''}
           ${reordering ? '' : compactPrefs}
           ${reordering || isEmbedded ? '' : renderMultiSelectToolbarHtml(settings, hostChars, currentCharName, availableBooks)}`}
 
@@ -8729,18 +8730,17 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
       }
       syncCollapsedSectionsToSettings();
       invalidateRenderedHtmlCache();
+      const menu = foldButton.closest('details');
+      if (menu) menu.open = false;
       rerenderPanels();
-      if (embedded) {
-        const replacement = modal.querySelector('.st-pw-fold-all-btn');
-        const menu = replacement?.closest('details');
-        if (menu) menu.open = true;
-      }
     });
   }
 
   modal.querySelectorAll('.st-pw-sync-cloud-avatars-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
+      const menu = btn.closest('details');
+      if (menu) menu.open = false;
       await refreshDiskAvatarSet();
       await runUniversalNativeAvatarHarvest({ manual: true });
     });

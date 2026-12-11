@@ -11,7 +11,16 @@ import { BgShadeRow } from './BgShadeRow';
 import { signal } from '@preact/signals';
 import { createPortal } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { moveGlobalTab, resolveOrderedGlobalTabs, toggleGlobalTabVisible, type GlobalTabPrefs } from '../../core/tabPrefs';
+import {
+  MAX_PINNED_GLOBAL_TABS,
+  desktopGlobalTabOrder,
+  pinGlobalTab,
+  resolveOrderedGlobalTabs,
+  setPinnedGlobalTabs,
+  toggleGlobalTabVisible,
+  unpinGlobalTab,
+  type GlobalTabPrefs,
+} from '../../core/tabPrefs';
 import { APP_NAME, askText, confirmText, ctx, currentCharacter, loaded, saveSettings, settings, toast, type Any } from '../../st/st';
 import { createPersona, currentPersona, deletePersona, lockChatPersona, personaCards, personaDesc, personaImage, personaLabel, personaName, personaThumb, personaTitle, pickAvatar, renamePersona, setPersonaAvatar, setPersonaDesc, setPersonaTitle, switchUserAvatarSafely, type PickedAvatar } from '../../st/personas';
 import {
@@ -22,13 +31,13 @@ import {
   cardsMissingWorld,
   cardsWithRegexSummary,
   currentPresetName,
+  globalRegexScripts,
   dropRecord,
   exportArchive,
   importAllMissingWorlds,
   importArchive,
   presetNames,
   presetPromptGroupCount,
-  presetRegexCount,
   presetsWithRegexCounts,
   relink,
   setCardTheme,
@@ -38,9 +47,9 @@ import {
   zhCompare,
   type CardInfo,
 } from '../../tools/cards/cards';
-import { envReport, refreshEnv, type EnvItem } from '../../tools/env/env';
+import { envReport, refreshEnv } from '../../tools/env/env';
 import { currentBookScopes } from '../../tools/flow/capture';
-import { compareVersions, renameSeries, setSeries, sourceFor, sourcesTick, suggestSeries, updateSource, type SourceKind } from '../../tools/sources';
+import { compareVersions, setSeries, sourceFor, sourcesTick, updateSource, type SourceKind } from '../../tools/sources';
 import { openDrawer } from '../../shell/drawers';
 import { shortSaveName } from '../../shell/recent';
 import { openBookInEditor } from '../../shell/worldNote';
@@ -48,14 +57,53 @@ import { Empty, NavRow, CheckRow, Tag, Toggle, useTokenCount } from '../common';
 import { attachBook, detachBook, globalValue, heldByCard, keptForCard, modelHolder, presetModel, setCardItem, setGlobal, setGlobalModel, setPresetModel, trueGlobalWorlds } from '../../tools/env/setup';
 import { currentModel, modelLabel, modelsApply, presetBindsConnection, presetConnection, sameModel, SOURCE_LABEL, stModelList, type ModelChoice } from '../../tools/model';
 import type { ComponentChildren } from 'preact';
-import { currentDetail, detailStack, GLOBAL_TAB_GROUPS, GLOBAL_TAB_ICONS, GLOBAL_TAB_LABELS, globalTab, goBack, openDetail, openStarPortPreset, openStarPortWorldbook, requestedPreset, requestedWardrobeTarget, requestedWorldBook, setGlobalTab, VIEW_LABELS, type GlobalTab } from '../views';
+import { nativeDrawersOn } from '../../shell/nativeMode';
+import {
+  activeLooksSubMode,
+  currentDetail,
+  detailStack,
+  GLOBAL_TAB_GROUPS,
+  GLOBAL_TAB_ICONS,
+  GLOBAL_TAB_LABELS,
+  globalTab,
+  goBack,
+  openDetail,
+  openStarPortPreset,
+  openStarPortWorldbook,
+  requestedLooksSubMode,
+  requestedPluginFocus,
+  requestedPreset,
+  requestedPresetParamField,
+  requestedSettingsFocus,
+  requestedWardrobeTarget,
+  requestedWorldBook,
+  setGlobalTab,
+  VIEW_LABELS,
+  type GlobalTab,
+  type LooksSubMode,
+} from '../views';
+import { ExtensionSettingsHost } from '../ExtensionSettingsHost';
+import { GeneralSettingsPage } from './GeneralSettingsPage';
+import { PresetParamsView } from './PresetParamsView';
 import { getBoundScriptsForTheme, listGlobalScriptOptions, themeBindTick, toggleThemeScriptBinding } from '../../tools/studio/themeBind';
 import { thInstalled, thTick } from '../../tools/scripts/th';
 import { ApiVaultSection } from './ApiVaultSection';
 import { MvuApiConfigCard } from '../MvuApiConfigCard';
-import { apiLiveTick } from '../../tools/studio/apiVault';
+import { apiLiveTick, apiVaultEntries, apiVaultLoaded, ensureApiVaultLoaded } from '../../tools/studio/apiVault';
+import { studioTick, themeModsMap, updateThemePalette } from '../../tools/studio/themeStudio';
 import { RegexHubSection } from './RegexHubSection';
 import { BigAvatarStudioCard, CoversAndTextsPanel, FontsTypoPanel, MaterialLabPanel, PaletteRemapPanel } from './ThemeStudioView';
+import {
+  BottomSheetDrawer,
+  ChatBackgroundSection,
+  CollapsibleSectionCard,
+  FullScreenCharacterPicker,
+  FullScreenGlobalWorldPicker,
+  FullScreenPresetModelPicker,
+  LazyFolderList,
+  SymmetricDetailHead,
+  type DetailOverflowItem,
+} from './LibraryWorkbench';
 import { perfEngineOn, perfFloorWindowOn, setPerfEngineEnabled, setPerfFloorWindowEnabled } from '../../tools/perfEngine';
 import { lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from '../../tools/deleteScrollGuard';
 import { openFloorCatalog, tapPureReadingOn, setTapPureReadingEnabled } from '../FloorCatalogDialog';
@@ -66,14 +114,16 @@ import { askUpdate, checkForUpdate, checkingUpdate, installedVersion, newVersion
 import { DropHint, ImportButton, installWindowDrop, openImport, useDropImport, windowDrag } from '../quickImport';
 import { getCompatStorage, STN_LOOK } from '../../core/legacyCompat';
 import { CardPage } from './CardPage';
-import { AddGlobalWorld, GlobalRegexList, GlobalWorldList, ItemRow, openRegexManager, PluginList, PresetPicker, SubItemList } from './GlobalPage';
+import { GlobalRegexList, ItemRow, openRegexManager, PluginList, SubItemList } from './GlobalPage';
 import { trash, TRASH_LABEL, type TrashKind } from '../../tools/trash';
+import { isBuiltinOnlyTheme } from '../../tools/nativeThemeTrash';
 import { charsTick } from '../../shell/characters';
 import { bindPersona, NotesSection, organizing, personaTick, Section, unbindPersona, useOrganize, watchPersonas } from './parts';
 import { QUOTE_COLORS, type LookKind } from '../../core/quote';
 import { personaStatus } from '../../shell/StatusBar';
 import { CardsTablePage } from './CardsTable';
-import { ScopePage } from './scope';
+import { scopeSegment, ScopePage, ScopeRows, useScopeData } from './scope';
+import { regexHubTick } from '../../tools/studio/regexHub';
 import { LOOK_COPY, LOOK_NAME } from '../copy';
 import {
   applyWardrobeSnapshot,
@@ -136,328 +186,43 @@ function openWorldInST(name: string): void {
   setTimeout(() => openBookInEditor(name), 300);
 }
 
-/** Group names by series; items without one go to the end, one group each? No — together under 其他. */
-function groupBySeries(kind: SourceKind, names: string[]): { series: string; names: string[] }[] {
-  const by = new Map<string, string[]>();
-  for (const n of names) {
-    const s = sourceFor(kind, n).series;
-    by.set(s, [...(by.get(s) ?? []), n]);
-  }
-  const groups = [...by.entries()].filter(([s]) => s).sort(([a], [b]) => zhCompare(a, b)).map(([series, ns]) => ({
-    series,
-    names: ns.sort((x, y) => compareVersions(sourceFor(kind, x).version, sourceFor(kind, y).version) || zhCompare(x, y)),
-  }));
-  const rest = by.get('') ?? [];
-  if (rest.length) groups.push({ series: '', names: rest.sort((x, y) => zhCompare(x, y)) });
-  return groups;
-}
-
-/**
- * 「名字相近」的提示：平时只占一行小字，点「看看」才展开。
- * 点「不用」记下来（存在设置里），以后打开也不再提这一组。
- */
-function SeriesSuggestions({ kind, names }: { kind: SourceKind; names: string[] }) {
-  void sourcesTick.value;
-  const [open, setOpen] = useState(false);
-  const [, bump] = useState(0);
-  const no = settings().seriesNoSuggest?.[kind] ?? [];
-  const list = suggestSeries(kind, names).filter((g) => !no.includes(g.series));
-  if (!list.length) return null;
-  const setNo = (next: string[]) => {
-    const s = settings();
-    s.seriesNoSuggest ??= {};
-    s.seriesNoSuggest[kind] = next;
-    saveSettings();
-    bump((n) => n + 1);
-  };
-  const dismiss = (series: string) => setNo([...new Set([...no, series])]);
-  // 收起时的「忽略」：这一次提醒的几组一起忽略，8 秒内可以撤销（之后没有地方能找回来）
-  const dismissAll = () => {
-    const before = no;
-    setNo([...new Set([...no, ...list.map((g) => g.series)])]);
-    toast('success', `已忽略 ${list.length} 组名字相近的提醒。点这里撤销。`, APP_NAME, { timeOut: 8000, onclick: () => setNo(before) });
-  };
-  if (!open) {
-    return (
-      <div class="stn-series-tip-row">
-        <button type="button" class="stn-series-tip" onClick={() => setOpen(true)}>
-          <i class="fa-solid fa-lightbulb" /> 有 {list.length} 组名字相近，可以各放进一个文件夹 <span class="stn-series-tip-go">查看 <i class="fa-solid fa-chevron-down" /></span>
-        </button>
-        <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" onClick={dismissAll}>忽略</button>
-      </div>
-    );
-  }
-  return (
-    <div class="stn-series-suggest">
-      {list.map((g) => (
-        <div key={g.series} class="stn-hint stn-row-between">
-          <span>{g.names.length} 个名字里都有「{g.series}」。</span>
-          <span class="stn-row">
-            <button type="button" class="stn-btn stn-btn-small" onClick={() => dismiss(g.series)}>忽略</button>
-            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => setSeries(kind, g.names, g.series)}>移入「{g.series}」文件夹</button>
-          </span>
-        </div>
-      ))}
-      <button type="button" class="stn-linkbtn stn-self-start" onClick={() => setOpen(false)}>收起</button>
-    </div>
+function useDesktopLibrarySplit(hostRef: { current: HTMLElement | null }): boolean {
+  const [wide, setWide] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 900px)').matches
+      : false,
   );
-}
+  const [inDock, setInDock] = useState(false);
 
-/** 哪些文件夹收起来了：按种类记在浏览器里（只是看的方式，不用同步）。 */
-const COLLAPSE_KEY = 'stn-series-collapsed';
-function readCollapsed(): Record<string, string[]> {
-  try { return JSON.parse(getCompatStorage(COLLAPSE_KEY) ?? '{}'); } catch { return {}; }
-}
-
-/** 一个文件夹：标题行点一下收起 / 展开，右边 ⋯ 里重命名、删除文件夹（里面的东西留着）。 */
-function Folder({ kind, name, count, managing, children }: { kind: SourceKind & TrashKind; name: string; count: number; managing: boolean; children: preact.ComponentChildren }) {
-  const [collapsed, setCollapsed] = useState(() => (readCollapsed()[kind] ?? []).includes(name));
-  const toggle = () => {
-    const all = readCollapsed();
-    const set = new Set(all[kind] ?? []);
-    if (collapsed) set.delete(name); else set.add(name);
-    all[kind] = [...set];
-    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(all)); } catch { /* ignore */ }
-    setCollapsed(!collapsed);
-  };
-  const rename = async () => {
-    const to = await askText('重命名文件夹', name, '保存');
-    if (to && to !== name) renameSeries(kind, name, to);
-  };
-  const remove = async () => {
-    if (await confirmText(`删除文件夹「${name}」？`, `里面的 ${count} 个${TRASH_LABEL[kind]}会保留在库中，不会被删除。`, '删除文件夹')) renameSeries(kind, name, '');
-  };
-  return (
-    <div class={`stn-folder ${collapsed ? 'collapsed' : ''}`}>
-      <div class="stn-folder-head">
-        <button type="button" class="stn-folder-toggle" aria-expanded={!collapsed} onClick={toggle}>
-          <i class={`fa-solid ${collapsed ? 'fa-chevron-right' : 'fa-chevron-down'} fa-fw stn-folder-caret`} />
-          <i class={`fa-solid ${collapsed ? 'fa-folder' : 'fa-folder-open'} fa-fw stn-folder-icon`} />
-          <span class="stn-folder-name">{name}</span>
-          <span class="stn-folder-count">{count}</span>
-        </button>
-        {!managing && <MoreMenu title={name} items={[
-          { icon: 'fa-pen', text: '重命名', onClick: () => { void rename(); } },
-          { icon: 'fa-trash-can', text: '删除文件夹', danger: true, onClick: () => { void remove(); } },
-        ]} />}
-      </div>
-      {!collapsed && <div class="stn-folder-items">{children}</div>}
-    </div>
-  );
-}
-
-/**
- * 「X 库」：一张卡片，上面是文件夹，下面是没放进文件夹的。标题右边「新建文件夹」「管理」。
- * 管理：每行变成勾选框，底部一条「移到文件夹」「删除」，一次处理很多个；页面上只留这一块（useOrganize）。
- * 新建文件夹：起好名字后直接进管理，选好放进去的（文件夹存在每一项身上，空文件夹存不下来）。
- * 正在用的（`locked` 返回原因）可以选、可以移，只是不能删。
- */
-/** 自动按【系列名】或 [系列名] 前缀把未归档散项收成虚拟折叠夹（≥2 项成夹，默认收起，避免预设/世界书列表一拉十屏）。 */
-function AutoPrefixFolder({ prefix, count, defaultCollapsed, children }: { prefix: string; count: number; defaultCollapsed: boolean; children: preact.ComponentChildren }) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed);
-  return (
-    <div class={`stn-folder ${collapsed ? 'collapsed' : ''}`}>
-      <div class="stn-folder-head">
-        <button type="button" class="stn-folder-toggle" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
-          <i class={`fa-solid ${collapsed ? 'fa-chevron-right' : 'fa-chevron-down'} fa-fw stn-folder-caret`} />
-          <i class={`fa-solid ${collapsed ? 'fa-folder' : 'fa-folder-open'} fa-fw stn-folder-icon`} />
-          <span class="stn-folder-name">{prefix}</span>
-          <span class="stn-folder-count">{count}</span>
-        </button>
-      </div>
-      {!collapsed && <div class="stn-folder-items">{children}</div>}
-    </div>
-  );
-}
-
-function extractAutoPrefix(name: string): string {
-  const m = name.trim().match(/^[\[【「『]([^\]】」』]{2,18})[\]】」』]/);
-  return m ? m[1].trim() : '';
-}
-
-function FolderList({ kind, names: allNames, title, hint, back, sub, trail, filters, defaultFilter = 0, locked, deleteNote, embed }: {
-  kind: SourceKind & TrashKind;
-  names: string[];
-  title: string;
-  /** 放在另一张卡片里（美化库里的「其他美化」） */
-  embed?: boolean;
-  hint?: string;
-  /** Optional quick filters shown as a segmented control (first one = all). */
-  filters?: { label: string; test: (n: string) => boolean }[];
-  /** Index of the filter selected when the list opens. */
-  defaultFilter?: number;
-  back: string;
-  sub: (n: string) => string;
-  trail?: (n: string) => preact.ComponentChildren;
-  /** 不能删的（比如正在用的），返回原因。 */
-  locked?: (n: string) => string | null;
-  /** 删除确认框里额外要说的话（比如哪些卡在用这本世界书）。 */
-  deleteNote?: (names: string[]) => string;
-}) {
-  void sourcesTick.value;
-  const org = useOrganize(kind);
-  const managing = org.on;
-  const label = TRASH_LABEL[kind];
-  const [picked, setPicked] = useState<string[]>([]);
-  /** 刚新建、正在选要放进去的文件夹 */
-  const [target, setTarget] = useState<string | null>(null);
-  const [moving, setMoving] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [fi, setFi] = useState(defaultFilter);
-  const [query, setQuery] = useState('');
-  const [showAllLoose, setShowAllLoose] = useState(false);
-  const q = query.trim().toLowerCase();
-  const baseNames = filters ? allNames.filter(filters[fi]?.test ?? (() => true)) : allNames;
-  const names = q ? baseNames.filter((n) => n.toLowerCase().includes(q) || sub(n).toLowerCase().includes(q)) : baseNames;
-  const groups = groupBySeries(kind, names);
-  const rawLoose = groups.find((g) => !g.series)?.names ?? [];
-
-  // 对尚未手动分文件夹的散项，按【众生相】这类同名前缀自动聚合成可折叠虚拟组（搜索时不折叠以便直看结果）
-  const { autoGroups, singleLoose } = useMemo(() => {
-    if (q) return { autoGroups: [] as { prefix: string; items: string[] }[], singleLoose: rawLoose };
-    const buckets = new Map<string, string[]>();
-    for (const n of rawLoose) {
-      const pfx = extractAutoPrefix(n);
-      if (!pfx) continue;
-      const arr = buckets.get(pfx) ?? [];
-      arr.push(n);
-      buckets.set(pfx, arr);
-    }
-    const ag: { prefix: string; items: string[] }[] = [];
-    const groupedSet = new Set<string>();
-    for (const [pfx, items] of buckets) {
-      if (items.length >= 2) {
-        ag.push({ prefix: pfx, items });
-        items.forEach((x) => groupedSet.add(x));
-      }
-    }
-    return {
-      autoGroups: ag,
-      singleLoose: rawLoose.filter((x) => !groupedSet.has(x)),
+  useEffect(() => {
+    setInDock(Boolean(hostRef.current?.closest('.stn-dock')));
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 900px)');
+    const onChange = (ev: MediaQueryListEvent) => setWide(ev.matches);
+    setWide(mq.matches);
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+    else mq.addListener?.(onChange);
+    return () => {
+      if (typeof mq.removeEventListener === 'function') mq.removeEventListener('change', onChange);
+      else mq.removeListener?.(onChange);
     };
-  }, [rawLoose, q]);
+  }, [hostRef]);
 
-  const deletable = picked.filter((n) => !locked?.(n));
-  const toggle = (n: string) => setPicked((cur) => (cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]));
-  const allOn = names.length > 0 && names.every((n) => picked.includes(n));
-  const done = () => { org.stop(); setPicked([]); setTarget(null); };
-  const moveTo = (folder: string) => { setSeries(kind, picked, folder); setPicked([]); setMoving(false); };
-  const newFolder = async () => {
-    const n = await askText('新建文件夹', '', '下一步');
-    if (!n) return;
-    setPicked([]);
-    setTarget(n);
-    if (!managing) org.start();
-  };
-  const moveToNew = async () => {
-    setMoving(false);
-    const n = await askText('新建文件夹', '', '移入');
-    if (n) moveTo(n);
-  };
-  const del = async () => {
-    if (!deletable.length) return;
-    const shown = deletable.length <= 6 ? deletable.map((n) => `「${n}」`).join('') : `${deletable.slice(0, 6).map((n) => `「${n}」`).join('')} 等 ${deletable.length} 个`;
-    const kept = picked.filter((n) => locked?.(n));
-    const note = deleteNote?.(deletable);
-    const ok = await confirmText(`删除 ${deletable.length} 个${label}？`, `${shown}\n\n${kept.length ? `${kept.map((n) => `「${n}」`).join('')}${locked?.(kept[0])}，不会删除。\n\n` : ''}${note ? `${note}\n\n` : ''}删除前自动备份。删除后 15 秒内可撤销。`, '删除');
-    if (!ok) return;
-    setBusy(true);
-    try { if (await trash(kind, deletable)) { for (const n of deletable) updateSource(kind, n, { author: '', links: [], series: '', version: '', notes: '' }); setPicked([]); } } finally { setBusy(false); }
-  };
-  const row = (n: string) => {
-    // 记了链接的，名字后面有个链接图标：一眼看出点进去有发布帖、教程
-    if (!managing) return <NavRow key={n} title={sourceFor(kind, n).links.length || /https?:\/\//.test(sourceFor(kind, n).notes) ? <>{n}<i class="fa-solid fa-link stn-navrow-link" role="img" aria-label="有链接" /></> : n} sub={sub(n) || undefined} trailing={trail?.(n)} onClick={() => openItem(kind, n, back)} />;
-    const why = locked?.(n);
-    return (
-      <label key={n} class={`stn-pickrow ${picked.includes(n) ? 'on' : ''}`}>
-        <input type="checkbox" checked={picked.includes(n)} onChange={() => toggle(n)} />
-        <span class="stn-navrow-main"><span class="stn-navrow-title">{n}</span>{(why || sub(n)) && <span class="stn-navrow-sub">{why ?? sub(n)}</span>}</span>
-      </label>
-    );
-  };
-  const folderOptions: Opt[] = moving ? [
-    { key: ' none', title: '移出文件夹', onPick: () => moveTo('') },
-    ...groupBySeries(kind, allNames).filter((g) => g.series).map((g) => ({ key: g.series, title: g.series, onPick: () => moveTo(g.series) })),
-    { key: ' new', title: '新建文件夹…', onPick: () => { void moveToNew(); } },
-  ] : [];
-  const LOOSE_CAP = 80;
-  const capLoose = !q && !managing && !showAllLoose && singleLoose.length > LOOSE_CAP;
-  const renderedLoose = capLoose ? singleLoose.slice(0, LOOSE_CAP) : singleLoose;
-  return (
-    <Section sub={embed} title={title} hint={managing ? undefined : hint} actions={managing ? (
-      <>
-        <button type="button" class="stn-linkbtn" disabled={!names.length} onClick={() => setPicked(allOn ? [] : names)}>{allOn ? '取消全选' : '全选'}</button>
-        <button type="button" class={`stn-btn stn-btn-small ${target ? '' : 'stn-btn-primary'}`} onClick={done}>{target ? '取消' : '完成'}</button>
-      </>
-    ) : (
-      <>
-        <button type="button" class="stn-btn stn-btn-small" onClick={() => void openImport()}><i class="fa-solid fa-file-import" /> 导入</button>
-        <button type="button" class="stn-btn stn-btn-small" onClick={() => { void newFolder(); }}><i class="fa-solid fa-folder-plus" /> 新建文件夹</button>
-        <button type="button" class="stn-btn stn-btn-small" onClick={org.start}>管理</button>
-      </>
-    )}>
-      {!managing && <SeriesSuggestions kind={kind} names={allNames} />}
-      {allNames.length > 5 && (
-        <input
-          type="search"
-          class="text_pole stn-input stm-folder-search"
-          placeholder={`搜索 ${allNames.length} 个${label}名称或作者…`}
-          value={query}
-          onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
-        />
-      )}
-      {filters && (
-        <div class="stn-vseg stn-list-filter" role="tablist">
-          {filters.map((f, i) => <button key={f.label} type="button" class={fi === i ? 'active' : ''} onClick={() => setFi(i)}>{f.label} {allNames.filter(f.test).length}</button>)}
-        </div>
-      )}
-      <div ref={org.ref} class="stn-folder-list stm-capped-folder-list">
-        {groups.filter((g) => g.series).map((g) => (
-          <Folder key={g.series} kind={kind} name={g.series} count={g.names.length} managing={managing}>{g.names.map(row)}</Folder>
-        ))}
-        {autoGroups.map((ag) => (
-          <AutoPrefixFolder key={`auto:${ag.prefix}`} prefix={`【${ag.prefix}】系列`} count={ag.items.length} defaultCollapsed={!managing}>
-            {ag.items.map(row)}
-          </AutoPrefixFolder>
-        ))}
-        {renderedLoose.map(row)}
-        {capLoose && (
-          <button type="button" class="stn-btn stn-btn-small" style={{ alignSelf: 'center', marginTop: '6px' }} onClick={() => setShowAllLoose(true)}>
-            展开其余 {singleLoose.length - LOOSE_CAP} 个{label}
-          </button>
-        )}
-        {!names.length && <small class="stn-muted">{q ? `没有匹配「${query}」的${label}。` : `暂无${label}。`}</small>}
-      </div>
-      {managing && (
-        <div class="stn-selbar" role="toolbar" aria-label={`对选中的${label}`}>
-          <span class="stn-org-count">{target ? `选择要移入「${target}」的${label}` : `已选 ${picked.length} 个`}</span>
-          {target ? (
-            <button type="button" class="stn-btn stn-btn-small stn-btn-primary stn-push" disabled={!picked.length} onClick={() => { setSeries(kind, picked, target); done(); }}>移入{picked.length ? ` ${picked.length} 个` : ''}</button>
-          ) : (
-            <>
-              <Popup title="移到文件夹" open={moving} onClose={() => setMoving(false)} options={folderOptions} cls="stn-move stn-push">
-                <button type="button" class="stn-btn stn-btn-small" disabled={!picked.length} aria-haspopup="listbox" aria-expanded={moving} onClick={() => setMoving(!moving)}>移到文件夹…</button>
-              </Popup>
-              <button type="button" class="stn-btn stn-btn-small stn-btn-danger" disabled={!deletable.length || busy} onClick={del}>{busy ? '正在删除…' : `删除${deletable.length ? ` ${deletable.length} 个` : ''}`}</button>
-            </>
-          )}
-        </div>
-      )}
-    </Section>
-  );
+  return wide && !inDock;
 }
 
-function DeleteOne({ kind, name, locked, note }: { kind: TrashKind; name: string; locked?: string | null; note?: string }) {
+function DeleteOne({ kind, name, locked, note, onDeleted }: { kind: TrashKind; name: string; locked?: string | null; note?: string; onDeleted?: () => void }) {
   const [busy, setBusy] = useState(false);
   const label = TRASH_LABEL[kind];
   if (locked) return null;
   return (
     <div class="stm-danger-foot">
+      {kind === 'theme' && note && <small class="stn-muted">{note}</small>}
       <button type="button" class="stn-btn stn-btn-small stn-btn-danger" disabled={busy} onClick={async () => {
-        const ok = await confirmText(`删除${label}「${name}」？`, `${note ? `${note}\n\n` : ''}删除前自动备份。删除后 15 秒内可撤销。`, '删除');
+        const ok = kind === 'theme' || await confirmText(`删除${label}「${name}」？`, `${note ? `${note}\n\n` : ''}删除前自动备份。删除后 15 秒内可撤销。`, '删除');
         if (!ok) return;
         setBusy(true);
-        try { if (await trash(kind, [name])) { if (kind !== 'regex') updateSource(kind as SourceKind, name, { author: '', links: [], series: '', version: '', notes: '' }); goBack(); } } finally { setBusy(false); }
+        try { if (await trash(kind, [name])) { if (kind !== 'regex') updateSource(kind as SourceKind, name, { author: '', links: [], series: '', version: '', notes: '' }); if (onDeleted) onDeleted(); else goBack(); } } finally { setBusy(false); }
       }}>{busy ? '正在删除…' : `删除此${label}`}</button>
     </div>
   );
@@ -481,49 +246,71 @@ function DetailHead({ title, tags, note, actions, children }: { title: string; t
 }
 
 /**
- * 关联/专属角色卡：没有绑定角色时收成一行紧凑操作条，绝不占一大块空灰框；有角色时展开列表。
+ * 关联/专属角色卡：扁平单层卡 + 胶囊芯片展示，点击「+ 分配角色 / + 关联角色」打开全屏可搜索大屏选择器。
  */
-function BoundCards({ title, hint, cards, back, onAdd, onRemove, removeText = '取消专用', fixed, note }: {
+function BoundCards({ title, hint, cards, back, onAdd, onRemove, removeText = '取消专用', addLabel = '+ 分配角色', fixed }: {
   title: string; hint?: string; cards: { avatar: string; name: string }[]; back: string; empty?: string;
   onAdd: (c: { avatar: string; name: string }) => unknown; onRemove: (c: { avatar: string; name: string }) => unknown;
-  removeText?: string; fixed?: (avatar: string) => string | null; note?: string;
+  removeText?: string; addLabel?: string; fixed?: (avatar: string) => string | null; note?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const have = new Set(cards.map((c) => c.avatar));
-  const options: Opt[] = open ? allCharacters().filter((c) => !have.has(c.avatar)).map((c) => ({
-    key: c.avatar, title: c.name, lead: thumbnailUrl(c.avatar), onPick: () => { setOpen(false); void onAdd({ avatar: c.avatar, name: c.name }); },
-  })) : [];
-  const addBtn = (
-    <Popup title="添加角色卡" placeholder="搜角色卡" open={open} onClose={() => setOpen(false)} options={options} cls="stn-move">
-      <button type="button" class="stm-ghost-pill" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <i class="fa-solid fa-plus" aria-hidden="true" /> 指定专属角色
-      </button>
-    </Popup>
-  );
-  if (!cards.length) {
-    return (
-      <div class="stm-slim-action-row">
-        <span class="stm-slim-label"><i class="fa-solid fa-id-card-clip" aria-hidden="true" /> {title} <small>未绑定专属角色</small></span>
-        {addBtn}
-      </div>
-    );
-  }
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const boundSet = useMemo(() => new Set(cards.map((c) => c.avatar)), [cards]);
+
   return (
-    <Section title={`${title} (${cards.length})`} hint={hint} actions={addBtn}>
-      <div class="stn-cardrows">
-        {cards.map((c) => {
-          const why = fixed?.(c.avatar);
-          return (
-            <div key={c.avatar} class="stn-cardrow">
-              <img class="stn-navrow-img" src={thumbnailUrl(c.avatar)} alt="" loading="lazy" />
-              <span class="stn-navrow-main"><span class="stn-navrow-title">{c.name}</span>{(why ?? note) && <span class="stn-navrow-sub">{why ?? note}</span>}</span>
-              <button type="button" class="stm-ghost-pill" onClick={() => openDetail({ kind: 'card', avatar: c.avatar }, back)}>{VIEW_LABELS.card} <i class="fa-solid fa-chevron-right" aria-hidden="true" /></button>
-              {!why && <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" onClick={() => { void onRemove(c); }}>{removeText}</button>}
-            </div>
-          );
-        })}
+    <section class="stm-flat-card stm-bound-card">
+      <div class="stm-bound-head">
+        <div class="stm-bound-head-left">
+          <h3 class="stm-flat-card-title">{title}{cards.length > 0 ? ` (${cards.length})` : ''}</h3>
+          {hint && <small class="stn-muted">{hint}</small>}
+        </div>
+        <button type="button" class="stn-btn stn-btn-small" onClick={() => setPickerOpen(true)}>
+          {addLabel}
+        </button>
       </div>
-    </Section>
+      {cards.length > 0 ? (
+        <div class="stm-bound-pills">
+          {cards.map((c) => {
+            const why = fixed?.(c.avatar);
+            return (
+              <span key={c.avatar} class={`stm-bound-pill ${why ? 'is-fixed' : ''}`} title={why ?? undefined}>
+                <button
+                  type="button"
+                  class="stm-bound-pill-name"
+                  onClick={() => openDetail({ kind: 'card', avatar: c.avatar }, back)}
+                >
+                  {c.name}
+                  {why && <small class="stm-bound-fixed-tag">主绑</small>}
+                </button>
+                {!why && (
+                  <button
+                    type="button"
+                    class="stm-bound-pill-x"
+                    aria-label={`${removeText}「${c.name}」`}
+                    title={removeText}
+                    onClick={() => { void onRemove(c); }}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </div>
+      ) : (
+        <small class="stn-muted">暂未分配角色卡。</small>
+      )}
+      <FullScreenCharacterPicker
+        open={pickerOpen}
+        title={title}
+        boundAvatars={boundSet}
+        fixedReason={fixed}
+        onToggle={async (c, nextBound) => {
+          if (nextBound) await onAdd(c);
+          else await onRemove(c);
+        }}
+        onClose={() => setPickerOpen(false)}
+      />
+    </section>
   );
 }
 
@@ -541,8 +328,8 @@ const POP_PRESET = ['换到这个预设再编辑？', '酒馆只能编辑正在�
 const POP_REGEX = ['换到这个预设再编辑正则？', '酒馆只能编辑正在用的预设里的正则。', '换好就编辑'];
 
 /**
- * 预设自带的正则。正在用的预设：「允许运行」和每一条都能开关（和全局工具箱 › 预设里的一样）。
- * 别的预设：只列出来（开着绿点、关着灰点），写清为什么不能开关——酒馆只能改正在用的预设里的正则。
+ * 预设自带正则：默认折叠为单行手风琴（展示已启用 X / Y 条 + 右侧「允许运行」总开关），
+ * 仅在点击展开后才挂载搜索框和逐条开关 DOM，彻底杜绝初次进入卡顿。
  */
 function PresetRegexSection({ name, isCurrent }: { name: string; isCurrent: boolean }) {
   const report = envReport.value;
@@ -551,29 +338,51 @@ function PresetRegexSection({ name, isCurrent }: { name: string; isCurrent: bool
   if (!list.length) return null;
   const on = list.filter((r) => !r.disabled).length;
   const live = isCurrent ? report?.items.find((i) => i.id === 'rx:p') : undefined;
-  // 不是正在用的预设：按钮是灰的，但点得动，点了说明为什么不能编辑
-  const edit = <button type="button" class="stn-btn stn-btn-small" aria-disabled={!isCurrent} onClick={() => isCurrent ? openRegexManager('preset')
-    : void editOtherPreset(name, 'regex')}>编辑正则 <i class="fa-solid fa-arrow-up-right-from-square" /></button>;
   return (
-    <Section title="预设自带正则" hint={isCurrent ? `使用此预设时应用 · 已启用 ${on} / ${list.length} 条` : '这个预设没在用。酒馆只能开关、编辑正在用的预设里的正则。'} actions={edit}>
-      {live?.toggle && (
-        <div class="stn-switch-row stn-script-allow">
-          <div class="stn-switch-text"><span>允许运行</span><small>{live.enabled ? '关闭后，下面的正则都不运行。' : '现在关着，下面的正则都不运行。'}</small></div>
-          <Toggle checked={live.enabled} onChange={(v) => { void Promise.resolve(live.toggle?.(v)).then(() => refreshEnv()); }} title="允许 / 不允许这个预设的正则运行" />
-        </div>
-      )}
-      {live?.subItems ? <SubItemList items={live.subItems} groupOff={!live.enabled} /> : (
-        <div class="stn-rx-list">
-          {list.map((r, i) => (
-            <div key={i} class={`stn-rx-line ${r.disabled ? 'off' : ''}`}>
-              <i class="fa-solid fa-circle stn-rx-dot" aria-hidden="true" />
-              <span>{r.scriptName || '(未命名正则)'}</span>
-              {r.disabled && <small>已停用</small>}
+    <CollapsibleSectionCard
+      title="预设自带正则"
+      summary={`已启用 ${on} / ${list.length} 条 · 默认折叠不拖卡`}
+      trailing={
+        live?.toggle ? (
+          <Toggle
+            checked={live.enabled}
+            onChange={(v) => { void Promise.resolve(live.toggle?.(v)).then(() => refreshEnv()); }}
+            title="允许 / 不允许这个预设的正则运行"
+          />
+        ) : undefined
+      }
+    >
+      {() => (
+        <>
+          <div class="stm-acc-inner-bar">
+            <small class="stn-muted">
+              {isCurrent ? '使用此预设时生效。' : '未启用此预设；酒馆仅支持直接开关正在用的预设正则。'}
+            </small>
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              aria-disabled={!isCurrent}
+              onClick={() => (isCurrent ? openRegexManager('preset') : void editOtherPreset(name, 'regex'))}
+            >
+              编辑正则 ↗
+            </button>
+          </div>
+          {live?.subItems ? (
+            <SubItemList items={live.subItems} groupOff={!live.enabled} />
+          ) : (
+            <div class="stn-rx-list">
+              {list.map((r, i) => (
+                <div key={i} class={`stn-rx-line ${r.disabled ? 'off' : ''}`}>
+                  <i class="fa-solid fa-circle stn-rx-dot" aria-hidden="true" />
+                  <span>{r.scriptName || '(未命名正则)'}</span>
+                  {r.disabled && <small>已停用</small>}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
-    </Section>
+    </CollapsibleSectionCard>
   );
 }
 
@@ -595,8 +404,14 @@ let stitcherTargetSeq = 0;
 function PresetsPage() {
   void archiveVersion.value;
   void sourcesTick.value;
+  const pageRef = useRef<HTMLDivElement>(null);
+  const desktopLibSplit = useDesktopLibrarySplit(pageRef);
   const presetRequest = requestedPreset.value;
-  const [tabMode, setTabMode] = useState<'manage' | 'stitch' | 'library'>('manage');
+  const paramFieldRequest = requestedPresetParamField.value;
+  const [tabMode, setTabMode] = useState<'manage' | 'stitch' | 'params' | 'library'>(() =>
+    paramFieldRequest ? 'params' : 'manage',
+  );
+  const [focusParamField, setFocusParamField] = useState<'context' | 'reply' | null>(() => paramFieldRequest);
   const [focusReq, setFocusReq] = useState<{ name: string; seq: number } | null>(() =>
     presetRequest ? { name: presetRequest, seq: ++stitcherTargetSeq } : null,
   );
@@ -606,62 +421,148 @@ function PresetsPage() {
     setTabMode('manage');
     requestedPreset.value = null;
   }, [presetRequest]);
-  const report = envReport.value;
-  useEffect(() => { if (tabMode === 'library') refreshEnv(); }, [tabMode]);
+  useEffect(() => {
+    if (!paramFieldRequest) return;
+    setFocusParamField(paramFieldRequest);
+    setTabMode('params');
+    requestedPresetParamField.value = null;
+  }, [paramFieldRequest]);
   const names = presetNames();
   const cur = currentPresetName();
+  const [selectedPreset, setSelectedPreset] = useState<string | null>(() => cur || names[0] || null);
+  const [mobileDetailName, setMobileDetailName] = useState<string | null>(null);
+  const activePreset = selectedPreset && names.includes(selectedPreset)
+    ? selectedPreset
+    : (names.includes(cur) ? cur : names[0] ?? null);
   const ov = tabMode === 'library' ? overview() : null;
-  const presetRx = (report?.items ?? []).filter((i) => i.scope === 'preset' && i.kind !== 'preset');
   const global = String(globalValue('preset') ?? cur);
+  const held = heldByCard('preset');
   const back = GLOBAL_TAB_LABELS.presets;
-  const org = organizing.value === 'preset';
-  return (
-    <div class={`stn-page${tabMode !== 'library' ? ' stm-resource-workbench-page' : ''}`}>
-      <CompanionTakeoverBanner />
-      <div class="stm-resource-tabs" role="group" aria-label="预设工作台">
-        <button type="button" aria-pressed={tabMode === 'manage'} onClick={() => setTabMode('manage')}>排序管理</button>
-        <button type="button" aria-pressed={tabMode === 'stitch'} onClick={() => setTabMode('stitch')}>预设缝合</button>
-        <button type="button" aria-pressed={tabMode === 'library'} onClick={() => setTabMode('library')}>全局与预设库</button>
+  const orgCtrl = useOrganize('preset');
+  const org = orgCtrl.on;
+
+  const openPresetPick = (name: string) => {
+    setSelectedPreset(name);
+    if (!desktopLibSplit) setMobileDetailName(name);
+  };
+
+  const openPresetInWorkbench = (name: string, mode: 'manage' | 'stitch' = 'manage') => {
+    setMobileDetailName(null);
+    setFocusReq({ name, seq: ++stitcherTargetSeq });
+    setTabMode(mode);
+  };
+
+  // 紧凑单层「全局预设」条：移除 209 项 <select> 与 4 个重复跳转按钮
+  const globalStrip = !org && (
+    <section class="stm-flat-card stm-global-strip">
+      <div class="stm-global-strip-main">
+        <div class="stm-global-strip-meta">
+          <span class="stm-global-strip-label">全局预设</span>
+          {global === cur ? <Tag tone="accent">正在用</Tag> : held ? <Tag>当前卡用专用</Tag> : null}
+        </div>
+        <div class="stm-global-strip-name">{global || '未设置'}</div>
       </div>
-      {tabMode === 'library' && (
-        <div class="stm-resource-library-actions">
-          <button type="button" class="stn-btn stn-btn-small" onClick={() => void openImport()}>
-            <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
-          </button>
+      {global && (
+        <button type="button" class="stn-btn stn-btn-small" onClick={() => openPresetPick(global)}>
+          详情
+        </button>
+      )}
+    </section>
+  );
+
+  // 列表行严禁调用 presetPromptGroupCount / presetRegexCount，仅展示轻量标签（零全量扫描）
+  const presetFolderList = (
+    <LazyFolderList
+      kind="preset"
+      names={names}
+      title="预设库"
+      unit="套"
+      back={back}
+      organize={orgCtrl}
+      showOverflowMenu
+      selectedName={desktopLibSplit ? activePreset : null}
+      onSelectItem={openPresetPick}
+      sub={(n) => {
+        const v = sourceFor('preset', n);
+        return [v.author && `作者 ${v.author}`, v.version && `v${v.version}`].filter(Boolean).join(' · ');
+      }}
+      trail={(n) => {
+        const cnt = ov?.byPreset.get(n)?.length ?? 0;
+        return (
+          <span class="stm-row-tags">
+            {cnt > 0 && <Tag>{cnt} 卡</Tag>}
+            {n === cur ? <Tag tone="accent">正在用</Tag> : n === global ? <Tag>全局</Tag> : null}
+          </span>
+        );
+      }}
+      locked={(n) => (n === cur ? '正在用' : n === global ? '全局预设' : null)}
+      deleteNote={(list) => {
+        const used = list.filter((n) => ov?.byPreset.get(n)?.length);
+        return used.length ? `这些预设有卡专用：${used.map((n) => `「${n}」`).join('')}。删除后这些卡改用全局的预设。` : '';
+      }}
+      searchPlaceholder={`搜索 ${names.length} 个预设名称或备注…`}
+    />
+  );
+
+  const isWorkbench = tabMode === 'manage' || tabMode === 'stitch';
+
+  return (
+    <div ref={pageRef} class={`stn-page${isWorkbench ? ' stm-resource-workbench-page' : ''}${org ? ' stm-org-page' : ''}`}>
+      <CompanionTakeoverBanner />
+      {!org && (
+        <div class="stm-resource-tabs" role="group" aria-label="预设工作台">
+          <button type="button" aria-pressed={tabMode === 'manage'} onClick={() => setTabMode('manage')}>排序管理</button>
+          <button type="button" aria-pressed={tabMode === 'stitch'} onClick={() => setTabMode('stitch')}>预设缝合</button>
+          <button type="button" aria-pressed={tabMode === 'params'} onClick={() => setTabMode('params')}>生成参数</button>
+          <button type="button" aria-pressed={tabMode === 'library'} onClick={() => setTabMode('library')}>全局与预设库</button>
         </div>
       )}
-      {tabMode !== 'library' ? (
+      {isWorkbench ? (
         <EmbeddedStitcherView domain="preset" view={tabMode} targetRequest={focusReq} />
-      ) : (
-        <div class={`stn-page-cols ${org ? 'one' : ''}`}>
-          {!org && (
-            <div class="stn-page-group">
-              <Section title="全局预设" hint="没设专用预设的卡都用它">
-                <PresetPicker />
-                {cur === global && presetRx.map((i) => <ItemRow key={i.id} item={i} />)}
-                {cur === global && !presetRx.length && <small class="stn-muted">这个预设没有自带正则或脚本。</small>}
-              </Section>
-            </div>
-          )}
-          <div class="stn-page-group">
-            <FolderList
-              kind="preset"
-              names={names}
-              title="预设库（按系列自动折叠）"
-              back={back}
-              sub={(n) => {
-                const v = sourceFor('preset', n);
-                const rec = ov?.byPreset.get(n);
-                const rx = presetRegexCount(n);
-                const grp = presetPromptGroupCount(n);
-                const m = modelsApply() ? presetModel(n) : null;
-                return [v.author && `作者 ${v.author}`, v.version && `版本 ${v.version}`, m && `模型 ${m.model}`, rec?.length && `${rec.length} 张卡专用`, grp && `${grp} 个条目组`, rx && `${rx} 条正则`].filter(Boolean).join(' · ');
-              }}
-              trail={(n) => (n === cur ? <Tag tone="accent">正在用</Tag> : n === global ? <Tag>全局</Tag> : null)}
-              locked={(n) => (n === cur ? '正在用' : n === global ? '全局预设' : null)}
-              deleteNote={(list) => { const used = list.filter((n) => ov?.byPreset.get(n)?.length); return used.length ? `这些预设有卡专用：${used.map((n) => `「${n}」`).join('')}。删除后这些卡改用全局的预设。` : ''; }}
-            />
+      ) : tabMode === 'params' ? (
+        <PresetParamsView focusField={focusParamField} onFocusHandled={() => setFocusParamField(null)} />
+      ) : org ? (
+        presetFolderList
+      ) : desktopLibSplit ? (
+        <div class="stm-lib-split">
+          <div class="stm-lib-left">
+            {globalStrip}
+            {presetFolderList}
           </div>
+          <div class="stm-lib-right">
+            {activePreset ? (
+              <PresetDetail
+                key={activePreset}
+                name={activePreset}
+                onOpenWorkbench={(n, m) => openPresetInWorkbench(n, m)}
+                onDeleted={() => setSelectedPreset(null)}
+              />
+            ) : (
+              <div class="stm-lib-empty">在左侧选择任意预设即可查看详情、专用模型、角色卡与备注</div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div class="stm-lib-mobile-stack">
+          {globalStrip}
+          {presetFolderList}
+          <BottomSheetDrawer
+            open={Boolean(mobileDetailName)}
+            title={mobileDetailName ?? '预设详情'}
+            onClose={() => setMobileDetailName(null)}
+          >
+            {mobileDetailName && (
+              <PresetDetail
+                key={mobileDetailName}
+                name={mobileDetailName}
+                onOpenWorkbench={(n, m) => openPresetInWorkbench(n, m)}
+                onDeleted={() => {
+                  setMobileDetailName(null);
+                  setSelectedPreset(null);
+                }}
+              />
+            )}
+          </BottomSheetDrawer>
         </div>
       )}
     </div>
@@ -915,7 +816,15 @@ function PersonaNew({ forCard, forChat }: { forCard?: string; forChat?: string }
   );
 }
 
-function PresetDetail({ name }: { name: string }) {
+function PresetDetail({
+  name,
+  onDeleted,
+  onOpenWorkbench,
+}: {
+  name: string;
+  onDeleted?: () => void;
+  onOpenWorkbench?: (name: string, mode?: 'manage' | 'stitch') => void;
+}) {
   void archiveVersion.value;
   useEffect(() => { refreshEnv(); }, [name]);
   const cur = currentPresetName();
@@ -927,28 +836,126 @@ function PresetDetail({ name }: { name: string }) {
   const grpCount = exists ? presetPromptGroupCount(name) : 0;
   const [busy, setBusy] = useState(false);
   const toGlobal = name !== global && exists;
+  const lockedReason = name === cur ? '正在用' : name === global ? '全局预设' : null;
+
+  const handleDelete = async () => {
+    if (lockedReason) return;
+    const note = cards.length ? `有 ${cards.length} 张卡专用这个预设，删除后这些卡改用全局的预设。\n\n` : '';
+    const ok = await confirmText(`删除预设「${name}」？`, `${note}删除前自动备份。删除后 15 秒内可撤销。`, '删除');
+    if (!ok) return;
+    setBusy(true);
+    try {
+      if (await trash('preset', [name])) {
+        updateSource('preset', name, { author: '', links: [], series: '', version: '', notes: '' });
+        if (onDeleted) onDeleted();
+        else goBack();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const overflowItems: DetailOverflowItem[] = exists
+    ? [
+        ...(hasStitcher
+          ? [
+              {
+                key: 'stitch',
+                label: '去双栏缝合 ↗',
+                onClick: () => {
+                  if (onOpenWorkbench) onOpenWorkbench(name, 'stitch');
+                  else void openPromptStitcher('preset', name);
+                },
+              },
+              {
+                key: 'convert',
+                label: '转世界书 ↗',
+                onClick: () => { void openPromptStitcher('convert', name); },
+              },
+            ]
+          : []),
+        ...(nativeDrawersOn.value
+          ? [{
+              key: 'native',
+              label: '酒馆原生面板 ↗',
+              onClick: () => {
+                if (name === cur) openDrawer('preset');
+                else void editOtherPreset(name, 'preset');
+              },
+            }]
+          : []),
+        {
+          key: 'delete',
+          label: '删除此预设',
+          danger: true,
+          disabled: Boolean(lockedReason) || busy,
+          note: lockedReason ? `不可删（${lockedReason}）` : undefined,
+          onClick: () => { void handleDelete(); },
+        },
+      ]
+    : [];
+
   return (
-    <div class="stn-page stn-card-page">
-      <DetailHead title={name}
-        tags={<>{name === cur && <Tag tone="accent">正在用</Tag>}{name === global && <Tag>全局</Tag>}{grpCount > 0 && <Tag>{grpCount} 个条目组</Tag>}</>}
-        note={exists && name !== cur ? '这个预设没在用。酒馆只能编辑正在用的预设。' : undefined}
-        actions={exists ? <>
-          <button type="button" class="stn-btn stn-btn-primary stn-btn-small" onClick={() => openStarPortPreset(name)}>
-            <i class="fa-solid fa-pen-to-square" /> 在星港工作台编辑
-          </button>
-          {toGlobal && <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={async () => { setBusy(true); try { await setGlobal('preset', name); } finally { setBusy(false); } }}>设为全局预设</button>}
-          {hasStitcher && <button type="button" class="stn-btn stn-btn-small" onClick={() => void openPromptStitcher('preset', name)}><i class="fa-solid fa-scissors" /> 弹窗双栏缝合 ↗</button>}
-          <button type="button" class="stn-btn stn-btn-small" aria-disabled={name !== cur} onClick={() => name === cur ? openDrawer('preset')
-            : void editOtherPreset(name, 'preset')}>酒馆原生面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button>
-        </> : undefined} />
+    <div class="stm-detail-stack">
+      <SymmetricDetailHead
+        title={name}
+        tags={
+          <>
+            {name === cur && <Tag tone="accent">正在用</Tag>}
+            {name === global && <Tag>全局预设</Tag>}
+            {grpCount > 0 && <Tag>{grpCount} 个条目组</Tag>}
+          </>
+        }
+        primaryAction={
+          exists ? (
+            <button
+              type="button"
+              class="stn-btn stn-btn-primary stn-btn-small stm-detail-primary-btn"
+              onClick={() => (onOpenWorkbench ? onOpenWorkbench(name, 'manage') : openStarPortPreset(name))}
+            >
+              去工作台编辑
+            </button>
+          ) : undefined
+        }
+        secondaryAction={
+          toGlobal ? (
+            <button
+              type="button"
+              class="stn-btn stn-btn-small"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try { await setGlobal('preset', name); } finally { setBusy(false); }
+              }}
+            >
+              设为全局
+            </button>
+          ) : undefined
+        }
+        overflowItems={overflowItems}
+      />
       {!exists && <div class="stn-warn">找不到这个预设，可能被删除或改名了。</div>}
-      <NotesSection kind="preset" id={name} />
       <PresetModelSection name={name} />
       <PresetRegexSection name={name} isCurrent={name === cur} />
       <PresetScriptsSection name={name} />
-      <BoundCards title="专用角色卡" hint="与以下角色聊天时，自动切换至此预设。" cards={cards} back={name} empty="暂无专用角色卡。"
-        onAdd={async (c) => { await setCardItem(c.avatar, c.name, 'preset', name); archiveVersion.value++; refreshEnv(); }} onRemove={async (c) => { await setCardItem(c.avatar, c.name, 'preset', null); archiveVersion.value++; refreshEnv(); }} />
-      {exists && <DeleteOne kind="preset" name={name} locked={name === cur ? '正在用这个预设' : null} note={cards.length ? `有 ${cards.length} 张卡专用这个预设，删除后这些卡改用全局的预设。` : undefined} />}
+      <BoundCards
+        title="专用角色卡"
+        hint="与以下角色聊天时自动切换至此预设。"
+        addLabel="+ 分配角色"
+        cards={cards}
+        back={name}
+        onAdd={async (c) => { await setCardItem(c.avatar, c.name, 'preset', name); archiveVersion.value++; refreshEnv(); }}
+        onRemove={async (c) => { await setCardItem(c.avatar, c.name, 'preset', null); archiveVersion.value++; refreshEnv(); }}
+      />
+      <CollapsibleSectionCard
+        title="来源与版本备注"
+        summary={(() => {
+          const v = sourceFor('preset', name);
+          return [v.author && `作者 ${v.author}`, v.notes && v.notes.split('\n')[0].slice(0, 36)].filter(Boolean).join(' · ') || '点击展开编辑作者与备注';
+        })()}
+      >
+        {() => <NotesSection sub kind="preset" id={name} />}
+      </CollapsibleSectionCard>
     </div>
   );
 }
@@ -962,6 +969,8 @@ function openWorldInStarPortWorkbench(name: string): void {
 function WorldsPage() {
   void archiveVersion.value;
   void sourcesTick.value;
+  const pageRef = useRef<HTMLDivElement>(null);
+  const desktopLibSplit = useDesktopLibrarySplit(pageRef);
   const requestedBook = requestedWorldBook.value;
   const [tabMode, setTabMode] = useState<'manage' | 'stitch' | 'library'>('manage');
   const [focusReq, setFocusReq] = useState<{ name: string; seq: number } | null>(() =>
@@ -973,17 +982,16 @@ function WorldsPage() {
     setTabMode('manage');
     requestedWorldBook.value = null;
   }, [requestedBook]);
-  const report = envReport.value;
-  useEffect(() => { if (tabMode === 'library') refreshEnv(); }, [tabMode]);
   const [busy, setBusy] = useState(false);
   const [auto, setAuto] = useState(settings().autoImportWorld);
+  const [globalPickerOpen, setGlobalPickerOpen] = useState(false);
+  const [mobileDetailName, setMobileDetailName] = useState<string | null>(null);
   const ov = tabMode === 'library' ? overview() : null;
   const missing = cardsMissingWorld();
-  const personaOn = (report?.items ?? []).filter((i) => i.kind === 'worldbook' && i.scope === 'persona');
   const names = worldNames();
   const back = GLOBAL_TAB_LABELS.worlds;
   const scopes = currentBookScopes();
-  const viaChat = [...scopes.character, ...scopes.chat].filter((n) => !scopes.global.has(n));
+  const globalBooks = trueGlobalWorlds().sort((a, b) => zhCompare(a, b));
   const curChar = currentCharacter();
   const curCardWorld = curChar ? cardInfo(curChar).world : null;
   const activeCardBook =
@@ -991,103 +999,294 @@ function WorldsPage() {
     [...scopes.character][0] ||
     [...scopes.chat][0] ||
     '';
-  const org = organizing.value === 'world';
+  const [selectedWorld, setSelectedWorld] = useState<string | null>(() => activeCardBook || names[0] || null);
+  const activeWorld = selectedWorld && names.includes(selectedWorld)
+    ? selectedWorld
+    : (activeCardBook && names.includes(activeCardBook) ? activeCardBook : names[0] ?? null);
+  const orgCtrl = useOrganize('world');
+  const org = orgCtrl.on;
+
+  const openWorldPick = (name: string) => {
+    setSelectedWorld(name);
+    if (!desktopLibSplit) setMobileDetailName(name);
+  };
+
+  const openWorldWorkbench = (name: string, mode: 'manage' | 'stitch' = 'manage') => {
+    setMobileDetailName(null);
+    setFocusReq({ name, seq: ++stitcherTargetSeq });
+    setTabMode(mode);
+  };
+
+  // 紧凑「全局世界书」卡：内联 + 添加（全屏大选择器）、已启用全局胶囊（带 × 快删）、底部收纳「自动导入卡里的世界书」开关（消灭独立设置卡）
+  const globalWorldCard = !org && (
+    <section class="stm-flat-card stm-gw-card">
+      <div class="stm-lib-card-head">
+        <div class="stm-lib-card-title-wrap">
+          <h3 class="stm-lib-card-title">全局世界书</h3>
+          <span class="stm-lib-card-count">{globalBooks.length} 本</span>
+        </div>
+        <button type="button" class="stn-btn stn-btn-small" onClick={() => setGlobalPickerOpen(true)}>
+          + 添加
+        </button>
+      </div>
+      {globalBooks.length > 0 ? (
+        <div class="stm-bound-pills">
+          {globalBooks.map((w) => (
+            <span key={w} class="stm-bound-pill">
+              <button type="button" class="stm-bound-pill-name" onClick={() => openWorldPick(w)}>
+                {w}
+              </button>
+              <button
+                type="button"
+                class="stm-bound-pill-x"
+                aria-label={`移除全局世界书「${w}」`}
+                title="取消全局"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try { await setGlobal(`w:${w}`, false); refreshEnv(); } finally { setBusy(false); }
+                }}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <small class="stn-muted">暂无全局世界书，所有角色的聊天均会加载此处世界书。</small>
+      )}
+      <div class="stm-gw-auto-row">
+        <div class="stm-gw-auto-text">
+          <span>自动导入卡里的世界书</span>
+          <small>打开新卡时自动导入并绑定自带世界书，不覆盖同名书</small>
+        </div>
+        <Toggle
+          checked={auto}
+          onChange={(x) => {
+            settings().autoImportWorld = x;
+            saveSettings();
+            setAuto(x);
+          }}
+          title="自动导入卡里的世界书"
+        />
+      </div>
+      <FullScreenGlobalWorldPicker open={globalPickerOpen} onClose={() => setGlobalPickerOpen(false)} />
+    </section>
+  );
+
+  const worldFolderList = (
+    <LazyFolderList
+      kind="world"
+      names={names}
+      title="世界书库"
+      unit="本"
+      back={back}
+      organize={orgCtrl}
+      showOverflowMenu
+      selectedName={desktopLibSplit ? activeWorld : null}
+      onSelectItem={openWorldPick}
+      sub={(n) => {
+        const v = sourceFor('world', n);
+        const cs = cardsOf(ov?.byWorld.get(n));
+        return [v.author && `作者 ${v.author}`, cs ? `关联：${cs}` : '', v.version && `v${v.version}`].filter(Boolean).join(' · ');
+      }}
+      filters={[
+        { label: '全部', test: () => true },
+        { label: '已关联', test: (n) => !!ov?.byWorld.has(n) },
+        { label: '未关联', test: (n) => !ov?.byWorld.has(n) },
+      ]}
+      defaultFilter={0}
+      deleteNote={(list) => {
+        const used = list.filter((n) => ov?.byWorld.has(n));
+        return used.length ? `这些世界书有关联角色卡：${used.map((n) => `「${n}」（${cardsOf(ov?.byWorld.get(n))}）`).join('、')}。删除后，这些角色的聊天将无法加载它们。` : '';
+      }}
+      trail={(n) => (
+        <span class="stm-row-tags">
+          {scopes.global.has(n) && <Tag tone="accent">全局</Tag>}
+          <AvatarStack cards={ov?.byWorld.get(n) ?? []} />
+        </span>
+      )}
+      searchPlaceholder={`搜索 ${names.length} 本世界书名称或备注…`}
+    />
+  );
+
   return (
-    <div class={`stn-page${tabMode !== 'library' ? ' stm-resource-workbench-page' : ''}`}>
+    <div ref={pageRef} class={`stn-page${tabMode !== 'library' ? ' stm-resource-workbench-page' : ''}${org ? ' stm-org-page' : ''}`}>
       <CompanionTakeoverBanner />
+      {!org && (
+        <div class="stm-resource-tabs" role="group" aria-label="世界书工作台">
+          <button type="button" aria-pressed={tabMode === 'manage'} onClick={() => setTabMode('manage')}>排序管理</button>
+          <button type="button" aria-pressed={tabMode === 'stitch'} onClick={() => setTabMode('stitch')}>世界书缝合</button>
+          <button type="button" aria-pressed={tabMode === 'library'} onClick={() => setTabMode('library')}>全局与书库</button>
+        </div>
+      )}
       {!org && missing.length > 0 && (
-        <div class="stn-warn stn-row-between">
+        <div class="stn-warn stn-row-between stm-missing-world-banner">
           <span>{missing.length} 张卡自带的世界书还没导入：{missing.map((m) => m.name).join('、')}</span>
           <button type="button" class="stn-btn stn-btn-primary stn-btn-small" disabled={busy} onClick={async () => { setBusy(true); try { await importAllMissingWorlds(); } finally { setBusy(false); } }}>全部导入</button>
         </div>
       )}
-      <div class="stm-resource-tabs" role="group" aria-label="世界书工作台">
-        <button type="button" aria-pressed={tabMode === 'manage'} onClick={() => setTabMode('manage')}>排序管理</button>
-        <button type="button" aria-pressed={tabMode === 'stitch'} onClick={() => setTabMode('stitch')}>世界书缝合</button>
-        <button type="button" aria-pressed={tabMode === 'library'} onClick={() => setTabMode('library')}>全局与书库</button>
-      </div>
-      {tabMode === 'library' && (
-        <div class="stm-resource-library-actions">
-          <button type="button" class="stn-btn stn-btn-small" onClick={() => void openImport()}>
-            <i class="fa-solid fa-file-import" aria-hidden="true" /> 导入
-          </button>
-        </div>
-      )}
       {tabMode !== 'library' ? (
         <EmbeddedStitcherView domain="worldbook" view={tabMode} targetRequest={focusReq} defaultTargetName={activeCardBook || undefined} />
-      ) : (
-        <div class={`stn-page-cols ${org ? 'one' : ''}`}>
-          {!org && (
-            <div class="stn-page-group">
-              <Section title="全局世界书" hint="所有角色的聊天均会加载全局世界书。只给某张卡用的，建议关联到那张卡。" actions={<>
-                <AddGlobalWorld />
-              </>}>
-                <GlobalWorldList />
-                {personaOn.map((i) => <ItemRow key={i.id} item={i} />)}
-                {viaChat.length > 0 && <small class="stn-muted">当前聊天通过角色卡或存档加载的世界书：{viaChat.join('、')}</small>}
-              </Section>
-              <Section title="设置">
-                <CheckRow label="自动导入卡里的世界书" detail="打开一张卡时，如果它自带的世界书还没导入，就自动导入并绑定。不会覆盖已有的同名世界书。" checked={auto} onChange={(x) => { settings().autoImportWorld = x; saveSettings(); setAuto(x); }} />
-              </Section>
-            </div>
-          )}
-          <div class="stn-page-group">
-            <FolderList
-              kind="world"
-              names={names}
-              title="世界书库（按系列自动折叠）"
-              back={back}
-              sub={(n) => { const v = sourceFor('world', n); const cs = cardsOf(ov?.byWorld.get(n)); return [v.author && `作者 ${v.author}`, cs ? `关联角色卡：${cs}` : '未关联角色卡', v.version && `版本 ${v.version}`].filter(Boolean).join(' · '); }}
-              filters={[
-                { label: '全部', test: () => true },
-                { label: '已关联', test: (n) => !!ov?.byWorld.has(n) },
-                { label: '未关联', test: (n) => !ov?.byWorld.has(n) },
-              ]}
-              defaultFilter={2}
-              deleteNote={(list) => { const used = list.filter((n) => ov?.byWorld.has(n)); return used.length ? `这些世界书有关联角色卡：${used.map((n) => `「${n}」（${cardsOf(ov?.byWorld.get(n))}）`).join('、')}。删除后，这些角色的聊天将无法加载它们。` : ''; }}
-              trail={(n) => (
-                <>
-                  {scopes.global.has(n) && <Tag>全局</Tag>}
-                  <AvatarStack cards={ov?.byWorld.get(n) ?? []} />
-                </>
-              )}
-            />
+      ) : org ? (
+        worldFolderList
+      ) : desktopLibSplit ? (
+        <div class="stm-lib-split">
+          <div class="stm-lib-left">
+            {globalWorldCard}
+            {worldFolderList}
           </div>
+          <div class="stm-lib-right">
+            {activeWorld ? (
+              <WorldDetail
+                key={activeWorld}
+                name={activeWorld}
+                onOpenWorkbench={(n, m) => openWorldWorkbench(n, m)}
+                onDeleted={() => setSelectedWorld(null)}
+              />
+            ) : (
+              <div class="stm-lib-empty">在左侧选择任意世界书即可查看详情、关联角色卡与备注</div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div class="stm-lib-mobile-stack">
+          {globalWorldCard}
+          {worldFolderList}
+          <BottomSheetDrawer
+            open={Boolean(mobileDetailName)}
+            title={mobileDetailName ?? '世界书详情'}
+            onClose={() => setMobileDetailName(null)}
+          >
+            {mobileDetailName && (
+              <WorldDetail
+                key={mobileDetailName}
+                name={mobileDetailName}
+                onOpenWorkbench={(n, m) => openWorldWorkbench(n, m)}
+                onDeleted={() => {
+                  setMobileDetailName(null);
+                  setSelectedWorld(null);
+                }}
+              />
+            )}
+          </BottomSheetDrawer>
         </div>
       )}
     </div>
   );
 }
 
-function WorldDetail({ name }: { name: string }) {
+function WorldDetail({
+  name,
+  onDeleted,
+  onOpenWorkbench,
+}: {
+  name: string;
+  onDeleted?: () => void;
+  onOpenWorkbench?: (name: string, mode?: 'manage' | 'stitch') => void;
+}) {
   void archiveVersion.value;
   const ov = overview();
   const cards = ov.byWorld.get(name) ?? [];
-  // 真正的全局：正在聊的卡单独停用的也算开着，改了离开这张卡后生效
   const on = trueGlobalWorlds().includes(name);
+  const hasStitcher = stitcherAvailable();
   const [busy, setBusy] = useState(false);
+
   const toggle = async (v: boolean) => {
     setBusy(true);
     try { await setGlobal(`w:${name}`, v); } finally { setBusy(false); refreshEnv(); }
   };
+
+  const handleDelete = async () => {
+    const note = cards.length ? `关联角色卡：${cardsOf(cards)}。删除后，这些角色的聊天将无法加载它。\n\n` : '';
+    const ok = await confirmText(`删除世界书「${name}」？`, `${note}删除前自动备份。删除后 15 秒内可撤销。`, '删除');
+    if (!ok) return;
+    setBusy(true);
+    try {
+      if (await trash('world', [name])) {
+        updateSource('world', name, { author: '', links: [], series: '', version: '', notes: '' });
+        if (onDeleted) onDeleted();
+        else goBack();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const overflowItems: DetailOverflowItem[] = [
+    ...(hasStitcher
+      ? [{
+          key: 'stitch',
+          label: '去双栏缝合 ↗',
+          onClick: () => {
+            if (onOpenWorkbench) onOpenWorkbench(name, 'stitch');
+            else void openPromptStitcher('wb', name);
+          },
+        }]
+      : []),
+    ...(nativeDrawersOn.value
+      ? [{
+          key: 'native',
+          label: '酒馆原生面板 ↗',
+          onClick: () => openWorldInST(name),
+        }]
+      : []),
+    {
+      key: 'delete',
+      label: '删除此世界书',
+      danger: true,
+      disabled: busy,
+      onClick: () => { void handleDelete(); },
+    },
+  ];
+
   return (
-    <div class="stn-page stn-card-page">
-      <DetailHead title={name} tags={on ? <Tag>全局</Tag> : undefined}
-        actions={<>
-          <button type="button" class="stn-btn stn-btn-primary stn-btn-small" onClick={() => openWorldInStarPortWorkbench(name)}>
-            <i class="fa-solid fa-pen-to-square" /> 在星港工作台编辑
+    <div class="stm-detail-stack">
+      <SymmetricDetailHead
+        title={name}
+        tags={on ? <Tag tone="accent">全局世界书</Tag> : undefined}
+        note={on ? '所有角色的聊天均会加载此世界书。' : undefined}
+        primaryAction={
+          <button
+            type="button"
+            class="stn-btn stn-btn-primary stn-btn-small stm-detail-primary-btn"
+            onClick={() => (onOpenWorkbench ? onOpenWorkbench(name, 'manage') : openWorldInStarPortWorkbench(name))}
+          >
+            去工作台编辑
           </button>
-          {on
-            ? <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void toggle(false)}>取消全局</button>
-            : <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void toggle(true)}>设为全局世界书</button>}
-          <button type="button" class="stn-btn stn-btn-small" onClick={() => openWorldInST(name)}>酒馆原生面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button>
-        </>}
-        note={on ? '全局世界书：所有角色的聊天均会加载它。' : undefined} />
-      <NotesSection kind="world" id={name} />
-      <BoundCards title="关联角色卡" hint="与以下角色聊天时，自动加载此世界书。" cards={cards} back={name} empty="还没有关联的角色卡。" removeText="解除关联" note="手动关联"
-        fixed={(avatar) => (cards.find((c) => c.avatar === avatar)?.world.name === name ? '角色卡绑定 · 在角色档案中管理' : null)}
-        onAdd={(c) => attachBook(c.avatar, name)} onRemove={(c) => detachBook(c.avatar, name)} />
-      <DeleteOne kind="world" name={name} note={cards.length ? `关联角色卡：${cardsOf(cards)}。删除后，这些角色的聊天将无法加载它。` : undefined} />
+        }
+        secondaryAction={
+          <button
+            type="button"
+            class="stn-btn stn-btn-small"
+            disabled={busy}
+            onClick={() => void toggle(!on)}
+          >
+            {on ? '取消全局' : '设为全局'}
+          </button>
+        }
+        overflowItems={overflowItems}
+      />
+      <BoundCards
+        title="关联角色卡"
+        hint="与以下角色聊天时自动加载此世界书（虚线为主绑，需在角色档案修改）。"
+        addLabel="+ 关联角色"
+        cards={cards}
+        back={name}
+        removeText="解除关联"
+        fixed={(avatar) => (cards.find((c) => c.avatar === avatar)?.world.name === name ? '角色卡主绑 · 在角色档案中管理' : null)}
+        onAdd={(c) => attachBook(c.avatar, name)}
+        onRemove={(c) => detachBook(c.avatar, name)}
+      />
+      <CollapsibleSectionCard
+        title="来源与版本备注"
+        summary={(() => {
+          const v = sourceFor('world', name);
+          return [v.author && `作者 ${v.author}`, v.notes && v.notes.split('\n')[0].slice(0, 36)].filter(Boolean).join(' · ') || '点击展开编辑作者与备注';
+        })()}
+      >
+        {() => <NotesSection sub kind="world" id={name} />}
+      </CollapsibleSectionCard>
     </div>
   );
 }
@@ -1095,34 +1294,23 @@ function WorldDetail({ name }: { name: string }) {
 // ------------------------------------------------------------- regex ---
 
 function RegexPage() {
-  const ver = archiveVersion.value;
-  const report = envReport.value;
-  useEffect(() => {
-    const t = window.setTimeout(refreshEnv, 0);
-    return () => window.clearTimeout(t);
-  }, []);
-  const items = report?.items ?? [];
-  const regex = items.filter((i: EnvItem) => i.scope === 'global' && i.kind === 'regex');
-  const curAvatar = currentCharacter()?.avatar as string | undefined;
-  // 正在聊的卡、正在用的预设排第一，标「正在聊」「正在用」；使用轻量索引避免每次点击全量克隆卡与预设卡死
-  const cardRx = useMemo(
-    () =>
-      cardsWithRegexSummary().sort(
-        (a, b) => Number(b.avatar === curAvatar) - Number(a.avatar === curAvatar) || b.total - a.total,
-      ),
-    [ver, curAvatar],
-  );
-  const cur = currentPresetName();
-  const presetRx = useMemo(
-    () => presetsWithRegexCounts().sort((a, b) => Number(b.p === cur) - Number(a.p === cur)),
-    [ver, cur],
-  );
-  const back = GLOBAL_TAB_LABELS.regex;
-  // 「管理」时只留全局正则的列表（useOrganize）；必须保持同一个 GlobalRegexList 实例挂载不卸载，否则卸载副作用会立刻把 organizing 重置回 null 导致闪回顶部
   const org = organizing.value === 'regex';
+  const seg = org ? 'now' : scopeSegment('regex');
+  const report = envReport.value;
+  const curAvatar = currentCharacter()?.avatar as string | undefined;
+  const cur = currentPresetName();
+  const revision = JSON.stringify([archiveVersion.value, charsTick.value, regexHubTick.value, report?.presetApi, cur, curAvatar]);
+  const cards = useScopeData(seg === 'cards', cardsWithRegexSummary, revision);
+  const presets = useScopeData(seg === 'presets', presetsWithRegexCounts, revision);
+  const cardRx = useMemo(() => cards?.slice().sort(
+    (a, b) => Number(b.avatar === curAvatar) - Number(a.avatar === curAvatar) || b.total - a.total,
+  ), [cards, curAvatar]);
+  const presetRx = useMemo(() => presets?.slice().sort((a, b) => Number(b.p === cur) - Number(a.p === cur)), [presets, cur]);
+  const back = GLOBAL_TAB_LABELS.regex;
   const [foldOpen, setFoldOpen] = useState(false);
+  const globalCount = globalRegexScripts().length;
   return (
-    <ScopePage id="regex" nowCount={regex.length} presetCount={presetRx.length} cardCount={cardRx.length} focus={org}
+    <ScopePage id="regex" nowCount={globalCount} presetCount={presetRx?.length} cardCount={cardRx?.length} focus={org}
       now={
         <>
           {!org && <RegexHubSection />}
@@ -1131,35 +1319,33 @@ function RegexPage() {
             open={org || foldOpen}
             style={org ? { border: 'none', background: 'transparent', padding: 0 } : undefined}
             onToggle={(e) => {
-              if (!org) setFoldOpen((e.currentTarget as HTMLDetailsElement).open);
+              if (!org) setFoldOpen(e.currentTarget.open);
             }}
           >
             <summary style={org ? { display: 'none' } : undefined}>
               <span class="stm-fold-lead">
-                <i class="fa-solid fa-chevron-right stm-fold-chev" /> 批量迁移与删除全局正则 ({regex.length})
+                <i class="fa-solid fa-chevron-right stm-fold-chev" /> 批量迁移与删除全局正则 ({globalCount})
               </span>
               <span class="stm-fold-meta">点击展开批量管理或打开原生面板</span>
             </summary>
-            <div class="stm-fold-body" style={org ? { padding: 0, borderTop: 'none' } : undefined}>
-              <GlobalRegexList items={regex} footer={<div class="stn-row"><button type="button" class="stn-btn" onClick={() => openRegexManager()}>打开酒馆原生正则面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button></div>} />
-            </div>
+            {(foldOpen || org) && <div class="stm-fold-body" style={org ? { padding: 0, borderTop: 'none' } : undefined}>
+              <GlobalRegexList footer={<div class="stn-row"><button type="button" class="stn-btn" onClick={() => openRegexManager()}>打开酒馆原生正则面板 <i class="fa-solid fa-arrow-up-right-from-square" /></button></div>} />
+            </div>}
           </details>
         </>
       }
       presets={
         <Section title="含正则的预设" hint="使用这个预设时生效">
-          {presetRx.map(({ p, n }) => <NavRow key={p} title={p} sub={`${n} 条正则`} trailing={p === cur ? <Tag tone="accent">正在用</Tag> : undefined} onClick={() => openDetail({ kind: 'preset', name: p }, back, '预设自带正则')} />)}
-          {!presetRx.length && <small class="stn-muted">暂无含正则的预设。</small>}
+          <ScopeRows items={presetRx} empty="暂无含正则的预设。" render={({ p, n }) =>
+            <NavRow key={p} title={p} sub={`${n} 条正则`} trailing={p === cur ? <Tag tone="accent">正在用</Tag> : undefined} onClick={() => openDetail({ kind: 'preset', name: p }, back, '预设自带正则')} />} />
         </Section>
       }
       cards={
         <Section title="含正则的角色卡" hint="和对应的角色聊天时生效">
-          {cardRx.map((c) => (
+          <ScopeRows items={cardRx} empty="暂无含正则的角色卡。" render={(c) =>
             <NavRow key={c.avatar} img={thumbnailUrl(c.avatar)} title={c.name} sub={`${c.total} 条正则`}
               trailing={!c.allowed ? <Tag tone="bad">未允许运行</Tag> : c.avatar === curAvatar ? <Tag tone="accent">正在聊</Tag> : undefined}
-              onClick={() => openDetail({ kind: 'card', avatar: c.avatar }, back, '正则')} />
-          ))}
-          {!cardRx.length && <small class="stn-muted">暂无含正则的角色卡。</small>}
+              onClick={() => openDetail({ kind: 'card', avatar: c.avatar }, back, '正则')} />} />
         </Section>
       }
     />
@@ -1172,38 +1358,60 @@ function PluginsPage() {
   const curVer = installedVersion();
   const latest = newVersion.value;
   const checking = checkingUpdate.value;
+  const focusReq = requestedPluginFocus.value;
+  const [subTab, setSubTab] = useState<'manage' | 'ext-settings'>(() => (focusReq ? 'ext-settings' : 'manage'));
+  const [focusTarget, setFocusTarget] = useState<string | HTMLElement | null>(() => focusReq?.target ?? null);
+
+  useEffect(() => {
+    if (!focusReq) return;
+    setFocusTarget(focusReq.target || null);
+    setSubTab('ext-settings');
+    requestedPluginFocus.value = null;
+  }, [focusReq]);
+
   return (
     <div class="stn-page">
-      <Section
-        title="星港版本与更新"
-        hint={latest ? `发现 ${latest.version}（${latest.whatsNew}）` : `当前已装版本 v${curVer || '?'} · 支持私有仓库与公开仓库一键拉取更新`}
-        actions={
-          <>
-            <button type="button" class="stm-ghost-pill" disabled={checking} onClick={() => void checkForUpdate(true)}>
-              <i class={`fa-solid fa-arrows-rotate ${checking ? 'fa-spin' : ''}`} aria-hidden="true" /> {checking ? '检查中…' : '检查更新'}
-            </button>
+      <div class="stm-resource-tabs" role="group" aria-label="扩展管理与功能设置">
+        <button type="button" aria-pressed={subTab === 'manage'} onClick={() => setSubTab('manage')}>已装扩展管理</button>
+        <button type="button" aria-pressed={subTab === 'ext-settings'} onClick={() => setSubTab('ext-settings')}>扩展功能设置</button>
+      </div>
+
+      {subTab === 'ext-settings' ? (
+        <ExtensionSettingsHost focusTarget={focusTarget} onFocusHandled={() => setFocusTarget(null)} />
+      ) : (
+        <>
+          <Section
+            title="星港版本与更新"
+            hint={latest ? `发现 ${latest.version}（${latest.whatsNew}）` : `当前已装版本 v${curVer || '?'} · 支持私有仓库与公开仓库一键拉取更新`}
+            actions={
+              <>
+                <button type="button" class="stm-ghost-pill" disabled={checking} onClick={() => void checkForUpdate(true)}>
+                  <i class={`fa-solid fa-arrows-rotate ${checking ? 'fa-spin' : ''}`} aria-hidden="true" /> {checking ? '检查中…' : '检查更新'}
+                </button>
+                {latest && (
+                  <button type="button" class="stm-ghost-pill primary" onClick={() => void askUpdate(latest)}>
+                    <i class="fa-solid fa-circle-arrow-up" aria-hidden="true" /> 立即更新
+                  </button>
+                )}
+              </>
+            }
+          >
             {latest && (
-              <button type="button" class="stm-ghost-pill primary" onClick={() => void askUpdate(latest)}>
-                <i class="fa-solid fa-circle-arrow-up" aria-hidden="true" /> 立即更新
-              </button>
+              <div class="stm-update-banner">
+                <span class="stm-update-banner-dot" aria-hidden="true" />
+                <span>已检测到 <b>{latest.version}</b>，点击右上角「立即更新」拉取最新代码后刷新页面即可生效。</span>
+              </div>
             )}
-          </>
-        }
-      >
-        {latest && (
-          <div class="stm-update-banner">
-            <span class="stm-update-banner-dot" aria-hidden="true" />
-            <span>已检测到 <b>{latest.version}</b>，点击右上角「立即更新」拉取最新代码后刷新页面即可生效。</span>
-          </div>
-        )}
-      </Section>
-      <Section title="安装插件" hint="粘贴插件仓库链接，由酒馆安装。">
-        <InstallPlugin />
-      </Section>
-      <DuplicatePluginScanner />
-      <Section title="已安装">
-        <PluginList />
-      </Section>
+          </Section>
+          <Section title="安装插件" hint="粘贴插件仓库链接，由酒馆安装。">
+            <InstallPlugin />
+          </Section>
+          <DuplicatePluginScanner />
+          <Section title="已安装">
+            <PluginList />
+          </Section>
+        </>
+      )}
     </div>
   );
 }
@@ -1329,29 +1537,86 @@ function QuoteColorRow() {
   );
 }
 
+/** 把主题里可能出现的 #rgb / rgb() / rgba() 安全转为 <input type="color"> 需要的 #rrggbb */
+function toColorPickerHex(raw: string | undefined, fallback = '#5975a8'): string {
+  const s = String(raw ?? '').trim();
+  const h6 = s.match(/^#([0-9a-fA-F]{6})/);
+  if (h6) return `#${h6[1].toLowerCase()}`;
+  const h3 = s.match(/^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/);
+  if (h3) return `#${h3[1]}${h3[1]}${h3[2]}${h3[2]}${h3[3]}${h3[3]}`.toLowerCase();
+  const rgb = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgb) {
+    const hex = (v: string) => Math.max(0, Math.min(255, Number(v))).toString(16).padStart(2, '0');
+    return `#${hex(rgb[1])}${hex(rgb[2])}${hex(rgb[3])}`;
+  }
+  return fallback;
+}
+
+type LooksTopTab = 'library' | 'style' | 'layout' | 'reading';
+type LooksStyleTab = 'palette' | 'typo' | 'material' | 'bg_cover';
+
+function looksRouteFromSubMode(mode: LooksSubMode): { top: LooksTopTab; style: LooksStyleTab } {
+  if (mode === 'backgrounds' || mode === 'assets') return { top: 'style', style: 'bg_cover' };
+  if (mode === 'fonts') return { top: 'style', style: 'typo' };
+  if (mode === 'lab') return { top: 'style', style: 'material' };
+  if (mode === 'palette') return { top: 'style', style: 'palette' };
+  return { top: 'library', style: 'palette' };
+}
+
+function subModeFromLooksRoute(top: LooksTopTab, style: LooksStyleTab): LooksSubMode {
+  if (top === 'style') {
+    if (style === 'bg_cover') return 'backgrounds';
+    if (style === 'typo') return 'fonts';
+    if (style === 'material') return 'lab';
+    return 'palette';
+  }
+  return 'lib';
+}
+
 function LooksPage() {
   useThemes();
   void sourcesTick.value;
   void archiveVersion.value;
   void themeBindTick.value;
   void lookProfilesTick.value;
-  const [subMode, setSubMode] = useState<'lib' | 'fonts' | 'lab' | 'palette' | 'assets'>('lib');
+  const pageRef = useRef<HTMLDivElement>(null);
+  const desktopSplit = useDesktopLibrarySplit(pageRef);
+  const reqSub = requestedLooksSubMode.value;
+  const initRoute = looksRouteFromSubMode(reqSub ?? activeLooksSubMode.value);
+  const [topTab, setTopTabState] = useState<LooksTopTab>(initRoute.top);
+  const [styleTab, setStyleTabState] = useState<LooksStyleTab>(initRoute.style);
+  const setTopTab = (next: LooksTopTab) => {
+    setTopTabState(next);
+    activeLooksSubMode.value = subModeFromLooksRoute(next, styleTab);
+  };
+  const setStyleTab = (next: LooksStyleTab) => {
+    setStyleTabState(next);
+    activeLooksSubMode.value = subModeFromLooksRoute('style', next);
+  };
+  useEffect(() => {
+    if (!reqSub) return;
+    const mapped = looksRouteFromSubMode(reqSub);
+    setTopTabState(mapped.top);
+    setStyleTabState(mapped.style);
+    activeLooksSubMode.value = reqSub;
+    requestedLooksSubMode.value = null;
+  }, [reqSub]);
   const [rollingTheme, setRollingTheme] = useState(false);
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const [selectedTheme, setSelectedTheme] = useState<string | null>(null);
+  const [mobileDetailName, setMobileDetailName] = useState<string | null>(null);
   const profileFileRef = useRef<HTMLInputElement>(null);
+
   const ov = overview();
   const list = stThemes.value;
+  const themeByName = useMemo(() => new Map(list.map((t) => [t.name, t])), [list]);
   const savedProfiles = allLookProfiles();
   const cur = currentStTheme();
-  const curTheme = list.find((t) => t.name === cur);
   const builtIn = lookOn.value;
   const back = GLOBAL_TAB_LABELS.looks;
-  const [open, setOpen] = useState(false);
   const curLook = LOOKS.find((l) => l.id === lookId.value) ?? LOOKS[0];
-  const org = organizing.value === 'theme';
-  const options: Opt[] = [
-    ...LOOKS.map((l) => ({ key: `${STN_LOOK}${l.id}`, title: l.label, sub: l.desc, group: `${LOOK_NAME}（推荐）`, selected: builtIn && lookId.value === l.id, onPick: () => { setOpen(false); void useBuiltInLook(l.id); } })),
-    ...list.map((t) => ({ key: t.name, title: t.name, sub: themeHasCss(t) ? '含自定义样式' : '仅配色', group: '其他美化', trail: <Swatches t={t} />, selected: !builtIn && cur === t.name, onPick: () => { setOpen(false); void useStTheme(t.name); } })),
-  ];
+  const orgCtrl = useOrganize('theme');
+  const org = orgCtrl.on;
 
   const rollRandomTheme = async () => {
     if (list.length <= 1 || rollingTheme) return;
@@ -1399,113 +1664,212 @@ function LooksPage() {
     }
   };
 
-  return (
-    <div class="stn-page">
-      <div class="stm-profile-bar stm-look-profile-bar">
-        <span class="stm-profile-lead"><i class="fa-solid fa-palette" /> 美化方案：</span>
-        <div class="stm-size-pills">
-          {savedProfiles.length === 0 ? (
-            <small class="stn-muted">可将当前主题、大头模式、字体排版、调色重映射与换图文案设置打包保存</small>
-          ) : savedProfiles.map((profile) => {
-            const isActive = settings().activeLookProfileId === profile.id;
-            return (
-              <span key={profile.id} class={`stm-profile-chip ${isActive ? 'active' : ''}`}>
-                <button type="button" class="stm-profile-pick" onClick={() => { void applyStoredLookProfile(profile.id); }} title={`应用美化方案「${profile.name}」`}>
-                  {profile.name}
-                </button>
-                {isActive && (
-                  <button type="button" class="stm-profile-mini-btn" title="用当前改动更新此方案" onClick={() => { saveCurrentAsLookProfile(profile.name, profile.id); toast('success', `已更新美化方案「${profile.name}」`); }}>
-                    <i class="fa-solid fa-arrows-rotate" />
-                  </button>
-                )}
-                <button type="button" class="stm-profile-mini-btn" title="导出此美化方案" onClick={() => exportLookProfile(profile)}>
-                  <i class="fa-solid fa-download" />
-                </button>
-                <button type="button" class="stm-profile-mini-btn danger" title={`删除方案「${profile.name}」`} onClick={async () => {
-                  if (await confirmText(`删除美化方案「${profile.name}」`, '仅删除方案快捷记录，不会删除本地字体或主题改装内容。', '删除')) deleteLookProfile(profile.id);
-                }}>
-                  <i class="fa-solid fa-xmark" />
-                </button>
-              </span>
-            );
-          })}
-          <button type="button" class="stn-btn stn-btn-small" onClick={() => { void saveNewLookProfile(); }}>
-            <i class="fa-solid fa-plus" /> 存为新方案
+  const openThemePick = (name: string) => {
+    setSelectedTheme(name);
+    if (!desktopSplit) setMobileDetailName(name);
+  };
+
+  const currentHeroCard = (
+    <section class="stm-flat-card stm-look-hero-card">
+      <div class="stm-lib-card-head">
+        <div class="stm-lib-card-title-wrap">
+          <h3 class="stm-lib-card-title">当前使用</h3>
+          <Tag tone="accent">正在生效</Tag>
+        </div>
+        <div class="stm-lib-card-acts">
+          {list.length > 1 && (
+            <button
+              type="button"
+              class="stm-icon-32 stm-overflow-btn"
+              title="随机换一套第三方美化"
+              aria-label="随机换美化"
+              disabled={rollingTheme}
+              onClick={() => void rollRandomTheme()}
+            >
+              <i class={`fa-solid fa-dice ${rollingTheme ? 'fa-spin' : ''}`} aria-hidden="true" />
+            </button>
+          )}
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => setProfilesOpen(true)}>
+            方案{savedProfiles.length > 0 ? ` (${savedProfiles.length})` : ''}
           </button>
-          <button type="button" class="stn-btn stn-btn-small" onClick={() => profileFileRef.current?.click()}>
-            <i class="fa-solid fa-upload" /> 导入方案
-          </button>
-          <input ref={profileFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={(e) => { void importLookProfile(e); }} />
         </div>
       </div>
+      <div class="stm-look-hero-box">
+        <span class="stm-look-hero-art" style={{ background: builtIn ? curLook.preview.canvas : 'var(--g3)' }}>
+          <span class="stm-look-hero-lines">
+            <i style={{ background: builtIn ? curLook.preview.text : 'var(--t1)' }} />
+            <i style={{ background: builtIn ? curLook.preview.sub : 'var(--t2)' }} />
+            <b style={{ background: 'var(--stnd-accent)' }} />
+          </span>
+        </span>
+        <div class="stm-look-hero-main">
+          <div class="stm-look-hero-name">{builtIn ? curLook.label : (cur || '酒馆默认')}</div>
+          <div class="stm-look-hero-sub">{builtIn ? LOOK_NAME : '第三方界面主题'}</div>
+          <div class="stm-look-hero-jumps">
+            <button type="button" class="stn-btn stn-btn-small stm-accent-soft-btn" onClick={() => setTopTab('style')}>
+              调整样式 →
+            </button>
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => setTopTab('layout')}>
+              调整布局
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+
+  const builtInCard = (
+    <section class="stm-flat-card stm-builtin-looks-card">
+      <div class="stm-lib-card-head">
+        <h3 class="stm-lib-card-title">内置主题</h3>
+        <span class="stm-lib-card-count">官方适配</span>
+      </div>
+      <div class="stn-lookcards stm-lookcards-3col">
+        {LOOKS.map((l) => <LookCard key={l.id} l={l} />)}
+      </div>
+    </section>
+  );
+
+  const thirdPartyList = themesLoading.value && !list.length ? (
+    <section class="stm-flat-card"><small class="stn-muted">主题库读取中…</small></section>
+  ) : (
+    <LazyFolderList
+      kind="theme"
+      names={list.map((t) => t.name)}
+      title="第三方主题"
+      unit="套"
+      back={back}
+      organize={orgCtrl}
+      showOverflowMenu
+      selectedName={desktopSplit ? selectedTheme : null}
+      onSelectItem={openThemePick}
+      sub={(n) => {
+        const t = themeByName.get(n);
+        const v = sourceFor('theme', n);
+        const used = ov.byTheme.get(n)?.length;
+        const bindCnt = getBoundScriptsForTheme(n).length;
+        return [
+          themeHasCss(t) ? '含自定义样式' : '仅配色',
+          v.author && `作者 ${v.author}`,
+          bindCnt > 0 && `已绑 ${bindCnt} 脚本`,
+          used && `${used} 卡专用`,
+        ].filter(Boolean).join(' · ');
+      }}
+      trail={(n) => {
+        const t = themeByName.get(n);
+        const isOn = !builtIn && n === cur;
+        return (
+          <span class="stm-row-tags">
+            {t && <Swatches t={t} />}
+            {isOn ? (
+              <Tag tone="accent">正在用</Tag>
+            ) : (
+              <button
+                type="button"
+                class="stm-inline-apply-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void useStTheme(n);
+                }}
+              >
+                应用
+              </button>
+            )}
+          </span>
+        );
+      }}
+      locked={(n) => (n === cur ? '正在用这套美化' : isBuiltinOnlyTheme(n) ? '酒馆内置美化' : null)}
+      extraOverflowItems={[
+        { key: 'refresh-themes', label: '刷新主题列表', onClick: () => { void loadThemes(); } },
+      ]}
+      searchPlaceholder={`搜索 ${list.length} 个主题名称或作者…`}
+    />
+  );
+
+  return (
+    <div ref={pageRef} class={`stn-page${org ? ' stm-org-page' : ''}`}>
       {!org && (
-        <div class="stm-studio-segbar" role="tablist" aria-label="美化工坊模式">
-          <button type="button" role="tab" aria-selected={subMode === 'lib'} class={subMode === 'lib' ? 'active' : ''} onClick={() => setSubMode('lib')}>
-            <i class="fa-solid fa-swatchbook" aria-hidden="true" /> 主题库
-          </button>
-          <button type="button" role="tab" aria-selected={subMode === 'fonts'} class={subMode === 'fonts' ? 'active' : ''} onClick={() => setSubMode('fonts')}>
-            <i class="fa-solid fa-font" aria-hidden="true" /> 字体与排版
-          </button>
-          <button type="button" role="tab" aria-selected={subMode === 'lab'} class={subMode === 'lab' ? 'active' : ''} onClick={() => setSubMode('lab')}>
-            <i class="fa-solid fa-gem" aria-hidden="true" /> 材质实验室
-          </button>
-          <button type="button" role="tab" aria-selected={subMode === 'palette'} class={subMode === 'palette' ? 'active' : ''} onClick={() => setSubMode('palette')}>
-            <i class="fa-solid fa-droplet" aria-hidden="true" /> 调色重映射
-          </button>
-          <button type="button" role="tab" aria-selected={subMode === 'assets'} class={subMode === 'assets' ? 'active' : ''} onClick={() => setSubMode('assets')}>
-            <i class="fa-solid fa-images" aria-hidden="true" /> 换图与文案
-          </button>
+        <div class="stm-resource-tabs" role="tablist" aria-label="主题美化导航">
+          <button type="button" role="tab" aria-selected={topTab === 'library'} onClick={() => setTopTab('library')}>主题库</button>
+          <button type="button" role="tab" aria-selected={topTab === 'style'} onClick={() => setTopTab('style')}>样式调整</button>
+          <button type="button" role="tab" aria-selected={topTab === 'layout'} onClick={() => setTopTab('layout')}>布局设置</button>
+          <button type="button" role="tab" aria-selected={topTab === 'reading'} onClick={() => setTopTab('reading')}>阅读防卡</button>
         </div>
       )}
 
-      {!org && subMode === 'fonts' && <FontsTypoPanel />}
-      {!org && subMode === 'lab' && <MaterialLabPanel />}
-      {!org && subMode === 'palette' && <PaletteRemapPanel />}
-      {!org && subMode === 'assets' && <CoversAndTextsPanel />}
-
-      {(org || subMode === 'lib') && (
-      <div class={`stn-page-cols ${org ? 'one' : ''}`}>
-        {!org && (
-          <div class="stn-page-group">
-            <Section
-              title="全局美化"
-              hint="没设专属美化的卡都使用这套主题"
-              actions={list.length > 1 ? (
-                <button type="button" class="stm-ghost-pill" disabled={rollingTheme} onClick={() => void rollRandomTheme()}>
-                  <i class={`fa-solid fa-dice ${rollingTheme ? 'fa-spin' : ''}`} aria-hidden="true" /> 随机换美化
-                </button>
-              ) : undefined}
-            >
-              <PickRow k="美化" value={builtIn ? curLook.label : (cur || '酒馆默认')} sub={builtIn ? LOOK_NAME : '其他美化'}
-                pill={!builtIn && curTheme ? <Swatches t={curTheme} /> : undefined}
-                open={open} onToggle={() => setOpen(!open)} onClose={() => setOpen(false)} options={options} />
-              {builtIn ? (
-                <>
-                  <div class="stn-look-accents">
-                    <small>强调色</small>
-                    {ACCENTS.map((a) => {
-                      const isOn = accentId.value === AUTO_ACCENT_ID ? a.id === ACCENTS[0].id : accentId.value === a.id;
-                      return (
-                        <button key={a.id} type="button" class={`stn-accent-dot ${isOn ? 'on' : ''}`} title={a.label} aria-label={a.label} aria-pressed={isOn} style={{ '--c': a.color }} onClick={() => setAccent(a.id)} />
-                      );
-                    })}
+      {/* 1. 主题库 */}
+      {(org || topTab === 'library') && (
+        org ? (
+          thirdPartyList
+        ) : desktopSplit ? (
+          <div class="stm-lib-split stm-looks-split">
+            <div class="stm-lib-left">
+              {currentHeroCard}
+              {builtInCard}
+            </div>
+            <div class="stm-lib-right">
+              {selectedTheme && themeByName.has(selectedTheme) ? (
+                <div class="stm-looks-detail-wrap">
+                  <div class="stm-looks-detail-backbar">
+                    <button type="button" class="stm-text-btn" onClick={() => setSelectedTheme(null)}>
+                      ‹ 返回第三方主题列表 ({list.length})
+                    </button>
                   </div>
-                  <QuoteColorRow />
-                  <BgShadeRow />
-                  {/* 手机屏幕本来就窄，正文总是铺满，这一项只在电脑上有用 */}
-                  {!compact.value && (
-                    <div class="stn-frow stn-look-frow">
-                      <span class="stn-frow-k">阅读宽度</span>
-                      <select class="text_pole stn-select" value={readWidth.value} onChange={(e) => setReadWidth((e.currentTarget as HTMLSelectElement).value as 'normal' | 'wide' | 'full')}>
-                        {READ_WIDTHS.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
-                      </select>
-                    </div>
-                  )}
-                </>
+                  <ThemeDetail
+                    key={selectedTheme}
+                    name={selectedTheme}
+                    onDeleted={() => setSelectedTheme(null)}
+                  />
+                </div>
               ) : (
-                <>
-                  <div class="stn-look-accents">
-                    <small>强调色</small>
+                thirdPartyList
+              )}
+            </div>
+          </div>
+        ) : (
+          <div class="stm-lib-mobile-stack">
+            {currentHeroCard}
+            {builtInCard}
+            {thirdPartyList}
+            <BottomSheetDrawer
+              open={Boolean(mobileDetailName)}
+              title={mobileDetailName ?? '主题详情'}
+              onClose={() => setMobileDetailName(null)}
+            >
+              {mobileDetailName && (
+                <ThemeDetail
+                  key={mobileDetailName}
+                  name={mobileDetailName}
+                  onDeleted={() => {
+                    setMobileDetailName(null);
+                    setSelectedTheme(null);
+                  }}
+                />
+              )}
+            </BottomSheetDrawer>
+          </div>
+        )
+      )}
+
+      {/* 2. 样式调整（4 子页签：调色 / 字体排版 / 材质效果 / 背景与换图） */}
+      {!org && topTab === 'style' && (
+        <div class="stm-looks-subpage">
+          <div class="stm-sub-pills" role="tablist" aria-label="样式调整分类">
+            <button type="button" role="tab" aria-selected={styleTab === 'palette'} class={`stm-chip-btn ${styleTab === 'palette' ? 'is-active' : ''}`} onClick={() => setStyleTab('palette')}>调色</button>
+            <button type="button" role="tab" aria-selected={styleTab === 'typo'} class={`stm-chip-btn ${styleTab === 'typo' ? 'is-active' : ''}`} onClick={() => setStyleTab('typo')}>字体排版</button>
+            <button type="button" role="tab" aria-selected={styleTab === 'material'} class={`stm-chip-btn ${styleTab === 'material' ? 'is-active' : ''}`} onClick={() => setStyleTab('material')}>材质效果</button>
+            <button type="button" role="tab" aria-selected={styleTab === 'bg_cover'} class={`stm-chip-btn ${styleTab === 'bg_cover' ? 'is-active' : ''}`} onClick={() => setStyleTab('bg_cover')}>背景与换图</button>
+          </div>
+
+          {styleTab === 'palette' && (
+            <div class="stm-looks-section-stack">
+              <section class="stm-flat-card">
+                <div class="stm-lib-card-head">
+                  <h3 class="stm-lib-card-title">星港强调色与对白染色</h3>
+                </div>
+                <div class="stn-look-accents">
+                  <small>强调色</small>
+                  {!builtIn && (
                     <button
                       type="button"
                       class={`stn-accent-dot stn-accent-auto ${accentId.value === AUTO_ACCENT_ID ? 'on' : ''}`}
@@ -1517,99 +1881,184 @@ function LooksPage() {
                     >
                       <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
                     </button>
-                    {ACCENTS.map((a) => (
-                      <button key={a.id} type="button" class={`stn-accent-dot ${accentId.value === a.id ? 'on' : ''}`} title={a.label} aria-label={a.label} aria-pressed={accentId.value === a.id} style={{ '--c': a.color }} onClick={() => setAccent(a.id)} />
-                    ))}
-                  </div>
-                  {shellOn.value && !compact.value && <ChatWidthRow />}
-                  <small class="stn-muted">星港面板已自动跟随「{cur || '当前主题'}」的底面对比度与主题色调（也可在上方手动指定强调色）。</small>
-                </>
-              )}
-              {/* 手机沉浸阅读对所有美化都生效，算全局美化的一项 */}
-              {shellOn.value && <CheckRow label={LOOK_COPY.mesLayoutLabel} detail={LOOK_COPY.mesLayoutDesc} checked={mesLayoutOn.value} onChange={setMesLayout} />}
-              <CheckRow
-                label="百楼防卡防烫与首楼美化守护"
-                detail="长对话自动启用离屏休眠、手机流式限帧防烫，并在折叠历史楼层时把第 0 楼美化样式稳稳留在页面里"
-                checked={perfEngineOn.value}
-                onChange={setPerfEngineEnabled}
-              />
-              {perfEngineOn.value && (
-                <CheckRow
-                  label="长对话自动折叠早期楼层"
-                  detail="手机保留最近 28 楼、电脑保留最近 64 楼；上滑点顶部横条或从「楼层剧情目录」跳楼时自动展开"
-                  checked={perfFloorWindowOn.value}
-                  onChange={setPerfFloorWindowEnabled}
-                />
-              )}
-              <CheckRow
-                label="轻触正文进入纯享全屏阅读"
-                detail="在聊天正文空白或普通段落处轻点一下即可平滑收起顶栏与输入栏，再点或按 Esc 恢复"
-                checked={tapPureReadingOn.value}
-                onChange={setTapPureReadingEnabled}
-              />
-              <CheckRow
-                label="删楼防跳回顶部（锁定最新楼层）"
-                detail="删除单条或多条消息后自动稳在最新楼层底部，修复 TT iOS 等移动端删楼意外跳回第 1 楼的问题"
-                checked={lockLatestOnDeleteOn.value}
-                onChange={setLockLatestOnDeleteEnabled}
-              />
-              <CheckRow
-                label="发图与表情包自动压图防 413 及识图守护"
-                detail="粘贴截图或选图时自动瘦身防反代 413 报错、显示缩略图预览，并在多模态模型下自动帮开内联识图（纯文本模型自动防呆提示）"
-                checked={chatVisionOn.value}
-                onChange={setChatVisionEnabled}
-              />
-              {chatVisionOn.value && (
-                <CheckRow
-                  label="输入栏右侧显示快捷发图图标"
-                  detail="关掉后仅隐藏输入框旁的图片小图标，粘贴截图与原生附加图片自动压图依然生效"
-                  checked={chatVisionQuickBtnOn.value}
-                  onChange={setChatVisionQuickBtnEnabled}
-                />
-              )}
-              <div class="stn-btn-row" style={{ marginTop: '4px' }}>
-                <button type="button" class="stn-gbtn compact" onClick={openFloorCatalog}>
-                  <i class="fa-solid fa-book-bookmark" /> 打开当前对话楼层目录与书签
-                </button>
+                  )}
+                  {ACCENTS.map((a) => {
+                    const isOn = builtIn && accentId.value === AUTO_ACCENT_ID
+                      ? a.id === ACCENTS[0].id
+                      : accentId.value === a.id;
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        class={`stn-accent-dot ${isOn ? 'on' : ''}`}
+                        title={a.label}
+                        aria-label={a.label}
+                        aria-pressed={isOn}
+                        style={{ '--c': a.color }}
+                        onClick={() => setAccent(a.id)}
+                      />
+                    );
+                  })}
+                </div>
+                {builtIn && <QuoteColorRow />}
+                {!builtIn && (
+                  <small class="stn-muted">星港面板已自动跟随「{cur || '当前主题'}」的底面对比度与主题色调，也可手动指定强调色。</small>
+                )}
+              </section>
+              <PaletteRemapPanel />
+            </div>
+          )}
+
+          {styleTab === 'typo' && <FontsTypoPanel />}
+          {styleTab === 'material' && <MaterialLabPanel />}
+          {styleTab === 'bg_cover' && (
+            <div class="stm-looks-section-stack">
+              <ChatBackgroundSection />
+              <div class="stm-covers-group-wrap">
+                <div class="stm-covers-group-note">
+                  <strong>第三方主题 CSS 插图替换 & 装饰文案</strong>
+                  <small>仅作用于第三方主题 CSS 中的 url(...) 装饰插图，与上方酒馆聊天背景图相互独立。</small>
+                </div>
+                <CoversAndTextsPanel />
               </div>
-            </Section>
-            <BigAvatarStudioCard />
-          </div>
-        )}
-        {/* 美化库：一张卡片。最上面星航适配美化（推荐，三张预览图），下面其他美化（文件夹、管理）。管理时只留其他美化 */}
-        <div class="stn-page-group">
-          <Section title="美化库" lintSpacing="ok">
-            {!org && (
-              <Section sub title={LOOK_NAME} tag={<span class="stn-tag stn-tag-rec">推荐</span>} hint={LOOK_COPY.libPitch}>
-                <div class="stn-lookcards">{LOOKS.map((l) => <LookCard key={l.id} l={l} />)}</div>
-              </Section>
-            )}
-            {themesLoading.value && !list.length ? <Section sub title="其他美化"><small class="stn-muted">读取中…</small></Section> : (
-            <FolderList
-              embed
-              kind="theme"
-              names={list.map((t) => t.name)}
-              title="其他美化"
-              hint={LOOK_COPY.libOthers}
-              back={back}
-              sub={(n) => {
-                const t = list.find((x) => x.name === n);
-                const v = sourceFor('theme', n);
-                const used = ov.byTheme.get(n)?.length;
-                const bindCnt = getBoundScriptsForTheme(n).length;
-                return [v.author && `作者 ${v.author}`, themeHasCss(t) ? '含自定义样式' : '仅配色', bindCnt > 0 && `已绑 ${bindCnt} 个脚本`, v.version && `版本 ${v.version}`, used && `${used} 张角色卡专用`].filter(Boolean).join(' · ');
-              }}
-              trail={(n) => {
-                const t = list.find((x) => x.name === n);
-                return <>{!builtIn && n === cur && <Tag tone="accent">正在用</Tag>}{t && <Swatches t={t} />}</>;
-              }}
-              locked={(n) => (n === cur ? '正在用这套美化' : null)}
-            />
-            )}
-          </Section>
+            </div>
+          )}
         </div>
-      </div>
       )}
+
+      {/* 3. 布局设置 */}
+      {!org && topTab === 'layout' && (
+        <div class="stm-looks-section-stack">
+          <BigAvatarStudioCard />
+          {!compact.value && (
+            <section class="stm-flat-card">
+              <div class="stm-lib-card-head">
+                <h3 class="stm-lib-card-title">对话正文阅读宽度</h3>
+              </div>
+              {builtIn ? (
+                <div class="stn-frow stn-look-frow">
+                  <span class="stn-frow-k">阅读宽度</span>
+                  <select class="text_pole stn-select" value={readWidth.value} onChange={(e) => setReadWidth((e.currentTarget as HTMLSelectElement).value as 'normal' | 'wide' | 'full')}>
+                    {READ_WIDTHS.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
+                  </select>
+                </div>
+              ) : shellOn.value ? (
+                <ChatWidthRow />
+              ) : (
+                <small class="stn-muted">当前为外部主题模式，聊天宽度由当前主题样式控制。</small>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* 4. 阅读防卡（完整承接原 7 项非主题开关 + 楼层目录与书签） */}
+      {!org && topTab === 'reading' && (
+        <div class="stm-looks-section-stack">
+          <section class="stm-flat-card stm-reading-card">
+            <div class="stm-lib-card-head">
+              <h3 class="stm-lib-card-title">阅读体验与百楼防卡</h3>
+              <button type="button" class="stn-btn stn-btn-small" onClick={openFloorCatalog}>
+                楼层目录与书签
+              </button>
+            </div>
+            {shellOn.value && <CheckRow label={LOOK_COPY.mesLayoutLabel} detail={LOOK_COPY.mesLayoutDesc} checked={mesLayoutOn.value} onChange={setMesLayout} />}
+            <CheckRow
+              label="百楼防卡防烫与首楼美化守护"
+              detail="长对话自动启用离屏休眠、手机流式限帧防烫，并在折叠历史楼层时把第 0 楼美化样式稳稳留在页面里"
+              checked={perfEngineOn.value}
+              onChange={setPerfEngineEnabled}
+            />
+            {perfEngineOn.value && (
+              <CheckRow
+                label="长对话自动折叠早期楼层"
+                detail="手机保留最近 28 楼、电脑保留最近 64 楼；上滑点顶部横条或从「楼层剧情目录」跳楼时自动展开"
+                checked={perfFloorWindowOn.value}
+                onChange={setPerfFloorWindowEnabled}
+              />
+            )}
+            <CheckRow
+              label="轻触正文进入纯享全屏阅读"
+              detail="在聊天正文空白或普通段落处轻点一下即可平滑收起顶栏与输入栏，再点或按 Esc 恢复"
+              checked={tapPureReadingOn.value}
+              onChange={setTapPureReadingEnabled}
+            />
+            <CheckRow
+              label="删楼防跳回顶部（锁定最新楼层）"
+              detail="删除单条或多条消息后自动稳在最新楼层底部，修复移动端删楼意外跳回第 1 楼的问题"
+              checked={lockLatestOnDeleteOn.value}
+              onChange={setLockLatestOnDeleteEnabled}
+            />
+            <CheckRow
+              label="发图与表情包自动压图防 413 及识图守护"
+              detail="粘贴截图或选图时自动瘦身防反代 413 报错、显示缩略图预览，并在多模态模型下自动帮开内联识图"
+              checked={chatVisionOn.value}
+              onChange={setChatVisionEnabled}
+            />
+            {chatVisionOn.value && (
+              <CheckRow
+                label="输入栏右侧显示快捷发图图标"
+                detail="关掉后仅隐藏输入框旁的图片小图标，粘贴截图与原生附加图片自动压图依然生效"
+                checked={chatVisionQuickBtnOn.value}
+                onChange={setChatVisionQuickBtnEnabled}
+              />
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* 美化方案抽屉（存为新方案 / 导入 / 应用 / 更新 / 导出 / 删除） */}
+      <BottomSheetDrawer open={profilesOpen} title="美化方案" onClose={() => setProfilesOpen(false)}>
+        <div class="stm-profiles-sheet">
+          <div class="stm-profiles-sheet-acts">
+            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => { void saveNewLookProfile(); }}>
+              + 存为新方案
+            </button>
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => profileFileRef.current?.click()}>
+              导入方案
+            </button>
+            <input ref={profileFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={(e) => { void importLookProfile(e); }} />
+          </div>
+          {savedProfiles.length === 0 ? (
+            <div class="stm-lib-empty-inline">可将当前主题、大头模式、字体排版、调色重映射与换图文案打包保存为方案。</div>
+          ) : (
+            <div class="stm-profiles-list">
+              {savedProfiles.map((profile) => {
+                const isActive = settings().activeLookProfileId === profile.id;
+                return (
+                  <div key={profile.id} class={`stm-profile-row ${isActive ? 'is-active' : ''}`}>
+                    <button
+                      type="button"
+                      class="stm-profile-row-main"
+                      onClick={() => { void applyStoredLookProfile(profile.id); }}
+                    >
+                      <span>{profile.name}</span>
+                      {isActive && <Tag tone="accent">当前方案</Tag>}
+                    </button>
+                    <div class="stm-profile-row-acts">
+                      {isActive && (
+                        <button type="button" class="stn-btn stn-btn-small" onClick={() => { saveCurrentAsLookProfile(profile.name, profile.id); toast('success', `已更新美化方案「${profile.name}」`); }}>
+                          更新
+                        </button>
+                      )}
+                      <button type="button" class="stn-btn stn-btn-small" onClick={() => exportLookProfile(profile)}>导出</button>
+                      <button
+                        type="button"
+                        class="stn-btn stn-btn-small stn-btn-danger"
+                        onClick={async () => {
+                          if (await confirmText(`删除美化方案「${profile.name}」`, '仅删除方案快捷记录，不会删除本地字体或主题改装内容。', '删除')) deleteLookProfile(profile.id);
+                        }}
+                      >
+                        删
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </BottomSheetDrawer>
     </div>
   );
 }
@@ -1726,48 +2175,163 @@ function ThemeBindScriptsSection({ themeName }: { themeName: string }) {
   );
 }
 
-function ThemeDetail({ name }: { name: string }) {
+function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void }) {
   useThemes();
   void archiveVersion.value;
   void themeBindTick.value;
+  void studioTick.value;
   const users = overview().byTheme.get(name) ?? [];
   const t = stThemes.value.find((x) => x.name === name);
   const cur = currentStTheme();
   const inUse = !lookOn.value && name === cur;
   const [busy, setBusy] = useState(false);
   const css = t?.custom_css?.trim() ?? '';
-  const colors: [string, string | undefined][] = t ? [
-    ['面板', t.blur_tint_color], ['聊天', t.chat_tint_color], ['正文', t.main_text_color], ['动作/旁白', t.italics_text_color], ['对白', t.quote_text_color],
-  ] : [];
+  const palMod = themeModsMap.value[name]?.palette;
+  const hasPalMod = Boolean(
+    palMod && (palMod.blurTint || palMod.chatTint || palMod.mainText || palMod.italicsText || palMod.quoteText),
+  );
+  const swatchFields: { key: 'blurTint' | 'chatTint' | 'mainText' | 'italicsText' | 'quoteText'; label: string; orig?: string }[] = t
+    ? [
+        { key: 'blurTint', label: '面板', orig: t.blur_tint_color },
+        { key: 'chatTint', label: '聊天', orig: t.chat_tint_color },
+        { key: 'mainText', label: '正文', orig: t.main_text_color },
+        { key: 'italicsText', label: '动作·旁白', orig: t.italics_text_color },
+        { key: 'quoteText', label: '对白', orig: t.quote_text_color },
+      ]
+    : [];
+
+  const lockedReason = name === cur ? '正在用这套美化' : isBuiltinOnlyTheme(name) ? '酒馆内置美化' : null;
+
+  const handleDeleteTheme = async () => {
+    if (lockedReason) return;
+    setBusy(true);
+    try {
+      if (await trash('theme', [name])) {
+        updateSource('theme', name, { author: '', links: [], series: '', version: '', notes: '' });
+        if (onDeleted) onDeleted();
+        else goBack();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const overflowItems: DetailOverflowItem[] = t
+    ? [
+        ...(nativeDrawersOn.value
+          ? [{
+              key: 'native',
+              label: '调色与 CSS ↗',
+              onClick: () => openDrawer('settings'),
+            }]
+          : []),
+        {
+          key: 'delete',
+          label: '删除此美化',
+          danger: true,
+          disabled: Boolean(lockedReason) || busy,
+          note: lockedReason ? `不可删（${lockedReason}）` : users.length ? `${users.length} 卡专用` : undefined,
+          onClick: () => { void handleDeleteTheme(); },
+        },
+      ]
+    : [];
+
   return (
-    <div class="stn-page stm-detail-page">
-      <DetailHead
+    <div class="stm-detail-stack">
+      <SymmetricDetailHead
         title={name}
-        tags={<>{inUse && <Tag tone="accent">当前启用</Tag>}<Tag>{css ? '含自定义 CSS' : '纯色板'}</Tag></>}
+        tags={
+          <>
+            {inUse && <Tag tone="accent">当前启用</Tag>}
+            <Tag>{css ? '含自定义 CSS' : '纯色板'}</Tag>
+            {hasPalMod && <Tag tone="accent">已改色</Tag>}
+          </>
+        }
         note={lookOn.value && t ? LOOK_COPY.willTurnOff : undefined}
-        actions={t ? <>
-          {!inUse && <button type="button" class="stm-ghost-pill primary" disabled={busy} onClick={async () => { setBusy(true); try { await useStTheme(name); } finally { setBusy(false); } }}>启用此主题</button>}
-          <button type="button" class="stm-ghost-pill" title="在酒馆设置里微调颜色与自定义 CSS" onClick={() => openDrawer('settings')}>调色与 CSS ↗</button>
-        </> : undefined}
+        primaryAction={
+          t && !inUse ? (
+            <button
+              type="button"
+              class="stn-btn stn-btn-primary stn-btn-small stm-detail-primary-btn"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try { await useStTheme(name); } finally { setBusy(false); }
+              }}
+            >
+              启用此主题
+            </button>
+          ) : undefined
+        }
+        secondaryAction={
+          t && nativeDrawersOn.value ? (
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => openDrawer('settings')}>
+              调色与 CSS ↗
+            </button>
+          ) : undefined
+        }
+        overflowItems={overflowItems}
       >
         {t && (
-          <div class="stm-swatch-strip">
-            {colors.filter(([, c]) => !!c).map(([label, c]) => (
-              <span key={label} class="stm-swatch-chip" title={`${label}: ${c}`}>
-                <i style={{ background: c }} />
-                <span>{label}</span>
-              </span>
-            ))}
+          <div class="stm-swatch-interactive-wrap">
+            <div class="stm-swatch-strip">
+              {swatchFields.map((sf) => {
+                const activeColor = palMod?.[sf.key] || sf.orig;
+                if (!activeColor) return null;
+                const hex = toColorPickerHex(activeColor);
+                return (
+                  <label key={sf.key} class={`stm-swatch-chip is-editable ${palMod?.[sf.key] ? 'is-modified' : ''}`} title={`点击修改「${sf.label}」颜色（无损覆盖）`}>
+                    <i style={{ background: activeColor }} />
+                    <span>{sf.label}</span>
+                    <input
+                      type="color"
+                      class="stm-swatch-color-in"
+                      value={hex}
+                      onInput={(e) => {
+                        const v = (e.currentTarget as HTMLInputElement).value;
+                        updateThemePalette(name, { [sf.key]: v });
+                      }}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+            {hasPalMod && (
+              <button
+                type="button"
+                class="stm-text-btn"
+                onClick={() => {
+                  updateThemePalette(name, null);
+                  toast('info', `已还原「${name}」的原主题配色`);
+                }}
+              >
+                还原原色
+              </button>
+            )}
           </div>
         )}
-      </DetailHead>
+      </SymmetricDetailHead>
       {!t && !themesLoading.value && <div class="stn-warn">找不到这个主题，可能已被删除。</div>}
       <ThemeBindScriptsSection themeName={name} />
       <PreviewSection name={name} />
-      <BoundCards title="专属角色卡" hint="与以下角色聊天时自动切换至此主题。" cards={users} back={name}
-        onAdd={(c) => setCardTheme(c.avatar, c.name, name)} onRemove={(c) => setCardTheme(c.avatar, c.name, null)} />
-      <NotesSection kind="theme" id={name} />
-      {t && <DeleteOne kind="theme" name={name} locked={name === cur ? '正在用这套美化' : null} note={users.length ? `有 ${users.length} 张卡用这个美化，删除后和它们聊天时会用全局美化。` : undefined} />}
+      <BoundCards
+        title="专属角色卡"
+        hint="与以下角色聊天时自动切换至此主题。"
+        addLabel="+ 分配角色"
+        cards={users}
+        back={name}
+        onAdd={(c) => setCardTheme(c.avatar, c.name, name)}
+        onRemove={(c) => setCardTheme(c.avatar, c.name, null)}
+      />
+      <CollapsibleSectionCard
+        title="来源与版本备注"
+        summary={(() => {
+          const v = sourceFor('theme', name);
+          return [v.author && `作者 ${v.author}`, v.notes && v.notes.split('\n')[0].slice(0, 36)].filter(Boolean).join(' · ') || '点击展开编辑作者与备注';
+        })()}
+      >
+        {() => <NotesSection sub kind="theme" id={name} />}
+      </CollapsibleSectionCard>
     </div>
   );
 }
@@ -1795,25 +2359,68 @@ function DetailBody() {
 
 /**
  * 全局工具箱导航：
- * - 电脑端宽屏面板左侧栏（vertical）：按功能分组纵排，克制灰阶标签；
- * - 手机端与侧栏模式（horizontal）：单行横向平滑滚动的纯文字页签栏，一步直达任意分区，告别双层胶囊与花哨图标堆叠。
+ * - 电脑端宽屏面板左侧栏（vertical）：按四大模块分类纵排；
+ * - 手机端与侧栏模式（horizontal）：前 6 格常驻顶栏（可轻滑，右侧渐隐遮罩）+ 右侧固定「全部 ⊞」搜索宫格与拖拽页签管理。
  */
-const HORIZONTAL_GLOBAL_TABS: GlobalTab[] = [
-  'cards',
+const DEFAULT_PINNED_GLOBAL_TABS: GlobalTab[] = [
   'personas',
-  'illust',
-  'voice',
   'presets',
   'worlds',
   'models',
-  'regex',
+  'illust',
   'looks',
+];
+
+const HORIZONTAL_GLOBAL_TABS: GlobalTab[] = [
+  'personas',
+  'presets',
+  'worlds',
+  'models',
+  'illust',
+  'looks',
+  'cards',
+  'voice',
+  'regex',
   'plugins',
   'scripts',
+  'settings',
   'notebook',
   'backup',
   'wishes',
 ];
+
+const DESKTOP_GLOBAL_TABS = GLOBAL_TAB_GROUPS.flatMap((group) => group.tabs);
+
+const TAB_PREF_OPTIONS = {
+  defaultPinned: DEFAULT_PINNED_GLOBAL_TABS,
+  maxPinned: MAX_PINNED_GLOBAL_TABS,
+} as const;
+
+const GLOBAL_TAB_CATEGORY_LABEL: Record<GlobalTab, string> = (() => {
+  const map = {} as Record<GlobalTab, string>;
+  for (const g of GLOBAL_TAB_GROUPS) {
+    for (const t of g.tabs) map[t] = g.label;
+  }
+  return map;
+})();
+
+const GLOBAL_TAB_SEARCH_ALIASES: Partial<Record<GlobalTab, string>> = {
+  cards: '角色 卡片 书架 列表',
+  personas: '人设 衣柜 user persona',
+  illust: '星绘 生图 画图 插图 nai',
+  voice: '星声 配音 语音 tts',
+  presets: '预设 提示词 prompt',
+  worlds: '世界书 设定 lorebook wi',
+  models: '模型 api 接口 连接 配置',
+  regex: '正则 替换 regex',
+  looks: '主题 美化 外观 样式 css',
+  plugins: '扩展 插件 extension',
+  scripts: '脚本 酒馆助手 script',
+  settings: '常规设置 酒馆设置 原版面板 格式化 用户设置 general settings',
+  notebook: '手账 笔记 记录',
+  backup: '备份 导出 恢复',
+  wishes: '许愿池 抽卡 反馈',
+};
 
 const globalTabPrefsTick = signal(0);
 
@@ -1824,7 +2431,7 @@ function readGlobalTabPrefs(): GlobalTabPrefs<GlobalTab> | undefined {
 
 function writeGlobalTabPrefs(next: GlobalTabPrefs<GlobalTab> | undefined): void {
   const s = settings();
-  if (!next || (!next.order?.length && !next.hidden?.length)) {
+  if (!next || (next.pinned === undefined && next.desktopOrder === undefined && !next.order?.length && !next.hidden?.length)) {
     delete s.globalTabPrefs;
   } else {
     s.globalTabPrefs = next;
@@ -1833,14 +2440,68 @@ function writeGlobalTabPrefs(next: GlobalTabPrefs<GlobalTab> | undefined): void 
   globalTabPrefsTick.value++;
 }
 
-function GlobalTabsCustomizeModal({ onClose }: { onClose: () => void }) {
+function withDesktopTabOrder(next: GlobalTabPrefs<GlobalTab> | undefined, prev?: GlobalTabPrefs<GlobalTab>): GlobalTabPrefs<GlobalTab> {
+  return { ...next, desktopOrder: prev?.desktopOrder ?? prev?.order ?? [] };
+}
+
+function GridFourIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <rect x="14" y="14" width="7" height="7" rx="1" />
+    </svg>
+  );
+}
+
+function DragGripIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="9" cy="6" r="1.6" />
+      <circle cx="15" cy="6" r="1.6" />
+      <circle cx="9" cy="12" r="1.6" />
+      <circle cx="15" cy="12" r="1.6" />
+      <circle cx="9" cy="18" r="1.6" />
+      <circle cx="15" cy="18" r="1.6" />
+    </svg>
+  );
+}
+
+function EyeVisibilityIcon({ hidden }: { hidden: boolean }) {
+  return hidden ? (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+      <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+      <line x1="2" y1="2" x2="22" y2="22" />
+    </svg>
+  ) : (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function GlobalTabsCustomizeModal({ onClose, desktop = false }: { onClose: () => void; desktop?: boolean }) {
   void globalTabPrefsTick.value;
   const prefs = readGlobalTabPrefs();
-  const resolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, prefs);
+  const resolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, prefs, undefined, TAB_PREF_OPTIONS);
+  const desktopTabs = desktopGlobalTabOrder(DESKTOP_GLOBAL_TABS, prefs);
+  const customDesktop = desktopTabs.some((tab, i) => tab !== DESKTOP_GLOBAL_TABS[i]);
+  const pinnedListRef = useRef<HTMLDivElement>(null);
+  const [draggingTab, setDraggingTab] = useState<GlobalTab | null>(null);
+  const dragStateRef = useRef<{ tab: GlobalTab; pointerId: number } | null>(null);
+  const pinnedRef = useRef<GlobalTab[]>(resolved.pinnedTabs);
+  const prefsRef = useRef(prefs);
+  pinnedRef.current = desktop ? desktopTabs : resolved.pinnedTabs;
+  prefsRef.current = prefs;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         onClose();
       }
@@ -1849,32 +2510,106 @@ function GlobalTabsCustomizeModal({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
-  const handleMove = (tab: GlobalTab, dir: -1 | 1) => {
-    const next = moveGlobalTab(HORIZONTAL_GLOBAL_TABS, prefs, tab, dir);
-    writeGlobalTabPrefs(next);
+  useEffect(() => {
+    if (!draggingTab) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (!ds || e.pointerId !== ds.pointerId) return;
+      const listEl = pinnedListRef.current;
+      if (!listEl) return;
+      const currentPinned = pinnedRef.current;
+      const curIdx = currentPinned.indexOf(ds.tab);
+      if (curIdx < 0) return;
+
+      const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.stm-gtab-cust-row[data-pinned-tab]'));
+      for (let i = 0; i < rows.length; i += 1) {
+        if (i === curIdx) continue;
+        const rect = rows[i].getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        if ((i < curIdx && e.clientY < midY - 4) || (i > curIdx && e.clientY > midY + 4)) {
+          const nextPinned = [...currentPinned];
+          const [moved] = nextPinned.splice(curIdx, 1);
+          nextPinned.splice(i, 0, moved);
+          pinnedRef.current = nextPinned;
+          const nextPrefs = desktop
+            ? { ...prefsRef.current, desktopOrder: nextPinned }
+            : withDesktopTabOrder(setPinnedGlobalTabs(HORIZONTAL_GLOBAL_TABS, prefsRef.current, nextPinned, TAB_PREF_OPTIONS), prefsRef.current);
+          prefsRef.current = nextPrefs;
+          writeGlobalTabPrefs(nextPrefs);
+          break;
+        }
+      }
+    };
+    const endDrag = (e: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (!ds || e.pointerId !== ds.pointerId) return;
+      dragStateRef.current = null;
+      setDraggingTab(null);
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+    };
+  }, [draggingTab, desktop]);
+
+  const handleDragStart = (tab: GlobalTab, e: PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    dragStateRef.current = { tab, pointerId: e.pointerId };
+    setDraggingTab(tab);
+    try {
+      (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+    } catch { /* ignore */ }
   };
 
-  const handleToggle = (tab: GlobalTab, wantVisible: boolean) => {
-    const res = toggleGlobalTabVisible(HORIZONTAL_GLOBAL_TABS, prefs, tab, wantVisible);
+  const handleUnpin = (tab: GlobalTab) => {
+    const next = unpinGlobalTab(HORIZONTAL_GLOBAL_TABS, prefs, tab, TAB_PREF_OPTIONS);
+    writeGlobalTabPrefs(withDesktopTabOrder(next, prefs));
+    toast('info', `已将「${GLOBAL_TAB_LABELS[tab]}」移至全部宫格`);
+  };
+
+  const handlePin = (tab: GlobalTab) => {
+    const res = pinGlobalTab(HORIZONTAL_GLOBAL_TABS, prefs, tab, TAB_PREF_OPTIONS);
+    if (res.full) {
+      toast('info', `顶栏最多放 ${MAX_PINNED_GLOBAL_TABS} 个，请先点上方 − 移出一个`);
+      return;
+    }
+    writeGlobalTabPrefs(withDesktopTabOrder(res.prefs, prefs));
+    toast('success', `已将「${GLOBAL_TAB_LABELS[tab]}」置顶到第 ${res.slot} 格`);
+  };
+
+  const handleToggleVisible = (tab: GlobalTab, wantVisible: boolean) => {
+    const res = toggleGlobalTabVisible(HORIZONTAL_GLOBAL_TABS, prefs, tab, wantVisible, TAB_PREF_OPTIONS);
     if (res.blockedLast) {
       toast('info', '至少需要保留 1 个可见页签');
       return;
     }
-    writeGlobalTabPrefs(res.prefs);
+    writeGlobalTabPrefs(withDesktopTabOrder(res.prefs, prefs));
     if (!wantVisible && globalTab.value === tab) {
-      const nextResolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, res.prefs);
-      if (nextResolved.visibleTabs[0]) {
-        setGlobalTab(nextResolved.visibleTabs[0]);
-      }
+      const nextResolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, res.prefs, undefined, TAB_PREF_OPTIONS);
+      const fallback = nextResolved.pinnedTabs[0] ?? nextResolved.visibleTabs[0];
+      if (fallback) setGlobalTab(fallback);
     }
   };
 
   const handleReset = () => {
-    writeGlobalTabPrefs(undefined);
-    toast('success', '已恢复默认页签顺序与全部显示');
+    if (desktop) {
+      writeGlobalTabPrefs({ ...prefs, desktopOrder: [] });
+      toast('success', '已恢复电脑侧栏的默认分组');
+      return;
+    }
+    writeGlobalTabPrefs(withDesktopTabOrder(undefined, prefs));
+    toast('success', '已恢复默认前 6 格常驻与全部显示');
   };
 
   if (typeof document === 'undefined') return null;
+
+  const isFull = resolved.pinnedTabs.length >= MAX_PINNED_GLOBAL_TABS;
+  const remainingSlots = MAX_PINNED_GLOBAL_TABS - resolved.pinnedTabs.length;
 
   return createPortal(
     <div class="stn-scope stm-gtab-cust-backdrop" onClick={onClose}>
@@ -1888,62 +2623,321 @@ function GlobalTabsCustomizeModal({ onClose }: { onClose: () => void }) {
         <div class="stm-gtab-cust-head">
           <div>
             <strong>自定义星航台页签</strong>
-            <p>可隐藏不常用的分区、把高频页签挪到前面。隐藏页签不会关闭对应后台功能。</p>
+            <p>{desktop ? '拖动排序，或用箭头调整电脑侧栏。手机常驻顺序不变。' : <>按住 ⋮⋮ 上下拖动排前 {MAX_PINNED_GLOBAL_TABS} 格常驻顶栏；其余收进「全部 ⊞」，隐藏页签不会关闭后台功能。</>}</p>
           </div>
           <button type="button" class="stn-iconbtn" aria-label="关闭" onClick={onClose}>
             <i class="fa-solid fa-xmark" />
           </button>
         </div>
 
-        <div class="stm-gtab-cust-list">
-          {resolved.allOrdered.map(({ tab, visible }, idx) => (
-            <div key={tab} class={`stm-gtab-cust-row ${visible ? '' : 'is-hidden'}`}>
-              <span class="stm-gtab-cust-name">
-                <i class={`fa-solid ${GLOBAL_TAB_ICONS[tab]} fa-fw`} aria-hidden="true" />
-                <span>{GLOBAL_TAB_LABELS[tab]}</span>
-              </span>
-              <span class="stm-gtab-cust-acts">
-                <button
-                  type="button"
-                  class="stn-iconbtn"
-                  title="上移"
-                  aria-label={`上移 ${GLOBAL_TAB_LABELS[tab]}`}
-                  disabled={idx === 0}
-                  onClick={() => handleMove(tab, -1)}
-                >
-                  <i class="fa-solid fa-arrow-up" />
-                </button>
-                <button
-                  type="button"
-                  class="stn-iconbtn"
-                  title="下移"
-                  aria-label={`下移 ${GLOBAL_TAB_LABELS[tab]}`}
-                  disabled={idx === resolved.allOrdered.length - 1}
-                  onClick={() => handleMove(tab, 1)}
-                >
-                  <i class="fa-solid fa-arrow-down" />
-                </button>
-                <Toggle
-                  checked={visible}
-                  onChange={(v) => handleToggle(tab, v)}
-                  title={`${visible ? '隐藏' : '显示'}「${GLOBAL_TAB_LABELS[tab]}」页签`}
-                />
-              </span>
+        <div class="stm-gtab-cust-body">
+          {desktop ? (
+            <div ref={pinnedListRef}>
+              {desktopTabs.map((tab, i) => {
+                const visible = resolved.visibleTabs.includes(tab);
+                const move = (delta: number) => {
+                  const order = [...desktopTabs];
+                  [order[i], order[i + delta]] = [order[i + delta], order[i]];
+                  writeGlobalTabPrefs({ ...prefs, desktopOrder: order });
+                };
+                return (
+                  <div key={tab} data-pinned-tab={tab} class={`stm-gtab-cust-row ${visible ? '' : 'is-hidden'} ${draggingTab === tab ? 'is-dragging' : ''}`}>
+                    <div class="stm-gtab-cust-left">
+                      <span class="stm-gtab-drag-handle" aria-hidden="true" onPointerDown={(e) => handleDragStart(tab, e)}><DragGripIcon /></span>
+                      <span class="stm-gtab-cust-meta">
+                        <span class="stm-gtab-mod-name">{GLOBAL_TAB_LABELS[tab]}</span>
+                      </span>
+                    </div>
+                    <div class="stm-gtab-cust-acts">
+                      <button type="button" class="stm-gtab-eye-btn" disabled={i === 0} aria-label={`上移 ${GLOBAL_TAB_LABELS[tab]}`} onClick={() => move(-1)}>↑</button>
+                      <button type="button" class="stm-gtab-eye-btn" disabled={i === desktopTabs.length - 1} aria-label={`下移 ${GLOBAL_TAB_LABELS[tab]}`} onClick={() => move(1)}>↓</button>
+                      <button type="button" class={`stm-gtab-eye-btn ${visible ? '' : 'is-off'}`} aria-label={`${visible ? '隐藏' : '恢复显示'} ${GLOBAL_TAB_LABELS[tab]}`} onClick={() => handleToggleVisible(tab, !visible)}><EyeVisibilityIcon hidden={!visible} /></button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          ))}
+          ) : <>
+          <div class="stm-gtab-sec-head">
+            <span class="stm-gtab-sec-title-wrap">
+              <span class="stm-gtab-sec-title">顶栏常驻（前 {MAX_PINNED_GLOBAL_TABS} 格）</span>
+              <span class="stm-gtab-sec-badge">{resolved.pinnedTabs.length} / {MAX_PINNED_GLOBAL_TABS}</span>
+            </span>
+            <span class="stm-gtab-sec-hint">按住 ⋮⋮ 上下拖动排序</span>
+          </div>
+
+          <div ref={pinnedListRef} class="stm-gtab-pinned-list">
+            {resolved.pinnedTabs.map((tab, idx) => (
+              <div
+                key={tab}
+                data-pinned-tab={tab}
+                class={`stm-gtab-cust-row ${draggingTab === tab ? 'is-dragging' : ''}`}
+              >
+                <div class="stm-gtab-cust-left">
+                  <span
+                    class="stm-gtab-drag-handle"
+                    title="按住上下拖动排序"
+                    aria-label={`拖动排序 ${GLOBAL_TAB_LABELS[tab]}`}
+                    onPointerDown={(e) => handleDragStart(tab, e)}
+                  >
+                    <DragGripIcon />
+                  </span>
+                  <span class="stm-gtab-slot-num">{idx + 1}</span>
+                  <div class="stm-gtab-cust-meta">
+                    <span class="stm-gtab-mod-name">{GLOBAL_TAB_LABELS[tab]}</span>
+                    <span class="stm-gtab-mod-cat">{GLOBAL_TAB_CATEGORY_LABEL[tab] ?? ''}</span>
+                  </div>
+                </div>
+                <div class="stm-gtab-cust-acts">
+                  <button
+                    type="button"
+                    class="stm-gtab-unpin-btn"
+                    title="移出顶栏"
+                    aria-label={`移出顶栏 ${GLOBAL_TAB_LABELS[tab]}`}
+                    onClick={() => handleUnpin(tab)}
+                  >
+                    −
+                  </button>
+                </div>
+              </div>
+            ))}
+            {remainingSlots > 0 && (
+              <div class="stm-gtab-empty-slot">
+                还可添加 {remainingSlots} 个常驻页签，点下方「+ 置顶」放入
+              </div>
+            )}
+          </div>
+
+          <div class="stm-gtab-sec-head is-divider">
+            <span class="stm-gtab-sec-title-wrap">
+              <span class="stm-gtab-sec-title">收进「全部 ⊞」</span>
+              <span class="stm-gtab-sec-badge is-neutral">{resolved.overflowEntries.length}</span>
+            </span>
+            <span class="stm-gtab-sec-hint">可置顶或隐藏</span>
+          </div>
+
+          <div class="stm-gtab-overflow-list">
+            {resolved.overflowEntries.map(({ tab, visible }) => (
+              <div key={tab} class={`stm-gtab-cust-row ${visible ? '' : 'is-hidden'}`}>
+                <div class="stm-gtab-cust-left is-plain">
+                  <div class="stm-gtab-cust-meta">
+                    <span class="stm-gtab-mod-name">
+                      {GLOBAL_TAB_LABELS[tab]}
+                      {!visible && <span class="stm-gtab-hidden-tag"> · 已隐藏</span>}
+                    </span>
+                    <span class="stm-gtab-mod-cat">{GLOBAL_TAB_CATEGORY_LABEL[tab] ?? ''}</span>
+                  </div>
+                </div>
+                <div class="stm-gtab-cust-acts">
+                  <button
+                    type="button"
+                    class={`stm-gtab-pin-btn ${isFull ? 'is-full' : ''}`}
+                    onClick={() => handlePin(tab)}
+                  >
+                    {isFull ? '顶栏已满' : '+ 置顶'}
+                  </button>
+                  <button
+                    type="button"
+                    class={`stm-gtab-eye-btn ${visible ? '' : 'is-off'}`}
+                    title={visible ? `隐藏「${GLOBAL_TAB_LABELS[tab]}」` : `恢复显示「${GLOBAL_TAB_LABELS[tab]}」`}
+                    aria-label={visible ? `隐藏 ${GLOBAL_TAB_LABELS[tab]}` : `恢复显示 ${GLOBAL_TAB_LABELS[tab]}`}
+                    onClick={() => handleToggleVisible(tab, !visible)}
+                  >
+                    <EyeVisibilityIcon hidden={!visible} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          </>}
         </div>
 
         <div class="stm-gtab-cust-foot">
           <button
             type="button"
             class="stn-btn stn-btn-small"
-            disabled={!resolved.isCustomOrder && !resolved.hasHidden}
+            disabled={desktop ? !customDesktop : !resolved.isCustomOrder && !resolved.hasHidden}
             onClick={handleReset}
           >
             <i class="fa-solid fa-rotate-left" /> 恢复默认
           </button>
-          <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={onClose}>
+          <button
+            type="button"
+            class="stn-btn stn-btn-small stn-btn-primary"
+            onClick={() => {
+              onClose();
+              if (!desktop) toast('success', `已保存：前 ${resolved.pinnedTabs.length} 格常驻顶栏`);
+            }}
+          >
             完成
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function GlobalTabsAllDrawer({
+  anchorEl,
+  cur,
+  pinnedCount,
+  hiddenSet,
+  hiddenCount,
+  onPick,
+  onOpenManage,
+  onClose,
+}: {
+  anchorEl: HTMLElement | null;
+  cur: GlobalTab;
+  pinnedCount: number;
+  hiddenSet: ReadonlySet<GlobalTab>;
+  hiddenCount: number;
+  onPick: (tab: GlobalTab) => void;
+  onOpenManage: () => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [box, setBox] = useState<{ top: number; left: number; width: number; scrimTop: number } | null>(null);
+
+  useEffect(() => {
+    const syncPos = () => {
+      if (!anchorEl || !anchorEl.isConnected) {
+        onClose();
+        return;
+      }
+      const r = anchorEl.getBoundingClientRect();
+      const vw = window.innerWidth || 390;
+      const width = Math.min(Math.max(280, Math.round(r.width)), vw - 16);
+      const left = Math.max(8, Math.min(Math.round(r.left), vw - width - 8));
+      const scrimTop = Math.max(0, Math.round(r.bottom));
+      const next = { top: scrimTop + 6, left, width, scrimTop };
+      setBox((prev) =>
+        prev &&
+        prev.top === next.top &&
+        prev.left === next.left &&
+        prev.width === next.width &&
+        prev.scrimTop === next.scrimTop
+          ? prev
+          : next,
+      );
+    };
+    syncPos();
+    window.addEventListener('resize', syncPos);
+    window.addEventListener('scroll', syncPos, true);
+    return () => {
+      window.removeEventListener('resize', syncPos);
+      window.removeEventListener('scroll', syncPos, true);
+    };
+  }, [anchorEl, onClose]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
+  const filteredGroups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return GLOBAL_TAB_GROUPS.map((g) => ({
+      id: g.id,
+      label: g.label,
+      tabs: g.tabs.filter((t) => {
+        if (hiddenSet.has(t) && (q || t !== cur)) return false;
+        if (!q) return true;
+        const label = GLOBAL_TAB_LABELS[t].toLowerCase();
+        const cat = g.label.toLowerCase();
+        const aliases = (GLOBAL_TAB_SEARCH_ALIASES[t] ?? '').toLowerCase();
+        return label.includes(q) || cat.includes(q) || aliases.includes(q);
+      }),
+    })).filter((g) => g.tabs.length > 0);
+  }, [query, hiddenSet, cur]);
+
+  if (typeof document === 'undefined' || !box) return null;
+
+  return createPortal(
+    <div class="stn-scope stm-gtab-drawer-layer" onClick={onClose}>
+      <div class="stm-gtab-drawer-scrim" style={{ top: `${box.scrimTop}px` }} />
+      <div
+        class="stm-gtab-drawer"
+        role="dialog"
+        aria-label="全部模块"
+        style={{
+          top: `${box.top}px`,
+          left: `${box.left}px`,
+          width: `${box.width}px`,
+          maxHeight: `calc(100dvh - ${box.top + 12}px)`,
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div class="stm-gtab-drawer-search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            ref={inputRef}
+            type="text"
+            placeholder="搜索模块（如 正则 / 备份 / API）"
+            autocomplete="off"
+            value={query}
+            onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
+          />
+          {query && (
+            <button
+              type="button"
+              class="stm-gtab-search-clear"
+              aria-label="清空搜索"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+
+        <div class="stm-gtab-drawer-scroll">
+          {filteredGroups.length > 0 ? (
+            filteredGroups.map((g) => (
+              <div key={g.id} class="stm-gtab-cat-block">
+                <div class="stm-gtab-cat-title">{g.label}</div>
+                <div class="stm-gtab-cat-grid">
+                  {g.tabs.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      class={`stm-gtab-mod-chip ${cur === t ? 'active' : ''}`}
+                      onClick={() => onPick(t)}
+                    >
+                      {GLOBAL_TAB_LABELS[t]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))
+          ) : (
+            <div class="stm-gtab-drawer-empty">没有找到匹配的模块</div>
+          )}
+        </div>
+
+        <div class="stm-gtab-drawer-foot">
+          <span>
+            {hiddenCount > 0
+              ? `常驻 ${pinnedCount} 格 · 已隐藏 ${hiddenCount} 项`
+              : `前 ${pinnedCount} 格常驻 · 支持搜索定位`}
+          </span>
+          <button type="button" class="stm-gtab-manage-link" onClick={onOpenManage}>
+            <i class="fa-solid fa-gear" aria-hidden="true" />
+            <span>页签管理</span>
           </button>
         </div>
       </div>
@@ -1954,12 +2948,19 @@ function GlobalTabsCustomizeModal({ onClose }: { onClose: () => void }) {
 
 export function GlobalTabs({ vertical, trailing }: { vertical?: boolean; trailing?: ComponentChildren } = {}) {
   const cur = globalTab.value;
+  const barRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [custOpen, setCustOpen] = useState(false);
   const prefs = readGlobalTabPrefs();
-  const resolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, prefs, cur);
+  const resolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, prefs, cur, TAB_PREF_OPTIONS);
   const displaySet = new Set<GlobalTab>(resolved.displayTabs);
+  const hiddenSet = useMemo(
+    () => new Set<GlobalTab>(resolved.allOrdered.filter((x) => !x.visible).map((x) => x.tab)),
+    [resolved.allOrdered],
+  );
   const hiddenCount = HORIZONTAL_GLOBAL_TABS.length - resolved.visibleTabs.length;
+  const isPinnedActive = resolved.pinnedTabs.includes(cur);
 
   useEffect(() => {
     if (vertical) return;
@@ -1967,53 +2968,42 @@ export function GlobalTabs({ vertical, trailing }: { vertical?: boolean; trailin
     if (activeEl && typeof activeEl.scrollIntoView === 'function') {
       activeEl.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
     }
+  }, [cur, vertical, resolved.pinnedTabs]);
+
+  useEffect(() => {
+    setDrawerOpen(false);
   }, [cur, vertical]);
 
   if (vertical) {
+    const desktopTabs = desktopGlobalTabOrder(DESKTOP_GLOBAL_TABS, prefs);
+    const groups = desktopTabs.some((t, i) => t !== DESKTOP_GLOBAL_TABS[i])
+      ? [{ id: 'custom', label: '自定义导航', tabs: desktopTabs }]
+      : GLOBAL_TAB_GROUPS;
     return (
       <>
         <nav class="stn-sheet-rail stm-atlas-rail" aria-label="全局管理分区">
-          {resolved.isCustomOrder ? (
-            <div class="stm-rail-group">
-              <div class="stm-rail-group-title">自定义导航</div>
-              {resolved.displayTabs.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  role="tab"
-                  aria-selected={cur === t}
-                  class={cur === t ? 'active' : ''}
-                  onClick={() => setGlobalTab(t)}
-                >
-                  <i class={`fa-solid ${GLOBAL_TAB_ICONS[t]} fa-fw`} aria-hidden="true" />
-                  <span>{GLOBAL_TAB_LABELS[t]}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            GLOBAL_TAB_GROUPS.map((g) => {
-              const shown = g.tabs.filter((t) => displaySet.has(t));
-              if (!shown.length) return null;
-              return (
-                <div key={g.id} class="stm-rail-group">
-                  <div class="stm-rail-group-title">{g.label}</div>
-                  {shown.map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      role="tab"
-                      aria-selected={cur === t}
-                      class={cur === t ? 'active' : ''}
-                      onClick={() => setGlobalTab(t)}
-                    >
-                      <i class={`fa-solid ${GLOBAL_TAB_ICONS[t]} fa-fw`} aria-hidden="true" />
-                      <span>{GLOBAL_TAB_LABELS[t]}</span>
-                    </button>
-                  ))}
-                </div>
-              );
-            })
-          )}
+          {groups.map((g) => {
+            const shown = g.tabs.filter((t) => displaySet.has(t));
+            if (!shown.length) return null;
+            return (
+              <div key={g.id} class="stm-rail-group">
+                <div class="stm-rail-group-title">{g.label}</div>
+                {shown.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    role="tab"
+                    aria-selected={cur === t}
+                    class={cur === t ? 'active' : ''}
+                    onClick={() => setGlobalTab(t)}
+                  >
+                    <i class={`fa-solid ${GLOBAL_TAB_ICONS[t]} fa-fw`} aria-hidden="true" />
+                    <span>{GLOBAL_TAB_LABELS[t]}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })}
           <div class="stm-rail-foot">
             <button
               type="button"
@@ -2026,41 +3016,66 @@ export function GlobalTabs({ vertical, trailing }: { vertical?: boolean; trailin
             </button>
           </div>
         </nav>
-        {custOpen && <GlobalTabsCustomizeModal onClose={() => setCustOpen(false)} />}
+        {custOpen && <GlobalTabsCustomizeModal desktop onClose={() => setCustOpen(false)} />}
       </>
     );
   }
 
   return (
     <>
-      <div class="stm-gtabs-bar">
-        <div ref={trackRef} class="stm-gtabs-track" role="tablist" aria-label="全局管理分区">
-          {resolved.displayTabs.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={cur === t}
-              class={`stm-gtab-item ${cur === t ? 'active' : ''}`}
-              onClick={() => setGlobalTab(t)}
-            >
-              {GLOBAL_TAB_LABELS[t]}
-            </button>
-          ))}
+      <div ref={barRef} class="stm-gtabs-bar">
+        <div class="stm-gtabs-scroll-wrap">
+          <div ref={trackRef} class="stm-gtabs-track" role="tablist" aria-label="全局管理常驻分区">
+            {resolved.pinnedTabs.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={cur === t}
+                class={`stm-gtab-item ${cur === t ? 'active' : ''}`}
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setGlobalTab(t);
+                }}
+              >
+                {GLOBAL_TAB_LABELS[t]}
+              </button>
+            ))}
+          </div>
         </div>
         <div class="stm-gtabs-trail">
           <button
             type="button"
-            class={`stm-gtab-cust-btn ${resolved.isCustomOrder || hiddenCount > 0 ? 'is-customized' : ''}`}
-            title="自定义星航台页签显示与排序"
-            aria-label="自定义星航台页签显示与排序"
-            onClick={() => setCustOpen(true)}
+            class={`stm-gtab-all-btn ${drawerOpen || !isPinnedActive ? 'is-open' : ''}`}
+            aria-expanded={drawerOpen}
+            aria-haspopup="dialog"
+            title="查看全部模块、搜索或自定义顶栏页签"
+            onClick={() => setDrawerOpen((v) => !v)}
           >
-            <i class="fa-solid fa-sliders" aria-hidden="true" />
+            <GridFourIcon />
+            <span>{!isPinnedActive ? GLOBAL_TAB_LABELS[cur] : '全部'}</span>
           </button>
           {trailing}
         </div>
       </div>
+      {drawerOpen && (
+        <GlobalTabsAllDrawer
+          anchorEl={barRef.current}
+          cur={cur}
+          pinnedCount={resolved.pinnedTabs.length}
+          hiddenSet={hiddenSet}
+          hiddenCount={hiddenCount}
+          onPick={(t) => {
+            setDrawerOpen(false);
+            setGlobalTab(t);
+          }}
+          onOpenManage={() => {
+            setDrawerOpen(false);
+            setCustOpen(true);
+          }}
+          onClose={() => setDrawerOpen(false)}
+        />
+      )}
       {custOpen && <GlobalTabsCustomizeModal onClose={() => setCustOpen(false)} />}
     </>
   );
@@ -2082,6 +3097,14 @@ export function GlobalToolbox() {
   if (t === 'scripts') return <ScriptsPage />;
   if (t === 'plugins') return <PluginsPage />;
   if (t === 'looks') return <LooksPage />;
+  if (t === 'settings') {
+    return (
+      <GeneralSettingsPage
+        focusBlock={requestedSettingsFocus.value}
+        onFocusHandled={() => { requestedSettingsFocus.value = null; }}
+      />
+    );
+  }
   if (t === 'notebook') return <NotebookView mode="global" />;
   if (t === 'backup') return <BackupPage />;
   if (t === 'wishes') return <WishPoolPage />;
@@ -2141,28 +3164,75 @@ function GlobalModelSection() {
 }
 
 /**
- * 预设专用模型：预设文件里存的 API 和模型（酒馆保存预设时也会存进去）。在这里改直接写进预设文件，只改这两项。
- * 选择框和角色档案里选模型一样：列出现在连着的 API 的模型，列表里没有的手动填写。
+ * 预设专用模型：页内直选接入点 + 模型（零横向滚动条，桌面双栏 / 手机纵排两步）。
  */
 function PresetModelSection({ name }: { name: string }) {
   void archiveVersion.value;
-  const [open, setOpen] = useState(false);
+  void apiLiveTick.value;
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!apiVaultLoaded.value) void ensureApiVaultLoaded();
+  }, []);
+
   if (!modelsApply()) return null;
   const saved = presetConnection(name);
   const value = saved?.model ? saved : null;
-  const cur = currentModel();
-  const set = async (m: ModelChoice | null) => { setOpen(false); setBusy(true); try { await setPresetModel(name, m); } finally { setBusy(false); } };
+  const matchedVault = value
+    ? apiVaultEntries.value.find((e) => e.source === value.source && e.model === value.model) ||
+      apiVaultEntries.value.find((e) => e.source === value.source)
+    : null;
+
+  const set = async (m: ModelChoice | null) => {
+    setBusy(true);
+    try {
+      await setPresetModel(name, m);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <Section title="预设专用模型" hint="换到这个预设时换成这个模型。没设专用模型的卡也用它">
-      <PickRow k="模型" value={value ? value.model : '不指定'} sub={value ? SOURCE_LABEL[value.source] ?? value.source : undefined}
-        disabled={busy} busy={busy} open={open} onToggle={() => setOpen(!open)} onClose={() => setOpen(false)}
-        top={<MenuOpt title="不指定" sub="换到这个预设时不换模型" selected={!value} onPick={() => { void set(null); }} />}
-        head={cur ? `${SOURCE_LABEL[cur.source] ?? cur.source} 的模型` : undefined}
-        options={cur ? stModelList(cur.source).map((o) => ({ key: o.id, title: o.label, selected: !!value && value.source === cur.source && value.model === o.id, onPick: () => { void set({ source: cur.source, model: o.id }); } })) : []}
-        bottom={<><MenuHead>列表里没有，手动填写</MenuHead><ModelForm initial={value ?? cur ?? undefined} onUse={(m) => { void set(m); }} /></>} />
-      {!presetBindsConnection() && <small class="stn-muted">酒馆关着「将预设与 API 配置绑定」，换预设时不换模型，这里的模型不生效。</small>}
-      <small class="stn-muted">在酒馆里保存这个预设时，会换成当时用的模型。</small>
-    </Section>
+    <section class="stm-flat-card stm-pm-card">
+      <div class="stm-pm-head">
+        <h3 class="stm-flat-card-title">预设专用模型</h3>
+        <small class="stn-muted">切到此预设时自动切换接入点与模型，无需跳去别的面板。</small>
+      </div>
+      <div class="stm-pm-box">
+        <div class="stm-pm-info">
+          {value ? (
+            <>
+              <div class="stm-pm-meta">
+                <span class="stm-pm-source-tag">{SOURCE_LABEL[value.source] ?? value.source}</span>
+                {matchedVault?.name && <span class="stm-pm-ep-name">{matchedVault.name}</span>}
+              </div>
+              <div class="stm-pm-model-name">{value.model}</div>
+            </>
+          ) : (
+            <div class="stm-pm-empty">未指定专用模型（沿用全局或角色卡模型）</div>
+          )}
+        </div>
+        <div class="stm-pm-acts">
+          {value && (
+            <button type="button" class="stn-btn stn-btn-small" disabled={busy} onClick={() => void set(null)}>
+              不指定
+            </button>
+          )}
+          <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={busy} onClick={() => setPickerOpen(true)}>
+            选择模型
+          </button>
+        </div>
+      </div>
+      {!presetBindsConnection() && (
+        <small class="stn-muted">酒馆当前关闭了「将预设与 API 配置绑定」，换预设时不会自动换模型。</small>
+      )}
+      <FullScreenPresetModelPicker
+        open={pickerOpen}
+        value={value}
+        onPick={set}
+        onClose={() => setPickerOpen(false)}
+      />
+    </section>
   );
 }

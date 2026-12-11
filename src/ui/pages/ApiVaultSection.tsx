@@ -6,7 +6,9 @@ import {
   activeVaultId,
   apiLiveTick,
   apiVaultEntries,
+  apiVaultLoaded,
   applyApiVaultEntry,
+  applyLiveDirectApiConnection,
   deleteApiVaultEntry,
   ensureApiLiveEventsBound,
   ensureApiVaultLoaded,
@@ -33,6 +35,8 @@ export function ApiVaultSection() {
   const [nativeQuery, setNativeQuery] = useState('');
   const [vaultQuery, setVaultQuery] = useState('');
   const [showAllVault, setShowAllVault] = useState(false);
+  const [connectingDirect, setConnectingDirect] = useState(false);
+  const [autoOpenedEmpty, setAutoOpenedEmpty] = useState(false);
 
   useEffect(() => {
     ensureApiLiveEventsBound();
@@ -43,6 +47,22 @@ export function ApiVaultSection() {
   const live = getLiveApiState();
   const nativeProfiles = getNativeConnectionProfiles();
   const curId = activeVaultId.value;
+
+  useEffect(() => {
+    if (!apiVaultLoaded.value || autoOpenedEmpty) return;
+    setAutoOpenedEmpty(true);
+    if (entries.length === 0 && nativeProfiles.length === 0 && !editing) {
+      const cur = getLiveApiState();
+      setEditing({
+        name: '',
+        group: inferApiGroup(cur.source, cur.model, ''),
+        source: cur.source,
+        url: cur.url,
+        apiKey: cur.apiKey || '',
+        model: cur.model,
+      });
+    }
+  }, [apiVaultLoaded.value, autoOpenedEmpty, entries.length, nativeProfiles.length]);
 
   const groups = [...new Set(entries.map((e) => e.group).filter(Boolean))];
   const vq = vaultQuery.trim().toLowerCase();
@@ -120,14 +140,46 @@ export function ApiVaultSection() {
     toast('success', '已存入本地 API 连接库');
   };
 
+  const openLiveDirectEdit = () => {
+    const cur = getLiveApiState();
+    setModels([]);
+    setEditing({
+      name: '',
+      group: inferApiGroup(cur.source, cur.model, ''),
+      source: cur.source,
+      url: cur.url,
+      apiKey: cur.apiKey || '',
+      model: cur.model,
+    });
+  };
+
+  const submitConnectAndApply = async () => {
+    if (!editing) return;
+    setConnectingDirect(true);
+    try {
+      const ok = await applyLiveDirectApiConnection({
+        id: editing.id,
+        name: editing.name,
+        group: editing.group,
+        source: editing.source || 'custom',
+        url: editing.url || '',
+        apiKey: editing.apiKey || '',
+        model: editing.model || '',
+      });
+      if (ok) setEditing(null);
+    } finally {
+      setConnectingDirect(false);
+    }
+  };
+
   const activeVaultEntry = findMatchedActiveVaultEntry(entries, live, curId, activeNative);
   const isEntryActive = (rec: ApiVaultEntry): boolean => Boolean(activeVaultEntry && activeVaultEntry.id === rec.id);
   const activeBannerLabel = activeNative?.name || activeVaultEntry?.name || '';
 
   return (
     <Section
-      title="API 连接保险箱"
-      hint="点击即可整套切换渠道、地址、Key 与模型，并自动同步至「酒馆连接预设」（密钥存入酒馆加密库，跨页与星绘副 API 均可直接复用）。"
+      title="API 接口与连接库"
+      hint="可直接调整当前接口并测试连接，或将常用渠道、地址、Key 与模型存入本地连接库一键切换。"
       actions={
         <>
           <button type="button" class="stm-ghost-pill" onClick={openFromCurrent}>
@@ -146,6 +198,13 @@ export function ApiVaultSection() {
           {live.model && <> · <code>{live.model}</code></>}
           {live.url && <small class="stn-muted"> ({live.url.replace(/^https?:\/\//, '').slice(0, 36)})</small>}
         </span>
+        <button
+          type="button"
+          class="stm-ghost-pill"
+          onClick={() => (editing && !editing.id && !editing.name ? setEditing(null) : openLiveDirectEdit())}
+        >
+          <i class="fa-solid fa-sliders" aria-hidden="true" /> {editing && !editing.id && !editing.name ? '收起直连' : '调整直连'}
+        </button>
       </div>
 
       {nativeProfiles.length > 0 && (
@@ -252,11 +311,11 @@ export function ApiVaultSection() {
         <div class="stm-studio-editor-box">
           <div class="stm-greet-meta-grid">
             <label class="stn-field">
-              <span class="stn-field-label">预设名称</span>
+              <span class="stn-field-label">预设名称（选填，填写则存入连接库）</span>
               <input
                 class="text_pole"
                 type="text"
-                placeholder="如：主力克劳德反代 / 公益 Gemini"
+                placeholder="留空则仅直连应用；填写如：主力克劳德反代"
                 value={editing.name || ''}
                 onInput={(e) => setEditing({ ...editing, name: (e.currentTarget as HTMLInputElement).value })}
               />
@@ -344,9 +403,19 @@ export function ApiVaultSection() {
           </div>
 
           <div class="stm-greet-foot">
-            <button type="button" class="stm-ghost-pill" onClick={() => setEditing(null)}>取消</button>
-            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={() => void submitEdit()}>
-              保存连接预设
+            <button type="button" class="stm-ghost-pill" disabled={connectingDirect} onClick={() => setEditing(null)}>取消</button>
+            {(editing.id || editing.name?.trim()) && (
+              <button type="button" class="stm-ghost-pill" disabled={connectingDirect} onClick={() => void submitEdit()}>
+                仅存预设
+              </button>
+            )}
+            <button
+              type="button"
+              class="stn-btn stn-btn-small stn-btn-primary"
+              disabled={connectingDirect}
+              onClick={() => void submitConnectAndApply()}
+            >
+              {connectingDirect ? '连接中…' : (editing.id || editing.name?.trim() ? '保存并连接' : '立即连接应用')}
             </button>
           </div>
         </div>

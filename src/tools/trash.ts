@@ -4,7 +4,7 @@
  * 每次删除前：
  * 1. 把要删的东西整份备份成一个文件，放在 data/<用户>/user/files（备份失败就不删）；
  * 2. 再用酒馆自己的功能删除（和在酒馆面板里删一样，列表、下拉框都会跟着更新）。
- * 删完弹一条通知「已删除 N 个…，点这里撤销」，点一下就用备份恢复。
+ * 删除完成后，可点通知撤销。
  *
  * 正在用的预设和美化不能删（界面上也不让选）。
  */
@@ -12,6 +12,9 @@ import { ctx, loaded, reloadChatSafe, runSlash, saveSettings, slashQuote, toast,
 import { loadThemes, stThemes, type StTheme } from '../look/look';
 import { archiveVersion } from './cards/cards';
 import { refreshEnv } from './env/env';
+import { sourceFor, updateSource } from './sources';
+import { deleteNativeTheme, importNativeThemeBackup, isBuiltinOnlyTheme } from './nativeThemeTrash';
+import { showThemeUndo } from '../ui/themeUndoNotice';
 
 export type TrashKind = 'preset' | 'world' | 'theme' | 'regex';
 
@@ -63,8 +66,19 @@ async function collect(kind: TrashKind, ids: string[]): Promise<Removed[]> {
     }
   } else if (kind === 'theme') {
     for (const name of ids) {
-      const t = stThemes.value.find((x: StTheme) => x.name === name);
-      if (t) out.push({ kind, id: name, name, data: structuredClone(t) });
+      if (isBuiltinOnlyTheme(name) || ctx().powerUserSettings?.theme === name) continue;
+      const t = stThemes.value.find((x: StTheme) => x.name === name && x.source !== 'builtin');
+      if (!t) continue;
+      let data = t;
+      if (t._summary === true || t.source === 'user') {
+        const res = await fetch(`/api/themes/get?name=${encodeURIComponent(name)}&source=user`, { cache: 'no-store' }).catch(() => null);
+        if (!res?.ok) continue;
+        try { data = await res.json(); } catch { continue; }
+        if (data?.name !== name || data._summary === true) continue;
+      }
+      // A name-only fallback row is neither a theme nor a reversible backup.
+      if (Object.keys(data).every((key) => key === 'name')) continue;
+      out.push({ kind, id: name, name, data: structuredClone(data) });
     }
   } else {
     const list: Any[] = loaded.regexEngine?.getScriptsByType?.(REGEX_GLOBAL) ?? [];
@@ -73,7 +87,7 @@ async function collect(kind: TrashKind, ids: string[]): Promise<Removed[]> {
   return out;
 }
 
-async function remove(items: Removed[]): Promise<Removed[]> {
+async function remove(items: Removed[], outcome: { cancelled: boolean }): Promise<Removed[]> {
   const done: Removed[] = [];
   const kind = items[0]?.kind;
   if (kind === 'regex') {
@@ -91,12 +105,10 @@ async function remove(items: Removed[]): Promise<Removed[]> {
       } else if (kind === 'world') {
         if (await loaded.worldInfo?.deleteWorldInfo?.(it.id)) done.push(it);
       } else if (kind === 'theme') {
-        const res = await fetch('/api/themes/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name: it.id }) });
-        if (res.ok) {
-          document.querySelectorAll<HTMLOptionElement>('#themes option').forEach((o) => { if (o.value === it.id) o.remove(); });
-          stThemes.value = stThemes.value.filter((x: StTheme) => x.name !== it.id);
-          done.push(it);
-        }
+        const result = await deleteNativeTheme(it.id);
+        if (result === 'cancelled') { outcome.cancelled = true; break; }
+        if (result === 'failed') break;
+        done.push(it);
       }
     } catch (e) {
       console.error('[StarMap] delete failed', it.name, e);
@@ -105,7 +117,7 @@ async function remove(items: Removed[]): Promise<Removed[]> {
   return done;
 }
 
-async function restore(items: Removed[]): Promise<void> {
+async function restore(items: Removed[]): Promise<string[]> {
   const kind = items[0]?.kind;
   if (kind === 'regex') {
     const re = loaded.regexEngine;
@@ -113,8 +125,9 @@ async function restore(items: Removed[]): Promise<void> {
     for (const it of [...items].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))) list.splice(Math.min(it.index ?? list.length, list.length), 0, it.data);
     await re?.saveScriptsByType?.(list, REGEX_GLOBAL);
     saveSettings();
-    return;
+    return items.map((item) => item.id);
   }
+  const restored: string[] = [];
   for (const it of items) {
     if (kind === 'preset') await presetManager()?.savePreset?.(it.name, it.data);
     else if (kind === 'world') {
@@ -122,10 +135,12 @@ async function restore(items: Removed[]): Promise<void> {
       await loaded.worldInfo?.updateWorldInfoList?.();
       if (it.wasGlobal) await runSlash(`/world state=on silent=true ${slashQuote(it.name)}`);
     } else if (kind === 'theme') {
-      await fetch('/api/themes/save', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(it.data) });
+      if (!await importNativeThemeBackup(it.name, it.data)) continue;
     }
+    restored.push(it.id);
   }
   if (kind === 'theme') await loadThemes();
+  return restored;
 }
 
 function after(kind: TrashKind): void {
@@ -135,13 +150,14 @@ function after(kind: TrashKind): void {
   if (kind === 'regex') void reloadChatSafe();
 }
 
-/**
- * 删除（已经确认过）。返回实际删掉的个数。删完弹一条可以撤销的通知。
- */
-export async function trash(kind: TrashKind, ids: string[]): Promise<number> {
+/** Theme deletion itself is confirmed by the host. Other callers confirm before calling. */
+export async function trash(kind: TrashKind, ids: string[], onRemoved?: (ids: string[]) => void): Promise<number> {
   const label = TRASH_LABEL[kind];
   const items = await collect(kind, ids);
-  if (!items.length) return 0;
+  if (!items.length) {
+    if (kind === 'theme') toast('warning', '没有取得可删除主题的完整备份，未删除任何主题。', '删除');
+    return 0;
+  }
   let file = '';
   try {
     file = await backup(kind, items);
@@ -149,11 +165,45 @@ export async function trash(kind: TrashKind, ids: string[]): Promise<number> {
     toast('error', `没能先备份，所以没有删除。请再试一次。（${(e as Error).message}）`, '删除');
     return 0;
   }
-  const done = await remove(items);
-  after(kind);
-  if (!done.length) { toast('error', `没能删除${label}。请刷新页面再试一次。`, '删除'); return 0; }
-  const failed = items.length - done.length;
+  const outcome = { cancelled: false };
+  const done = await remove(items, outcome);
+  if (kind !== 'theme') after(kind);
+  if (!done.length && outcome.cancelled) return 0;
+  if (!done.length) {
+    toast('error', kind === 'theme'
+      ? '酒馆没有确认删除主题。请在「用户设置 › 界面主题」里核对。'
+      : `没能删除${label}。请刷新页面再试一次。`, '删除');
+    return 0;
+  }
+  const failed = (kind === 'theme' ? ids.length : items.length) - done.length;
   const what = done.length === 1 ? `「${done[0].name}」` : `${done.length} 个${label}`;
+  if (kind === 'theme') {
+    const previousSources = new Map(done.map((item) => [item.id, sourceFor('theme', item.id)]));
+    showThemeUndo(what, failed, async () => {
+      try {
+        const restored = await restore(done);
+        for (const id of restored) {
+          const v = previousSources.get(id);
+          if (v) updateSource('theme', id, { author: v.author, links: v.links, series: v.series, version: v.versionIsAuto ? '' : v.version, notes: v.notes });
+        }
+        after(kind);
+        if (restored.length === done.length) toast('success', `已恢复${what}。`, '撤销删除');
+        else toast('warning', `恢复了 ${restored.length} 项；其余未恢复，不会覆盖已有同名主题。备份仍在文件里。`, '撤销删除');
+      } catch (error) {
+        toast('error', `没能撤销删除，备份仍在文件里。（${(error as Error).message}）`, '撤销删除');
+      }
+    });
+    const removed = new Set(done.map((item) => item.id));
+    // Native deletion has already succeeded. Neither a slow settings response
+    // nor refreshing auxiliary views should hold up the undo bar or the button.
+    stThemes.value = stThemes.value.filter((theme) => theme.source === 'builtin' || !removed.has(theme.name));
+    void loadThemes();
+    try { after(kind); } catch (error) { console.warn('[StarMap] post-delete view refresh', error); }
+    onRemoved?.(done.map((item) => item.id));
+    return done.length;
+  }
+
+  onRemoved?.(done.map((it) => it.id));
   let undone = false;
   toast('success', `已删除${what}${failed ? `，另有 ${failed} 个没删掉` : ''}。备份在 data/你的用户名/user/files 里。点这里撤销。`, '删除', {
     timeOut: 15000,
@@ -161,9 +211,10 @@ export async function trash(kind: TrashKind, ids: string[]): Promise<number> {
     onclick: async () => {
       if (undone) return;
       undone = true;
-      await restore(done);
+      const restored = await restore(done);
       after(kind);
-      toast('success', `已恢复${what}。`, '删除');
+      if (restored.length === done.length) toast('success', `已恢复${what}。`, '删除');
+      else toast('warning', `恢复了 ${restored.length} 项；其余未恢复，已存在的同名主题不会覆盖。备份仍在文件里。`, '撤销删除');
     },
   });
   return done.length;
