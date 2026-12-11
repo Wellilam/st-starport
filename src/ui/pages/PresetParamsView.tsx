@@ -4,6 +4,7 @@
  * 低频采样参数折叠收纳，保持界面清爽不堆按钮。
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { openNativeDrawerFromSheet } from '../../shell/drawers';
 import { currentPresetName } from '../../tools/cards/cards';
 import { ctx, toast, type Any } from '../../st/st';
 import { CheckRow } from '../common';
@@ -331,11 +332,16 @@ export function PresetParamsView({
           title="长度与流式传输"
           hint={presetName ? `当前预设：${presetName} · 修改后立即对下一轮生成生效` : '修改后立即对下一轮生成生效'}
           actions={
-            snap.cc && presetName ? (
-              <button type="button" class="stm-ghost-pill" onClick={saveIntoCurrentPreset} title="将修改后的参数覆写保存到当前预设文件">
-                <i class="fa-solid fa-floppy-disk" aria-hidden="true" /> 存回预设
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              {snap.cc && presetName && (
+                <button type="button" class="stm-ghost-pill" onClick={saveIntoCurrentPreset} title="将修改后的参数覆写保存到当前预设文件">
+                  <i class="fa-solid fa-floppy-disk" aria-hidden="true" /> 存回预设
+                </button>
+              )}
+              <button type="button" class="stm-rsp-link-btn" onClick={() => openNativeDrawerFromSheet('preset')}>
+                原生预设 ↗
               </button>
-            ) : undefined
+            </div>
           }
         >
           <CheckRow

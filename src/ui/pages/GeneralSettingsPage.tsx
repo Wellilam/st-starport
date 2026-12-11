@@ -6,14 +6,16 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_THINK_TAGS, parseThinkTags, prefixTag } from '../../core/think';
 import { nativeDrawersOn, setNativeDrawersEnabled } from '../../shell/nativeMode';
-import { ctx, reloadChatSafe, saveSettings, settings, toast, type Any } from '../../st/st';
+import { ctx, scheduleReloadChatSafe, saveSettings, settings, toast, type Any } from '../../st/st';
+import { chatVisionOn, chatVisionQuickBtnOn, setChatVisionEnabled, setChatVisionQuickBtnEnabled } from '../../tools/chatVision';
 import { lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from '../../tools/deleteScrollGuard';
 import { getParaEditTrigger, setParaEditTrigger, type ParaEditTrigger } from '../../tools/paraEdit';
+import { perfEngineOn, perfFloorWindowOn, setPerfEngineEnabled, setPerfFloorWindowEnabled } from '../../tools/perfEngine';
 import { refreshThinkFold, thinkFoldSupported, thinkTags } from '../../tools/thinkFold';
 import { CheckRow } from '../common';
 import { Section } from './parts';
 
-function syncPowerUserBool(
+export function syncPowerUserBool(
   domId: string,
   puKey: string,
   value: boolean,
@@ -57,10 +59,6 @@ export function GeneralSettingsPage({
       confirmDelete: Boolean((document.getElementById('confirm_message_delete') as HTMLInputElement | null)?.checked ?? pu.confirm_message_delete ?? true),
       autoSaveEdits: Boolean((document.getElementById('auto_save_msg_edits') as HTMLInputElement | null)?.checked ?? pu.auto_save_msg_edits ?? false),
       autoFixMd: Boolean((document.getElementById('auto_fix_generated_markdown') as HTMLInputElement | null)?.checked ?? pu.auto_fix_generated_markdown ?? true),
-      showMesId: Boolean((document.getElementById('mesIDDisplayEnabled') as HTMLInputElement | null)?.checked ?? pu.mesIDDisplay_enabled ?? false),
-      showTimestamps: Boolean((document.getElementById('messageTimestampsEnabled') as HTMLInputElement | null)?.checked ?? pu.timestamps_enabled ?? true),
-      showTimer: Boolean((document.getElementById('messageTimerEnabled') as HTMLInputElement | null)?.checked ?? pu.timer_enabled ?? true),
-      showTokenCount: Boolean((document.getElementById('messageTokensEnabled') as HTMLInputElement | null)?.checked ?? pu.message_token_count_enabled ?? false),
       trimSpaces: Boolean((document.getElementById('trim_spaces') as HTMLInputElement | null)?.checked ?? pu.trim_spaces ?? true),
       collapseNewlines: Boolean((document.getElementById('collapse-newlines-checkbox') as HTMLInputElement | null)?.checked ?? pu.collapse_newlines ?? false),
       acEnabled: Boolean((document.getElementById('auto_continue_enabled') as HTMLInputElement | null)?.checked ?? ac.enabled ?? false),
@@ -109,7 +107,7 @@ export function GeneralSettingsPage({
     setThinkOn(on);
     if (!on) setEditingTags(false);
     refreshThinkFold();
-    void reloadChatSafe();
+    scheduleReloadChatSafe(450);
   };
 
   const applyThinkTags = (nextList: string[] | undefined) => {
@@ -125,7 +123,7 @@ export function GeneralSettingsPage({
     setEditingTags(false);
     if (thinkTags().join('\0') !== before) {
       refreshThinkFold();
-      void reloadChatSafe();
+      scheduleReloadChatSafe(450);
     }
     toast('success', '已更新思考折叠标签');
   };
@@ -169,12 +167,20 @@ export function GeneralSettingsPage({
       <div class="stn-page-cols">
         <div class="stn-page-group">
           <Section title="星港界面与入口模式" hint="控制左栏快捷总控、顶栏状态条与切卡联动行为">
-            <CheckRow
-              label="左栏与顶栏入口使用酒馆原版面板"
-              detail="默认关闭（点左栏预设、API、人设、世界书、扩展、背景、设置直接进入星航台）；开启后保留三栏外框，但上述入口改为弹出酒馆原版抽屉"
-              checked={nativeDrawersOn.value}
-              onChange={setNativeDrawersEnabled}
-            />
+            <label class="stn-field">
+              <span class="stn-field-head">
+                <span class="stn-field-label">快捷入口打开方式</span>
+                <small class="stn-field-hint">点左栏 / 顶栏的预设、API、人设、世界书、扩展、背景等图标时</small>
+              </span>
+              <select
+                class="text_pole stn-select"
+                value={nativeDrawersOn.value ? 'native' : 'starport'}
+                onChange={(e) => setNativeDrawersEnabled((e.currentTarget as HTMLSelectElement).value === 'native')}
+              >
+                <option value="starport">星航台页面（默认）</option>
+                <option value="native">酒馆原版面板</option>
+              </select>
+            </label>
             <CheckRow
               label="打开角色卡时自动导入卡内世界书"
               detail="若角色卡自带世界书尚未导入，进卡时自动导入并绑定（不会覆盖已有的同名世界书）"
@@ -197,46 +203,24 @@ export function GeneralSettingsPage({
             />
           </Section>
 
-          <Section title="楼层信息与阅读保护" hint="控制每层消息顶部的辅助信息与滚动防跳">
+          <Section title="性能防卡与阅读保护" hint="长对话流式防卡防烫、早期楼层折叠与删楼防跳保护">
             <CheckRow
-              label="显示楼层号 (#0, #1…)"
-              detail="在每条聊天消息头部显示当前楼层序号，便于对照目录与填表范围"
-              checked={pu.showMesId}
-              onChange={(v) => {
-                syncPowerUserBool('mesIDDisplayEnabled', 'mesIDDisplay_enabled', v, { bodyNegClass: 'no-mesIDDisplay' });
-                setPu((prev) => ({ ...prev, showMesId: v }));
-              }}
+              label="百楼防卡防烫与首楼美化守护"
+              detail="长对话自动启用离屏休眠、手机流式限帧防烫，并在折叠历史楼层时把第 0 楼美化样式稳稳留在页面里"
+              checked={perfEngineOn.value}
+              onChange={setPerfEngineEnabled}
             />
-            <CheckRow
-              label="显示消息发送时间"
-              detail="在角色名字旁显示发送日期与时间"
-              checked={pu.showTimestamps}
-              onChange={(v) => {
-                syncPowerUserBool('messageTimestampsEnabled', 'timestamps_enabled', v, { bodyNegClass: 'no-timestamps' });
-                setPu((prev) => ({ ...prev, showTimestamps: v }));
-              }}
-            />
-            <CheckRow
-              label="显示生成耗时计时器"
-              detail="记录并显示 AI 单条回复花费的秒数"
-              checked={pu.showTimer}
-              onChange={(v) => {
-                syncPowerUserBool('messageTimerEnabled', 'timer_enabled', v, { bodyNegClass: 'no-timer' });
-                setPu((prev) => ({ ...prev, showTimer: v }));
-              }}
-            />
-            <CheckRow
-              label="显示单条消息 Token 数"
-              detail="在每条回复旁展示该楼层估算的 Token 占用"
-              checked={pu.showTokenCount}
-              onChange={(v) => {
-                syncPowerUserBool('messageTokensEnabled', 'message_token_count_enabled', v, { bodyNegClass: 'no-tokenCount' });
-                setPu((prev) => ({ ...prev, showTokenCount: v }));
-              }}
-            />
+            {perfEngineOn.value && (
+              <CheckRow
+                label="长对话自动折叠早期楼层"
+                detail="手机保留最近 28 楼、电脑保留最近 64 楼；上滑点顶部横条或从「楼层剧情目录」跳楼时自动展开"
+                checked={perfFloorWindowOn.value}
+                onChange={setPerfFloorWindowEnabled}
+              />
+            )}
             <CheckRow
               label="删楼防跳回顶部（锁定最新楼层）"
-              detail="删除消息后稳在最新楼层底部，修复移动端 WebView 删楼意外跳回第 1 楼"
+              detail="删除单条或多条消息后自动稳在最新楼层底部，修复移动端 WebView 删楼意外跳回第 1 楼"
               checked={lockLatestOnDeleteOn.value}
               onChange={setLockLatestOnDeleteEnabled}
             />
@@ -337,6 +321,21 @@ export function GeneralSettingsPage({
                   </div>
                 )}
               </>
+            )}
+
+            <CheckRow
+              label="发图与表情包自动压图防 413 及识图守护"
+              detail="粘贴截图或选图时自动瘦身防反代 413 报错、显示缩略图预览，并在多模态模型下自动帮开内联识图"
+              checked={chatVisionOn.value}
+              onChange={setChatVisionEnabled}
+            />
+            {chatVisionOn.value && (
+              <CheckRow
+                label="输入栏右侧显示快捷发图图标"
+                detail="关掉后仅隐藏输入框旁的图片小图标，粘贴截图与原生附加图片自动压图依然生效"
+                checked={chatVisionQuickBtnOn.value}
+                onChange={setChatVisionQuickBtnEnabled}
+              />
             )}
 
             <CheckRow

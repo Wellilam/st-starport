@@ -10,7 +10,8 @@ import type { ComponentChildren } from 'preact';
 import type { WardrobeSelection } from '../bundled/wardrobe';
 import { activeStandaloneCompanionExts, ecosystemTick, takeoverStandaloneCompanions } from '../tools/ecosystem';
 import { archiveVersion } from '../tools/cards/cards';
-import { refreshEnv } from '../tools/env/env';
+import { scheduleRefreshEnv } from '../tools/env/env';
+import { openStarPortWorldbook } from './views';
 
 export function CompanionTakeoverBanner() {
   void ecosystemTick.value;
@@ -44,7 +45,7 @@ export function EmbeddedWardrobeView({ initialAvatarId, renderDetail, openAvatar
   useEffect(() => {
     const onMutated = () => {
       archiveVersion.value++;
-      refreshEnv();
+      scheduleRefreshEnv();
     };
     window.addEventListener('stm:resources-mutated', onMutated);
     return () => window.removeEventListener('stm:resources-mutated', onMutated);
@@ -60,6 +61,7 @@ export function EmbeddedWardrobeView({ initialAvatarId, renderDetail, openAvatar
         initialAvatarId,
         detail: detailPortal ? { element: detailPortal, select: setSelected } : undefined,
         openAvatarRotation,
+        openWorldbook: openStarPortWorldbook,
       });
       if (alive) setLoading(false);
     }).catch((err) => {
@@ -96,7 +98,7 @@ export function EmbeddedStitcherView({
   defaultTargetName,
 }: {
   domain: 'preset' | 'worldbook';
-  view?: 'manage' | 'stitch';
+  view?: 'manage' | 'stitch' | 'convert';
   targetRequest?: StitcherTargetRequest | null;
   defaultTargetName?: string;
 }) {
@@ -108,7 +110,7 @@ export function EmbeddedStitcherView({
   useEffect(() => {
     const onMutated = () => {
       archiveVersion.value++;
-      refreshEnv();
+      scheduleRefreshEnv();
     };
     window.addEventListener('stm:resources-mutated', onMutated);
     return () => window.removeEventListener('stm:resources-mutated', onMutated);
@@ -124,7 +126,7 @@ export function EmbeddedStitcherView({
 
   useEffect(() => {
     let alive = true;
-    const mode = domain === 'preset'
+    const mode = view === 'convert' ? 'convert' : domain === 'preset'
       ? (view === 'stitch' ? 'preset' : 'manage_preset')
       : (view === 'stitch' ? 'worldbook' : 'manage_wb');
     if (!mountedOnceRef.current) {

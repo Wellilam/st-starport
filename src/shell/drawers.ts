@@ -7,9 +7,8 @@
  */
 import { effect, signal } from '@preact/signals';
 import { titleBarElement } from '../ui/TitleBar';
-import { openStarPortPresetParams } from '../ui/views';
+import { closeSheet } from '../ui/views';
 import { createNestedLayerGuard, NESTED_POPUP_SELECTORS, syncAllNestedPopupLayers, syncNestedPopupLayer } from './drawerPopupGuard';
-import { nativeDrawersOn } from './nativeMode';
 import { currentChatKey } from './recent';
 import { shellOn } from './Shell';
 
@@ -69,38 +68,32 @@ export function openDrawer(key: DrawerKey): void {
   if (!isOpen(key)) clickToggle(drawerByKey[key]);
 }
 
-/**
- * 打开「预设」面板，并滚到某一栏让它亮一下（上下文长度 / 最大回复长度）。这两栏在面板中间，
- * 只打开面板的话，手机上要往下翻好一段才找得到。Chat Completion 和 Text Completion 用的是不同的两组输入框。
- */
-export function openPresetField(field: 'context' | 'reply'): void {
-  if (!nativeDrawersOn.value) {
-    openStarPortPresetParams(field, { asSheet: true });
-    return;
-  }
-  openDrawer('preset');
-  const cc = (window as { SillyTavern?: { getContext?: () => { mainApi?: string } } }).SillyTavern?.getContext?.().mainApi === 'openai';
-  const id = field === 'context' ? (cc ? 'openai_max_context' : 'max_context') : (cc ? 'openai_max_tokens' : 'amount_gen');
-  // 等面板展开完再滚
+/** 从星航台面板跳转至酒馆原生抽屉（先收起星航台浮层，防止原生抽屉被挡在后面）。 */
+export function openNativeDrawerFromSheet(key: DrawerKey): void {
+  closeSheet();
+  openDrawer(key);
+}
+
+/** 从星航台面板直达酒馆原生「扩展·正则」抽屉内的指定折叠块（如 .regex_settings / #tavern_helper）。 */
+export function openNativeExtensionSection(selector: string): void {
+  closeSheet();
+  openDrawer('extensions');
   setTimeout(() => {
-    const input = document.getElementById(id);
-    const row = (input?.closest('.range-block') as HTMLElement | null) ?? input;
-    if (!row) return;
-    // 别的插件会把这两栏收进一个折叠块（比如白白工具箱的「预设设置」）：收着就先点开（酒馆展开要 400ms）
-    const closed: HTMLElement[] = [];
-    for (let d = row.closest('.inline-drawer'); d; d = d.parentElement?.closest('.inline-drawer') ?? null) {
-      const content = d.querySelector(':scope > .inline-drawer-content');
-      if (content && getComputedStyle(content).display === 'none') closed.unshift(d as HTMLElement);
+    const box = document.querySelector<HTMLElement>(selector);
+    if (!box) return;
+    const content = box.querySelector<HTMLElement>('.inline-drawer-content');
+    if (content && getComputedStyle(content).display === 'none') {
+      box.querySelector<HTMLElement>('.inline-drawer-toggle')?.click();
     }
-    closed.forEach((d) => d.querySelector<HTMLElement>(':scope > .inline-drawer-toggle')?.click());
-    setTimeout(() => {
-      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      row.classList.remove('stn-spot');
-      void row.offsetWidth;
-      row.classList.add('stn-spot');
-      setTimeout(() => row.classList.remove('stn-spot'), 2000);
-    }, closed.length ? 450 : 0);
+    const head = document.querySelector<HTMLElement>('#rm_extensions_block > .stn-sheet-head');
+    box.style.scrollMarginTop = `${(head?.offsetHeight ?? 0) + 8}px`;
+    box.scrollIntoView({ block: 'start' });
   }, 350);
+}
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { __starportOpenNativeDrawer?: (key: DrawerKey) => void }).__starportOpenNativeDrawer =
+    openNativeDrawerFromSheet;
 }
 
 export function closeDrawer(key: DrawerKey): void {

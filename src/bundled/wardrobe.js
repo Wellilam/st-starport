@@ -6555,6 +6555,7 @@ function renderLeftHeaderControlsHtml({
         <span class="st-pw-menu-section">数据维护</span>
         <button type="button" class="st-pw-scan-history-btn st-pw-home-scan-btn" ${state.isScanningHistory ? 'disabled' : ''}>${icon('chart-simple')}<span>扫描使用统计</span></button>
         <button type="button" class="st-pw-sync-cloud-avatars-btn">${icon('rotate-right')}<span>刷新头像</span></button>
+        <button type="button" class="st-pw-open-native-persona-btn">${icon('arrow-up-right-from-square')}<span>酒馆原生人设面板</span></button>
       `)}<span class="st-pw-scan-indicator" aria-hidden="true" hidden></span></div>
     </div>`;
 
@@ -8746,6 +8747,23 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
+  modal.querySelectorAll('.st-pw-open-native-persona-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = btn.closest('details');
+      if (menu) menu.open = false;
+      if (typeof window.__starportOpenNativeDrawer === 'function') {
+        window.__starportOpenNativeDrawer('persona');
+        return;
+      }
+      const toggle = document.querySelector('#persona-management-button > .drawer-toggle');
+      if (toggle) {
+        if (window.jQuery) window.jQuery(toggle).trigger('click');
+        else toggle.click();
+      }
+    });
+  });
+
   modal.querySelectorAll('.st-pw-action-menu').forEach((menu) => {
     if (menu.classList.contains('st-pw-quiet-menu')) {
       const trigger = menu.querySelector('summary');
@@ -9471,6 +9489,10 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   modal.querySelectorAll('.st-pw-act-jump-book').forEach((btn) => {
     btn.addEventListener('click', () => {
       const book = btn.getAttribute('data-book');
+      if (book && modal.classList.contains('stm-embedded-wardrobe') && state.inlineOptions?.openWorldbook) {
+        state.inlineOptions.openWorldbook(book);
+        return;
+      }
       jumpToWorldbookInHost(book, { fromWardrobeModal: true });
     });
   });
