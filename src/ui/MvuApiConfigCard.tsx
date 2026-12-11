@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useId, useMemo, useState } from 'preact/hooks';
 import {
   normalizeMvuBaseUrl,
   toMvuStoredApiUrl,
@@ -8,14 +8,12 @@ import {
   type MvuResponseFormat,
   type MvuUpdateMethod,
 } from '../core/mvu';
-import { askText, confirmText, toast } from '../st/st';
+import { confirmText, toast } from '../st/st';
 import { presetNames } from '../tools/cards/cards';
 import { apiLiveTick, apiVaultEntries, fetchModelsFromEndpoint } from '../tools/studio/apiVault';
 import {
-  applyChannelToMvuExtraApi,
   ensureSubApiChannelsReady,
   getMvuRuntimeStatus,
-  listReusableSubApiChannels,
   mvuSettingsTick,
   readMvuSettings,
   removeMvuProfile,
@@ -24,7 +22,10 @@ import {
   testMvuExtraApiConnection,
   updateMvuSettings,
 } from '../tools/vars/mvuControl';
-import { Section } from './pages/parts';
+import { ApiMvuPicker, useMvuApiEntry } from './pages/ApiMvuPicker';
+import { ApiV5Editor } from './pages/ApiV5Editor';
+import { RspChevron } from './pages/rspShared';
+import { ApiDialog, ApiSearch } from './pages/ApiV5Parts';
 
 const RESPONSE_FORMAT_OPTIONS: Array<{ value: MvuResponseFormat; label: string }> = [
   { value: '聊天消息', label: '普通聊天消息（最稳通用）' },
@@ -34,9 +35,9 @@ const RESPONSE_FORMAT_OPTIONS: Array<{ value: MvuResponseFormat; label: string }
 ];
 
 const JAILBREAK_OPTIONS: Array<{ value: MvuJailbreakStrategy; label: string }> = [
-  { value: '使用内置破限', label: '使用 MVU 内置轻量破限（省 Token）' },
-  { value: '使用当前预设', label: '复用当前酒馆对话预设破限' },
-  { value: '使用其他预设', label: '指定另一套酒馆对话预设' },
+  { value: '使用内置破限', label: 'MVU 内置轻量破限' },
+  { value: '使用当前预设', label: '复用当前对话预设' },
+  { value: '使用其他预设', label: '指定其他对话预设' },
 ];
 
 const STRATEGY_OPTIONS: Array<{ value: MvuRequestStrategy; label: string }> = [
@@ -56,7 +57,16 @@ export function MvuApiConfigCard({
   void apiLiveTick.value;
   void apiVaultEntries.value;
 
+  const fieldId = useId();
   const [showKey, setShowKey] = useState(false);
+  const [modal, setModal] = useState<'picker' | 'new' | 'schemes' | 'presets' | null>(null);
+  const [dialogQuery, setDialogQuery] = useState('');
+  const [schemeName, setSchemeName] = useState('');
+  const openModal = (next: typeof modal) => {
+    setDialogQuery('');
+    setSchemeName('');
+    setModal(next);
+  };
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState('');
@@ -74,7 +84,6 @@ export function MvuApiConfigCard({
   const cfg = readMvuSettings();
   const ex = cfg.额外模型解析配置;
   const runtime = getMvuRuntimeStatus();
-  const reusableChannels = listReusableSubApiChannels();
   const allPresets = useMemo(() => presetNames(), [apiLiveTick.value]);
 
   const filteredModels = useMemo(() => {
@@ -164,380 +173,227 @@ export function MvuApiConfigCard({
     }
   };
 
-  const handleSaveAsProfile = async () => {
-    const defaultName = ex.当前api方案 || ex.模型名称 || '副API方案';
-    const name = await askText('另存为 MVU 副 API 方案', defaultName, '保存方案');
-    if (!name) return;
-    saveMvuProfile(name);
-    toast('success', `已保存 MVU 副 API 方案「${name}」`);
-  };
-
-  const handleDeleteProfile = async () => {
-    if (!ex.当前api方案) return;
-    const ok = await confirmText(
-      '删除 MVU 副 API 方案',
-      `确定从 MVU 方案列表中移除「${ex.当前api方案}」吗？`,
-      '删除方案',
-    );
-    if (!ok) return;
-    const removed = ex.当前api方案;
-    removeMvuProfile(removed);
-    toast('info', `已移除方案「${removed}」`);
-  };
-
   const normalizedPreview = normalizeMvuBaseUrl(ex.api地址);
 
   const body = (
-    <div class={`stm-mvu-cfg ${compact ? 'is-compact' : ''}`}>
-      {/* 顶部实时生效横幅 + 角色卡世界书覆盖提醒 */}
-      <div class="stm-mvu-live-bar">
-        <div class="stm-mvu-live-main">
-          <span class={`stm-mvu-dot ${runtime.mvuLoaded ? 'on' : 'idle'}`} />
-          <span>
-            {runtime.mvuLoaded ? <b>MVU 运行中</b> : <span>MVU 待机（进含 MVU 卡自动唤醒）</span>}
-            {' · '}
-            {cfg.更新方式 === '额外模型解析' ? (
-              <>
-                副 API 解析
-                {ex.模型来源 === '与插头相同'
-                  ? '（复用主插头）'
-                  : ex.模型来源 === '更多'
-                    ? '（Pi OAuth 源）'
-                    : ex.模型名称
-                      ? <> · <code>{ex.模型名称}</code></>
-                      : null}
-              </>
-            ) : (
-              '随 AI 主回复输出'
-            )}
-            {runtime.isAnalyzing && <span class="stm-mvu-analyzing"> · 正在请求副 API…</span>}
+    <div class="stm-api-v5 stm-api-v5-mvu">
+      <section class="stm-api-v5-card">
+        <header class="stm-api-v5-mvu-heading">
+          <strong>变量更新方式</strong>
+          <span
+            class={`stm-api-v5-mvu-status ${runtime.mvuLoaded ? 'is-running' : ''}`}
+            role="status"
+            title={runtime.mvuLoaded ? undefined : '进入含 MVU 的角色卡时自动唤醒'}
+          >
+            {runtime.isAnalyzing ? '副 API 请求中…' : runtime.mvuLoaded ? 'MVU 运行中' : 'MVU 待机'}
           </span>
-        </div>
-        {compact && onClose && (
-          <button type="button" class="stm-ghost-pill" onClick={onClose}>
-            收起
-          </button>
-        )}
-      </div>
-
-      {runtime.cardOverride.active && (
-        <div class="stm-mvu-alert info">
-          <i class="fa-solid fa-book-bookmark" aria-hidden="true" />
-          <span>
-            当前角色卡的世界书指定了专属更新方式
-            {runtime.cardOverride.effectiveMethod ? <>：<b>{runtime.cardOverride.effectiveMethod}</b></> : null}
-            。下方修改会保存为你的全局默认设置，并在未锁定的角色卡中生效。
-          </span>
-        </div>
-      )}
-
-      {/* 更新方式二选一 */}
-      <div class="stn-field">
-        <span class="stn-field-label">变量更新方式</span>
-        <div class="stm-mvu-mode-grid">
+          {compact && onClose && <button type="button" onClick={onClose}>收起</button>}
+        </header>
+        <div class="stm-mvu-mode-grid" role="group" aria-label="变量更新方式">
           <button
             type="button"
-            class={`stm-mvu-mode-btn ${cfg.更新方式 === '随AI输出' ? 'active' : ''}`}
+            class="stm-mvu-mode-btn"
+            aria-pressed={cfg.更新方式 === '随AI输出'}
             onClick={() => setMethod('随AI输出')}
           >
-            <b><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" /> 随 AI 主回复输出</b>
-            <small>省一次请求，主模型写正文末尾顺带写变量</small>
+            <b>随 AI 主回复输出</b>
+            <small>正文与变量一起生成</small>
           </button>
           <button
             type="button"
-            class={`stm-mvu-mode-btn ${cfg.更新方式 === '额外模型解析' ? 'active' : ''}`}
+            class="stm-mvu-mode-btn"
+            aria-pressed={cfg.更新方式 === '额外模型解析'}
             onClick={() => setMethod('额外模型解析')}
           >
-            <b><i class="fa-solid fa-microchip" aria-hidden="true" /> 独立副 API 解析</b>
-            <small>主模型专心写文，由高性价比副模型专门算变量</small>
+            <b>独立副 API 解析</b>
+            <small>用副模型单独算变量</small>
           </button>
         </div>
-      </div>
-
-      {/* 从星港 API 保险箱 / 星绘副 API 一键导入 */}
-      {reusableChannels.length > 0 && (
-        <div class="stm-mvu-import-box">
-          <div class="stm-mvu-import-head">
+        {runtime.cardOverride.active && (
+          <div class="stm-mvu-alert info">
+            <i class="fa-solid fa-book-bookmark" aria-hidden="true" />
             <span>
-              <i class="fa-solid fa-bolt" aria-hidden="true" /> 从星港已有渠道一键填入（免手抄地址与 Key）
+              当前角色卡的世界书指定了专属更新方式
+              {runtime.cardOverride.effectiveMethod ? <>：<b>{runtime.cardOverride.effectiveMethod}</b></> : null}
+              。这里修改的是全局默认设置，仅在未锁定的角色卡生效。
             </span>
           </div>
-          <div class="stm-folder-pills">
-            {reusableChannels.slice(0, 8).map((ch) => {
-              const isCurrentMatch =
-                cfg.更新方式 === '额外模型解析' &&
-                ex.模型来源 === '自定义' &&
-                normalizeMvuBaseUrl(ex.api地址) === normalizeMvuBaseUrl(ch.url) &&
-                (!ch.model || ex.模型名称 === ch.model);
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  class={`stm-pill ${isCurrentMatch ? 'active' : ''}`}
-                  title={`${ch.badge} · ${ch.url || '官方直连'} · ${ch.model || '未指定模型'}`}
-                  onClick={() => {
-                    applyChannelToMvuExtraApi(ch, { enableExtraMethod: true, saveToProfile: true });
-                    setTestReport(null);
-                    toast(
-                      'success',
-                      ch.apiKey
-                        ? `已将「${ch.name}」设为 MVU 副 API 并同步保存方案`
-                        : `已填入「${ch.name}」的地址与模型（该条目未存明文 Key，请确认下方密钥）`,
-                    );
-                  }}
-                >
-                  <small class="stm-mvu-pill-tag">{ch.badge}</small> {ch.name}
-                </button>
-              );
-            })}
-          </div>
-          {reusableChannels.length > 8 && (
-            <select
-              class="text_pole stn-select"
-              style={{ marginTop: '6px' }}
-              value=""
-              onChange={(e) => {
-                const id = (e.currentTarget as HTMLSelectElement).value;
-                const hit = reusableChannels.find((c) => c.id === id);
-                if (!hit) return;
-                applyChannelToMvuExtraApi(hit, { enableExtraMethod: true, saveToProfile: true });
-                (e.currentTarget as HTMLSelectElement).value = '';
-                toast('success', `已将「${hit.name}」设为 MVU 副 API`);
-              }}
-            >
-              <option value="">— 从全部 {reusableChannels.length} 个已存渠道中选择填入 —</option>
-              {reusableChannels.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  [{ch.badge}] {ch.name} ({ch.model || '无模型'})
-                </option>
-              ))}
-            </select>
+        )}
+      </section>
+
+      <section class="stm-api-v5-card">
+        <header><strong>副 API 连接</strong></header>
+        <div class="stm-sub-pills stm-sub-tabs" role="tablist" aria-label="副 API 模型来源">
+          <button
+            type="button"
+            class="stm-chip-btn"
+            role="tab" aria-selected={ex.模型来源 === '自定义'}
+            onClick={() => setModelSource('自定义')}
+          >
+            独立副 API
+          </button>
+          <button
+            type="button"
+            class="stm-chip-btn"
+            role="tab" aria-selected={ex.模型来源 === '与插头相同'}
+            onClick={() => setModelSource('与插头相同')}
+          >
+            与主插头相同
+          </button>
+          {ex.模型来源 === '更多' && (
+            <button type="button" class="stm-chip-btn" role="tab" aria-selected="true" title="MVU 内置 Pi OAuth 服务商">
+              更多 (Pi)
+            </button>
           )}
         </div>
-      )}
-
-      {/* 副 API 连接与方案详情（当选了「额外模型解析」时直接展开；选「随AI输出」时也可展开预配） */}
-      <div class="stm-mvu-subpanel">
-        <div class="stm-mvu-row-between">
-          <span class="stn-field-label">副 API 模型来源</span>
-          <div class="stn-vseg" role="tablist">
-            <button
-              type="button"
-              class={ex.模型来源 === '自定义' ? 'active' : ''}
-              onClick={() => setModelSource('自定义')}
-            >
-              独立副 API
-            </button>
-            <button
-              type="button"
-              class={ex.模型来源 === '与插头相同' ? 'active' : ''}
-              onClick={() => setModelSource('与插头相同')}
-            >
-              与主插头相同
-            </button>
-            {ex.模型来源 === '更多' && (
-              <button type="button" class="active" title="MVU 内置 Pi OAuth 服务商">
-                更多 (Pi)
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* MVU 原生 api方案列表 快切与管理 */}
-        {(ex.api方案列表.length > 0 || ex.模型来源 === '自定义') && (
-          <div class="stm-mvu-profile-bar">
-            <select
-              class="text_pole stn-select"
-              value={ex.当前api方案 || ''}
-              onChange={(e) => {
-                const name = (e.currentTarget as HTMLSelectElement).value;
-                switchMvuProfile(name);
-                setTestReport(null);
-                if (name) toast('success', `已切换 MVU 副 API 方案「${name}」`);
-              }}
-            >
-              <option value="">
-                {ex.api方案列表.length ? '— 选择已存 MVU 副 API 方案 —' : '— 暂无已存方案（点右侧保存） —'}
-              </option>
-              {ex.api方案列表.map((p) => (
-                <option key={p.名称} value={p.名称}>
-                  {p.名称 === ex.当前api方案 ? `✓ ${p.名称}` : p.名称}
-                  {p.backend === 'pi' ? ' [Pi]' : p.模型名称 ? ` (${p.模型名称})` : ''}
-                </option>
-              ))}
-            </select>
-            {ex.模型来源 === '自定义' && (
-              <>
-                <button
-                  type="button"
-                  class="stm-ghost-pill"
-                  title="把下方填写的地址、Key、模型与格式覆盖保存到当前方案"
-                  onClick={() => {
-                    if (!ex.当前api方案) {
-                      void handleSaveAsProfile();
-                      return;
-                    }
-                    saveMvuProfile(ex.当前api方案);
-                    toast('success', `已更新方案「${ex.当前api方案}」`);
-                  }}
-                >
-                  <i class="fa-solid fa-floppy-disk" aria-hidden="true" /> 保存
-                </button>
-                <button
-                  type="button"
-                  class="stm-ghost-pill"
-                  title="将当前连接另存为一个新的 MVU 副 API 方案"
-                  onClick={() => void handleSaveAsProfile()}
-                >
-                  <i class="fa-solid fa-plus" aria-hidden="true" /> 另存
-                </button>
-              </>
-            )}
-            {ex.当前api方案 && (
-              <button
-                type="button"
-                class="stm-ghost-pill"
-                title={`删除方案「${ex.当前api方案}」`}
-                onClick={() => void handleDeleteProfile()}
-              >
-                <i class="fa-solid fa-trash-can" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        )}
-
         {ex.模型来源 === '与插头相同' && (
-          <small class="stn-muted">
-            副解析将直接借用酒馆当前正在聊天的连接与模型，无需重复填写地址和密钥；若想用更便宜快速的 Flash / DeepSeek 专算变量，请切到「独立副 API」。
-          </small>
+          <p class="stm-api-v5-mvu-source-note">副解析复用酒馆当前聊天的接口与模型。</p>
         )}
 
         {ex.模型来源 === '更多' && (
           <div class="stm-mvu-alert info">
             <i class="fa-solid fa-circle-info" aria-hidden="true" />
             <span>
-              当前正使用 MVU 内置的「更多 (Pi OAuth)」登录源，星港已为你完整保留全部 OAuth 凭据。如需改用通用 OpenAI 兼容反代地址，点上方「独立副 API」即可。
+              当前使用 MVU 内置的 Pi OAuth 连接。
             </span>
           </div>
         )}
 
-        {ex.模型来源 === '自定义' && (
-          <div class="stm-mvu-form-grid">
-            <label class="stn-field">
-              <span class="stn-field-head">
-                <span class="stn-field-label">副 API 地址 (OpenAI 兼容 Base URL)</span>
-                {normalizedPreview && (
-                  <small class="stn-muted">有效端点：{normalizedPreview.replace(/^https?:\/\//, '').slice(0, 38)}</small>
-                )}
-              </span>
-              <input
-                type="url"
-                class="text_pole"
-                placeholder="如 https://api.deepseek.com/v1（漏写 /v1 会自动补齐）"
-                value={ex.api地址}
-                onInput={(e) => patchExtra({ api地址: (e.currentTarget as HTMLInputElement).value })}
-                onBlur={(e) => {
-                  const raw = (e.currentTarget as HTMLInputElement).value.trim();
-                  if (!raw) return;
-                  const fixed = toMvuStoredApiUrl(raw, 'custom');
-                  if (fixed && fixed !== ex.api地址) {
-                    patchExtra({ api地址: fixed }, true);
-                  } else {
-                    patchExtra({ api地址: raw }, true);
-                  }
-                }}
-              />
-            </label>
-
-            <label class="stn-field">
-              <span class="stn-field-head">
-                <span class="stn-field-label">API 密钥 (API Key)</span>
-                <button
-                  type="button"
-                  class="stn-linkbtn"
-                  onClick={() => setShowKey((v) => !v)}
-                >
-                  {showKey ? '隐藏密钥' : '显示密钥'}
-                </button>
-              </span>
-              <input
-                type={showKey ? 'text' : 'password'}
-                class="text_pole"
-                placeholder="sk-...（本地直存 mvu_settings，切源不丢失）"
-                value={ex.密钥}
-                onInput={(e) => {
-                  const v = (e.currentTarget as HTMLInputElement).value;
-                  patchExtra({ 密钥: v, customApiKey: v });
-                }}
-                onBlur={() => patchExtra({}, true)}
-              />
-            </label>
-
-            <div class="stn-field">
-              <span class="stn-field-head">
-                <span class="stn-field-label">模型名称</span>
-                <span class="stm-mvu-inline-btns">
-                  <button
-                    type="button"
-                    class="stm-ghost-pill"
-                    disabled={fetchingModels}
-                    onClick={() => void handlePullModels()}
-                  >
-                    <i class={`fa-solid ${fetchingModels ? 'fa-spinner fa-spin' : 'fa-cloud-arrow-down'}`} aria-hidden="true" />
-                    {fetchingModels ? '拉取中…' : '拉取模型'}
-                  </button>
-                  <button
-                    type="button"
-                    class="stm-ghost-pill primary"
-                    disabled={testing}
-                    onClick={() => void handleTestConnection()}
-                  >
-                    <i class={`fa-solid ${testing ? 'fa-spinner fa-spin' : 'fa-plug-circle-check'}`} aria-hidden="true" />
-                    {testing ? '测试中…' : '测试连通'}
-                  </button>
-                </span>
-              </span>
-              <input
-                type="text"
-                class="text_pole"
-                placeholder="如 gemini-2.5-flash / deepseek-chat / claude-sonnet-4-5"
-                value={ex.模型名称}
-                onInput={(e) => patchExtra({ 模型名称: (e.currentTarget as HTMLInputElement).value })}
-                onBlur={() => patchExtra({}, true)}
-              />
-
-              {fetchedModels.length > 0 && (
-                <div class="stm-mvu-model-picker">
-                  {fetchedModels.length > 10 && (
-                    <input
-                      type="search"
-                      class="text_pole"
-                      placeholder={`在拉取到的 ${fetchedModels.length} 个模型中搜索（如 flash / deepseek）…`}
-                      value={modelSearch}
-                      onInput={(e) => setModelSearch((e.currentTarget as HTMLInputElement).value)}
-                    />
-                  )}
-                  <select
-                    class="text_pole stn-select"
-                    value={filteredModels.includes(ex.模型名称) ? ex.模型名称 : ''}
-                    onChange={(e) => {
-                      const picked = (e.currentTarget as HTMLSelectElement).value;
-                      if (picked) {
-                        patchExtra({ 模型名称: picked }, true);
-                        toast('success', `已选择模型：${picked}`);
-                      }
-                    }}
-                  >
-                    <option value="">— 点击选择拉取到的模型 ({filteredModels.length}) —</option>
-                    {filteredModels.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
+        {ex.模型来源 === '自定义' && <>
+          <div class="stm-api-v5-row stm-api-v5-mvu-connection">
+            <span class="stm-api-v5-plug active"><i class="fa-solid fa-plug" aria-hidden="true" /></span>
+            <span class="stm-api-v5-info"><b>{ex.当前api方案 || '独立副 API'}</b><small>{ex.模型名称 || '未指定模型'}</small></span>
+            <button type="button" onClick={() => openModal('picker')}>更换接口</button>
           </div>
-        )}
+          <div class="stm-api-v5-actions stm-api-v5-mvu-create">
+            <button type="button" onClick={() => openModal('new')}>＋ 新建并同步到酒馆</button>
+          </div>
+          <details class="stm-api-v5-mvu-fold stm-api-v5-mvu-details">
+            <summary>
+              <strong>接口详情</strong>
+              <small>地址 · 密钥 · 模型 · 测速</small>
+            </summary>
+            <div class="stm-mvu-form-grid">
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">副 API 地址 (OpenAI 兼容 Base URL)</span>
+                  {normalizedPreview && (
+                    <small class="stn-muted">有效端点：{normalizedPreview.replace(/^https?:\/\//, '').slice(0, 38)}</small>
+                  )}
+                </span>
+                <input
+                  type="url"
+                  class="text_pole"
+                  placeholder="如 https://api.deepseek.com/v1（漏写 /v1 会自动补齐）"
+                  value={ex.api地址}
+                  onInput={(e) => patchExtra({ api地址: (e.currentTarget as HTMLInputElement).value })}
+                  onBlur={(e) => {
+                    const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                    if (!raw) return;
+                    const fixed = toMvuStoredApiUrl(raw, 'custom');
+                    if (fixed && fixed !== ex.api地址) {
+                      patchExtra({ api地址: fixed }, true);
+                    } else {
+                      patchExtra({ api地址: raw }, true);
+                    }
+                  }}
+                />
+              </label>
+
+              <div class="stn-field">
+                <div class="stm-api-v5-between">
+                  <label class="stn-field-label" htmlFor={`${fieldId}-key`}>API 密钥 (API Key)</label>
+                  <button
+                    type="button"
+                    class="link"
+                    onClick={() => setShowKey((v) => !v)}
+                  >
+                    {showKey ? '隐藏密钥' : '显示密钥'}
+                  </button>
+                </div>
+                <input
+                  id={`${fieldId}-key`}
+                  type={showKey ? 'text' : 'password'}
+                  class="text_pole"
+                  placeholder="输入 API Key" autocomplete="off"
+                  value={ex.密钥}
+                  onInput={(e) => {
+                    const v = (e.currentTarget as HTMLInputElement).value;
+                    patchExtra({ 密钥: v, customApiKey: v });
+                  }}
+                  onBlur={() => patchExtra({}, true)}
+                />
+              </div>
+
+              <div class="stn-field">
+                <span class="stn-field-head">
+                  <label class="stn-field-label" htmlFor={`${fieldId}-model`}>模型名称</label>
+                  <span class="stm-mvu-inline-btns">
+                    <button
+                      type="button"
+                      class="stm-ghost-pill"
+                      disabled={fetchingModels}
+                      onClick={() => void handlePullModels()}
+                    >
+                      <i class={`fa-solid ${fetchingModels ? 'fa-spinner fa-spin' : 'fa-cloud-arrow-down'}`} aria-hidden="true" />
+                      {fetchingModels ? '拉取中…' : '拉取模型'}
+                    </button>
+                    <button
+                      type="button"
+                      class="stm-ghost-pill primary"
+                      disabled={testing}
+                      onClick={() => void handleTestConnection()}
+                    >
+                      <i class={`fa-solid ${testing ? 'fa-spinner fa-spin' : 'fa-plug-circle-check'}`} aria-hidden="true" />
+                      {testing ? '测试中…' : '测试连通'}
+                    </button>
+                  </span>
+                </span>
+                <input
+                  id={`${fieldId}-model`}
+                  type="text"
+                  class="text_pole"
+                  placeholder="如 gemini-2.5-flash / deepseek-chat / claude-sonnet-4-5"
+                  value={ex.模型名称}
+                  onInput={(e) => patchExtra({ 模型名称: (e.currentTarget as HTMLInputElement).value })}
+                  onBlur={() => patchExtra({}, true)}
+                />
+
+                {fetchedModels.length > 0 && (
+                  <div class="stm-mvu-model-picker">
+                    {fetchedModels.length > 10 && (
+                      <ApiSearch placeholder={`在拉取到的 ${fetchedModels.length} 个模型中搜索…`} value={modelSearch} onChange={setModelSearch} />
+                    )}
+                    <select
+                      class="text_pole stn-select"
+                      value={filteredModels.includes(ex.模型名称) ? ex.模型名称 : ''}
+                      onChange={(e) => {
+                        const picked = (e.currentTarget as HTMLSelectElement).value;
+                        if (picked) {
+                          patchExtra({ 模型名称: picked }, true);
+                          toast('success', `已选择模型：${picked}`);
+                        }
+                      }}
+                    >
+                      <option value="">— 点击选择拉取到的模型 ({filteredModels.length}) —</option>
+                      {filteredModels.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            </div>
+          </details>
+        </>}
+        <div class="stm-api-v5-row stm-api-v5-mvu-scheme">
+          <span class="stm-api-v5-info">
+            <b>MVU 整套方案</b>
+            <small>{ex.当前api方案 || '默认方案'} · 保存接口与解析设置</small>
+          </span>
+          <button type="button" onClick={() => openModal('schemes')}>管理 ›</button>
+        </div>
+        {ex.模型来源 === '自定义' && !ex.密钥 && <p class="stm-api-v5-note">请在接口详情中填写 API Key。</p>}
 
         {testReport && (
           <div class={`stm-mvu-alert ${testReport.tone}`}>
@@ -558,8 +414,11 @@ export function MvuApiConfigCard({
           </div>
         )}
 
-        {/* 常用解析策略（应答格式 / 破限方案 / 重试策略） */}
-        <div class="stm-greet-meta-grid" style={{ marginTop: '6px' }}>
+      </section>
+
+      <section class="stm-api-v5-card">
+        <header><strong>解析策略</strong></header>
+        <div class="stm-api-v5-mvu-strategy">
           <label class="stn-field">
             <span class="stn-field-label">应答格式</span>
             <select
@@ -587,60 +446,49 @@ export function MvuApiConfigCard({
           </label>
         </div>
 
-        {ex.破限方案 === '使用其他预设' && (
-          <label class="stn-field">
-            <span class="stn-field-label">选择破限所用的酒馆对话预设</span>
-            <select
-              class="text_pole stn-select"
-              value={ex.其他预设名称}
-              onChange={(e) => patchExtra({ 其他预设名称: (e.currentTarget as HTMLSelectElement).value }, true)}
-            >
-              <option value="">— 请选择一套对话预设 —</option>
-              {allPresets.map((n) => (
-                <option key={n} value={n}>{n}</option>
-              ))}
-            </select>
-          </label>
-        )}
+        {ex.破限方案 === '使用其他预设' && <div class="stm-api-v5-field">
+          <span>选择其他酒馆对话预设</span>
+          <button type="button" class="stm-api-v5-model-line" onClick={() => openModal('presets')}>
+            <b>{ex.其他预设名称 || '请选择对话预设'}</b><small class="stm-inline-chev-text">搜索选择<RspChevron size={12} /></small>
+          </button>
+        </div>}
 
-        <div class="stm-mvu-checks">
+        <div class="stm-api-v5-mvu-checks">
           <label class="stm-mvu-check">
+            <span>收到 AI 回复后自动触发副 API 解析</span>
             <input
               type="checkbox"
               checked={ex.启用自动请求}
               onChange={(e) => patchExtra({ 启用自动请求: (e.currentTarget as HTMLInputElement).checked }, true)}
             />
-            <span>收到 AI 回复后自动触发副 API 解析</span>
           </label>
           <label class="stm-mvu-check">
+            <span>关闭模型思考</span>
             <input
               type="checkbox"
               checked={ex.关闭thinking}
               onChange={(e) => patchExtra({ 关闭thinking: (e.currentTarget as HTMLInputElement).checked }, true)}
             />
-            <span>关闭模型思考 (省耗时与推理费)</span>
           </label>
           <label class="stm-mvu-check">
+            <span>兼容假流式反代</span>
             <input
               type="checkbox"
               checked={ex.兼容假流式}
               onChange={(e) => patchExtra({ 兼容假流式: (e.currentTarget as HTMLInputElement).checked }, true)}
             />
-            <span>兼容假流式反代（防公益站超时断流）</span>
           </label>
         </div>
 
-        {/* 折叠进阶参数：重试次数、上下文楼层数、温度、自动清理旧变量 */}
-        <details class="stm-fold">
+      </section>
+
+      <section class="stm-api-v5-card stm-api-v5-mvu-advanced">
+        <details class="stm-api-v5-mvu-fold">
           <summary>
-            <span class="stm-fold-lead">
-              <i class="fa-solid fa-chevron-right stm-fold-chev" /> 进阶参数（重试次数 · 上下文楼层 · 旧楼层自动瘦身）
-            </span>
-            <span class="stm-fold-meta">
-              读最近 {ex.max_chat_history} 楼 · 最多试 {ex.请求次数} 次
-            </span>
+            <strong>进阶请求参数</strong>
+            <small>最近 {ex.max_chat_history} 楼 · 最多试 {ex.请求次数} 次</small>
           </summary>
-          <div class="stm-fold-body">
+          <div class="stm-api-v5-mvu-fields">
             <div class="stm-greet-meta-grid">
               <label class="stn-field">
                 <span class="stn-field-label">失败重试策略</span>
@@ -736,53 +584,93 @@ export function MvuApiConfigCard({
                 />
               </label>
             </div>
-
-            <div class="stm-mvu-checks">
-              <label class="stm-mvu-check">
-                <input
-                  type="checkbox"
-                  checked={cfg.兼容性.更新到聊天变量}
-                  onChange={(e) => {
-                    const checked = (e.currentTarget as HTMLInputElement).checked;
-                    updateMvuSettings(
-                      (cur) => ({ ...cur, 兼容性: { ...cur.兼容性, 更新到聊天变量: checked } }),
-                      { flushImmediate: true },
-                    );
-                  }}
-                />
-                <span>同时将最新变量镜像到聊天变量（兼容读 `/getvar` 的老卡）</span>
-              </label>
-              <label class="stm-mvu-check">
-                <input
-                  type="checkbox"
-                  checked={cfg.自动清理变量.启用}
-                  onChange={(e) => {
-                    const checked = (e.currentTarget as HTMLInputElement).checked;
-                    updateMvuSettings(
-                      (cur) => ({ ...cur, 自动清理变量: { ...cur.自动清理变量, 启用: checked } }),
-                      { flushImmediate: true },
-                    );
-                  }}
-                />
-                <span>自动清理远古楼层冗余变量快照（防百楼聊天卡顿膨胀）</span>
-              </label>
-            </div>
           </div>
         </details>
-      </div>
+        <details class="stm-api-v5-mvu-fold">
+          <summary><strong>变量兼容与清理</strong></summary>
+          <div class="stm-api-v5-mvu-checks">
+            <label class="stm-mvu-check">
+              <span>镜像到聊天变量（兼容读取 /getvar 的旧卡）</span>
+              <input
+                type="checkbox"
+                checked={cfg.兼容性.更新到聊天变量}
+                onChange={(e) => {
+                  const checked = (e.currentTarget as HTMLInputElement).checked;
+                  updateMvuSettings(
+                    (cur) => ({ ...cur, 兼容性: { ...cur.兼容性, 更新到聊天变量: checked } }),
+                    { flushImmediate: true },
+                  );
+                }}
+              />
+            </label>
+            <label class="stm-mvu-check">
+              <span>自动清理旧楼层的冗余变量快照</span>
+              <input
+                type="checkbox"
+                checked={cfg.自动清理变量.启用}
+                onChange={(e) => {
+                  const checked = (e.currentTarget as HTMLInputElement).checked;
+                  updateMvuSettings(
+                    (cur) => ({ ...cur, 自动清理变量: { ...cur.自动清理变量, 启用: checked } }),
+                    { flushImmediate: true },
+                  );
+                }}
+              />
+            </label>
+          </div>
+        </details>
+      </section>
+
+      {modal === 'picker' && <ApiMvuPicker onClose={() => { setModal(null); setTestReport(null); }} />}
+      {modal === 'new' && <ApiV5Editor onClose={() => setModal(null)} onApplyMvu={(entry, key) => {
+        void useMvuApiEntry(entry, key).then(() => setTestReport(null));
+      }} />}
+      {modal === 'presets' && <ApiDialog title="选择破限用对话预设" onClose={() => setModal(null)}>
+        <ApiSearch placeholder="搜索对话预设…" value={dialogQuery} onChange={setDialogQuery} />
+        {allPresets.filter((name) => name.toLocaleLowerCase().includes(dialogQuery.trim().toLocaleLowerCase())).map((name) =>
+          <button type="button" class="stm-api-v5-row stm-api-v5-picker-option" key={name}
+            aria-pressed={name === ex.其他预设名称}
+            onClick={() => { patchExtra({ 其他预设名称: name }, true); setModal(null); }}>{name}</button>)}
+      </ApiDialog>}
+      {modal === 'schemes' && <ApiDialog title="MVU 整套方案管理" onClose={() => setModal(null)}>
+        <p class="stm-api-v5-caption">方案保存接口、模型及此方案的解析设置。</p>
+        <ApiSearch placeholder="搜索方案名称、模型…" value={dialogQuery} onChange={setDialogQuery} />
+        {ex.api方案列表.filter((item) => `${item.名称} ${item.模型名称}`.toLocaleLowerCase().includes(dialogQuery.trim().toLocaleLowerCase())).map((item) =>
+          <div class="stm-api-v5-row" key={item.名称}>
+            <span class="stm-api-v5-info"><b>{item.名称}</b><small>{item.模型名称 || (item.backend === 'pi' ? 'Pi' : '')}</small></span>
+            <div class="stm-api-v5-actions">
+              <button type="button" disabled={item.名称 === ex.当前api方案} onClick={() => {
+                switchMvuProfile(item.名称);
+                setTestReport(null);
+                setModal(null);
+              }}>{item.名称 === ex.当前api方案 ? '当前' : '选用'}</button>
+              <button type="button" class="danger" onClick={async () => {
+                if (await confirmText('删除 MVU 副 API 方案', `确定移除「${item.名称}」吗？`, '删除方案')) removeMvuProfile(item.名称);
+              }}>删除</button>
+            </div>
+          </div>)}
+        {ex.模型来源 === '自定义' && <form class="stm-api-v5-divider stm-api-v5-field" onSubmit={(event) => {
+          event.preventDefault();
+          const name = schemeName.trim();
+          if (!name) return;
+          if (ex.api方案列表.some((item) => item.名称 === name)) {
+            toast('warning', '已有同名方案，请换一个名称');
+            return;
+          }
+          saveMvuProfile(name);
+          setSchemeName('');
+          setDialogQuery('');
+          toast('success', `已保存方案「${name}」`);
+        }}>
+          <label htmlFor="stm-api-v5-scheme-name">另存当前配置为新方案</label>
+          <div class="stm-api-v5-inline">
+            <input id="stm-api-v5-scheme-name" value={schemeName} onInput={(event) => setSchemeName(event.currentTarget.value)} />
+            <button type="submit" class="primary" disabled={!schemeName.trim()}>保存方案</button>
+          </div>
+        </form>}
+      </ApiDialog>}
     </div>
   );
 
-  if (compact) {
-    return body;
-  }
-
-  return (
-    <Section
-      title="MVU 变量框架 · 副 API 与解析设置"
-      hint="告别去酒馆扩展抽屉里翻找手抄——可直接从上方「API 保险箱」或「星绘副 API」一键填入，自动补齐 /v1 并实时同步给运行中的 MVU。"
-    >
-      {body}
-    </Section>
-  );
+  return body;
 }

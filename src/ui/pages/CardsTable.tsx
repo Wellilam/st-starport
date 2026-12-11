@@ -2,6 +2,7 @@ import { createPortal, memo } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { unnamedRegex } from '../../core/setup';
 import { charsTick } from '../../shell/characters';
+import { openNativeDrawerFromSheet } from '../../shell/drawers';
 import { personaStatus } from '../../shell/StatusBar';
 import { searchKey } from '../../core/text';
 import { apiLabel, archiveVersion, presetApi, presetNames, setCardTheme, thumbnailUrl, worldNames, zhCompare } from '../../tools/cards/cards';
@@ -420,6 +421,7 @@ function CardsTableBody({ rows, folderInfo, defaults }: { rows: Row[]; folderInf
               </button>
               <button type="button" class="stn-ct-trigger" onClick={() => { void openImport(); }}>导入</button>
               <button type="button" class="stn-ct-trigger" onClick={manageFolders}>分类整理</button>
+              <button type="button" class="stn-ct-trigger" onClick={() => openNativeDrawerFromSheet('characters')}>原生 ↗</button>
             </div>
             <div class="stn-ct-mobile-toolbar">
               <SearchBox label="搜索角色" value={q} onInput={search} />
@@ -479,6 +481,9 @@ function CardsTableBody({ rows, folderInfo, defaults }: { rows: Row[]; folderInf
           </button>
           <button type="button" class="stm-ghost-pill primary" onClick={manageFolders}>
             <i class="fa-solid fa-folder-tree" aria-hidden="true" /> 分类整理
+          </button>
+          <button type="button" class="stm-rsp-link-btn" onClick={() => openNativeDrawerFromSheet('characters')}>
+            原生角色 ↗
           </button>
         </div>
       </div>
