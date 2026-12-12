@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.3.5.js",
-  "css": "dist/style-3.3.5.css",
+  "js": "dist/entry-3.3.6.js",
+  "css": "dist/style-3.3.6.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.3.5",
+  "version": "3.3.6",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "来自喵喵大王的更新！预设管理顶部切换会同步到酒馆，修复保存后重新生成还用旧条目的问题，保护保存期间的新编辑，区分卡内和全局预设。顺手修了世界书插入策略、保存提示和生成参数同步。"
+  "stn_whats_new": "来自喵喵大王的更新！🐱 优化左栏搜索和预设切换，新增悬浮罗盘及导入时间排序，改进扩展更新入口，修复美化搜索遮挡和平板布局问题。"
 }
