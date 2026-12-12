@@ -1,0 +1,134 @@
+.sp-compass {
+  --sp-paper: var(--stnd-bg1);
+  --sp-ink: var(--stnd-text1);
+  --sp-accent: var(--stnd-accent);
+  --sp-line: var(--stnd-hairline);
+  --sp-quiet: var(--stnd-text2);
+  --sp-shadow: 0 3px 15px rgb(0 0 0 / .16);
+  position: fixed;
+  z-index: 100;
+  --sp-hit: 44px;
+  display: flex; flex-direction: column; align-items: flex-end;
+  /* A transformed host may be zero-height. Opposing insets alone would then
+     collapse both the drag area and the menu to zero regardless of viewport. */
+  --sp-t: max(var(--sp-top, 0px), calc(env(safe-area-inset-top, 0px) + var(--stn-nav-h, var(--topBarBlockSize, 48px)) + 8px));
+  --sp-b: max(var(--sp-bottom, 0px), calc(env(safe-area-inset-bottom, 0px) + 86px));
+  --sp-r: max(var(--sp-right, 0px), env(safe-area-inset-right, 0px));
+  --sp-l: max(var(--sp-left, 0px), env(safe-area-inset-left, 0px));
+  top: var(--sp-t); left: var(--sp-l);
+  width: calc(100dvw - var(--sp-l) - var(--sp-r));
+  height: calc(100dvh - var(--sp-t) - var(--sp-b));
+  pointer-events: none;
+  color: var(--sp-ink);
+  text-shadow: none;
+  font-size: 14px; line-height: 1.4;
+}
+html.stn-look .sp-compass { --sp-paper: var(--stnd-bg2); }
+body.stn-shell:not(.stn-compact) .sp-compass { --sp-l: max(var(--sp-left, 0px), env(safe-area-inset-left, 0px), var(--stn-L)); }
+.sp-compass *, .sp-compass *::before { box-sizing: border-box; }
+.sp-compass button {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  font: inherit; color: inherit; background: none; border: none; margin: 0;
+  padding: 0; cursor: pointer; text-shadow: none; box-shadow: none;
+  -webkit-tap-highlight-color: transparent; user-select: none; touch-action: manipulation;
+}
+.sp-compass button[hidden] { display: none; }
+.sp-compass button:focus-visible { outline: 2px solid var(--sp-accent); outline-offset: -3px; }
+.sp-compass.is-left { align-items: flex-start; }
+.sp-compass.is-up { flex-direction: column-reverse; }
+/* The spacer starts at the pin's nearer edge. Only the spacer shrinks when the
+   menu would otherwise run off-screen. Longer lists scroll inside the rail. */
+.sp-compass::before {
+  content: ""; flex: 0 1 calc((100% - var(--sp-hit)) * var(--sp-side)); min-height: 0;
+}
+.sp-compass .sp-pin {
+  position: absolute;
+  left: calc((100% - var(--sp-hit)) * var(--sp-x));
+  top: calc((100% - var(--sp-hit)) * var(--sp-y));
+  pointer-events: auto;
+}
+.sp-compass .sp-pin {
+  width: var(--sp-hit); height: var(--sp-hit); border-radius: 0; justify-content: flex-end;
+  touch-action: none; cursor: grab; padding: 0; -webkit-touch-callout: none;
+}
+.sp-compass.is-left .sp-pin { justify-content: flex-start; }
+.sp-compass.is-free .sp-pin { justify-content: center; }
+.sp-compass.is-free .sp-rail {
+  align-self: flex-start;
+  margin-left: clamp(6px, calc((100% - var(--sp-hit)) * var(--sp-x) + var(--sp-hit) / 2 - 28px), 100% - 62px);
+}
+.sp-pin .sp-dial {
+  display: block; flex: none; width: 34px; height: 36px;
+  color: var(--sp-accent); pointer-events: none; overflow: hidden;
+  filter: drop-shadow(-1px 2px 2px rgb(0 0 0 / .18));
+}
+.sp-compass.is-left .sp-dial { transform: scaleX(-1); }
+/* Keep the entire tablet dial inside the touch target. */
+@media (min-width: 680px) and (min-height: 520px) and (pointer: coarse) and (hover: none) {
+  .sp-compass { --sp-hit: 48px; }
+  .sp-pin .sp-dial { width: 46px; height: 48px; }
+}
+.sp-rail {
+  flex: none; pointer-events: auto;
+  display: flex; flex-direction: column; width: 56px; max-height: 100%; margin: 0 6px; padding: 6px 0;
+  border-radius: 28px; box-shadow: var(--sp-shadow), inset 0 0 0 1px var(--sp-line);
+  background: var(--sp-paper); color: var(--sp-ink); overflow: hidden;
+}
+.sp-shortcuts, .sp-edit-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.sp-shortcuts { scrollbar-width: none; }
+.sp-shortcuts::-webkit-scrollbar { display: none; }
+.sp-compass .sp-rail button {
+  position: relative; flex-direction: column; gap: 3px; width: 100%; height: 46px;
+  font-size: 11px; line-height: 1.15; border-radius: 14px; white-space: nowrap;
+}
+.sp-rail button[data-entry="hub"], .sp-rail button[data-entry="paint"] { color: var(--sp-accent); }
+.sp-rail button[data-entry="hub"] { font-weight: 600; }
+.sp-rail button[data-entry="hub"]:not(:first-child)::before,
+.sp-rail .sp-shortcuts:not(:empty) + .sp-edit::before {
+  content: ""; position: absolute; top: 0; left: 16px; right: 16px; border-top: 1px solid var(--stnd-line);
+}
+.sp-rail button.sp-edit { color: var(--sp-quiet); }
+.sp-compass .sp-editor {
+  position: fixed; inset: 0; margin: auto; padding: 0; width: min(440px, calc(100dvw - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  height: min(720px, 66.67dvh); max-height: calc(100dvh - 24px); max-width: none;
+  color: var(--sp-ink); background: var(--sp-paper); border: 0; border-radius: 20px;
+  box-shadow: var(--sp-shadow); pointer-events: auto; overflow: hidden; font-size: 14px; line-height: 1.35;
+}
+.sp-editor::backdrop { background: rgb(0 0 0 / .22); }
+.sp-edit-wrap { display: flex; flex-direction: column; height: 100%; }
+.sp-editor header {
+  display: grid; grid-template-columns: 60px 1fr 60px; align-items: center; text-align: center;
+  flex: 0 0 52px; border-bottom: 1px solid var(--sp-line);
+}
+.sp-editor header strong { font-size: 16px; }
+.sp-editor header button { height: 100%; color: var(--sp-quiet); }
+.sp-editor header button:last-child { color: var(--sp-accent); font-weight: 600; }
+.sp-editor .sp-section { display: flex; align-items: center; justify-content: space-between; color: var(--sp-quiet); font-size: 12px; min-height: 44px; padding: 0 16px; }
+.sp-section b { color: var(--sp-ink); font-size: 14px; }
+.sp-section small, .sp-entry small { font-weight: normal; margin-left: 4px; color: var(--sp-quiet); }
+.sp-editor .sp-entry { display: flex; align-items: center; height: 44px; margin: 0 6px; gap: 10px; position: relative; }
+.sp-entry + .sp-entry::before { content: ""; position: absolute; left: 46px; right: 10px; top: 0; border-top: 1px solid var(--sp-line); }
+.sp-entry button { width: 44px; height: 44px; }
+.sp-entry .sp-minus { margin-right: -7px; }
+.sp-entry .sp-grip { color: var(--sp-quiet); margin-left: auto; cursor: grab; touch-action: none; }
+.sp-entry.sp-drop { background: var(--stnd-accent-soft); border-radius: 10px; }
+.sp-minus span, .sp-options span {
+  display: grid; place-items: center; font-size: 16px; line-height: 1;
+  width: 18px; height: 18px; border-radius: 50%; color: var(--sp-accent); background: var(--stnd-accent-soft);
+}
+.sp-more { border-top: 8px solid var(--stnd-bg3); margin-top: 8px; padding-top: 8px !important; }
+.sp-filter { display: flex; align-items: center; gap: 8px; margin: 6px 16px; padding: 0 10px; background: var(--stnd-bg3); border-radius: 10px; color: var(--sp-quiet); }
+.sp-compass .sp-filter input[type="search"] {
+  background: transparent; color: var(--sp-ink); border: none; box-shadow: none; padding: 0; margin: 0;
+  min-width: 0; width: 100%; height: 40px; font-size: 16px;
+}
+.sp-options { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; padding: 0 16px 8px; }
+.sp-editor .sp-options button { height: 46px; justify-content: flex-start; gap: 7px; border-bottom: 1px solid var(--sp-line); }
+.sp-options span { margin-left: auto; }
+.sp-editor .sp-reset { color: var(--sp-accent); width: 100%; min-height: 46px; font-size: 13px; }
+@media (hover: hover) {
+  .sp-compass button:not(.sp-pin):hover { background: var(--stnd-bg3); }
+}
+@media (max-height: 240px) {
+  .sp-compass { --sp-b: max(var(--sp-bottom, 0px), env(safe-area-inset-bottom, 0px), 8px); }
+}
