@@ -1916,6 +1916,7 @@ export async function requestChatViaStPreset(opts: {
   }
 
   const mergeSU = Boolean(opts.customChannel?.mergeSystemUser ?? opts.directorTransport?.mergeSystemUser);
+  const isToolGuide = (m: Any) => textOfChoiceField(m?.content).trim().startsWith('【ToolCall引导】');
 
   if (typeof th?.generate === 'function') {
     const genId = `stm-dir-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -2012,9 +2013,13 @@ export async function requestChatViaStPreset(opts: {
       }
 
       const presetAlreadyHasTools = Array.isArray(payload.tools) && payload.tools.length > 0;
-      const hasEmbeddedGuide = payload.messages.some((m: Any) =>
-        textOfChoiceField(m?.content).trim().startsWith('【ToolCall引导】'),
-      );
+      const hasEmbeddedGuide = payload.messages.some(isToolGuide);
+      // A preset's own tools take precedence. Never move the task into a
+      // director tool we can't attach, or flatten the preset's tool history.
+      if (presetAlreadyHasTools && (hasEmbeddedGuide || opts.directorTransport?.toolCall.enabled)) {
+        if (hasEmbeddedGuide) payload.messages = payload.messages.filter((m: Any) => !isToolGuide(m));
+        return;
+      }
       if (hasEmbeddedGuide || opts.directorTransport) {
         const plainMsgs = (payload.messages as Any[]).map((m) => ({
           role: m?.role === 'system' || m?.role === 'assistant' ? m.role : 'user',
@@ -2094,11 +2099,15 @@ export async function requestChatViaStPreset(opts: {
 
   // 无酒馆助手时的原生当前预设兜底：读取 chatCompletionSettings.prompts 前后置词条包裹发送，并同步叠加 ToolCall / Tail
   const wrapped = buildNativeActivePresetMessagesFallback(c, tailMessages);
+  // generateRaw accepts messages only. Keep the task in those messages,
+  // not in a discarded tool description. Standalone tails still work.
+  const hasGuide = wrapped.some(isToolGuide);
+  const plain = !opts.customChannel && (hasGuide || opts.directorTransport?.toolCall.enabled);
   const builtFallback = buildDirectorTransportRequest(
-    wrapped,
+    plain && hasGuide ? wrapped.filter(m => !isToolGuide(m)) : wrapped,
     opts.directorTransport ?? createDefaultDirectorTransport(),
     {
-      disableToolTransport: !opts.directorTransport && !wrapped.some((m) => m.content.trim().startsWith('【ToolCall引导】')),
+      disableToolTransport: plain || (!opts.directorTransport && !hasGuide),
       mergeSystemUser: mergeSU,
       model: opts.customChannel?.model ?? String(c?.chatCompletionSettings?.openai_model ?? ''),
       reasoningEffort: opts.customChannel?.reasoningEffort,
