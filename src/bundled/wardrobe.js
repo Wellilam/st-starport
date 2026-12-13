@@ -1,3 +1,4 @@
+import { bindSearchInput } from '../core/searchInput';
 import './wardrobe.css';
 import { dropWardrobeGroup, rankWardrobeGroups } from '../core/wardrobeGroupOrder';
 import { wardrobeBioSnippet } from '../core/wardrobeBio';
@@ -3887,7 +3888,7 @@ async function executeBatchWorldbookAction(rawBook) {
 
   await probeHostModules();
   for (const id of ids) {
-    await updateHostPersonaData(id, { lorebook: nextBook });
+    await updateHostPersonaData(id, { lorebook: nextBook }, { deferCommit: true });
   }
   invalidateRenderedHtmlCache();
   saveSettings();
@@ -4001,7 +4002,7 @@ async function executeBatchDeletePersonas(singleId = null) {
   );
 }
 
-async function switchActivePersona(avatarId, { allowChatAutoLock = false } = {}) {
+async function switchActivePersona(avatarId, { allowChatAutoLock = false, skipRefresh = false } = {}) {
   if (!avatarId) return false;
   await probeHostModules();
   const personas = getHostPersonas();
@@ -4054,7 +4055,7 @@ async function switchActivePersona(avatarId, { allowChatAutoLock = false } = {})
       restoreChatLockGuard();
       markRecentlyUsed();
       globalThis.toastr?.success?.(`已切换：${target?.name || avatarId}`);
-      refreshAllViews();
+      if (!skipRefresh) refreshAllViews();
       return true;
     }
 
@@ -4067,7 +4068,7 @@ async function switchActivePersona(avatarId, { allowChatAutoLock = false } = {})
       restoreChatLockGuard();
       markRecentlyUsed();
       globalThis.toastr?.success?.(`已切换：${target?.name || avatarId}`);
-      refreshAllViews();
+      if (!skipRefresh) refreshAllViews();
       return true;
     }
 
@@ -4077,7 +4078,7 @@ async function switchActivePersona(avatarId, { allowChatAutoLock = false } = {})
         restoreChatLockGuard();
         markRecentlyUsed();
         globalThis.toastr?.success?.(`已切换：${target?.name || avatarId}`);
-        refreshAllViews();
+        if (!skipRefresh) refreshAllViews();
         return true;
       }
     } catch (err) {
@@ -4090,7 +4091,7 @@ async function switchActivePersona(avatarId, { allowChatAutoLock = false } = {})
   return false;
 }
 
-async function updateHostPersonaData(avatarId, { description, lorebook }) {
+async function updateHostPersonaData(avatarId, { description, lorebook }, { deferCommit = false } = {}) {
   try {
     const context = getContext();
     const pu = context.powerUserSettings || globalThis.power_user;
@@ -4175,8 +4176,10 @@ async function updateHostPersonaData(avatarId, { description, lorebook }) {
       state.hostPersonasModule?.setPersonaDescription?.();
     }
 
-    saveSettings();
-    refreshAllViews();
+    if (!deferCommit) {
+      saveSettings();
+      refreshAllViews();
+    }
     return true;
   } catch (err) {
     console.error(`[${MODULE_ID}] 更新 Persona 数据失败:`, err);
@@ -4232,7 +4235,7 @@ async function captureCurrentPersonaSnapshot(persona, presetName, existingId = n
 /**
  * 一键应用/恢复某套状态快照预设
  */
-async function applyPersonaSnapshotPreset(persona, presetId) {
+async function applyPersonaSnapshotPreset(persona, presetId, { skipRefresh = false } = {}) {
   if (!persona) return false;
   const meta = ensureProfileMeta(persona.avatarId);
   const preset = meta.presets.find((p) => p.id === presetId);
@@ -4245,10 +4248,10 @@ async function applyPersonaSnapshotPreset(persona, presetId) {
   const targetBook = preset.lorebook !== undefined ? preset.lorebook : persona.lorebook;
   const targetDesc = preset.description !== undefined ? preset.description : persona.description;
 
-  updateHostPersonaData(persona.avatarId, {
+  await updateHostPersonaData(persona.avatarId, {
     description: targetDesc,
     lorebook: targetBook,
-  });
+  }, { deferCommit: true });
 
   // 如果快照里保存了主世界书各条目的启用/常驻状态，同步还原
   const entryStates = preset.primaryEntryStates;
@@ -4277,7 +4280,7 @@ async function applyPersonaSnapshotPreset(persona, presetId) {
   }
 
   saveSettings();
-  refreshAllViews();
+  if (!skipRefresh) refreshAllViews();
   globalThis.toastr?.success?.(`已切换至状态快照「${preset.name}」`);
   return true;
 }
@@ -5364,7 +5367,8 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
       .sort((a, b) => b.order - a.order || Number(a.uid) - Number(b.uid));
   }
 
-  function redraw() {
+  let filtered = [];
+  function redraw(searchOnly = false) {
     const allEntries = getEntriesArray();
     const enabledCount = allEntries.filter((e) => !e.disable).length;
     const constantCount = allEntries.filter((e) => !e.disable && e.constant).length;
@@ -5372,7 +5376,7 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
     const disabledCount = allEntries.length - enabledCount;
     const q = searchFilter.trim().toLowerCase();
 
-    const filtered = allEntries.filter((item) => {
+    filtered = allEntries.filter((item) => {
       if (statusFilter === 'enabled' && item.disable) return false;
       if (statusFilter === 'constant' && (item.disable || !item.constant)) return false;
       if (statusFilter === 'keyword' && (item.disable || item.constant)) return false;
@@ -5386,42 +5390,7 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
       );
     });
 
-    modal.innerHTML = `
-      <div class="st-pw-wb-dialog" role="dialog" aria-modal="true">
-        <div class="st-pw-modal-header">
-          <div class="st-pw-header-left">
-            <span class="st-pw-modal-title">${sanitizeHtml(worldbookName)}</span>
-            <span class="st-pw-header-meta">${enabledCount} / ${allEntries.length} 启用</span>
-          </div>
-          <div class="st-pw-modal-header-actions">
-            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-jump-host-btn" title="在酒馆原生世界书面板中打开">
-              <i class="fa-solid fa-arrow-up-right-from-square"></i> 原生编辑器
-            </button>
-            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-add-entry-btn">
-              <i class="fa-solid fa-plus"></i> 新建条目
-            </button>
-            <button type="button" class="menu_button st-pw-mini-btn st-pw-close-wb-modal" title="关闭">
-              <i class="fa-solid fa-xmark"></i> 关闭
-            </button>
-          </div>
-        </div>
-
-        <div class="st-pw-wb-toolbar">
-          <input type="search" class="text_pole st-pw-wb-search-input st-pw-themed-search" placeholder="搜索标题、关键词或内容…" value="${escapeAttr(searchFilter)}" />
-          <div class="st-pw-wb-filter-tabs">
-            <button type="button" class="st-pw-filter-pill ${statusFilter === 'all' ? 'active' : ''}" data-filter="all">全部 (${allEntries.length})</button>
-            <button type="button" class="st-pw-filter-pill ${statusFilter === 'constant' ? 'active' : ''}" data-filter="constant">常驻 (${constantCount})</button>
-            <button type="button" class="st-pw-filter-pill ${statusFilter === 'keyword' ? 'active' : ''}" data-filter="keyword">关键词 (${keywordCount})</button>
-            <button type="button" class="st-pw-filter-pill ${statusFilter === 'disabled' ? 'active' : ''}" data-filter="disabled">停用 (${disabledCount})</button>
-          </div>
-          <div class="st-pw-wb-bulk-btns">
-            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-enable-all">全开</button>
-            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-disable-all">全关</button>
-          </div>
-        </div>
-
-        <div class="st-pw-wb-list">
-          ${
+    const rows = `${
             filtered.length === 0
               ? `<div class="st-pw-empty-state">无匹配条目</div>`
               : filtered
@@ -5496,7 +5465,50 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
                     `;
                   })
                   .join('')
-          }
+          }`;
+    if (searchOnly) {
+      const list = modal.querySelector('.st-pw-wb-list');
+      list.innerHTML = rows;
+      list.scrollTop = 0;
+      bindEntryActions();
+      return;
+    }
+    modal.innerHTML = `
+      <div class="st-pw-wb-dialog" role="dialog" aria-modal="true">
+        <div class="st-pw-modal-header">
+          <div class="st-pw-header-left">
+            <span class="st-pw-modal-title">${sanitizeHtml(worldbookName)}</span>
+            <span class="st-pw-header-meta">${enabledCount} / ${allEntries.length} 启用</span>
+          </div>
+          <div class="st-pw-modal-header-actions">
+            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-jump-host-btn" title="在酒馆原生世界书面板中打开">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i> 原生编辑器
+            </button>
+            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-add-entry-btn">
+              <i class="fa-solid fa-plus"></i> 新建条目
+            </button>
+            <button type="button" class="menu_button st-pw-mini-btn st-pw-close-wb-modal" title="关闭">
+              <i class="fa-solid fa-xmark"></i> 关闭
+            </button>
+          </div>
+        </div>
+
+        <div class="st-pw-wb-toolbar">
+          <input type="search" class="text_pole st-pw-wb-search-input st-pw-themed-search" placeholder="搜索标题、关键词或内容…" value="${escapeAttr(searchFilter)}" />
+          <div class="st-pw-wb-filter-tabs">
+            <button type="button" class="st-pw-filter-pill ${statusFilter === 'all' ? 'active' : ''}" data-filter="all">全部 (${allEntries.length})</button>
+            <button type="button" class="st-pw-filter-pill ${statusFilter === 'constant' ? 'active' : ''}" data-filter="constant">常驻 (${constantCount})</button>
+            <button type="button" class="st-pw-filter-pill ${statusFilter === 'keyword' ? 'active' : ''}" data-filter="keyword">关键词 (${keywordCount})</button>
+            <button type="button" class="st-pw-filter-pill ${statusFilter === 'disabled' ? 'active' : ''}" data-filter="disabled">停用 (${disabledCount})</button>
+          </div>
+          <div class="st-pw-wb-bulk-btns">
+            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-enable-all">全开</button>
+            <button type="button" class="menu_button st-pw-mini-btn st-pw-wb-disable-all">全关</button>
+          </div>
+        </div>
+
+        <div class="st-pw-wb-list">
+          ${rows}
         </div>
       </div>
     `;
@@ -5513,22 +5525,16 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
     const searchInput = modal.querySelector('.st-pw-wb-search-input');
     let wbSearchComposing = false;
     const applyWbSearchRedraw = (el) => {
-      const pos = el.selectionStart;
-      redraw();
-      const nextInput = modal.querySelector('.st-pw-wb-search-input');
-      if (nextInput) {
-        nextInput.focus({ preventScroll: true });
-        if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
-      }
+      if (searchFilter === el.value) return;
+      searchFilter = el.value;
+      redraw(true);
     };
     searchInput?.addEventListener('compositionstart', () => { wbSearchComposing = true; });
     searchInput?.addEventListener('compositionend', (e) => {
       wbSearchComposing = false;
-      searchFilter = e.target.value;
       applyWbSearchRedraw(e.target);
     });
     searchInput?.addEventListener('input', (e) => {
-      searchFilter = e.target.value;
       if (wbSearchComposing || e.isComposing) return;
       applyWbSearchRedraw(e.target);
     });
@@ -5603,6 +5609,10 @@ function renderWorldbookInspectorContent(modal, worldbookName, worldData) {
       redraw();
     });
 
+    bindEntryActions();
+  }
+
+  function bindEntryActions() {
     modal.querySelectorAll('.st-pw-wb-toggle-enable').forEach((checkbox) => {
       checkbox.addEventListener('change', async (e) => {
         const key = e.target.getAttribute('data-entry-key');
@@ -6584,7 +6594,7 @@ function renderActivePersonaCard(persona) {
   </button>`;
 }
 
-function renderWardrobeModalContent({ force = false } = {}) {
+function renderWardrobeModalContent({ force = false, snapshot } = {}) {
   const modal = document.querySelector('#stm_pw_wardrobe_modal');
   if (!modal || modal.classList.contains('st-pw-hidden')) return;
 
@@ -6601,7 +6611,7 @@ function renderWardrobeModalContent({ force = false } = {}) {
   }
 
   const settings = getSettings();
-  const personas = getHostPersonas();
+  const personas = snapshot ?? getHostPersonas();
   const availableBooks = getAvailableWorldbooks();
   const hostChars = getHostCharacters();
   const currentChar = getCurrentCharacter();
@@ -7180,7 +7190,7 @@ function openGroupMemberPickerModal({
       toggleParentPicker(false);
     }
   });
-  parentSearch?.addEventListener('input', () => {
+  bindSearchInput(parentSearch, () => {
     const query = parentSearch.value.trim().toLowerCase();
     let found = false;
     for (const option of parentMatches) {
@@ -7497,6 +7507,7 @@ function openGroupMemberPickerModal({
   });
 
   nameInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       if (isCreate && checkedSet.size === 0 && searchInput) {
@@ -7507,34 +7518,18 @@ function openGroupMemberPickerModal({
     }
   });
 
-  let isComposing = false;
-  searchInput?.addEventListener('compositionstart', () => {
-    isComposing = true;
-  });
-  searchInput?.addEventListener('compositionend', (e) => {
-    isComposing = false;
-    searchQuery = e.target.value || '';
+  bindSearchInput(searchInput, value => {
+    searchQuery = value;
     searchClearBtn?.classList.toggle('st-pw-hidden', !searchQuery);
-    if (listEl) listEl.scrollTop = 0;
-    renderListItems();
-  });
-  searchInput?.addEventListener('input', (e) => {
-    searchQuery = e.target.value || '';
-    searchClearBtn?.classList.toggle('st-pw-hidden', !searchQuery);
-    if (isComposing) return;
     if (listEl) listEl.scrollTop = 0;
     renderListItems();
   });
 
   searchClearBtn?.addEventListener('click', () => {
-    searchQuery = '';
-    if (searchInput) {
-      searchInput.value = '';
-      searchInput.focus();
-    }
-    searchClearBtn.classList.add('st-pw-hidden');
-    if (listEl) listEl.scrollTop = 0;
-    renderListItems();
+    if (!searchInput) return;
+    searchInput.value = '';
+    searchInput.dispatchEvent(new Event('input'));
+    searchInput.focus();
   });
 
   modal.querySelectorAll('[data-gp-tab]').forEach((tabBtn) => {
@@ -8523,8 +8518,8 @@ function openWardrobeSearchPicker(modal, { title, search, choices, selected, ret
   }, { once: true });
   picker.querySelector('[data-close]').addEventListener('click', () => picker.close());
   picker.addEventListener('click', event => { if (event.target === picker) picker.close(); });
-  picker.querySelector('input').addEventListener('input', event => {
-    const term = event.target.value.trim().toLowerCase();
+  bindSearchInput(picker.querySelector('input'), value => {
+    const term = value.trim().toLowerCase();
     let found = false;
     buttons.forEach((button, i) => {
       button.hidden = !searchKeys[i].includes(term);
@@ -8561,7 +8556,42 @@ function inheritEmbeddedWardrobePalette(modal) {
   }
 }
 
-function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
+function bindInlineRows(root) {
+  root.querySelectorAll('.st-pw-persona-item').forEach((card) => {
+    card.addEventListener('click', async (e) => {
+      if (state.multiSelectMode) return;
+      if (
+        e.target.closest('.st-pw-fav-btn') ||
+        e.target.closest('.st-pw-use-persona-btn')
+      ) {
+        return;
+      }
+      const id = card.getAttribute('data-avatar-id');
+      if (!id) return;
+      state.selectedAvatarId = id;
+      state.expandedTraitIdx = null;
+      await switchActivePersona(id);
+    });
+  });
+}
+
+// 搜索只替换分组树。保留焦点、详情编辑器和已有的工具栏事件。
+function refreshPersonaResults(modal, selected, personas) {
+  const list = modal.querySelector('.st-pw-persona-list');
+  if (!list) return;
+  const inline = list.classList.contains('st-pw-inline-persona-list');
+  const { characterGroups, customGroups, ungroupedMembers } = buildUnifiedPersonaGroups(personas);
+  list.innerHTML = buildGroupedTreeSectionsHtml(personas, selected?.avatarId,
+    characterGroups, customGroups, ungroupedMembers, state.searchQuery.trim().toLowerCase(),
+    modal.classList.contains('stm-embedded-wardrobe'));
+  list.scrollTop = 0;
+  if (inline) state.lastLeftRenderedHtml = '';
+  else state.lastModalRenderedHtml = '';
+  bindWardrobeModalEvents(modal, selected, personas, list);
+  if (inline) bindInlineRows(list);
+}
+
+function bindWardrobeModalEvents(modal, selectedPersona, allPersonas, root = modal) {
   const settings = getSettings();
   const rerenderPanels = () => {
     syncNativePersonaPanelEnhancement({ forceRight: true });
@@ -8589,9 +8619,9 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
           back.focus({ preventScroll: true });
         }
   };
-  modal.querySelector('.st-pw-active-persona-link')?.addEventListener('click', event => openPersonaDetail(event.currentTarget.dataset.avatarId));
+  root.querySelector('.st-pw-active-persona-link')?.addEventListener('click', event => openPersonaDetail(event.currentTarget.dataset.avatarId));
 
-  const goBack = modal.querySelector('.st-pw-detail-back');
+  const goBack = root.querySelector('.st-pw-detail-back');
   goBack?.addEventListener('click', () => {
     state.wardrobeDetailPage = false;
     if (state.wardrobeDraft && state.wardrobeDraft.desc === selectedPersona?.description &&
@@ -8601,19 +8631,19 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     modal.querySelector('.st-pw-sidebar')?.focus({ preventScroll: true });
   });
 
-  modal.querySelectorAll('.st-pw-open-reorder').forEach(button => {
+  root.querySelectorAll('.st-pw-open-reorder').forEach(button => {
     button.addEventListener('click', () => {
       state.wardrobeReorderParent = button.dataset.orderParent || '';
       renderWardrobeModalContent({ force: true });
       modal.querySelector('.st-pw-finish-reorder')?.focus({ preventScroll: true });
     });
   });
-  modal.querySelector('.st-pw-finish-reorder')?.addEventListener('click', () => {
+  root.querySelector('.st-pw-finish-reorder')?.addEventListener('click', () => {
     state.wardrobeReorderParent = null;
     renderWardrobeModalContent({ force: true });
   });
 
-  const divider = modal.querySelector('.st-pw-column-resize');
+  const divider = root.querySelector('.st-pw-column-resize');
   if (divider) {
     const bench = divider.parentElement;
     const sidebar = bench.querySelector('.st-pw-sidebar');
@@ -8637,18 +8667,18 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   }
 
-  modal.querySelector('.st-pw-close-wardrobe-btn')?.addEventListener('click', () => {
+  root.querySelector('.st-pw-close-wardrobe-btn')?.addEventListener('click', () => {
     modal.classList.add('st-pw-hidden');
   });
 
-  modal.querySelectorAll('.st-pw-do-self-update-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-do-self-update-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       await performExtensionSelfUpdate();
     });
   });
 
-  modal.querySelectorAll('.st-pw-dismiss-update-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-dismiss-update-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.updateDismissedThisSession = true;
@@ -8657,27 +8687,27 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-manual-check-update-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-manual-check-update-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       await checkExtensionUpdateStatus({ manual: true });
     });
   });
 
-  modal.querySelector('.st-pw-refresh-host-btn')?.addEventListener('click', async () => {
+  root.querySelector('.st-pw-refresh-host-btn')?.addEventListener('click', async () => {
     await refreshDiskAvatarSet();
     await runUniversalNativeAvatarHarvest({ manual: true });
   });
 
-  modal.querySelector('.st-pw-modal-create-btn')?.addEventListener('click', () => {
+  root.querySelector('.st-pw-modal-create-btn')?.addEventListener('click', () => {
     document.querySelector('#create_dummy_persona')?.click();
   });
 
-  modal.querySelector('.st-pw-modal-upload-btn')?.addEventListener('click', async () => {
+  root.querySelector('.st-pw-modal-upload-btn')?.addEventListener('click', async () => {
     await triggerPersonaAvatarUpload({ targetAvatarId: '' });
   });
 
-  modal.querySelectorAll('.st-pw-sort-select').forEach((sel) => {
+  root.querySelectorAll('.st-pw-sort-select').forEach((sel) => {
     sel.addEventListener('change', (e) => {
       settings.sortBy = e.target.value || 'default';
       e.target.blur?.();
@@ -8687,7 +8717,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-view-seg-btn[data-view-mode]').forEach((btn) => {
+  root.querySelectorAll('.st-pw-view-seg-btn[data-view-mode]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const nextMode = btn.getAttribute('data-view-mode') || 'standard';
@@ -8715,7 +8745,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   };
 
   // 同名 User 自动成组一键开关
-  modal.querySelectorAll('.st-pw-toggle-samename-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-toggle-samename-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       settings.autoGroupSameName = !settings.autoGroupSameName;
@@ -8752,7 +8782,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     foldLabel.textContent = hasExpanded ? '全部收起' : '全部展开';
     foldButton.disabled = !folders.length && (!embedded || groupIds.length <= 3);
     if (!embedded && state.searchQuery.trim()) foldButton.disabled = true;
-    foldButton.addEventListener('click', (event) => {
+    foldButton.onclick = (event) => {
       event.stopPropagation();
       if (embedded && state.searchQuery.trim()) state.wardrobeSearchFolding = true;
       for (const id of groupIds) {
@@ -8764,10 +8794,10 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
       const menu = foldButton.closest('details');
       if (menu) menu.open = false;
       rerenderPanels();
-    });
+    };
   }
 
-  modal.querySelectorAll('.st-pw-sync-cloud-avatars-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-sync-cloud-avatars-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const menu = btn.closest('details');
@@ -8777,7 +8807,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-open-native-persona-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-open-native-persona-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const menu = btn.closest('details');
@@ -8794,7 +8824,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-action-menu').forEach((menu) => {
+  root.querySelectorAll('.st-pw-action-menu').forEach((menu) => {
     if (menu.classList.contains('st-pw-quiet-menu')) {
       const trigger = menu.querySelector('summary');
       const options = menu.querySelector('.st-pw-action-menu-items');
@@ -8859,7 +8889,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
       menu.querySelector('summary')?.focus();
     });
   });
-  modal.querySelectorAll('.st-pw-scan-history-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-scan-history-btn').forEach((btn) => {
     btn.addEventListener('click', async (event) => {
       event.stopPropagation();
       const menu = btn.closest('details');
@@ -8867,7 +8897,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
       await scanAllHistoricalChatsForStats();
     });
   });
-  const renameButton = modal.querySelector('.st-pw-rename-persona-btn');
+  const renameButton = root.querySelector('.st-pw-rename-persona-btn');
   if (selectedPersona && renameButton) {
     renameButton.addEventListener('click', async () => {
       renameButton.disabled = true;
@@ -8885,14 +8915,14 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   }
 
-  modal.querySelectorAll('.st-pw-delete-persona-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-delete-persona-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-avatar-id');
       if (id) await executeBatchDeletePersonas(id);
     });
   });
 
-  modal.querySelectorAll('.st-pw-copy-persona-file').forEach(button => {
+  root.querySelectorAll('.st-pw-copy-persona-file').forEach(button => {
     button.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.avatarId);
@@ -8903,7 +8933,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-export-persona-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-export-persona-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const targetId = btn.getAttribute('data-avatar-id') || selectedPersona?.avatarId || '';
@@ -8913,14 +8943,14 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-import-share-pack-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-import-share-pack-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       triggerImportPersonaSharePack();
     });
   });
 
-  modal.querySelectorAll('.st-pw-right-block-toggle').forEach((btn) => {
+  root.querySelectorAll('.st-pw-right-block-toggle').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const blockId = btn.getAttribute('data-block-id');
@@ -8934,7 +8964,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-toggle-all-bound-chars').forEach((btn) => {
+  root.querySelectorAll('.st-pw-toggle-all-bound-chars').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-avatar-id') || selectedPersona?.avatarId || '';
@@ -8949,7 +8979,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-clear-persona-chars-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-clear-persona-chars-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-avatar-id') || selectedPersona?.avatarId || '';
@@ -8959,7 +8989,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-change-avatar-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-change-avatar-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const targetId = btn.getAttribute('data-avatar-id') || selectedPersona?.avatarId || '';
@@ -8969,43 +8999,26 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelector('.st-pw-preview-active-prompt-btn')?.addEventListener('click', event => {
+  root.querySelector('.st-pw-preview-active-prompt-btn')?.addEventListener('click', event => {
     const button = event.currentTarget;
     void openActivePromptPreviewModal(button.closest('details')?.querySelector('summary') || button);
   });
 
-  const searchInput = modal.querySelector('#st_pw_search_input');
-  let mainSearchComposing = false;
-  const applyMainSearchRedraw = (el) => {
-    const pos = el.selectionStart;
-    renderWardrobeModalContent({ force: true });
-    const nextInput = modal.querySelector('#st_pw_search_input');
-    if (nextInput) {
-      nextInput.focus({ preventScroll: true });
-      if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
-    }
-  };
-  searchInput?.addEventListener('compositionstart', () => { mainSearchComposing = true; });
-  searchInput?.addEventListener('compositionend', (e) => {
-    mainSearchComposing = false;
-    state.searchQuery = e.target.value;
-    applyMainSearchRedraw(e.target);
-  });
-  searchInput?.addEventListener('input', (e) => {
-    state.searchQuery = e.target.value;
-    if (mainSearchComposing || e.isComposing) return;
+  const searchInput = root.querySelector('#st_pw_search_input');
+  bindSearchInput(searchInput, value => {
+    state.searchQuery = value;
     state.wardrobeSearchFolding = false;
-    applyMainSearchRedraw(e.target);
+    refreshPersonaResults(modal, selectedPersona, allPersonas);
   });
 
   const applyFilter = value => {
     state.activeFilter = value || 'all';
     rerenderPanels();
   };
-  modal.querySelectorAll('.st-pw-filter-pill[data-filter]').forEach(button => {
+  root.querySelectorAll('.st-pw-filter-pill[data-filter]').forEach(button => {
     button.addEventListener('click', () => applyFilter(button.dataset.filter));
   });
-  modal.querySelectorAll('[data-pw-filter-picker]').forEach(button => {
+  root.querySelectorAll('[data-pw-filter-picker]').forEach(button => {
     button.addEventListener('click', () => {
       const menu = button.closest('details');
       if (menu) menu.open = false;
@@ -9021,7 +9034,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-char-filter-select').forEach((sel) => {
+  root.querySelectorAll('.st-pw-char-filter-select').forEach((sel) => {
     sel.addEventListener('change', (e) => {
       state.activeFilter = e.target.value || 'all';
       e.target.blur?.();
@@ -9030,7 +9043,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 折叠/展开分组文件夹（自动记忆折叠状态）
-  modal.querySelectorAll('.st-pw-folder-toggle').forEach((el) => {
+  root.querySelectorAll('.st-pw-folder-toggle').forEach((el) => {
     el.addEventListener('click', () => {
       const secId = el.getAttribute('data-section-id');
       if (!secId) return;
@@ -9045,7 +9058,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 从左上角下拉框选一个角色卡，弹出带搜索多选弹窗勾选多个 User 绑到该角色下自动成组
-  modal
+  root
     .querySelector('#st_pw_create_char_group_select, #st_pw_inline_char_group_select')
     ?.addEventListener('change', (e) => {
       const charName = e.target.value;
@@ -9058,7 +9071,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
       });
     });
 
-  modal.querySelector('.st-pw-open-character-picker')?.addEventListener('click', event => {
+  root.querySelector('.st-pw-open-character-picker')?.addEventListener('click', event => {
     const menu = event.currentTarget.closest('details');
     if (menu) menu.open = false;
     const currentName = getCurrentCharacter()?.name || '';
@@ -9070,7 +9083,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
       }),
     });
   });
-  modal.querySelectorAll('[data-pw-sort-choice]').forEach(button => {
+  root.querySelectorAll('[data-pw-sort-choice]').forEach(button => {
     button.addEventListener('click', () => {
       settings.sortBy = button.dataset.pwSortChoice || 'default';
       saveSettings();
@@ -9079,7 +9092,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
   // 点击某个角色组标题右侧的「👤+」弹出带搜索多选弹窗管理该角色下的多个 User
-  modal.querySelectorAll('.st-pw-open-batch-char').forEach((btn) => {
+  root.querySelectorAll('.st-pw-open-batch-char').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const charName = btn.getAttribute('data-char-name');
@@ -9092,7 +9105,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 点击某个自定义分组标题右侧的「👤+」弹出带搜索多选弹窗管理该组内的多个 User
-  modal.querySelectorAll('.st-pw-open-batch-group').forEach((btn) => {
+  root.querySelectorAll('.st-pw-open-batch-group').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const groupName = btn.getAttribute('data-group-name');
@@ -9104,7 +9117,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-close-batch').forEach((btn) => {
+  root.querySelectorAll('.st-pw-close-batch').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.batchAssignTarget = null;
       rerenderPanels();
@@ -9112,7 +9125,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 兜底：内联批量勾选/取消勾选某个 User 到角色组或自定义组
-  modal.querySelectorAll('.st-pw-batch-check').forEach((chk) => {
+  root.querySelectorAll('.st-pw-batch-check').forEach((chk) => {
     chk.addEventListener('change', (e) => {
       const targetType = e.target.getAttribute('data-target-type');
       const targetName = e.target.getAttribute('data-target-name');
@@ -9139,7 +9152,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 新建自定义分组（直接打开带组名输入 + 实时搜索 + 默认多选 User 的建组弹窗）
-  modal
+  root
     .querySelector('.st-pw-add-group-btn, .st-pw-inline-add-group-btn')
     ?.addEventListener('click', () => {
       openGroupMemberPickerModal({
@@ -9148,7 +9161,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
 
   // 在某个一级大类下快捷新建子分组
-  modal.querySelectorAll('.st-pw-add-subgroup-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-add-subgroup-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const parentName = btn.getAttribute('data-parent-name') || '';
@@ -9160,7 +9173,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 一级大类块整体排序（置顶 / 上移 / 下移）
-  modal.querySelectorAll('.st-pw-move-parent-group-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-move-parent-group-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const pName = btn.getAttribute('data-parent-name');
@@ -9172,7 +9185,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 编辑一级大类（改名 / 批量勾选已有独立分组一键并入或移出大类）
-  modal.querySelectorAll('.st-pw-rename-parent-group-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-rename-parent-group-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const oldParent = btn.getAttribute('data-parent-name');
@@ -9182,7 +9195,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 删除一级大类（移除该大类及其所有子分组，不删除 User 本身且不影响其他大类）
-  modal.querySelectorAll('.st-pw-delete-parent-group-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-delete-parent-group-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const oldParent = btn.getAttribute('data-parent-name');
@@ -9221,7 +9234,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 自定义分组排序（置顶 / 上移 / 下移）
-  modal.querySelectorAll('.st-pw-move-group-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-move-group-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const gName = btn.getAttribute('data-group-name');
@@ -9233,7 +9246,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 编辑自定义分组（可视化设置/新建上级大类 + 修改组名，完整同步所有 User 多分组列表）
-  modal.querySelectorAll('.st-pw-rename-group-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-rename-group-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const oldName = btn.getAttribute('data-group-name');
@@ -9246,7 +9259,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // 删除自定义分组（仅从各 User 的多分组列表中移除该组，保留其他所属分组）
-  modal.querySelectorAll('.st-pw-delete-group-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-delete-group-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const oldName = btn.getAttribute('data-group-name');
@@ -9284,7 +9297,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
   });
 
   // ==================== 多选批量管理事件 ====================
-  modal.querySelectorAll('.st-pw-toggle-multi-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-toggle-multi-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.multiSelectMode = !state.multiSelectMode;
@@ -9297,7 +9310,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-exit').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-exit').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.multiSelectMode = false;
@@ -9308,7 +9321,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-select-visible').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-select-visible').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       modal
@@ -9321,7 +9334,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-invert-visible').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-invert-visible').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const seen = new Set();
@@ -9341,7 +9354,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-clear').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-clear').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.multiSelectedIds.clear();
@@ -9350,7 +9363,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-select-section').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-select-section').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const secEl = btn.closest('.st-pw-folder-section');
@@ -9375,7 +9388,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     character: ['批量绑定角色', '搜索角色卡', executeBatchCharacterAction],
     book: ['批量设世界书', '搜索世界书', executeBatchWorldbookAction],
   };
-  modal.querySelectorAll('[data-pw-bulk-choice]').forEach(button => {
+  root.querySelectorAll('[data-pw-bulk-choice]').forEach(button => {
     button.addEventListener('click', () => {
       if (!getValidMultiSelectedIds().length) return;
       const kind = button.dataset.pwBulkChoice;
@@ -9390,7 +9403,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-group-select').forEach((sel) => {
+  root.querySelectorAll('.st-pw-multi-group-select').forEach((sel) => {
     sel.addEventListener('change', async (e) => {
       const val = e.target.value;
       e.target.value = '';
@@ -9400,7 +9413,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-char-select').forEach((sel) => {
+  root.querySelectorAll('.st-pw-multi-char-select').forEach((sel) => {
     sel.addEventListener('change', async (e) => {
       const val = e.target.value;
       e.target.value = '';
@@ -9410,7 +9423,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-book-select').forEach((sel) => {
+  root.querySelectorAll('.st-pw-multi-book-select').forEach((sel) => {
     sel.addEventListener('change', async (e) => {
       const val = e.target.value;
       e.target.value = '';
@@ -9420,21 +9433,21 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-fav-on').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-fav-on').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       executeBatchFavorite(true);
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-fav-off').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-fav-off').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       executeBatchFavorite(false);
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-export').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-export').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const ids = getValidMultiSelectedIds();
@@ -9444,14 +9457,14 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-multi-delete').forEach((btn) => {
+  root.querySelectorAll('.st-pw-multi-delete').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       await executeBatchDeletePersonas();
     });
   });
 
-  modal.querySelectorAll('.st-pw-persona-item').forEach((card) => {
+  root.querySelectorAll('.st-pw-persona-item').forEach((card) => {
     card.addEventListener('click', (e) => {
       if (e.target.closest('.st-pw-fav-btn') || e.target.closest('.st-pw-use-persona-btn')) {
         return;
@@ -9494,7 +9507,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-fav-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-fav-btn').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-avatar-id');
@@ -9506,7 +9519,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-use-persona-btn, .st-pw-detail-switch-btn').forEach((btn) => {
+  root.querySelectorAll('.st-pw-use-persona-btn, .st-pw-detail-switch-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-avatar-id');
@@ -9517,7 +9530,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-act-jump-book').forEach((btn) => {
+  root.querySelectorAll('.st-pw-act-jump-book').forEach((btn) => {
     btn.addEventListener('click', () => {
       const book = btn.getAttribute('data-book');
       if (book && modal.classList.contains('stm-embedded-wardrobe') && state.inlineOptions?.openWorldbook) {
@@ -9528,13 +9541,14 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas) {
     });
   });
 
-  modal.querySelectorAll('.st-pw-act-popup-book').forEach((btn) => {
+  root.querySelectorAll('.st-pw-act-popup-book').forEach((btn) => {
     btn.addEventListener('click', () => {
       const book = btn.getAttribute('data-book');
       openWorldbookInspectorModal(book);
     });
   });
 
+  if (root !== modal) return;
   if (!selectedPersona) return;
   const meta = selectedPersona.meta;
 
@@ -10602,7 +10616,7 @@ function buildGroupedTreeSectionsHtml(personas, selectedAvatarId, characterGroup
   return sections.length ? sections.join('') : `<div class="st-pw-empty-state">无匹配人设</div>`;
 }
 
-function syncNativePersonaPanelEnhancement({ forceRight = false } = {}) {
+function syncNativePersonaPanelEnhancement({ forceRight = false, snapshot } = {}) {
   const settings = getSettings();
   const leftCol = document.querySelector('#PersonaManagement .persona_management_left_column');
   const existingLeftPanel = document.querySelector('#st_pw_inline_left_panel');
@@ -10615,7 +10629,7 @@ function syncNativePersonaPanelEnhancement({ forceRight = false } = {}) {
     return;
   }
 
-  const personas = getHostPersonas();
+  const personas = snapshot ?? getHostPersonas();
   const activePersona = personas.find((p) => p.isActive) || null;
   const availableBooks = getAvailableWorldbooks();
   const hostChars = getHostCharacters();
@@ -10755,19 +10769,10 @@ function syncNativePersonaPanelEnhancement({ forceRight = false } = {}) {
           }
 
           const inlineSearchEl = leftPanel.querySelector('#st_pw_inline_search_input');
-          let inlineComposing = false;
-          inlineSearchEl?.addEventListener('compositionstart', () => { inlineComposing = true; });
-          inlineSearchEl?.addEventListener('compositionend', (e) => {
-            inlineComposing = false;
-            state.searchQuery = e.target.value;
+          bindSearchInput(inlineSearchEl, value => {
+            state.searchQuery = value;
             state.savedInlineListScrollTop = 0;
-            syncNativePersonaPanelEnhancement();
-          });
-          inlineSearchEl?.addEventListener('input', (e) => {
-            state.searchQuery = e.target.value;
-            if (inlineComposing || e.isComposing) return;
-            state.savedInlineListScrollTop = 0;
-            syncNativePersonaPanelEnhancement();
+            refreshPersonaResults(leftPanel, targetPersona, personas);
           });
 
           leftPanel.querySelector('.st-pw-inline-create-btn')?.addEventListener('click', () => {
@@ -10790,23 +10795,7 @@ function syncNativePersonaPanelEnhancement({ forceRight = false } = {}) {
           bindWardrobeModalEvents(leftPanel, targetPersona, personas);
 
           // 在原生人设栏目左栏点击某个人设行时，直接切换为该人设（多选模式下仅勾选，不触发切换）
-          leftPanel.querySelectorAll('.st-pw-persona-item').forEach((card) => {
-            card.addEventListener('click', async (e) => {
-              if (state.multiSelectMode) return;
-              if (
-                e.target.closest('.st-pw-fav-btn') ||
-                e.target.closest('.st-pw-use-persona-btn')
-              ) {
-                return;
-              }
-              const id = card.getAttribute('data-avatar-id');
-              if (!id) return;
-              state.selectedAvatarId = id;
-              state.expandedTraitIdx = null;
-              await switchActivePersona(id);
-              refreshAllViews();
-            });
-          });
+          bindInlineRows(leftPanel);
 
           const nextInlineList = leftPanel.querySelector('.st-pw-inline-persona-list');
           if (nextInlineList) {
@@ -11220,9 +11209,9 @@ function refreshAllViews() {
     extraSummaryEl.textContent = `${ebCount} 附加书 · ${trCount} 随身设定`;
   }
 
-  syncNativePersonaPanelEnhancement();
+  syncNativePersonaPanelEnhancement({ snapshot: personas });
   syncQuickEntryButtons();
-  renderWardrobeModalContent();
+  renderWardrobeModalContent({ snapshot: personas });
 }
 
 function renderPickerPersonaItemHtml(
@@ -11354,7 +11343,69 @@ function mountWardrobePickerWidget(
   const initialBoundSet = computeBoundSet(initialPersonas);
   let activeTab = initialBoundSet.size > 0 ? 'char_bound' : 'all';
 
-  function renderWidget() {
+  function bindPickerRows() {
+    hostEl.querySelectorAll('.st-pw-picker-folder-toggle').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const secId = el.getAttribute('data-section-id');
+        if (!secId) return;
+        if (localCollapsed.has(secId)) localCollapsed.delete(secId);
+        else localCollapsed.add(secId);
+        renderWidget();
+      });
+    });
+
+    hostEl.querySelectorAll('.st-pw-fav-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-avatar-id');
+        if (!id) return;
+        const meta = ensureProfileMeta(id);
+        meta.favorite = !meta.favorite;
+        saveSettings();
+        invalidateRenderedHtmlCache();
+        renderWidget();
+      });
+    });
+
+    hostEl.querySelectorAll('.st-pw-picker-unlink-one').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-avatar-id');
+        if (!id || !curCharName) return;
+        await unbindPersonaFromCharacter(id, curCharName);
+        renderWidget();
+      });
+    });
+
+    hostEl.querySelectorAll('.st-pw-picker-preset-pill').forEach((pill) => {
+      pill.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = pill.getAttribute('data-avatar-id');
+        const presetId = pill.getAttribute('data-preset-id') || '';
+        if (!id) return;
+        await onSelect?.({ avatarId: id, presetId, autoBind: autoBindChecked });
+      });
+    });
+
+    hostEl.querySelectorAll('.st-pw-picker-card').forEach((card) => {
+      card.addEventListener('click', async (e) => {
+        if (
+          e.target.closest('.st-pw-fav-btn') ||
+          e.target.closest('.st-pw-picker-unlink-one') ||
+          e.target.closest('.st-pw-picker-preset-pill')
+        ) {
+          return;
+        }
+        e.stopPropagation();
+        const id = card.getAttribute('data-avatar-id');
+        if (!id) return;
+        await onSelect?.({ avatarId: id, presetId: '', autoBind: autoBindChecked });
+      });
+    });
+  }
+
+  function renderWidget(searchOnly = false) {
     const personas = getHostPersonas();
     const activePersona = personas.find((p) => p.isActive) || null;
     const boundSet = computeBoundSet(personas);
@@ -11376,12 +11427,6 @@ function mountWardrobePickerWidget(
     ) {
       activeTab = boundSet.size > 0 ? 'char_bound' : 'all';
     }
-
-    const favCount = personas.filter((p) => p.meta.favorite).length;
-    const chattedCount = personas.filter((p) => {
-      const u = getPersonaUsageSummary(p.avatarId);
-      return u.chatCount > 0 || u.durationMs > 0;
-    }).length;
 
     const wasSearchFocused =
       document.activeElement &&
@@ -11583,6 +11628,18 @@ function mountWardrobePickerWidget(
       }
     }
 
+    if (searchOnly && prevListEl) {
+      prevListEl.innerHTML = listBodyHtml;
+      prevListEl.scrollTop = 0;
+      bindPickerRows();
+      return;
+    }
+    const favCount = personas.filter((p) => p.meta.favorite).length;
+    const chattedCount = personas.filter((p) => {
+      const u = getPersonaUsageSummary(p.avatarId);
+      return u.chatCount > 0 || u.durationMs > 0;
+    }).length;
+
     hostEl.innerHTML = `
       <div class="st-pw-picker-wrap ${compactEmbed ? 'is-compact-embed' : ''}">
         ${
@@ -11750,17 +11807,9 @@ function mountWardrobePickerWidget(
         e.stopPropagation();
       }
     });
-    let pickerComposing = false;
-    searchEl?.addEventListener('compositionstart', () => { pickerComposing = true; });
-    searchEl?.addEventListener('compositionend', (e) => {
-      pickerComposing = false;
-      searchQuery = e.target.value;
-      renderWidget();
-    });
-    searchEl?.addEventListener('input', (e) => {
-      searchQuery = e.target.value;
-      if (pickerComposing || e.isComposing) return;
-      renderWidget();
+    bindSearchInput(searchEl, value => {
+      searchQuery = value;
+      renderWidget(true);
     });
 
     hostEl.querySelector('.st-pw-picker-sort')?.addEventListener('change', (e) => {
@@ -11795,69 +11844,11 @@ function mountWardrobePickerWidget(
       renderWidget();
     });
 
-    hostEl.querySelectorAll('.st-pw-picker-folder-toggle').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const secId = el.getAttribute('data-section-id');
-        if (!secId) return;
-        if (localCollapsed.has(secId)) localCollapsed.delete(secId);
-        else localCollapsed.add(secId);
-        renderWidget();
-      });
-    });
-
     hostEl.querySelector('.st-pw-picker-auto-bind')?.addEventListener('change', (e) => {
       autoBindChecked = Boolean(e.target.checked);
     });
 
-    hostEl.querySelectorAll('.st-pw-fav-btn').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-avatar-id');
-        if (!id) return;
-        const meta = ensureProfileMeta(id);
-        meta.favorite = !meta.favorite;
-        saveSettings();
-        invalidateRenderedHtmlCache();
-        renderWidget();
-      });
-    });
-
-    hostEl.querySelectorAll('.st-pw-picker-unlink-one').forEach((btn) => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const id = btn.getAttribute('data-avatar-id');
-        if (!id || !curCharName) return;
-        await unbindPersonaFromCharacter(id, curCharName);
-        renderWidget();
-      });
-    });
-
-    hostEl.querySelectorAll('.st-pw-picker-preset-pill').forEach((pill) => {
-      pill.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const id = pill.getAttribute('data-avatar-id');
-        const presetId = pill.getAttribute('data-preset-id') || '';
-        if (!id) return;
-        await onSelect?.({ avatarId: id, presetId, autoBind: autoBindChecked });
-      });
-    });
-
-    hostEl.querySelectorAll('.st-pw-picker-card').forEach((card) => {
-      card.addEventListener('click', async (e) => {
-        if (
-          e.target.closest('.st-pw-fav-btn') ||
-          e.target.closest('.st-pw-picker-unlink-one') ||
-          e.target.closest('.st-pw-picker-preset-pill')
-        ) {
-          return;
-        }
-        e.stopPropagation();
-        const id = card.getAttribute('data-avatar-id');
-        if (!id) return;
-        await onSelect?.({ avatarId: id, presetId: '', autoBind: autoBindChecked });
-      });
-    });
+    bindPickerRows();
 
     hostEl.querySelector('.st-pw-picker-keep-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -11892,12 +11883,12 @@ async function applyChosenPersonaForChat({
     await bindPersonaToCharacter(avatarId, charName, { skipRefresh: true });
   }
 
-  await switchActivePersona(avatarId, { allowChatAutoLock: lockToChatIfEnabled });
+  await switchActivePersona(avatarId, { allowChatAutoLock: lockToChatIfEnabled, skipRefresh: true });
 
   if (presetId) {
     const pObj = getHostPersonas().find((p) => p.avatarId === avatarId);
     if (pObj) {
-      await applyPersonaSnapshotPreset(pObj, presetId);
+      await applyPersonaSnapshotPreset(pObj, presetId, { skipRefresh: true });
     }
   }
 
@@ -12015,7 +12006,7 @@ function enhanceAskForPersonaSelectionDialog(dlg) {
           ensureProfileMeta(choice.avatarId).lastUsedAt = Date.now();
           if (choice.presetId && !choice.appliedFallback) {
             const pObj = getHostPersonas().find((p) => p.avatarId === choice.avatarId);
-            if (pObj) await applyPersonaSnapshotPreset(pObj, choice.presetId);
+            if (pObj) await applyPersonaSnapshotPreset(pObj, choice.presetId, { skipRefresh: true });
           }
           saveSettings();
           refreshAllViews();
@@ -12078,7 +12069,7 @@ function enhanceAskForPersonaSelectionDialog(dlg) {
             ensureProfileMeta(avatarId).lastUsedAt = Date.now();
             if (presetId) {
               const pObj = getHostPersonas().find((p) => p.avatarId === avatarId);
-              if (pObj) await applyPersonaSnapshotPreset(pObj, presetId);
+              if (pObj) await applyPersonaSnapshotPreset(pObj, presetId, { skipRefresh: true });
             }
             saveSettings();
             refreshAllViews();

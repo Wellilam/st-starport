@@ -1,3 +1,4 @@
+import { SearchField } from '../SearchField';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   MATERIAL_LAB_PRESETS,
@@ -780,8 +781,8 @@ export function FontsTypoPanel() {
 
 export function PaletteRemapPanel() {
   void studioTick.value;
-  void loadThemes();
   const tName = !lookOn.value ? currentStTheme() : '';
+  useEffect(() => { if (tName && !stThemes.value.length) void loadThemes(); }, [tName]);
   const baseTheme = stThemes.value.find((x) => x.name === tName);
   const [seedHex, setSeedHex] = useState('#5b8def');
 
@@ -1319,13 +1320,12 @@ function ThemeCoverPickerModal({
           <div class="stm-cover-lib-head">
             <b>酒馆背景库（{filtered.length}）</b>
             {candidates.length > 6 && (
-              <input
-                type="search"
+              <SearchField type="search"
                 class="text_pole"
                 aria-label="搜索背景名"
                 placeholder="搜索背景名…"
                 value={search}
-                onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+                onSearch={setSearch}
               />
             )}
           </div>
@@ -1368,7 +1368,7 @@ export function CoversAndTextsPanel() {
   const [pickingSlot, setPickingSlot] = useState<ScannedCssImage | null>(null);
   const tName = !lookOn.value ? currentStTheme() : '';
   // loadThemes 会写回 stThemes，不能在渲染时重复触发请求。
-  useEffect(() => { if (tName) void loadThemes(); }, [tName]);
+  useEffect(() => { if (tName && !stThemes.value.length) void loadThemes(); }, [tName]);
   const baseTheme = stThemes.value.find((x) => x.name === tName);
 
   if (!tName || !baseTheme) {

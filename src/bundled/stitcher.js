@@ -1,3 +1,4 @@
+import { bindSearchInput } from '../core/searchInput';
 import { activateChatPreset } from '../st/presetSwitch';
 import './stitcher.css';
 import { detectDynamicMemoryWorldEntry } from '../core/ecosystem';
@@ -110,6 +111,7 @@ const state = {
   manageDomain: 'preset', // 'preset' | 'worldbook'
   manageSearch: '',
   managePresetSearchLimit: SEARCH_BATCH,
+  manageWbSearchLimit: SEARCH_BATCH,
   managePresetFilter: 'all_ordered', // 'all_ordered' | 'custom_only' | 'enabled_only' | 'disabled_only'
   manageWbFilter: 'all', // 'all' | 'constant' | 'keyword' | 'enabled'
   manageSelectedPresetIds: new Set(),
@@ -581,12 +583,12 @@ function promptBaibaiGroupPicker({ selectedItems, groups }) {
 
     let creating = groups.length === 0;
     let selectedIndex = creating ? -1 : 0;
-    const indexedGroups = groups.map((group, index) => ({ ...group, index }));
+    const indexedGroups = groups.map((group, index) => ({ ...group, index, searchName: group.name.toLowerCase() }));
 
     const renderList = () => {
       const searchQuery = searchEl?.value.trim() ?? '';
       const q = searchQuery.toLowerCase();
-      const filtered = indexedGroups.filter((group) => group.name.toLowerCase().includes(q));
+      const filtered = indexedGroups.filter((group) => group.searchName.includes(q));
       if (!filtered.some((group) => group.index === selectedIndex)) selectedIndex = -1;
 
       if (groups.length === 0) {
@@ -657,7 +659,7 @@ function promptBaibaiGroupPicker({ selectedItems, groups }) {
     });
     dialog.addEventListener('close', () => finish(null), { once: true });
 
-    searchEl?.addEventListener('input', () => {
+    bindSearchInput(searchEl, () => {
       renderList();
       syncSelection();
     });
@@ -1879,9 +1881,9 @@ function sameWorldData(a, b) {
   return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameWorldData(a[k], b[k]));
 }
 
-async function saveHostWorldbook(targetName, worldData) {
+async function saveHostWorldbook(targetName, worldData, { prepared = false } = {}) {
   const cleanName = sanitizeFileStem(targetName, '缝合世界书');
-  const normalized = ensureValidWorldbookObject(deepClone(worldData));
+  const normalized = prepared ? deepClone(worldData) : ensureValidWorldbookObject(deepClone(worldData));
   const ctx = getContext();
 
   const savedViaContext = typeof ctx.saveWorldInfo === 'function';
@@ -5379,7 +5381,11 @@ function renderWbAdvancedStripHtml(rawEntry, uid, isOpen, { forDialog = false } 
 }
 
 function extractWorldbookInspectItems(worldData, customUidOrder = null, direction = 'asc') {
-  const norm = ensureValidWorldbookObject(worldData || {});
+  return inspectNormalizedWorldbook(ensureValidWorldbookObject(worldData || {}), customUidOrder, direction);
+}
+
+// 草稿已在读入时规范化，搜索和渲染只读取，避免逐字复制整本书。
+function inspectNormalizedWorldbook(norm, customUidOrder = null, direction = 'asc') {
   if (Array.isArray(customUidOrder) && customUidOrder.length > 0) {
     const out = [];
     const seen = new Set();
@@ -5622,7 +5628,7 @@ function resetWbDraftFromHost(force = false) {
     state.wbTargetFindIdx = 0;
   }
   const normalized = ensureValidWorldbookObject(deepClone(baseRaw));
-  const sortedItems = extractWorldbookInspectItems(normalized);
+  const sortedItems = inspectNormalizedWorldbook(normalized);
   const uidOrder = sortedItems.map((x) => x.uid);
 
   state.wbOrderSortDir = 'asc';
@@ -6979,9 +6985,7 @@ function getCheckedPresetScriptsInOrder() {
   return allScripts.filter((sc) => state.selectedPresetScriptIds.has(sc.id));
 }
 
-function getFilteredWorldbookSourceItems() {
-  const srcData = getActiveWorldbookSourceDataSync();
-  const allItems = extractWorldbookInspectItems(srcData, null, state.wbSourceOrderSortDir);
+function getFilteredWorldbookSourceItems(allItems = extractWorldbookInspectItems(getActiveWorldbookSourceDataSync(), null, state.wbSourceOrderSortDir)) {
   const q = state.wbSourceSearch.trim().toLowerCase();
 
   return allItems.filter((item) => {
@@ -7406,6 +7410,7 @@ function renderResourcePickerPopoverHtml() {
 }
 
 let switchingManagedPreset = false;
+let worldbookPickTicket = 0;
 
 async function switchManagedPreset(name) {
   if (switchingManagedPreset || state.isSavingPreset || state.isSavingWb) {
@@ -7476,6 +7481,7 @@ async function applyPickedResourceValue(side, val) {
   if (side === 'target') {
     const curSrcDomain = isUsingPresetSource() ? 'preset' : 'worldbook';
     if (raw.startsWith('preset_target::')) {
+      worldbookPickTicket++;
       const name = raw.slice('preset_target::'.length);
       if (state.workspaceView === 'manage' && !await switchManagedPreset(name)) return;
       state.presetTargetName = name;
@@ -7500,7 +7506,39 @@ async function applyPickedResourceValue(side, val) {
         resetPresetDraftFromHost(true);
       }
     } else if (raw.startsWith('wb_target::')) {
-      state.wbTargetName = raw.slice('wb_target::'.length);
+      const book = raw.slice('wb_target::'.length);
+      if (state.workspaceView === 'manage') {
+        if (state.isSavingWb || state.isSavingPreset || switchingManagedPreset) {
+          notifyToast('info', '正在处理上一项操作，请稍候。');
+          return;
+        }
+        const draft = state.wbDraft;
+        const same = state.wbTargetName === book && draft?.baseName === book;
+        const ticket = ++worldbookPickTicket;
+        if (same && draft.hydrated && state.manageDomain === 'worldbook') {
+          state.pickerOpenFor = '';
+          syncResourcePickerOverlay(document.getElementById('stm_ps_workbench_modal'));
+          return;
+        }
+        const picker = document.querySelector('#stm_ps_workbench_modal [data-scroll-id="resource-picker-list"]');
+        const stale = () => ticket !== worldbookPickTicket || state.workspaceView !== 'manage' ||
+          state.wbDraft !== draft || state.isSavingWb || state.isSavingPreset ||
+          (picker && (!picker.isConnected || state.pickerOpenFor !== 'target'));
+        // 只加载所选书，成功前不改变当前目标或丢弃编辑。
+        if (book !== '__NEW_BLANK__' && !state.loadedHostWorldbooks.has(book)) {
+          try {
+            await readHostWorldbook(book);
+          } catch (err) {
+            if (!stale()) notifyToast('error', err?.message || '读取世界书失败');
+            return;
+          }
+        }
+        if (stale()) return;
+        if (draft?.dirty && !same && !await confirmUserAction('切换世界书？', '切换会放弃当前世界书未保存的编辑。', { okText: '放弃并切换', danger: true })) return;
+        if (stale()) return;
+      }
+      state.manageWbSearchLimit = SEARCH_BATCH;
+      state.wbTargetName = book;
       state.wbUserExplicitlyPickedBlank = state.wbTargetName === '__NEW_BLANK__';
       state.wbNewNameDirty = false;
       state.manageDomain = 'worldbook';
@@ -7511,8 +7549,8 @@ async function applyPickedResourceValue(side, val) {
       if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
       applySourceTargetDomainPair(curSrcDomain, 'worldbook');
       state.pickerOpenFor = '';
-      await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: false });
-      resetWbDraftFromHost(true);
+      if (state.workspaceView !== 'manage') await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: false });
+      resetWbDraftFromHost(state.workspaceView !== 'manage');
     }
     renderWorkbenchModal();
   }
@@ -7685,7 +7723,7 @@ function getPendingCompanionRegexesForInsertPicker(pendingPromptItems) {
   return [...byId.values()];
 }
 
-function renderInsertPositionPickerPopoverHtml() {
+function renderInsertPositionPickerPopoverHtml(rowsOnly = false) {
   if (!state.insertPickerOpen) return '';
   const pendingItems = getPendingItemsForInsertPicker();
   if (pendingItems.length === 0) return '';
@@ -7875,6 +7913,7 @@ function renderInsertPositionPickerPopoverHtml() {
           )
           .join('');
 
+  if (rowsOnly) return rowsHtml;
   return `
     <div class="st-ps-picker-backdrop" data-action="close-insert-pos-picker">
       <div class="st-ps-picker-popover st-ps-pos-picker-popover" data-stop-picker-close="1">
@@ -8591,8 +8630,9 @@ function renderWorldbookSourcePaneHtml() {
   const desktopSplit = isDesktopSplitView();
   const stagedSrcUids = desktopSplit ? getStagedSourceWbUidSet() : new Set();
   const extWbs = getExternalWorldbooks();
-  const visibleItems = getFilteredWorldbookSourceItems();
-  const checkedItems = getCheckedWorldbookEntriesInOrder();
+  const allItems = extractWorldbookInspectItems(getActiveWorldbookSourceDataSync(), null, state.wbSourceOrderSortDir);
+  const visibleItems = getFilteredWorldbookSourceItems(allItems);
+  const checkedItems = allItems.filter((item) => state.selectedWbItemUids.has(item.uid));
   const toPresetTarget = isUsingPresetTarget();
 
   const targetData =
@@ -8603,9 +8643,8 @@ function renderWorldbookSourcePaneHtml() {
     ? analyzeWorldbookCollisions(visibleItems, targetData)
     : { byUid: new Map() };
 
-  const WB_MANAGE_CAP = 120;
+  const WB_MANAGE_CAP = state.wbSourceSearch.trim() ? SEARCH_BATCH : 120;
   const shouldCapWbRows =
-    !state.wbSourceSearch.trim() &&
     !state.wbShowAllManageRows &&
     visibleItems.length > WB_MANAGE_CAP &&
     checkedItems.length === 0;
@@ -10878,7 +10917,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
   const draft = state.wbDraft;
   const isBlankBase = state.wbTargetName === '__NEW_BLANK__';
   const orderedItems = draft
-    ? extractWorldbookInspectItems(draft.data, draft.uidOrder)
+    ? inspectNormalizedWorldbook(draft.data, draft.uidOrder)
     : [];
   const visibleItems = getFilteredManageWbItems(orderedItems);
   const uidIndexMap = new Map(orderedItems.map((it, idx) => [it.uid, idx]));
@@ -10890,7 +10929,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
   const selectedCount = state.manageSelectedWbUids.size;
 
   const batches = getWorldbookBatches(state.wbTargetName);
-  const stagedGroups = getStagedWbSourceGroups();
+  const stagedGroups = !searchOnly && state.wbShowHistoryDrawer ? getStagedWbSourceGroups() : [];
   const stagedCount = draft ? draft.stagedMeta.size : 0;
   const totalUnsewBadgeCount =
     stagedCount + batches.reduce((acc, b) => acc + (b.uids?.length || 0), 0);
@@ -10902,15 +10941,10 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
     }
   }
 
-  const historyDrawerHtml = renderWorldbookHistoryDrawer(batches, stagedGroups, stagedCount, isBlankBase);
-
-  const WB_MANAGE_CAP = 120;
-  const shouldCapWbRows =
-    !state.manageSearch.trim() &&
-    !state.wbShowAllManageRows &&
-    visibleItems.length > WB_MANAGE_CAP &&
-    !organize;
-  const renderedWbItems = shouldCapWbRows ? visibleItems.slice(0, WB_MANAGE_CAP) : visibleItems;
+  const searching = !!state.manageSearch.trim();
+  const end = searching ? state.manageWbSearchLimit : 120;
+  const shouldCapWbRows = !organize && (searching || !state.wbShowAllManageRows) && visibleItems.length > end;
+  const renderedWbItems = visibleItems.slice(appendFrom, shouldCapWbRows ? end : undefined);
 
   const listHtml = !draft || orderedItems.length === 0
     ? '<div class="st-ps-empty">当前世界书暂无条目，可在上方切换其它世界书</div>'
@@ -11031,13 +11065,28 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
           })
           .join('') +
         (shouldCapWbRows
-          ? `<div style="padding:8px 4px;display:flex;justify-content:center;">
-              <button type="button" class="menu_button interactable st-ps-compact-btn" data-action="expand-all-manage-wb-rows">
-                已渲染前 ${WB_MANAGE_CAP} 条防卡顿，点击展开全部 ${visibleItems.length} 条目（搜索与 #跳行不受影响）
-              </button>
-            </div>`
+          ? searching
+            ? `<button type="button" class="st-ps-flat-btn" data-action="more-wb-matches">加载更多（${end} / ${visibleItems.length}）</button>`
+            : `<button type="button" class="st-ps-flat-btn" data-action="expand-all-manage-wb-rows">展开全部（${end} / ${visibleItems.length}）</button>`
           : '');
 
+  if (appendFrom) return { listHtml };
+  const historyDrawerHtml = searchOnly ? '' : renderWorldbookHistoryDrawer(batches, stagedGroups, stagedCount, isBlankBase);
+
+  const toolbarHtml = `        ${organize ? '' : renderManagePopover('order',
+          `<b>Order ${state.wbOrderSortDir === 'desc' ? '降序 ↓' : '升序 ↑'}</b>${state.wbAutoSyncOrderOnMove ? '<span class="st-ps-flat-sync">同步</span>' : ''}`,
+          'chevron-down', `
+            ${renderManageAction('sort-wb-by-order', 'arrow-up', 'Order 升序', 'data-dir="asc"')}
+            ${renderManageAction('sort-wb-by-order', 'arrow-down', 'Order 降序', 'data-dir="desc"')}
+            <hr>
+            <label class="st-ps-flat-sync-option"><input type="checkbox" class="st-ps-cb"
+              ${state.wbAutoSyncOrderOnMove ? 'checked' : ''} data-change="toggle-wb-auto-sync-order" /> 移位同步 Order</label>
+            ${renderManageAction('renumber-wb-orders', 'list-ol', '一键顺排（10、20…）', draft ? '' : 'disabled')}
+          `, { align: 'left', wide: true })}
+        ${organize ? `<span class="st-ps-flat-count" aria-live="polite">已选 ${selectedCount} 项</span>` : '<span class="st-ps-subbar-spacer"></span>'}
+        ${organize ? selectAllButton(visibleItems.length > 0 && visibleItems.every((item) => state.manageSelectedWbUids.has(item.uid))) : ''}
+        ${organizeButton}`;
+  if (searchOnly) return { listHtml: `<div class="st-ps-mobile-list-card">${listHtml}</div>`, toolbarHtml };
   const wbLeftColumnHtml = `
     <div class="st-ps-pane-top">
       <div class="st-ps-flat-domain-row">
@@ -11062,20 +11111,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
         </div>
       </div>
 
-      <div class="st-ps-flat-toolbar">
-        ${organize ? '' : renderManagePopover('order',
-          `<b>Order ${state.wbOrderSortDir === 'desc' ? '降序 ↓' : '升序 ↑'}</b>${state.wbAutoSyncOrderOnMove ? '<span class="st-ps-flat-sync">同步</span>' : ''}`,
-          'chevron-down', `
-            ${renderManageAction('sort-wb-by-order', 'arrow-up', 'Order 升序', 'data-dir="asc"')}
-            ${renderManageAction('sort-wb-by-order', 'arrow-down', 'Order 降序', 'data-dir="desc"')}
-            <hr>
-            <label class="st-ps-flat-sync-option"><input type="checkbox" class="st-ps-cb"
-              ${state.wbAutoSyncOrderOnMove ? 'checked' : ''} data-change="toggle-wb-auto-sync-order" /> 移位同步 Order</label>
-            ${renderManageAction('renumber-wb-orders', 'list-ol', '一键顺排（10、20…）', draft ? '' : 'disabled')}
-          `, { align: 'left', wide: true })}
-        ${organize ? `<span class="st-ps-flat-count" aria-live="polite">已选 ${selectedCount} 项</span>` : '<span class="st-ps-subbar-spacer"></span>'}
-        ${organize ? selectAllButton(visibleItems.length > 0 && visibleItems.every((item) => state.manageSelectedWbUids.has(item.uid))) : ''}
-        ${organizeButton}
+      <div class="st-ps-flat-toolbar">${toolbarHtml}
       </div>
 
     </div>
@@ -12242,6 +12278,7 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
   if (!latestBase) {
     return ensureValidOpenAiPresetStructure(deepClone(draft.data));
   }
+  // merged 已深拷贝，来自这份副本的条目可直接复用。
   const merged = ensureValidOpenAiPresetStructure(deepClone(latestBase));
 
   // 1) 三路合并 prompts：未在缝合台中修改过的原条目一律保留宿主最新正文（含用户在酒馆面板刚改过并保存的人称/文风正文）
@@ -12260,13 +12297,13 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
     const snapP = snapPromptsMap.get(id);
     const liveP = livePromptsMap.get(id);
     if (snapP && liveP && JSON.stringify(dp) === JSON.stringify(snapP)) {
-      return deepClone(liveP);
+      return liveP;
     }
     return deepClone(dp);
   });
   for (const [id, liveP] of livePromptsMap.entries()) {
     if (id && !draftPromptIds.has(id) && !snapPromptsMap.has(id)) {
-      finalPrompts.push(deepClone(liveP));
+      finalPrompts.push(liveP);
     }
   }
   merged.prompts = finalPrompts;
@@ -12334,17 +12371,17 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
       const snapR = snapRxMap.get(rxId);
       const liveR = liveRxMap.get(rxId);
       if (snapR && liveR && JSON.stringify(dr) === JSON.stringify(snapR)) {
-        return deepClone(liveR);
+        return liveR;
       }
       return deepClone(dr);
     });
     for (const [rxId, liveR] of liveRxMap.entries()) {
       if (rxId && !seenRxIds.has(rxId) && !snapRxMap.has(rxId)) {
-        finalRxList.push(deepClone(liveR));
+        finalRxList.push(liveR);
       }
     }
   } else {
-    finalRxList = deepClone(merged.extensions?.regex_scripts || []);
+    finalRxList = merged.extensions?.regex_scripts || [];
   }
 
   const nextExtensions = {
@@ -12358,7 +12395,7 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
     if (draft.baseSnapshot?.extensions && Object.hasOwn(draft.baseSnapshot.extensions, 'tavern_helper')) {
       delete nextExtensions.tavern_helper;
     } else if (merged.extensions?.tavern_helper !== undefined) {
-      nextExtensions.tavern_helper = deepClone(merged.extensions.tavern_helper);
+      nextExtensions.tavern_helper = merged.extensions.tavern_helper;
     } else {
       delete nextExtensions.tavern_helper;
     }
@@ -12635,14 +12672,13 @@ async function performWbDraftSave({
 
   if (downloadOnly) {
     downloadJsonFile(`${desiredName}.json`, finalWorld);
-    renderWorkbenchModal();
     return;
   }
 
   try {
     const prevBase = state.wbTargetName;
     const revision = JSON.stringify([submitted.data, submitted.uidOrder]);
-    const savedBookName = await saveHostWorldbook(desiredName, finalWorld);
+    const savedBookName = await saveHostWorldbook(desiredName, finalWorld, { prepared: true });
     if (state.wbDraft !== submitted || state.wbTargetName !== prevBase) return;
     if (revision !== JSON.stringify([submitted.data, submitted.uidOrder])) {
       submitted.dirty = true;
@@ -12668,7 +12704,6 @@ async function performWbDraftSave({
         ? `已另存为新世界书「${savedBookName}」`
         : `已保存到世界书「${savedBookName}」（可随时在上方点「拆回」撤回）`
     );
-    renderWorkbenchModal();
   } catch (err) {
     notifyToast('error', `保存世界书失败：${err?.message || err}`);
   }
@@ -13963,8 +13998,19 @@ function bindModalDelegatedEvents(modal) {
       const dom =
         actionEl.getAttribute('data-domain') === 'worldbook' ? 'worldbook' : 'preset';
       if (state.manageDomain !== dom) {
+        const ticket = ++worldbookPickTicket;
+        const target = dom === 'preset' ? state.presetTargetName : state.wbTargetName;
+        try {
+          if (dom === 'preset' && target) await hydrateHostOpenAiPresetIfNeeded(target);
+          if (dom === 'worldbook' && target && target !== '__NEW_BLANK__' && !state.loadedHostWorldbooks.has(target)) {
+            await readHostWorldbook(target);
+          }
+        } catch (err) {
+          if (ticket === worldbookPickTicket) notifyToast('error', err?.message || '读取失败');
+          return;
+        }
+        if (ticket !== worldbookPickTicket || state.workspaceView !== 'manage' || !modal.isConnected) return;
         state.manageDomain = dom;
-        await ensureActiveResourcesHydrated({ forceRefreshWorldbooks: false });
         if (dom === 'preset') {
           if (!state.presetDraft?.dirty) resetPresetDraftFromHost(true);
           else reconcilePresetDraftWithLiveHost();
@@ -14271,6 +14317,13 @@ function bindModalDelegatedEvents(modal) {
       const info = side === 'source' ? getCurrentSourceSummary() : getCurrentTargetSummary();
       state.pickerTab = info.defaultTab || 'preset';
       syncResourcePickerOverlay(modal);
+      return;
+    }
+    if (action === 'more-wb-matches') {
+      const appendFrom = state.manageWbSearchLimit;
+      state.manageWbSearchLimit += SEARCH_BATCH;
+      const { listHtml } = renderStandaloneManagePaneHtml({ searchOnly: true, appendFrom });
+      actionEl.outerHTML = listHtml;
       return;
     }
     if (action === 'more-preset-matches') {
@@ -16110,6 +16163,7 @@ function bindModalDelegatedEvents(modal) {
         await ensureActiveResourcesHydrated();
         resetPresetDraftFromHost(true);
       } else if (val.startsWith('wb_target::')) {
+        if (state.workspaceView === 'manage') return applyPickedResourceValue('target', val);
         state.wbTargetName = val.slice('wb_target::'.length);
         state.wbNewNameDirty = false;
         if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
@@ -16187,6 +16241,7 @@ function bindModalDelegatedEvents(modal) {
     } else if (changeKey === 'preset-add-prefix') {
       state.presetAddSourcePrefix = Boolean(target.checked);
     } else if (changeKey === 'wb-target-select') {
+      if (state.workspaceView === 'manage') return applyPickedResourceValue('target', 'wb_target::' + target.value);
       state.wbTargetName = target.value;
       state.wbNewNameDirty = false;
       if (state.wbTargetName === '__NEW_BLANK__') state.wbSaveMode = 'save_as';
@@ -16276,8 +16331,9 @@ function bindModalDelegatedEvents(modal) {
       updateResourcePickerList(modal);
       return;
     }
-    if (inputKey === 'manage-search' && state.manageDomain === 'preset') {
-      state.managePresetSearchLimit = SEARCH_BATCH;
+    if (inputKey === 'manage-search') {
+      if (state.manageDomain === 'preset') state.managePresetSearchLimit = SEARCH_BATCH;
+      else state.manageWbSearchLimit = SEARCH_BATCH;
       const pane = target.closest('.st-ps-manage-pane');
       const list = pane.querySelector('[data-scroll-id="manage-list"]');
       const { listHtml, toolbarHtml } = renderStandaloneManagePaneHtml({ searchOnly: true });
@@ -16287,14 +16343,19 @@ function bindModalDelegatedEvents(modal) {
       list.innerHTML = listHtml;
       return;
     }
-    const cursor = target.selectionStart;
-    renderWorkbenchModal();
-    const nextInput = modal.querySelector(`[data-input="${inputKey}"]`);
-    if (nextInput) {
-      nextInput.focus({ preventScroll: true });
-      try {
-        nextInput.setSelectionRange(cursor, cursor);
-      } catch (_e) {}
+    if (inputKey === 'insert-pos-picker-search') {
+      const list = modal.querySelector('[data-scroll-id="insert-pos-picker-list"]');
+      list.scrollTop = 0;
+      list.innerHTML = renderInsertPositionPickerPopoverHtml(true);
+      return;
+    }
+    if (inputKey === 'preset-source-search' || inputKey === 'wb-source-search') {
+      const pane = target.closest('.st-ps-pane');
+      const next = document.createElement('template');
+      next.innerHTML = inputKey === 'preset-source-search' ? renderPresetSourcePaneHtml() : renderWorldbookSourcePaneHtml();
+      for (const selector of ['.st-ps-list-meta', '.st-ps-list']) {
+        pane.querySelector(selector).replaceWith(next.content.querySelector(selector));
+      }
     }
   };
 
