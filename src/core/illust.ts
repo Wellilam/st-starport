@@ -1,4 +1,5 @@
 import { bindBonusItems } from './bonusBinding';
+import { extractDirectorJsonValue } from './directorTransport';
 /**
  * 剧情文生图核心纯逻辑（零 DOM 依赖，可独立单测）：
  * 1. 默认画师串风格预设与全局配置回退；
@@ -2900,40 +2901,29 @@ export function parseDirectorPlans(
   },
 ): DirectorScenePlan[] {
   const range = normalizeImageCountRange(opts?.minImages ?? 1, opts?.maxImages ?? 1);
-  const stripped = String(rawText ?? '')
-    .replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, '')
-    .trim();
-
-  const codeMatch = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = codeMatch ? codeMatch[1].trim() : stripped;
-
-  const firstBrace = candidate.indexOf('{');
-  const firstBracket = candidate.indexOf('[');
-  let jsonSlice = '';
-  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
-    const lastBracket = candidate.lastIndexOf(']');
-    if (lastBracket > firstBracket) jsonSlice = candidate.slice(firstBracket, lastBracket + 1);
-  }
-  if (!jsonSlice && firstBrace !== -1) {
-    const lastBrace = candidate.lastIndexOf('}');
-    if (lastBrace > firstBrace) jsonSlice = candidate.slice(firstBrace, lastBrace + 1);
-  }
-  if (!jsonSlice) {
-    const cleanReply = candidate.replace(/\s+/g, ' ').trim();
+  const extracted = extractDirectorJsonValue(rawText);
+  if (!extracted.found) {
+    const cleanReply = extracted.cleanedReply;
     const preview = cleanReply.length > 64 ? `${cleanReply.slice(0, 64)}…` : cleanReply;
     const isRefusal = /(?:抱歉.*无法|无法回答|不能回答|无法协助|不能协助|无法满足|不能满足|无法处理|内容安全|敏感内容|违反.*(?:政策|规定|准则)|作为.*(?:AI|人工智能)|I'?m sorry|I cannot|I can't|content policy|safety guidelines)/i.test(cleanReply);
     if (isRefusal) {
       throw new Error(`导演模型触发审查拒答（「${preview}」）——可在星绘切换无审查导演模型，或点下方直接出图`);
     }
+    if (extracted.truncatedInThinking) {
+      throw new Error(
+        '导演模型仅输出了思维链、未写完最终生图 Tag JSON（多为回复长度上限不足被截断；可在「星绘 › 配图」点一下「思维链」胶囊关闭 NAI 思维链，或调高预设最大回复长度后重试）',
+      );
+    }
+    if (extracted.truncatedInJson) {
+      throw new Error('导演模型输出生图 Tag JSON 途中被截断（请调高单次最大回复长度或减少单楼出图张数后重试）');
+    }
+    if (extracted.syntaxError) {
+      throw new Error(`导演返回的 JSON 格式有误：${extracted.syntaxError}`);
+    }
     throw new Error(preview ? `导演模型未返回 JSON 画面方案（模型回复：「${preview}」）` : '导演模型没有返回可识别的 JSON 画面方案');
   }
 
-  let root: unknown;
-  try {
-    root = JSON.parse(jsonSlice);
-  } catch (e) {
-    throw new Error(`导演返回的 JSON 格式有误：${(e as Error).message}`);
-  }
+  const root: unknown = extracted.value;
 
   let rawItems: Record<string, unknown>[] = [];
   if (Array.isArray(root)) {
@@ -2997,15 +2987,11 @@ export function buildAppearanceExtractPrompt(name: string, rawDescription: strin
 }
 
 export function parseAppearanceExtractResponse(rawText: string): { subjectTag: string; tags: string; outfitTags: string } {
-  const stripped = String(rawText ?? '')
-    .replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, '')
-    .trim();
-  const codeMatch = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = codeMatch ? codeMatch[1].trim() : stripped;
-  const i = candidate.indexOf('{');
-  const j = candidate.lastIndexOf('}');
-  if (i === -1 || j <= i) throw new Error('未能从返回结果中解析出外貌 JSON');
-  const obj = JSON.parse(candidate.slice(i, j + 1)) as Record<string, unknown>;
+  const extracted = extractDirectorJsonValue(rawText);
+  if (!extracted.found || !extracted.value || typeof extracted.value !== 'object' || Array.isArray(extracted.value)) {
+    throw new Error('未能从返回结果中解析出外貌 JSON');
+  }
+  const obj = extracted.value as Record<string, unknown>;
   return {
     subjectTag: normalizeSubjectTag(String(obj.subjectTag ?? '1girl')),
     tags: splitCleanTags(String(obj.tags ?? '')).join(', '),

@@ -81,6 +81,7 @@ import {
   generateRuntimeToolName,
   hasStyleBoundRecipe,
   injectComfyWorkflowPlaceholders,
+  isDirectorThinkingTruncatedError,
   isErroredOrRateLimitedFloorMessage,
   isGptNaturalOnlyStyle,
   isNaiArtistOnlyStyle,
@@ -88,6 +89,7 @@ import {
   isNaiV5,
   isNaiV5Medium,
   resolveNaiSampler,
+  resolveSafeDirectorMaxTokens,
   isStoryChatMessage,
   isToolTransportUpstreamErrorMessage,
   isValidDirectorModeId,
@@ -3625,8 +3627,9 @@ export async function callDirectorModel(
         throw makeUserAbortError();
       }
       const errMsg = (err as Error)?.message || String(err);
-      if (applyTransport && transport.toolCall.enabled && isToolTransportUpstreamErrorMessage(errMsg)) {
-        if (transport.toolCall.choiceMode !== 'auto') {
+      const hasActiveTransport = transport.toolCall.enabled || transport.tailMessages.enabled;
+      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg)) {
+        if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
           try {
             return await runPresetOnce({
               ...transport,
@@ -3640,10 +3643,7 @@ export async function callDirectorModel(
             if (!isToolTransportUpstreamErrorMessage(retryMsg)) throw retryErr;
           }
         }
-        return await runPresetOnce({
-          ...transport,
-          toolCall: { ...transport.toolCall, enabled: false },
-        });
+        return await runPresetOnce(undefined);
       }
       throw err;
     }
@@ -3695,8 +3695,9 @@ export async function callDirectorModel(
         throw makeUserAbortError();
       }
       const errMsg = (err as Error)?.message || String(err);
-      if (applyTransport && transport.toolCall.enabled && isToolTransportUpstreamErrorMessage(errMsg)) {
-        if (transport.toolCall.choiceMode !== 'auto') {
+      const hasActiveTransport = transport.toolCall.enabled || transport.tailMessages.enabled;
+      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg)) {
+        if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
           try {
             return await runProxyOnce(
               { ...transport, toolCall: { ...transport.toolCall, choiceMode: 'auto' } },
@@ -3714,8 +3715,12 @@ export async function callDirectorModel(
         }
         try {
           return await runProxyOnce(
-            { ...transport, toolCall: { ...transport.toolCall, enabled: false } },
-            false,
+            {
+              ...transport,
+              toolCall: { ...transport.toolCall, enabled: false },
+              tailMessages: { ...transport.tailMessages, enabled: false },
+            },
+            true,
           );
         } catch (plainErr) {
           if (opts?.signal?.aborted || (plainErr as { name?: string })?.name === 'AbortError') {
@@ -3730,12 +3735,32 @@ export async function callDirectorModel(
 
   const c = ctx();
   if (typeof c.generateRaw === 'function') {
-    const out = await raceWithAbort(
-      messagesOverride && messagesOverride.length > 0
-        ? c.generateRaw({ prompt: msgList, responseLength: 32768 })
-        : c.generateRaw({ systemPrompt: system, prompt: user }),
-      opts?.signal,
+    const activeStModel = String(c?.chatCompletionSettings?.openai_model ?? '');
+    const activeStUrl = String(
+      c?.chatCompletionSettings?.reverse_proxy || c?.chatCompletionSettings?.custom_url || '',
     );
+    const safeLen = resolveSafeDirectorMaxTokens({ model: activeStModel, rawUrl: activeStUrl });
+    const runRaw = (len: number) =>
+      raceWithAbort(
+        messagesOverride && messagesOverride.length > 0
+          ? c.generateRaw({ prompt: msgList, responseLength: len })
+          : c.generateRaw({ systemPrompt: system, prompt: user, responseLength: len }),
+        opts?.signal,
+      );
+    let out: unknown;
+    try {
+      out = await runRaw(safeLen);
+    } catch (rawErr) {
+      if (opts?.signal?.aborted || (rawErr as { name?: string })?.name === 'AbortError') {
+        throw makeUserAbortError();
+      }
+      const rawMsg = (rawErr as Error)?.message || String(rawErr);
+      if (safeLen > 4096 && /max_tokens|max_completion_tokens|range|InvalidParameter/i.test(rawMsg)) {
+        out = await runRaw(4096);
+      } else {
+        throw rawErr;
+      }
+    }
     if (typeof out === 'string' && out.trim()) return out;
   }
   if (opts?.isolateStory) throw new Error('当前渠道不支持脱离剧情的独立番外，请选择支持独立请求的导演 API。');
@@ -5633,51 +5658,84 @@ export async function generateSelectionPlanDrafts(opts: {
   const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
   const recentPromptCorpus = collectRecentFloorPromptCorpus(opts.messageId);
 
-  const { system, user: userPrompt, messages: directorMessages } = buildDirectorPrompt({
-    messageText: effectiveStoryText,
-    recentContext: prevMsgs,
-    liveMemoryContext,
-    cardDesc: cardDesc || undefined,
-    userPersonaDesc: user.description || undefined,
-    worldInfoContext: worldInfoContext || undefined,
-    wantNaturalLanguage: cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
-    wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
-    charName,
-    userName: user.name,
-    charAnchor,
-    userAnchor,
-    userSexHint,
-    rosterEntries: rosterState.entries,
-    lockedGlobalNames: rosterState.lockedGlobalNames,
-    autoLockCharacters: cfg.autoLockCharacters !== false,
-    extraThinkTags,
-    focusPassage: isMultiPassage ? undefined : focusPassage,
-    focusPassages: isMultiPassage ? multiPassages.map((p) => p.text) : undefined,
-    selectionCount: count,
-    selectionInstruction: opts.instruction,
-    existingDraftPlans: opts.existingDrafts,
-    directorCustomPrompt: cfg.directorCustomPrompt || undefined,
-    backend: cfg.backend,
-    enableJailbreak: cfg.enableJailbreak !== false,
-    jailbreakPrompt: cfg.jailbreakPrompt || undefined,
-    enableNaiSpec: cfg.enableNaiSpec !== false,
-    naiSpecPrompt: cfg.naiSpecPrompt || undefined,
-    enableNaiThinking: cfg.enableNaiThinking !== false,
-    naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
-    directorPresets: dp,
-    directorModeId: effectiveDirectorModeId,
-    recentPromptCorpus,
-  });
+  const buildSelectionDirectorReq = (useThinking: boolean) =>
+    buildDirectorPrompt({
+      messageText: effectiveStoryText,
+      recentContext: prevMsgs,
+      liveMemoryContext,
+      cardDesc: cardDesc || undefined,
+      userPersonaDesc: user.description || undefined,
+      worldInfoContext: worldInfoContext || undefined,
+      wantNaturalLanguage: cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
+      wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
+      charName,
+      userName: user.name,
+      charAnchor,
+      userAnchor,
+      userSexHint,
+      rosterEntries: rosterState.entries,
+      lockedGlobalNames: rosterState.lockedGlobalNames,
+      autoLockCharacters: cfg.autoLockCharacters !== false,
+      extraThinkTags,
+      focusPassage: isMultiPassage ? undefined : focusPassage,
+      focusPassages: isMultiPassage ? multiPassages.map((p) => p.text) : undefined,
+      selectionCount: count,
+      selectionInstruction: opts.instruction,
+      existingDraftPlans: opts.existingDrafts,
+      directorCustomPrompt: cfg.directorCustomPrompt || undefined,
+      backend: cfg.backend,
+      enableJailbreak: cfg.enableJailbreak !== false,
+      jailbreakPrompt: cfg.jailbreakPrompt || undefined,
+      enableNaiSpec: cfg.enableNaiSpec !== false,
+      naiSpecPrompt: cfg.naiSpecPrompt || undefined,
+      enableNaiThinking: useThinking,
+      naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
+      directorPresets: dp,
+      directorModeId: effectiveDirectorModeId,
+      recentPromptCorpus,
+    });
 
   // 划线生词默认走独立副 API 且不误套酒馆大预设（省 Token、不占主聊天 API）
   const effectiveChoice = opts.channelChoiceId !== undefined
     ? (opts.channelChoiceId || 'auto-sub')
     : (cfg.selectionChannelId || 'auto-sub');
-  const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
+  const firstPrompt = buildSelectionDirectorReq(cfg.enableNaiThinking !== false);
+  let rawDirector = await callDirectorModel(firstPrompt.system, firstPrompt.user, firstPrompt.messages, {
     bypassPreset: true,
     channelChoiceId: effectiveChoice,
     signal: opts.signal,
   });
+
+  const parseSelectionPlans = (raw: string) =>
+    parseDirectorPlans(raw, effectiveStoryText, {
+      minImages: count,
+      maxImages: count,
+      extraThinkTags,
+      focusAnchor: isMultiPassage
+        ? undefined
+        : ((multiPassages[0]?.anchorText || opts.anchorText || focusPassage).trim() || undefined),
+      focusAnchors: isMultiPassage
+        ? multiPassages.map((p) => (p.anchorText || p.text).trim())
+        : undefined,
+      defaultModeId: effectiveDirectorModeId,
+    });
+
+  let parsedSelectionPlans: DirectorScenePlan[];
+  try {
+    parsedSelectionPlans = parseSelectionPlans(rawDirector);
+  } catch (parseErr) {
+    if (!opts.signal?.aborted && cfg.enableNaiThinking !== false && isDirectorThinkingTruncatedError(parseErr)) {
+      const noThinkPrompt = buildSelectionDirectorReq(false);
+      rawDirector = await callDirectorModel(noThinkPrompt.system, noThinkPrompt.user, noThinkPrompt.messages, {
+        bypassPreset: true,
+        channelChoiceId: effectiveChoice,
+        signal: opts.signal,
+      });
+      parsedSelectionPlans = parseSelectionPlans(rawDirector);
+    } else {
+      throw parseErr;
+    }
+  }
 
   if (cfg.autoLockCharacters !== false) {
     const userNorm = normalizeRosterKeyName(user.name);
@@ -5706,18 +5764,7 @@ export async function generateSelectionPlanDrafts(opts: {
   }
 
   const latestRosterEntries = getEffectiveChatRosterState({ targetFloor: opts.messageId }).entries;
-  return parseDirectorPlans(rawDirector, effectiveStoryText, {
-    minImages: count,
-    maxImages: count,
-    extraThinkTags,
-    focusAnchor: isMultiPassage
-      ? undefined
-      : ((multiPassages[0]?.anchorText || opts.anchorText || focusPassage).trim() || undefined),
-    focusAnchors: isMultiPassage
-      ? multiPassages.map((p) => (p.anchorText || p.text).trim())
-      : undefined,
-    defaultModeId: effectiveDirectorModeId,
-  }).map((p, idx) => {
+  return parsedSelectionPlans.map((p, idx) => {
     const segText = isMultiPassage && multiPassages[idx]
       ? multiPassages[idx].text
       : (focusPassage || effectiveStoryText);
@@ -6097,55 +6144,90 @@ export async function generateIllustrationForMessage(
             })
           : '';
       const recentPromptCorpus = isBonusDraw ? [] : collectRecentFloorPromptCorpus(messageId);
-      const { system, user: userPrompt, messages: directorMessages } = buildDirectorPrompt({
-        messageText: effectiveStoryText,
-        recentContext: prevMsgs,
-        liveMemoryContext,
-        cardDesc: cardDesc || undefined,
-        userPersonaDesc: skipRedundantPresetContext ? undefined : (user.description || undefined),
-        worldInfoContext: worldInfoContext || undefined,
-        wantNaturalLanguage: wantNlNow,
-        wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
-        charName,
-        userName: user.name,
-        charAnchor,
-        userAnchor,
-        userSexHint,
-        rosterEntries: rosterState.entries,
-        lockedGlobalNames: rosterState.lockedGlobalNames,
-        autoLockCharacters: !isBonusDraw && cfg.autoLockCharacters !== false,
-        extraThinkTags,
-        minImages: effectiveRange.minImages,
-        maxImages: effectiveRange.maxImages,
-        focusPassage: focusPassage || undefined,
-        focusPassages: isMultiFocus ? multiFocusList.map((p) => p.text) : undefined,
-        directorCustomPrompt: cfg.directorCustomPrompt,
-        bonusTask: isBonusDraw
-          ? { kind: 'standalone', instruction: bonusInstruction, useStoryMood: useBonusStoryMood,
-              restyleOnly: bonusThemes.every(t => t.restyleOutfit) }
-          : sameRoundThemes.length ? { kind: 'sameRound', instruction: bonusInstruction } : undefined,
-        backend: cfg.backend,
-        enableJailbreak: usingStPreset ? false : cfg.enableJailbreak !== false,
-        jailbreakPrompt: cfg.jailbreakPrompt || undefined,
-        enableNaiSpec: cfg.enableNaiSpec !== false,
-        naiSpecPrompt: cfg.naiSpecPrompt || undefined,
-        enableNaiThinking: cfg.enableNaiThinking !== false,
-        naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
-        directorPresets: dp,
-        directorModeId: effectiveDirectorModeId,
-        recentPromptCorpus,
-      });
-      const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
-        worldInfoScanText: isBonusDraw ? '' : effectiveStoryText,
-        isolateStory: !useBonusStoryMood,
-        signal,
-        ...(effectiveExplicitChannel !== undefined
-          ? { channelChoiceId: effectiveExplicitChannel, bypassPreset: true }
-          : focusPassage || isMultiFocus
-            ? { channelChoiceId: cfg.selectionChannelId || 'auto-sub', bypassPreset: true }
-            : {}),
-      });
+      const buildFloorDirectorReq = (useThinking: boolean) =>
+        buildDirectorPrompt({
+          messageText: effectiveStoryText,
+          recentContext: prevMsgs,
+          liveMemoryContext,
+          cardDesc: cardDesc || undefined,
+          userPersonaDesc: skipRedundantPresetContext ? undefined : (user.description || undefined),
+          worldInfoContext: worldInfoContext || undefined,
+          wantNaturalLanguage: wantNlNow,
+          wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
+          charName,
+          userName: user.name,
+          charAnchor,
+          userAnchor,
+          userSexHint,
+          rosterEntries: rosterState.entries,
+          lockedGlobalNames: rosterState.lockedGlobalNames,
+          autoLockCharacters: !isBonusDraw && cfg.autoLockCharacters !== false,
+          extraThinkTags,
+          minImages: effectiveRange.minImages,
+          maxImages: effectiveRange.maxImages,
+          focusPassage: focusPassage || undefined,
+          focusPassages: isMultiFocus ? multiFocusList.map((p) => p.text) : undefined,
+          directorCustomPrompt: cfg.directorCustomPrompt,
+          bonusTask: isBonusDraw
+            ? { kind: 'standalone', instruction: bonusInstruction, useStoryMood: useBonusStoryMood,
+                restyleOnly: bonusThemes.every(t => t.restyleOutfit) }
+            : sameRoundThemes.length ? { kind: 'sameRound', instruction: bonusInstruction } : undefined,
+          backend: cfg.backend,
+          enableJailbreak: usingStPreset ? false : cfg.enableJailbreak !== false,
+          jailbreakPrompt: cfg.jailbreakPrompt || undefined,
+          enableNaiSpec: cfg.enableNaiSpec !== false,
+          naiSpecPrompt: cfg.naiSpecPrompt || undefined,
+          enableNaiThinking: useThinking,
+          naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
+          directorPresets: dp,
+          directorModeId: effectiveDirectorModeId,
+          recentPromptCorpus,
+        });
+
+      const callFloorDirector = (req: ReturnType<typeof buildFloorDirectorReq>) =>
+        callDirectorModel(req.system, req.user, req.messages, {
+          worldInfoScanText: isBonusDraw ? '' : effectiveStoryText,
+          isolateStory: !useBonusStoryMood,
+          signal,
+          ...(effectiveExplicitChannel !== undefined
+            ? { channelChoiceId: effectiveExplicitChannel, bypassPreset: true }
+            : focusPassage || isMultiFocus
+              ? { channelChoiceId: cfg.selectionChannelId || 'auto-sub', bypassPreset: true }
+              : {}),
+        });
+
+      const parseFloorPlans = (raw: string) =>
+        parseDirectorPlans(raw, effectiveStoryText, {
+          ...(isBonusDraw ? { bonusThemeIds: bonusThemes.map((t) => t.id) } : {}),
+          minImages: effectiveRange.minImages,
+          maxImages: effectiveRange.maxImages,
+          extraThinkTags,
+          focusAnchor: isBonusDraw || isMultiFocus
+            ? undefined
+            : ((multiFocusList[0]?.anchorText || opts.anchorOverride || focusPassage || '').trim() || undefined),
+          focusAnchors: !isBonusDraw && isMultiFocus
+            ? multiFocusList.map((p) => (p.anchorText || p.text).trim())
+            : undefined,
+          defaultModeId: effectiveDirectorModeId,
+        });
+
+      const initialReq = buildFloorDirectorReq(cfg.enableNaiThinking !== false);
+      let rawDirector = await callFloorDirector(initialReq);
       if (signal.aborted) throw makeUserAbortError();
+
+      let rawParsedPlans: DirectorScenePlan[];
+      try {
+        rawParsedPlans = parseFloorPlans(rawDirector);
+      } catch (parseErr) {
+        if (!signal.aborted && cfg.enableNaiThinking !== false && isDirectorThinkingTruncatedError(parseErr)) {
+          setStatus('思维链过长自动精简重试…');
+          rawDirector = await callFloorDirector(buildFloorDirectorReq(false));
+          if (signal.aborted) throw makeUserAbortError();
+          rawParsedPlans = parseFloorPlans(rawDirector);
+        } else {
+          throw parseErr;
+        }
+      }
 
       // 若开启了新登场人物自动锁脸建档，第一时间将本楼新识别出的具名人物落入「本角色卡共用锁脸库」（番外盲盒永不自动建档人物；同轮并出时也仅允许本楼真实正文里明确出场的人物入库）
       if (cfg.autoLockCharacters !== false && !isBonusDraw) {
@@ -6175,19 +6257,7 @@ export async function generateIllustrationForMessage(
         }
       }
 
-      plans = parseDirectorPlans(rawDirector, effectiveStoryText, {
-        ...(isBonusDraw ? {bonusThemeIds:bonusThemes.map(t=>t.id)} : {}),
-        minImages: effectiveRange.minImages,
-        maxImages: effectiveRange.maxImages,
-        extraThinkTags,
-        focusAnchor: isBonusDraw || isMultiFocus
-          ? undefined
-          : ((multiFocusList[0]?.anchorText || opts.anchorOverride || focusPassage || '').trim() || undefined),
-        focusAnchors: !isBonusDraw && isMultiFocus
-          ? multiFocusList.map((p) => (p.anchorText || p.text).trim())
-          : undefined,
-        defaultModeId: effectiveDirectorModeId,
-      }).map((p, idx) => {
+      plans = rawParsedPlans.map((p, idx) => {
         const bTheme = isBonusDraw ? bonusById.get(p.bonusPresetId!)! : null;
         planBonusThemes.push(bTheme);
         const shouldStripComicLeak = Boolean(isBonusDraw && bTheme && !isMultiPanelBonusTheme(bTheme));

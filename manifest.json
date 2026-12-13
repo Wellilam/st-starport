@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.7.js",
-  "css": "dist/style-3.4.7.css",
+  "js": "dist/entry-3.4.8.js",
+  "css": "dist/style-3.4.8.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.7",
+  "version": "3.4.8",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.7：修复星绘 NovelAI Vibe 修改强度、提取度或分组后卡片跳到列表第一位的问题；Vibe 参考强度与信息提取度改为 0.01（1%）精细步长，并支持点击数值框直接键盘输入。"
+  "stn_whats_new": "星港 3.4.8：修复星绘使用 DeepSeek、豆包等导演模型时因思维链标签残缺、[NAI 三层输出前思维链协议] 方括号干扰、max_tokens 越界或 \tool_choice/\reasoning_content 协议差异导致的提取 Tag 失败，并新增思维链过长截断自动精简重试。"
 }
