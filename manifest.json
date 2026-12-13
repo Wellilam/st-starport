@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.8.js",
-  "css": "dist/style-3.4.8.css",
+  "js": "dist/entry-3.4.9.js",
+  "css": "dist/style-3.4.9.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.8",
+  "version": "3.4.9",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.8：修复星绘使用 DeepSeek、豆包等导演模型时因思维链标签残缺、[NAI 三层输出前思维链协议] 方括号干扰、max_tokens 越界或 \tool_choice/\reasoning_content 协议差异导致的提取 Tag 失败，并新增思维链过长截断自动精简重试。"
+  "stn_whats_new": "来自喵喵大王的更新！🐱 修复了盲盒的一些乱七八糟的 bug。"
 }

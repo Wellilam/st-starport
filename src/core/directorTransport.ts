@@ -1044,13 +1044,15 @@ export function unpackDirectorToolCallArguments(
   rawArgs: unknown,
   toolCfg?: DirectorToolCallConfig,
 ): string {
+  if (Array.isArray(rawArgs)) return stringifyFieldValue(rawArgs);
   const argsObj = tryParseToolArgsObject(rawArgs);
   if (!argsObj) {
     return typeof rawArgs === 'string' ? stripContextWrapper(rawArgs) : '';
   }
 
   // 若模型误把分镜数组/对象直接作为顶层 arguments 返回（如 {"scenes":[...]}），直接序列化返回
-  if ('scenes' in argsObj || 'images' in argsObj || 'subjectTag' in argsObj || 'characters' in argsObj) {
+  if (['scenes', 'images', 'scene', 'bonus', 'subjectTag', 'characters', 'presetId', 'preset_id',
+    'sceneTags', 'scene_tags', 'interactionTags', 'composition_tags', 'tag', 'cast'].some(k => k in argsObj)) {
     return JSON.stringify(argsObj);
   }
 
@@ -1197,6 +1199,9 @@ const OPENING_THINK_TAG_RE = /<(?:think|thinking|thought|reasoning|cot|prethink|
 const THINKING_HEADER_LEAK_RE = /\[NAI\s*三层输出前思维链|【第一层｜|思维链行文铁律|【当前导演模式思维链补充/;
 
 const DIRECTOR_ROOT_OBJECT_KEYS = new Set([
+  'presetId',
+  'preset_id',
+  'tag',
   'scenes',
   'images',
   'bonus',
@@ -1273,14 +1278,14 @@ function scoreParsedDirectorCandidate(val: unknown): number {
   if (!val || typeof val !== 'object') return 0;
   if (Array.isArray(val)) {
     if (val.length === 0) return 30;
-    const allObjects = val.every((item) => Boolean(item && typeof item === 'object' && !Array.isArray(item)));
-    if (!allObjects) return 0; // 排除思维链编号如 `[1]`、`[1, 2]` 被误判为 JSON 数组
-    const hasKnownItemKey = val.some((item) =>
+    const items = val.filter(item => item && typeof item === 'object' && !Array.isArray(item));
+    if (!items.length) return 0; // 排除思维链编号如 [1, 2]
+    const hasKnownItemKey = items.some((item) =>
       Object.keys(item as Record<string, unknown>).some(
         (k) => DIRECTOR_ROOT_OBJECT_KEYS.has(k) || k === 'name' || k === 'hair' || k === 'eyes',
       ),
     );
-    return hasKnownItemKey ? 95 : 35;
+    return hasKnownItemKey ? 95 : items.length === val.length ? 35 : 0;
   }
   const keys = Object.keys(val as Record<string, unknown>);
   if (keys.length === 0) return 10;
@@ -1369,10 +1374,10 @@ function scanTextForBestJson(text: string): {
       if (sc > 0 && sc >= bestScore) {
         bestScore = sc;
         bestVal = parsed.value;
-        if (sc === 100) {
-          i = endIdx;
-        }
       }
+      // A recognized array is a complete result, not a list of competing
+      // candidates: walking into it would replace it with just its last card.
+      if (sc >= 95) i = endIdx;
     } else if (ch === '{' && /"(?:scenes|images|bonus|characters|subjectTag|cast)"\s*:/.test(slice)) {
       lastSyntaxError = parsed.error;
     }

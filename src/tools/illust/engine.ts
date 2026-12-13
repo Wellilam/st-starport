@@ -1,3 +1,4 @@
+import { BonusBatch, captureIllustrationTarget, stillOnIllustrationTarget, type BonusResult, type IllustrationTarget } from './bonusRun';
 import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
 import { snapshotNaiRequest, type NaiGenerationRecord } from '../../core/naiHistory';
 import { profileEmpty } from '../env/profile';
@@ -481,6 +482,101 @@ export function updateIllustConfig(patch: Partial<IllustConfig>, opts: UpdateIll
 const activeFloorAborts = new Map<number, AbortController>();
 /** 当前按单张卡片重绘运行中的取消控制器 */
 const activeIllustAborts = new Map<string, AbortController>();
+
+interface BonusDrawRequest {
+  themes: BonusThemePreset[];
+  selectedCastNames?: string[];
+  guestCast?: BonusGuestCharacter[];
+  explicitEmptyCast?: boolean;
+  useStoryMood?: boolean;
+  customNote?: string;
+  channelId?: string;
+  boxTheme?: BonusBoxThemePref;
+  startSealed?: boolean;
+}
+
+const jobTargets = new WeakMap<AbortController, IllustrationTarget>();
+const pendingBonusRetries = new Map<number, { target: IllustrationTarget; draw: BonusDrawRequest }>();
+
+export function floorGenerationSignal(floor: number): AbortSignal | undefined {
+  return activeFloorAborts.get(floor)?.signal;
+}
+
+export function pendingBonusCount(floor: number): number {
+  return pendingBonusRetries.get(floor)?.draw.themes.length ?? 0;
+}
+
+export function dismissFloorError(floor: number): void {
+  pendingBonusRetries.delete(floor);
+  const next = { ...floorErrors.value };
+  delete next[floor];
+  floorErrors.value = next;
+}
+
+export function retryFloorIllustration(floor: number, expectBonus = false): Promise<MessageIllustration | null> {
+  const pending = pendingBonusRetries.get(floor);
+  if (!pending) return expectBonus ? Promise.resolve(null) : generateIllustrationForMessage(floor);
+  if (!stillOnIllustrationTarget(ctx(), pending.target)) {
+    dismissFloorError(floor);
+    toast('info', '原消息已变更，请重新选择盲盒。');
+    return Promise.resolve(null);
+  }
+  if (!getIllustConfig().enabled) {
+    toast('warning', '请先开启星绘生图总开关后再重试');
+    return Promise.resolve(null);
+  }
+  // Keep the exact rolled themes (including a random batch of >3), guests, channel,
+  // mood and custom wish. Don't redraw successful cards or reroll a fresh pool.
+  return generateIllustrationForMessage(floor, { bonusDraw: pending.draw });
+}
+
+// Free stale UI slots without aborting an already submitted image. The owner
+// token prevents a late completion from touching a replacement task.
+export function detachMovedIllustrationJobs() {
+  const room = ctx();
+  const moved = (ctrl: AbortController) => {
+    const target = jobTargets.get(ctrl);
+    return !!target && !stillOnIllustrationTarget(room, target);
+  };
+  for (const [floor, ctrl] of activeFloorAborts) {
+    if (!moved(ctrl)) continue;
+    activeFloorAborts.delete(floor);
+    const status = { ...generatingFloors.value };
+    const anchors = { ...generatingFloorAnchors.value };
+    delete status[floor];
+    delete anchors[floor];
+    generatingFloors.value = status;
+    generatingFloorAnchors.value = anchors;
+  }
+  for (const [id, ctrl] of activeIllustAborts) {
+    if (!moved(ctrl)) continue;
+    activeIllustAborts.delete(id);
+    const status = { ...generatingIllusts.value };
+    delete status[id];
+    generatingIllusts.value = status;
+  }
+  for (const [floor, pending] of pendingBonusRetries) {
+    if (!stillOnIllustrationTarget(room, pending.target)) dismissFloorError(floor);
+  }
+}
+
+function reportDetachedImage(url: string): void {
+  if (/^data:image\/(?:png|webp|jpeg);base64,/i.test(url)) {
+    toast('warning', '原消息已切换，图片未能存到酒馆。点此保存图片。', APP_NAME, {
+      timeOut: 0, extendedTimeOut: 0,
+      onclick: () => {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'illust_' + Date.now() + '.' + url.slice(11, url.indexOf(';'));
+        link.click();
+      },
+    });
+    return;
+  }
+  toast('info', '原消息已切换，已生成的图片没有写入新消息。' +
+    (parseLocalUserImageRef(url, typeof window !== 'undefined' ? window.location.origin : undefined)
+      ? '可在原角色的图片文件夹中查看。' : ''));
+}
 
 function makeUserAbortError(): Error {
   if (typeof DOMException !== 'undefined') {
@@ -2830,6 +2926,7 @@ export function handleMessageSwipedOrRegenerated(
     }
   }
   syncMessageIllustOnSwipeOrRegen(message, opts);
+  detachMovedIllustrationJobs();
   if (floorErrors.value[messageId]) {
     const nextErr = { ...floorErrors.value };
     delete nextErr[messageId];
@@ -5463,11 +5560,11 @@ async function generateViaOpenAIImage(
 }
 
 /** 将生成的 Base64 图像存进酒馆 `user/images/<角色名>/`，避免撑大聊天 JSONL 文件 */
-async function persistGeneratedImage(base64: string | undefined, remoteUrl: string | undefined, mime: string): Promise<string> {
+async function persistGeneratedImage(base64: string | undefined, remoteUrl: string | undefined, mime: string, originalOwner?: string): Promise<string> {
   if (!base64) return remoteUrl || '';
   const c = ctx();
   const ext = mime.includes('webp') ? 'webp' : mime.includes('jpeg') ? 'jpg' : 'png';
-  const owner = c.groupId ? String(c.groupId) : String(currentCharacter()?.name ?? 'starmap');
+  const owner = originalOwner ?? (c.groupId ? String(c.groupId) : String(currentCharacter()?.name ?? 'starmap'));
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
   const filename = `illust_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.floor(Math.random() * 1000)}`;
@@ -5864,17 +5961,8 @@ export async function generateIllustrationForMessage(
     /** 一键重新生成时强制使用新随机种子（防止配置了固定 Seed 时重画出完全相同的图） */
     forceRandomSeed?: boolean;
     /** 星绘 · 番外特典盲盒独立轮抽取请求（复用完整锁脸与多后端生图管线，不污染正文穿搭时间线） */
-    bonusDraw?: {
-      themes: BonusThemePreset[];
-      selectedCastNames?: string[];
-      guestCast?: BonusGuestCharacter[];
-      explicitEmptyCast?: boolean;
-      useStoryMood?: boolean;
-      customNote?: string;
-      channelId?: string;
-      boxTheme?: BonusBoxThemePref;
-      startSealed?: boolean;
-    };
+    bonusDraw?: BonusDrawRequest;
+    onBonusResult?: (result: BonusResult) => void;
     /** 同轮并出自动番外盲盒：在一次正文导演请求中顺带输出 bonus 数组，零错误传染 */
     sameRoundBonusThemes?: BonusThemePreset[];
   } = {},
@@ -5900,28 +5988,40 @@ export async function generateIllustrationForMessage(
     toast('warning', '这条消息还没有正文内容，无法生成插图。');
     return null;
   }
+  detachMovedIllustrationJobs();
   const targetIllustId = opts.replaceIllustId ? String(opts.replaceIllustId) : '';
   if (targetIllustId) {
-    if (generatingIllusts.value[targetIllustId]) {
+    if (!readMessageIllustrations(message).some(x => x.id === targetIllustId)) {
+      toast('info', '这张插图已不在当前回复中，请重新选择。');
+      return null;
+    }
+    if (activeIllustAborts.has(targetIllustId) || generatingIllusts.value[targetIllustId]) {
       toast('info', '这张插图正在重新生成中，请稍候…');
       return null;
     }
-  } else if (generatingFloors.value[messageId]) {
+  } else if (activeFloorAborts.has(messageId) || generatingFloors.value[messageId]) {
     toast('info', '这一层正在生成插图，请稍候…');
     return null;
   }
 
+  const target = captureIllustrationTarget(c, messageId);
   const abortCtrl = new AbortController();
   const { signal } = abortCtrl;
-  if (targetIllustId) {
-    activeIllustAborts.set(targetIllustId, abortCtrl);
-  } else {
-    activeFloorAborts.set(messageId, abortCtrl);
-  }
+  const ownsSlot = () => (targetIllustId ? activeIllustAborts.get(targetIllustId) : activeFloorAborts.get(messageId)) === abortCtrl;
+  const live = () => !signal.aborted && ownsSlot() && stillOnIllustrationTarget(ctx(), target);
+  const checkLive = () => { if (!live()) throw makeUserAbortError(); };
+  const bonusThemes = opts.bonusDraw?.themes ?? [];
+  const isBonusDraw = bonusThemes.length > 0;
+  const sameRoundThemes = isBonusDraw ? [] : opts.sameRoundBonusThemes ?? [];
+  const requested = isBonusDraw ? bonusThemes : sameRoundThemes;
+  const batch = requested.length ? new BonusBatch(requested) : null;
+  let bonusError = '';
+  let bonusPlansReceived = false;
 
   const char = currentCharacter();
   const user = activeUserInfo();
   const charName = String(char?.name || message.name || '角色');
+  const imageOwner = c.groupId ? String(c.groupId) : String(char?.name ?? 'starmap');
   const lockPrefs = getCardLockPrefs();
   const charAnchor = getCharAnchor(char?.avatar);
   const rawUserAnchor = getActiveUserAnchorState(user.id, char?.avatar).anchor;
@@ -5930,8 +6030,15 @@ export async function generateIllustrationForMessage(
   let rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
   const style = activeStylePreset();
 
+  jobTargets.set(abortCtrl, target);
+  if (targetIllustId) activeIllustAborts.set(targetIllustId, abortCtrl);
+  else {
+    activeFloorAborts.set(messageId, abortCtrl);
+    pendingBonusRetries.delete(messageId);
+  }
+
   const setStatus = (label: string | null) => {
-    if (label && signal.aborted) return;
+    if (!ownsSlot() || (label && !live())) return;
     if (targetIllustId) {
       const next = { ...generatingIllusts.value };
       if (label) next[targetIllustId] = label;
@@ -5945,6 +6052,7 @@ export async function generateIllustrationForMessage(
     generatingFloors.value = next;
   };
   const setErr = (errText: string | null) => {
+    if (!live()) return;
     if (targetIllustId) {
       const next = { ...illustErrors.value };
       if (errText) next[targetIllustId] = errText;
@@ -5981,13 +6089,14 @@ export async function generateIllustrationForMessage(
         const cardKey = activeCardScopeKey();
         const cardTextHint = [char?.description, char?.personality, char?.data?.description].filter(Boolean).join('\n').slice(0, 1800);
         for (const entry of refOnlyEntries.slice(0, 2)) {
-          if (signal.aborted) throw makeUserAbortError();
+          checkLive();
           const cacheMark = `${entry.name}::${entry.refImage}`;
           attemptedSilentRefExtractUrls.add(cacheMark);
           setStatus(`正在从参考图提炼「${entry.name}」的五官特征…`);
           const isUserEntry = normalizeRosterKeyName(entry.name) === normalizeRosterKeyName(user.name);
           const extraDesc = isUserEntry ? (user.description || '') : cardTextHint;
           const visualHit = await extractVisualCharacterFieldsFromImage(entry.refImage!, entry.name, extraDesc);
+          checkLive();
           if (visualHit && (visualHit.fields.hair || visualHit.fields.eyes || visualHit.nlLock)) {
             const payload = {
               ...entry,
@@ -6006,6 +6115,7 @@ export async function generateIllustrationForMessage(
           } else if (extraDesc.trim()) {
             try {
               const fromText = await extractAppearanceTagsWithAI(entry.name, extraDesc);
+              checkLive();
               const converted = anchorToRosterEntry(
                 {
                   name: entry.name,
@@ -6031,6 +6141,7 @@ export async function generateIllustrationForMessage(
             } catch { /* ignore fallback error */ }
           }
         }
+        checkLive();
         if (enrichedAny) {
           rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
         }
@@ -6040,15 +6151,7 @@ export async function generateIllustrationForMessage(
     let plans: DirectorScenePlan[];
     let planBonusThemes: Array<BonusThemePreset | null> = [];
     const dp = normalizeDirectorPresets(cfg.directorPresets);
-    const bonusThemes = opts.bonusDraw?.themes ?? [];
-    const isBonusDraw = bonusThemes.length > 0;
-    const bonusById = new Map(bonusThemes.map(t => [t.id,t]));
-    const skippedThemes = new Set<string>();
-    const reportSkipped = () => {
-      if (!skippedThemes.size) return;
-      toast('warning', '「' + [...skippedThemes].join('、') + '」与返回的画面不符，已跳过，未提交绘图。可在盲盒中指定主题重试。');
-    };
-    const sameRoundThemes = !isBonusDraw && Array.isArray(opts.sameRoundBonusThemes) ? opts.sameRoundBonusThemes : [];
+    const bonusById = new Map(bonusThemes.map(t => [t.id, t]));
     const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || (isBonusDraw ? 'default' : dp.activeModeId));
     const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
     const multiFocusList = Array.isArray(opts.focusPassages)
@@ -6121,6 +6224,7 @@ export async function generateIllustrationForMessage(
       const cardDesc = skipRedundantPresetContext ? '' : readCurrentCardDescForDirector();
       const worldInfoContext = isBonusDraw || skipRedundantPresetContext ? '' : await readFloorActivatedWorldInfo(messageId);
 
+      checkLive();
       // 优先使用页面已渲染后的可见正文段落（已由酒馆和预设正则去掉了思考块、水印、状态栏与选项），与 DOM 挂载段落 100% 对齐
       const effectiveStoryText = useBonusStoryMood ? (readRenderedStoryTextForFloor(messageId) || message.mes) : '';
 
@@ -6170,6 +6274,7 @@ export async function generateIllustrationForMessage(
           directorCustomPrompt: cfg.directorCustomPrompt,
           bonusTask: isBonusDraw
             ? { kind: 'standalone', instruction: bonusInstruction, useStoryMood: useBonusStoryMood,
+                explicitEmptyCast: opts.bonusDraw?.explicitEmptyCast,
                 restyleOnly: bonusThemes.every(t => t.restyleOutfit) }
             : sameRoundThemes.length ? { kind: 'sameRound', instruction: bonusInstruction } : undefined,
           backend: cfg.backend,
@@ -6198,7 +6303,10 @@ export async function generateIllustrationForMessage(
 
       const parseFloorPlans = (raw: string) =>
         parseDirectorPlans(raw, effectiveStoryText, {
-          ...(isBonusDraw ? { bonusThemeIds: bonusThemes.map((t) => t.id) } : {}),
+          ...(isBonusDraw ? {
+            bonusThemeIds: bonusThemes.map(t => t.id),
+            explicitEmptyCast: opts.bonusDraw?.explicitEmptyCast,
+          } : sameRoundThemes.length ? { sameRoundBonusThemeIds: sameRoundThemes.map(t => t.id) } : {}),
           minImages: effectiveRange.minImages,
           maxImages: effectiveRange.maxImages,
           extraThinkTags,
@@ -6213,7 +6321,7 @@ export async function generateIllustrationForMessage(
 
       const initialReq = buildFloorDirectorReq(cfg.enableNaiThinking !== false);
       let rawDirector = await callFloorDirector(initialReq);
-      if (signal.aborted) throw makeUserAbortError();
+      checkLive();
 
       let rawParsedPlans: DirectorScenePlan[];
       try {
@@ -6222,7 +6330,7 @@ export async function generateIllustrationForMessage(
         if (!signal.aborted && cfg.enableNaiThinking !== false && isDirectorThinkingTruncatedError(parseErr)) {
           setStatus('思维链过长自动精简重试…');
           rawDirector = await callFloorDirector(buildFloorDirectorReq(false));
-          if (signal.aborted) throw makeUserAbortError();
+          checkLive();
           rawParsedPlans = parseFloorPlans(rawDirector);
         } else {
           throw parseErr;
@@ -6262,7 +6370,7 @@ export async function generateIllustrationForMessage(
         planBonusThemes.push(bTheme);
         const shouldStripComicLeak = Boolean(isBonusDraw && bTheme && !isMultiPanelBonusTheme(bTheme));
         const cleanedInteraction = shouldStripComicLeak
-          ? stripLeakedDirectorComicTags(p.interactionTags) || 'medium shot'
+          ? stripLeakedDirectorComicTags(p.interactionTags) || (p.cast === 'scenery' ? '' : 'medium shot')
           : p.interactionTags;
         const cleanedScene = shouldStripComicLeak
           ? stripLeakedDirectorComicTags(p.sceneTags)
@@ -6294,10 +6402,6 @@ export async function generateIllustrationForMessage(
           ...(bTheme && isFullAnimalBonusTheme(bTheme) ? { defaultActorForm: 'full_animal' as const } : {}),
         });
       });
-      if (isBonusDraw) {
-        const assigned = new Set(planBonusThemes.map(t=>t?.id));
-        for (const theme of bonusThemes) if (!assigned.has(theme.id)) skippedThemes.add(theme.name);
-      }
 
       // 自动记录本楼发生的人物穿搭演进增量快照（特典盲盒平行企划换装与临时变身不污染主线穿搭时间线，全局锁定角色自动保护！）
       if (!isBonusDraw) {
@@ -6321,6 +6425,7 @@ export async function generateIllustrationForMessage(
         });
         for (const bItem of parsedBonusList) {
           plans.push({
+            bonusPresetId: bItem.theme.id,
             cast: bItem.cast,
             ...(bItem.orientation ? { orientation: bItem.orientation } : {}),
             anchorText: '',
@@ -6338,6 +6443,8 @@ export async function generateIllustrationForMessage(
       }
     }
 
+    bonusPlansReceived = true;
+    batch?.missingExcept(planBonusThemes);
     // Filter before loading any paid Vibe encodings. Keep valid cards and
     // ordinary story scenes independent, with their own matched theme.
     if (!opts.overridePlan && !opts.overridePlans?.length) {
@@ -6346,7 +6453,7 @@ export async function generateIllustrationForMessage(
       for (const [index, plan] of plans.entries()) {
         const theme = planBonusThemes[index] ?? null;
         if (theme && !bonusPlanMatches(theme, plan)) {
-          skippedThemes.add(theme.name);
+          batch?.record(theme.id, 'mismatch');
           continue;
         }
         kept.push(plan);
@@ -6356,7 +6463,6 @@ export async function generateIllustrationForMessage(
       planBonusThemes = themes;
     }
     if (!plans.length) {
-      reportSkipped();
       return null;
     }
 
@@ -6393,6 +6499,7 @@ export async function generateIllustrationForMessage(
           const dataMap = new Map<string, NaiVibeData>();
           const loadSkipped: { name: string; reason: string }[] = [];
           for (const v of selectedVibes) {
+            checkLive();
             try {
               const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; });
               dataMap.set(v.id, d);
@@ -6412,10 +6519,12 @@ export async function generateIllustrationForMessage(
       }
     }
 
+    checkLive();
     let lastRecord: MessageIllustration | null = null;
     let completedCount = 0;
     let firstError: Error | null = null;
     let failedCount = 0;
+    let failedStoryCount = 0;
     let cursor = 0;
     const generatedLocalSrcs: string[] = [];
 
@@ -6433,6 +6542,7 @@ export async function generateIllustrationForMessage(
       : undefined;
 
     const runSceneIndex = async (i: number): Promise<void> => {
+      checkLive();
       const bTheme = planBonusThemes[i] ?? null;
       const plan: DirectorScenePlan = {
         ...plans[i],
@@ -6464,6 +6574,7 @@ export async function generateIllustrationForMessage(
       );
       const floorStoryForGate = bTheme
         ? [bTheme.name, bTheme.prompt, opts.bonusDraw?.customNote].filter(Boolean).join('\n')
+        : existingReplacingTarget?.bonusMeta ? existingReplacingTarget.bonusMeta.themeName
         : (focusPassage || readRenderedStoryTextForFloor(messageId) || extractStoryBodyForDirector(String(message.mes ?? ''), settings().thinkTags));
       const styleName = style.name;
       const assembled = validateAndAssemblePrompts({
@@ -6496,7 +6607,7 @@ export async function generateIllustrationForMessage(
 
       if (bTheme && !opts.overridePlan && !opts.overridePlans?.length &&
           !bonusOutputMatches(bTheme,plan,assembled,cfg.backend==='novelai')) {
-        skippedThemes.add(bTheme.name);
+        batch?.record(bTheme.id, 'mismatch');
         return;
       }
       const oaiResolved = cfg.backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : null;
@@ -6518,7 +6629,7 @@ export async function generateIllustrationForMessage(
       const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }>(
         gateKey,
         async () => {
-          if (signal.aborted) throw makeUserAbortError();
+          checkLive();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
           if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
           if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed, signal);
@@ -6536,10 +6647,13 @@ export async function generateIllustrationForMessage(
           },
         },
       );
-      if (signal.aborted) throw makeUserAbortError();
-
-      const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime);
-      if (signal.aborted) throw makeUserAbortError();
+      // Already submitted: keep the result under the original owner, never write
+      // it into whichever chat/swipe happens to occupy this index now.
+      const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime, imageOwner);
+      if (!live() || (targetIllustId && !readMessageIllustrations(message).some(x => x.id === targetIllustId))) {
+        reportDetachedImage(imageUrl);
+        throw makeUserAbortError();
+      }
       const createdAt = new Date().toISOString();
       const versionSnap: IllustrationVersion = {
         createdAt,
@@ -6555,8 +6669,7 @@ export async function generateIllustrationForMessage(
         ...(result.naiSpend ? { naiSpend: result.naiSpend } : {}),
       };
 
-      const curMsg = c.chat?.[messageId] ?? message;
-      const existing = readMessageIllustrations(curMsg);
+      const existing = readMessageIllustrations(message);
 
       if (opts.replaceIllustId && i === 0) {
         const next = existing.map((it) => {
@@ -6621,6 +6734,7 @@ export async function generateIllustrationForMessage(
         };
         lastRecord = created;
         writeMessageIllustrations(messageId, [...existing, created]);
+        if (bonusMeta) batch?.record(bonusMeta.themeId, bonusMeta);
       }
       const localRef = parseLocalUserImageRef(
         imageUrl,
@@ -6633,7 +6747,7 @@ export async function generateIllustrationForMessage(
     const workerCount = Math.min(plans.length, concurrency);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
-        while (cursor < plans.length && !signal.aborted) {
+        while (cursor < plans.length && live()) {
           const idx = cursor++;
           try {
             await runSceneIndex(idx);
@@ -6642,6 +6756,9 @@ export async function generateIllustrationForMessage(
               if (!firstError) firstError = err instanceof Error ? err : makeUserAbortError();
               break;
             }
+            const failedTheme = planBonusThemes[idx];
+            if (failedTheme) batch?.record(failedTheme.id, 'failed');
+            else failedStoryCount++;
             failedCount++;
             if (!firstError) firstError = err instanceof Error ? err : new Error(String(err));
           }
@@ -6649,7 +6766,7 @@ export async function generateIllustrationForMessage(
       }),
     );
 
-    if (generatedLocalSrcs.length > 0) {
+    if (live() && generatedLocalSrcs.length > 0) {
       notifyPrivateGeneratedImages({
         role: charName || undefined,
         chatId: c.chatId ? String(c.chatId) : undefined,
@@ -6657,40 +6774,83 @@ export async function generateIllustrationForMessage(
       });
     }
 
-    if (signal.aborted) {
+    if (!live()) {
       return lastRecord;
     }
 
-    reportSkipped();
+    if (batch && firstError) bonusError = (firstError as Error).message;
     if (completedCount === 0 && firstError) {
       throw firstError;
     }
-    if (failedCount > 0 && firstError) {
+    if (batch && failedStoryCount) {
+      setErr(`正文插图中有 ${failedStoryCount} 张未成功。`);
+    }
+    if (!batch && failedCount > 0 && firstError) {
       const partialErr = firstError as Error;
       toast('warning', `已完成 ${completedCount}/${plans.length} 张插图，其中 ${failedCount} 张未成功：${partialErr.message}`, `${APP_NAME} · 部分出图完成`, { timeOut: 8000 });
     }
     return lastRecord;
   } catch (e) {
-    if (signal.aborted || isAbortError(e)) {
+    if (!live() || isAbortError(e)) {
       return null;
     }
     const msg = (e as Error).message || String(e);
+    if (batch) {
+      if (!bonusPlansReceived) {
+        for (const theme of batch.themes) batch.record(theme.id, 'director');
+      }
+      bonusError = msg;
+      return null;
+    }
     setErr(msg);
     toast('error', msg, `${APP_NAME} · 生图失败`, { timeOut: 9000 });
     return null;
   } finally {
-    if (targetIllustId) {
-      if (activeIllustAborts.get(targetIllustId) === abortCtrl) {
-        activeIllustAborts.delete(targetIllustId);
+    try {
+      // Only publish a retry on the exact floor that owns this run. Emit the
+      // per-invocation result even after cancellation so mobile doesn't keep spinning.
+      if (batch) {
+        const stopped = signal.aborted || !live();
+        const { retry, ...result } = batch.result(stopped);
+        if (!stopped && retry.length) {
+          pendingBonusRetries.set(messageId, {
+            target,
+            draw: {
+              ...(opts.bonusDraw ?? { useStoryMood: true, channelId: cfg.bonus?.channelId }),
+              themes: retry,
+            },
+          });
+          const summary = result.summary + (bonusError ? '。' + bonusError : '');
+          setErr(summary);
+          toast('warning', summary, APP_NAME, { timeOut: 9000, escapeHtml: true });
+        }
+        if (result.cards.length) {
+          try {
+            const latest = getBonusSettings().recentThemeIds;
+            updateBonusSettings({ recentThemeIds: [...latest, ...result.cards.map(card => card.themeId)].slice(-12) });
+          } catch {
+            toast('warning', '图片已保存，但无法更新最近抽取记录。');
+          }
+        }
+        try {
+          opts.onBonusResult?.(result);
+        } catch {
+          console.warn('[StarPort] 无法展示盲盒结果');
+        }
       }
-    } else if (activeFloorAborts.get(messageId) === abortCtrl) {
-      activeFloorAborts.delete(messageId);
-    }
-    setStatus(null);
-    if (!targetIllustId && generatingFloorAnchors.value[messageId]) {
-      const nextAnchors = { ...generatingFloorAnchors.value };
-      delete nextAnchors[messageId];
-      generatingFloorAnchors.value = nextAnchors;
+    } finally {
+      if (ownsSlot()) {
+        setStatus(null);
+        if (targetIllustId) activeIllustAborts.delete(targetIllustId);
+        else {
+          activeFloorAborts.delete(messageId);
+          if (generatingFloorAnchors.value[messageId]) {
+            const nextAnchors = { ...generatingFloorAnchors.value };
+            delete nextAnchors[messageId];
+            generatingFloorAnchors.value = nextAnchors;
+          }
+        }
+      }
     }
   }
 }
@@ -7748,6 +7908,7 @@ export async function generateBonusBlindBoxForMessage(
     boxTheme?: BonusBoxThemePref;
     startSealed?: boolean;
     isAutoBonus?: boolean;
+    onBonusResult?: (result: BonusResult) => void;
   },
 ): Promise<MessageIllustration | null> {
   const cfg = getIllustConfig();
@@ -7777,10 +7938,6 @@ export async function generateBonusBlindBoxForMessage(
     return null;
   }
 
-  // 记录最近抽中主题冷却队列，防止连抽撞车
-  const nextRecent = [...bonusCfg.recentThemeIds, ...chosenThemes.map((t) => t.id)].slice(-12);
-  updateBonusSettings({ recentThemeIds: nextRecent });
-
   if (!opts?.isAutoBonus) {
     toast(
       'info',
@@ -7792,6 +7949,7 @@ export async function generateBonusBlindBoxForMessage(
 
   return generateIllustrationForMessage(messageId, {
     isAutoTrigger: opts?.isAutoBonus,
+    onBonusResult: opts?.onBonusResult,
     bonusDraw: {
       themes: chosenThemes,
       selectedCastNames: opts?.selectedCastNames,
