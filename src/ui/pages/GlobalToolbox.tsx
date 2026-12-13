@@ -1,3 +1,9 @@
+import { previewAssetHosts } from './nativePreview/assets';
+import { exportThemes } from '../../tools/themeExport';
+import { ThemePreviewThumbnail } from './ThemePreviewThumbnail';
+import { selectedThemes } from '../../core/themeGroupPick';
+import { openPreviewBatch } from './ThemePreviewBatch';
+import { ThemeBackupManager } from './ThemeBackupManager';
 import { SheetDock } from '../SheetDock';
 import { registerCardLocalGuard } from './CardLocalNav';
 import { BgShadeRow } from './BgShadeRow';
@@ -128,7 +134,7 @@ import { trash, TRASH_LABEL, type TrashKind } from '../../tools/trash';
 import { isBuiltinOnlyTheme } from '../../tools/nativeThemeTrash';
 import { charsTick } from '../../shell/characters';
 import { bindPersona, NotesSection, organizing, personaTick, Section, unbindPersona, useOrganize, watchPersonas } from './parts';
-import { QUOTE_COLORS, type LookKind } from '../../core/quote';
+import { QUOTE_COLORS } from '../../core/quote';
 import { personaStatus } from '../../shell/StatusBar';
 import { CardsTablePage } from './CardsTable';
 import { openStarPortRegex, scopeSegment, ScopePage, ScopeRows, useScopeData } from './scope';
@@ -171,7 +177,7 @@ import { MoreMenu } from '../Menu';
 import { applyStoredLookProfile, allLookProfiles, deleteLookProfile, importLookProfileJson, lookProfilesTick, saveCurrentAsLookProfile } from '../../tools/lookProfiles';
 import { serializeLookProfile, type LookProfile } from '../../core/lookProfile';
 import {
-  ACCENTS, AUTO_ACCENT_ID, accentId, currentStTheme, derivedAccent, loadThemes, LOOKS, lookId, lookOn, quoteId, READ_WIDTHS, readWidth, setAccent, setQuoteColor, setReadWidth, setStChatWidth, stChatWidth, stThemes, themeHasCss, themesLoading,
+  ACCENTS, AUTO_ACCENT_ID, accentColor, accentId, currentStTheme, quoteLookKind, loadThemes, LOOKS, lookId, lookOn, quoteId, READ_WIDTHS, readWidth, setAccent, setQuoteColor, setReadWidth, setStChatWidth, stChatWidth, stThemes, themeHasCss, themesLoading,
   useBuiltInLook, useStTheme, type StTheme,
 } from '../../look/look';
 
@@ -1399,18 +1405,27 @@ function PluginsPage() {
     requestedPluginFocus.value = null;
   }, [focusReq, reveal]);
 
+  // Native extension drawers own the whole scroll area. Do not mount a floating dock over them.
+  if (subTab === 'ext-settings') {
+    return (
+      <div class="stn-page">
+        <div class="stn-row">
+          <button type="button" class="stn-btn" onClick={() => setSubTab('manage')}>
+            <i class="fa-solid fa-chevron-left" aria-hidden="true" /> 返回已装扩展管理
+          </button>
+        </div>
+        <ExtensionSettingsHost focusTarget={focusTarget} onFocusHandled={() => setFocusTarget(null)} />
+      </div>
+    );
+  }
+
   return (
     <div class="stn-page">
       <SheetDock class="stm-resource-tabs" role="group" aria-label="扩展管理与功能设置">
-        <button type="button" aria-pressed={subTab === 'manage'} onClick={() => setSubTab('manage')}>已装扩展管理</button>
-        <button type="button" aria-pressed={subTab === 'ext-settings'} onClick={() => setSubTab('ext-settings')}>扩展功能设置</button>
+        <button type="button" aria-pressed="true" onClick={() => setSubTab('manage')}>已装扩展管理</button>
+        <button type="button" aria-pressed="false" onClick={() => setSubTab('ext-settings')}>扩展功能设置</button>
       </SheetDock>
-
-      {subTab === 'ext-settings' ? (
-        <ExtensionSettingsHost focusTarget={focusTarget} onFocusHandled={() => setFocusTarget(null)} />
-      ) : (
-        <PluginsManageView />
-      )}
+      <PluginsManageView />
     </div>
   );
 }
@@ -1483,22 +1498,84 @@ function useThemes(): void {
   useEffect(() => { if (!stThemes.value.length && !themesLoading.value) void loadThemes(); }, []);
 }
 
-/** 星航适配美化的一套：小样（纸色、卡片、两行字、强调色点）+ 名字 + 一句话。点了就换上。 */
-function LookCard({ l }: { l: (typeof LOOKS)[number] }) {
-  const p = l.preview;
-  const on = lookOn.value && lookId.value === l.id;
+function BuiltInLooksPicker() {
+  const active = LOOKS.find((l) => l.id === lookId.value) ?? LOOKS[0];
+  const p = active.preview;
+  const isUsingBuiltIn = lookOn.value;
+  // Keep one tab stop, including when the native theme is active.
+  const focusId = isUsingBuiltIn ? active.id : LOOKS[0].id;
   return (
-    <button type="button" class={`stn-lookcard ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => { void useBuiltInLook(l.id); }}>
-      <span class="stn-lookcard-art" style={{ background: p.canvas }}>
-        <span class="stn-lookcard-panel" style={{ background: p.panel }}>
-          <i style={{ background: p.text }} />
-          <i style={{ background: p.sub }} />
-          <b style={{ background: 'var(--stnd-accent)' }} />
+    <div class="stn-look-picker">
+      <button
+        type="button"
+        class={`stn-look-hero ${isUsingBuiltIn ? 'on' : ''}`}
+        onClick={() => { void useBuiltInLook(active.id); }}
+        aria-pressed={isUsingBuiltIn}
+        title={isUsingBuiltIn ? `当前正在使用「${active.label}」` : `点击启用「${active.label}」`}
+      >
+        <span class="stn-look-hero-win" style={{ background: p.canvas }}>
+          <span class="stn-look-hero-top">
+            <i style={{ background: p.text }} />
+            <em style={{ background: p.accent }} />
+          </span>
+          <span class="stn-look-hero-panel" style={{ background: p.panel }}>
+            <i style={{ background: p.sub }} />
+            <b style={{ background: p.accent }} />
+          </span>
         </span>
-      </span>
-      <span class="stn-lookcard-name">{l.label}{on && <i class="fa-solid fa-check" aria-label="正在用" />}</span>
-      <span class="stn-lookcard-desc">{l.desc}</span>
-    </button>
+        <span class="stn-look-hero-meta">
+          <span class="stn-look-hero-row">
+            <span class="stn-look-hero-name">{active.label}</span>
+            <span class="stn-look-hero-tag">{active.dark ? '暗色' : '浅色'}</span>
+            {!isUsingBuiltIn && <span class="stn-look-hero-hint">点此启用</span>}
+          </span>
+          <span class="stn-look-hero-desc">{active.desc}</span>
+        </span>
+      </button>
+
+      <div class="stn-look-orbs" role="radiogroup" aria-label={`${LOOKS.length} 套内置主题`}>
+        {LOOKS.map((l, index) => {
+          const on = isUsingBuiltIn && lookId.value === l.id;
+          return (
+            <button
+              key={l.id}
+              type="button"
+              class={`stn-look-orb-item ${on ? 'on' : ''}`}
+              role="radio"
+              aria-checked={on}
+              aria-label={l.label}
+              tabIndex={l.id === focusId ? 0 : -1}
+              onKeyDown={(event) => {
+                if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+                const count = LOOKS.length;
+                let target: number;
+                switch (event.key) {
+                  case 'ArrowRight': target = (index + 1) % count; break;
+                  case 'ArrowLeft': target = (index + count - 1) % count; break;
+                  case 'ArrowUp': case 'ArrowDown': target = (index + count / 2) % count; break;
+                  case 'Home': target = 0; break;
+                  case 'End': target = count - 1; break;
+                  default: return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                const next = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[target];
+                next?.focus();
+                next?.click();
+              }}
+              title={`${l.label} · ${l.desc}`}
+              onClick={() => { void useBuiltInLook(l.id); }}
+            >
+              <span class="stn-look-orb" style={{ background: l.preview.panel }}>
+                <span class="stn-look-orb-half" style={{ background: l.preview.canvas }} />
+                <span class="stn-look-orb-dot" style={{ background: l.preview.accent }} />
+              </span>
+              <span class="stn-look-orb-short">{l.short}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -1523,7 +1600,7 @@ function ChatWidthRow() {
 
 /** 对白（引号里的话）的颜色：不上色，或者六种颜色之一。圆点画的是现在这套美化上的颜色，选中的名字写在标签里。 */
 function QuoteColorRow() {
-  const look = (lookId.value === 'light' || lookId.value === 'warm' ? lookId.value : 'dark') as LookKind;
+  const look = quoteLookKind();
   const cur = quoteId.value;
   return (
     <div class="stn-look-accents stn-quote-row">
@@ -1630,6 +1707,7 @@ function subModeFromLooksRoute(top: LooksTopTab, style: LooksStyleTab): LooksSub
 }
 
 function LooksPage() {
+  const [backupsOpen, setBackupsOpen] = useState(false);
   useThemes();
   void sourcesTick.value;
   void archiveVersion.value;
@@ -1652,11 +1730,13 @@ function LooksPage() {
   };
   useEffect(() => {
     if (!reqTop) return;
+    setBackupsOpen(false);
     setTopTabState(reqTop);
     requestedLooksTopTab.value = null;
   }, [reqTop]);
   useEffect(() => {
     if (!reqSub) return;
+    setBackupsOpen(false);
     const mapped = looksRouteFromSubMode(reqSub);
     setTopTabState(mapped.top);
     setStyleTabState(mapped.style);
@@ -1677,6 +1757,7 @@ function LooksPage() {
   const builtIn = lookOn.value;
   const back = GLOBAL_TAB_LABELS.looks;
   const curLook = LOOKS.find((l) => l.id === lookId.value) ?? LOOKS[0];
+  const [exportOnly, setExportOnly] = useState(false);
   const orgCtrl = useOrganize('theme');
   const org = orgCtrl.on;
 
@@ -1731,6 +1812,7 @@ function LooksPage() {
     if (!desktopSplit) setMobileDetailName(name);
   };
 
+  const canOpenCurrent = !builtIn && !!cur && themeByName.has(cur);
   const currentHeroCard = (
     <section class="stm-flat-card stm-look-hero-card">
       <div class="stm-lib-card-head">
@@ -1769,15 +1851,23 @@ function LooksPage() {
         </span>
         <div class="stm-look-hero-main">
           <div class="stm-look-hero-name">{builtIn ? curLook.label : (cur || '酒馆默认')}</div>
-          <div class="stm-look-hero-sub">{builtIn ? LOOK_NAME : '第三方界面主题'}</div>
-          <div class="stm-look-hero-jumps">
-            <button type="button" class="stn-btn stn-btn-small stm-accent-soft-btn" onClick={() => setTopTab('style')}>
-              调整样式 →
-            </button>
-            <button type="button" class="stn-btn stn-btn-small" onClick={() => setTopTab('layout')}>
-              调整布局
-            </button>
+          <div class="stm-look-hero-sub">
+            <span>{builtIn ? LOOK_NAME : '第三方界面主题'}</span>
           </div>
+        </div>
+        <div class="stm-look-hero-jumps">
+          {canOpenCurrent && (
+            <button type="button" class="stn-btn stn-btn-small stm-look-hero-detail" aria-label={`查看「${cur}」主题详情`}
+              onClick={() => openThemePick(cur)}>
+              查看详情
+            </button>
+          )}
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => setTopTab('style')}>
+            调整样式
+          </button>
+          <button type="button" class="stn-btn stn-btn-small" onClick={() => setTopTab('layout')}>
+            调整布局
+          </button>
         </div>
       </div>
     </section>
@@ -1789,9 +1879,7 @@ function LooksPage() {
         <h3 class="stm-lib-card-title">内置主题</h3>
         <span class="stm-lib-card-count">官方适配</span>
       </div>
-      <div class="stn-lookcards stm-lookcards-3col">
-        {LOOKS.map((l) => <LookCard key={l.id} l={l} />)}
-      </div>
+      <BuiltInLooksPicker />
     </section>
   );
 
@@ -1804,10 +1892,27 @@ function LooksPage() {
       title="第三方主题"
       unit="套"
       back={back}
-      organize={orgCtrl}
+      organize={{ ...orgCtrl, start: () => { setExportOnly(false); orgCtrl.start(); } }}
       showOverflowMenu
       selectedName={desktopSplit ? selectedTheme : null}
       onSelectItem={openThemePick}
+      exportOnly={exportOnly}
+      onPreviewSelected={names => {
+        const themes = selectedThemes(themeByName, names);
+        if (!themes) {
+          toast('warning', '主题列表有变化，请重新选择。');
+          return;
+        }
+        openPreviewBatch(themes, true);
+      }}
+      onExportSelected={async names => {
+        const themes = selectedThemes(themeByName, names);
+        if (!themes) {
+          toast('warning', '主题列表有变化，请重新选择。');
+          return;
+        }
+        await exportThemes(themes);
+      }}
       sub={(n) => {
         const t = themeByName.get(n);
         const v = sourceFor('theme', n);
@@ -1825,7 +1930,7 @@ function LooksPage() {
         const isOn = !builtIn && n === cur;
         return (
           <span class="stm-row-tags">
-            {t && <Swatches t={t} />}
+            {t && <ThemePreviewThumbnail theme={t} fallback={<Swatches t={t} />} manual={sourceFor('theme', n).preview} />}
             {isOn ? (
               <Tag tone="accent">正在用</Tag>
             ) : (
@@ -1845,10 +1950,19 @@ function LooksPage() {
       }}
       locked={(n) => (n === cur ? '正在用这套美化' : isBuiltinOnlyTheme(n) ? '酒馆内置美化' : null)}
       extraOverflowItems={[
+        { key: 'export-themes', label: '导出主题…', disabled: !list.length, onClick: () => { setExportOnly(true); orgCtrl.start(); } },
+        { key: 'batch-preview', label: '批量生成全部预览图', disabled: !list.length, onClick: () => openPreviewBatch(list, false) },
+        { key: 'theme-backups', label: '备份管理', onClick: () => setBackupsOpen(true) },
         { key: 'refresh-themes', label: '刷新主题列表', onClick: () => { void loadThemes(true); } },
       ]}
       searchPlaceholder={`搜索 ${list.length} 个主题名称或作者…`}
     />
+  );
+
+  if (backupsOpen) return (
+    <div ref={pageRef} class="stn-page stmb-page">
+      <ThemeBackupManager close={() => setBackupsOpen(false)} />
+    </div>
   );
 
   return (
@@ -1933,23 +2047,19 @@ function LooksPage() {
                 </div>
                 <div class="stn-look-accents">
                   <small>强调色</small>
-                  {!builtIn && (
-                    <button
-                      type="button"
-                      class={`stn-accent-dot stn-accent-auto ${accentId.value === AUTO_ACCENT_ID ? 'on' : ''}`}
-                      title="自动跟随当前主题色调"
-                      aria-label="自动跟随当前主题色调"
-                      aria-pressed={accentId.value === AUTO_ACCENT_ID}
-                      style={{ '--c': derivedAccent.value ?? ACCENTS[0].color }}
-                      onClick={() => setAccent(AUTO_ACCENT_ID)}
-                    >
-                      <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    class={`stn-accent-dot stn-accent-auto ${accentId.value === AUTO_ACCENT_ID ? 'on' : ''}`}
+                    title="自动跟随当前主题色调"
+                    aria-label="自动跟随当前主题色调"
+                    aria-pressed={accentId.value === AUTO_ACCENT_ID}
+                    style={{ '--c': accentColor(AUTO_ACCENT_ID) }}
+                    onClick={() => setAccent(AUTO_ACCENT_ID)}
+                  >
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
+                  </button>
                   {ACCENTS.map((a) => {
-                    const isOn = builtIn && accentId.value === AUTO_ACCENT_ID
-                      ? a.id === ACCENTS[0].id
-                      : accentId.value === a.id;
+                    const isOn = accentId.value === a.id;
                     return (
                       <button
                         key={a.id}
@@ -2205,7 +2315,22 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
   const cur = currentStTheme();
   const inUse = !lookOn.value && name === cur;
   const [busy, setBusy] = useState(false);
+  const previewClose = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => { previewClose.current?.(); previewClose.current = null; }, [name]);
+  const preview = async (button: HTMLButtonElement) => {
+    if (!t || previewClose.current) return;
+    const pending = () => {};
+    previewClose.current = pending;
+    try {
+      const { openThemePreview } = await import('./ThemePreview');
+      if (button.isConnected && previewClose.current === pending) {
+        previewClose.current = openThemePreview(t, palMod, () => { previewClose.current = null; }, assetHosts);
+      }
+    } catch { toast('error', '预览无法打开，请刷新页面后重试。'); }
+    finally { if (previewClose.current === pending) previewClose.current = null; }
+  };
   const css = t?.custom_css?.trim() ?? '';
+  const assetHosts = useMemo(() => previewAssetHosts(t?.custom_css ?? ''), [t?.custom_css]);
   const palMod = themeModsMap.value[name]?.palette;
   const hasPalMod = Boolean(
     palMod && (palMod.blurTint || palMod.chatTint || palMod.mainText || palMod.italicsText || palMod.quoteText),
@@ -2268,28 +2393,32 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
           </>
         }
         note={lookOn.value && t ? LOOK_COPY.willTurnOff : undefined}
-        primaryAction={
-          t && !inUse ? (
-            <button
-              type="button"
-              class="stn-btn stn-btn-primary stn-btn-small stm-detail-primary-btn"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try { await useStTheme(name); } finally { setBusy(false); }
-              }}
-            >
-              启用此主题
-            </button>
-          ) : undefined
-        }
-        secondaryAction={
-          t && nativeDrawersOn.value ? (
-            <button type="button" class="stn-btn stn-btn-small" onClick={() => openDrawer('settings')}>
-              调色与 CSS ↗
-            </button>
-          ) : undefined
-        }
+        primaryAction={t && (<>
+          <button type="button" class="stn-btn stn-btn-small stm-accent-soft-btn" disabled={busy}
+            aria-haspopup="dialog" style={{flex:'1 1 0',minWidth:0,minHeight:36,paddingInline:4,justifyContent:'center',gap:5}}
+            onClick={e => void preview(e.currentTarget)}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12S5.5 5 12 5 22 12 22 12 18.5 19 12 19 2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            预览
+          </button>
+          <button type="button" class="stn-btn stn-btn-small stm-theme-export" disabled={busy}
+            style={{flex:'1 1 0',minWidth:0,minHeight:36,paddingInline:4,justifyContent:'center',gap:5}}
+            onClick={async () => {
+              if (busy) return;
+              setBusy(true);
+              try { await exportThemes([t]); } finally { setBusy(false); }
+            }}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg>
+            导出
+          </button>
+        </>)}
+        secondaryAction={t && !inUse && (
+          <button type="button" class="stn-btn stn-btn-primary stn-btn-small stm-detail-primary-btn"
+            style={{flex:'1.35 1 0',minWidth:0,minHeight:36,paddingInline:4,justifyContent:'center'}} disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try { await useStTheme(name); } finally { setBusy(false); }
+            }}>启用此主题</button>
+        )}
         overflowItems={overflowItems}
       >
         {t && (

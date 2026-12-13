@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.2.js",
-  "css": "dist/style-3.4.2.css",
+  "js": "dist/entry-3.4.3.js",
+  "css": "dist/style-3.4.3.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.2",
+  "version": "3.4.3",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.2：修复星忆局部重修误清空前序节点、跨界合卷章节与重修前快照覆盖问题；新增零 LLM 五通道混合算法召回（免配置跨百楼召回往事与原话，支持向量双擎融合）；优化仅用宏模式下的注入深度说明。"
+  "stn_whats_new": "来自喵喵大王的更新！🐱 内置配色增至 12 套，第三方主题可批量预览、导出和删除，删前自动备份。星绘可查看出图记录，兼容的扩展可直接在星港里设置。修复番外盲盒跑题、世界书误选和 TRT 返回时多关一层的问题。"
 }
