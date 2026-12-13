@@ -61,7 +61,7 @@
   --stnd-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Noto Sans", sans-serif;
 }
 
-/* 工具箱自带的美化，三套：深色（默认）/ 浅色 / 护眼。
+/* 工具箱自带的美化，十二套：两款深色（默认午夜深海）和十款浅色。
    深色：底色越往上越亮；浅色和护眼：底色是纸，卡片比纸更白。文字三级，线很淡。
    两级灰字在聊天区、面板、卡片三种底色上都至少 4.5:1（WCAG 小字的标准），所以浅色、护眼的灰比看起来该有的深。 */
 html.stn-look {
@@ -71,17 +71,17 @@ html.stn-look {
   --stnd-bg2: #161d2b;        /* 分组卡片与次级块面 */
   --stnd-bg2-hover: #1e2739;
   --stnd-bg3: rgba(148, 170, 212, 0.105); /* 输入框与分段槽：无框轻填充 */
-  --stnd-text1: #edf1f8;
-  --stnd-text2: rgba(230, 236, 248, 0.70);
-  --stnd-text3: rgba(202, 214, 238, 0.48);
+  --stnd-text1: #d6e3f7;
+  --stnd-text2: rgba(190, 208, 236, 0.78);
+  --stnd-text3: rgba(166, 183, 212, 0.56);
   --stnd-hairline: rgba(196, 214, 248, 0.08);
   --stnd-line: rgba(196, 214, 248, 0.13);
   --stnd-user-tint: rgba(196, 214, 248, 0.028);
   --stm-gold: #c9a255;
   /* 正文里的斜体（动作、旁白）浅一级，引号里的话（对白）用正文色。
      聊天内容区全是中性色：强调色只用在工具栏、面板这些「可以点」的地方 */
-  --stnd-em: #b0bcd0;
-  --stnd-quote: #f5f7fc;
+  --stnd-em: #a9bbd7;
+  --stnd-quote: #eef5ff;
 }
 /* 浅色：纯净浅昼，中性雪白 */
 html.stn-look.stn-look-light {
@@ -91,15 +91,15 @@ html.stn-look.stn-look-light {
   --stnd-bg2: #ffffff;
   --stnd-bg2-hover: #f5f5f5;
   --stnd-bg3: rgba(0, 0, 0, 0.06);
-  --stnd-text1: #1a1a1a;
-  --stnd-text2: rgba(26, 26, 26, 0.72);
-  --stnd-text3: rgba(26, 26, 26, 0.50);
+  --stnd-text1: #4b5566;
+  --stnd-text2: rgba(58, 68, 84, 0.78);
+  --stnd-text3: rgba(58, 68, 84, 0.54);
   --stnd-hairline: rgba(0, 0, 0, 0.07);
   --stnd-line: rgba(0, 0, 0, 0.12);
   --stnd-user-tint: rgba(0, 0, 0, 0.025);
   --stm-gold: #9b6d17;
-  --stnd-em: #666666;
-  --stnd-quote: #1a1a1a;
+  --stnd-em: #788496;
+  --stnd-quote: #1b3668;
   /* 酒馆把「浅一点的字、图标、边框」写死成半透明白色（关掉的提示词、提示词列表的图标……），只适合深色底。
      浅底上换成半透明的正文色，透明度不变 */
   --white20a: rgba(26, 26, 26, 0.2);
@@ -108,32 +108,243 @@ html.stn-look.stn-look-light {
   --white60a: rgba(26, 26, 26, 0.6);
   --white70a: rgba(26, 26, 26, 0.7);
 }
-/* 护眼：暖黄纸色，对比度低一点，久看不累 */
+/* 燕麦拿铁（取代原护眼暖纸） */
 html.stn-look.stn-look-warm {
   color-scheme: light;
-  --stnd-canvas: #f4ecd8;
-  --stnd-bg1: #ece2ca;
-  --stnd-bg2: #faf4e4;
-  --stnd-bg2-hover: #f3ebd6;
-  --stnd-bg3: rgba(91, 70, 40, 0.1);
-  --stnd-text1: #3b2f22;
-  --stnd-text2: rgba(59, 47, 34, 0.86);
-  --stnd-text3: rgba(59, 47, 34, 0.72);
-  --stnd-hairline: rgba(59, 47, 34, 0.1);
-  --stnd-line: rgba(59, 47, 34, 0.16);
-  --stnd-user-tint: rgba(91, 70, 40, 0.04);
-  --stnd-em: #7a6a55;
-  --stnd-quote: #3b2f22;
-  /* 同浅色：酒馆写死的半透明白色换成半透明的正文色 */
-  --white20a: rgba(59, 47, 34, 0.2);
-  --white30a: rgba(59, 47, 34, 0.3);
-  --white50a: rgba(59, 47, 34, 0.5);
-  --white60a: rgba(59, 47, 34, 0.6);
-  --white70a: rgba(59, 47, 34, 0.7);
+  --stnd-canvas: #f8f5ef;
+  --stnd-bg1: #efeae0;
+  --stnd-bg2: #fdfbf7;
+  --stnd-bg2-hover: #f5f0e6;
+  --stnd-bg3: #f3eee4;
+  --stnd-text1: #665041;
+  --stnd-text2: rgba(92, 68, 52, 0.78);
+  --stnd-text3: rgba(92, 68, 52, 0.54);
+  --stnd-hairline: rgba(108, 82, 54, 0.09);
+  --stnd-line: rgba(108, 82, 54, 0.16);
+  --stnd-user-tint: rgba(143, 100, 62, 0.045);
+  --stm-gold: #8f643e;
+  --stnd-em: #917a6b;
+  --stnd-quote: #3d2210;
+  --white20a: rgba(46, 37, 30, 0.2);
+  --white30a: rgba(46, 37, 30, 0.3);
+  --white50a: rgba(46, 37, 30, 0.5);
+  --white60a: rgba(46, 37, 30, 0.6);
+  --white70a: rgba(46, 37, 30, 0.7);
+}
+
+/* 白桃乌龙 */
+html.stn-look.stn-look-peach {
+  color-scheme: light;
+  --stnd-canvas: #faf5f1;
+  --stnd-bg1: #f3eae3;
+  --stnd-bg2: #fffdfb;
+  --stnd-bg2-hover: #f7efe8;
+  --stnd-bg3: #f7efe8;
+  --stnd-text1: #6b4d44;
+  --stnd-text2: rgba(96, 66, 56, 0.78);
+  --stnd-text3: rgba(96, 66, 56, 0.54);
+  --stnd-hairline: rgba(120, 74, 56, 0.09);
+  --stnd-line: rgba(120, 74, 56, 0.16);
+  --stnd-user-tint: rgba(192, 104, 77, 0.045);
+  --stm-gold: #b06243;
+  --stnd-em: #96746a;
+  --stnd-quote: #4a1d12;
+  --white20a: rgba(48, 36, 31, 0.2);
+  --white30a: rgba(48, 36, 31, 0.3);
+  --white50a: rgba(48, 36, 31, 0.5);
+  --white60a: rgba(48, 36, 31, 0.6);
+  --white70a: rgba(48, 36, 31, 0.7);
+}
+
+/* 豆沙浅绿 */
+html.stn-look.stn-look-sage {
+  color-scheme: light;
+  --stnd-canvas: #f2f6ef;
+  --stnd-bg1: #e7efe4;
+  --stnd-bg2: #f9fcf7;
+  --stnd-bg2-hover: #edf4ea;
+  --stnd-bg3: #edf4ea;
+  --stnd-text1: #4c6151;
+  --stnd-text2: rgba(62, 82, 66, 0.78);
+  --stnd-text3: rgba(62, 82, 66, 0.54);
+  --stnd-hairline: rgba(54, 82, 56, 0.09);
+  --stnd-line: rgba(54, 82, 56, 0.16);
+  --stnd-user-tint: rgba(74, 124, 82, 0.045);
+  --stm-gold: #5d7a46;
+  --stnd-em: #768f7b;
+  --stnd-quote: #143d20;
+  --white20a: rgba(35, 47, 36, 0.2);
+  --white30a: rgba(35, 47, 36, 0.3);
+  --white50a: rgba(35, 47, 36, 0.5);
+  --white60a: rgba(35, 47, 36, 0.6);
+  --white70a: rgba(35, 47, 36, 0.7);
+}
+
+/* 海盐浅蓝 */
+html.stn-look.stn-look-seasalt {
+  color-scheme: light;
+  --stnd-canvas: #f2f6fa;
+  --stnd-bg1: #e7eef5;
+  --stnd-bg2: #fafcff;
+  --stnd-bg2-hover: #edf3f9;
+  --stnd-bg3: #edf3f9;
+  --stnd-text1: #465c73;
+  --stnd-text2: rgba(56, 78, 100, 0.78);
+  --stnd-text3: rgba(56, 78, 100, 0.54);
+  --stnd-hairline: rgba(46, 74, 106, 0.09);
+  --stnd-line: rgba(46, 74, 106, 0.16);
+  --stnd-user-tint: rgba(63, 112, 168, 0.045);
+  --stm-gold: #3f70a8;
+  --stnd-em: #7289a1;
+  --stnd-quote: #112f52;
+  --white20a: rgba(30, 42, 56, 0.2);
+  --white30a: rgba(30, 42, 56, 0.3);
+  --white50a: rgba(30, 42, 56, 0.5);
+  --white60a: rgba(30, 42, 56, 0.6);
+  --white70a: rgba(30, 42, 56, 0.7);
+}
+
+/* 樱雾淡粉 */
+html.stn-look.stn-look-sakura {
+  color-scheme: light;
+  --stnd-canvas: #faf4f6;
+  --stnd-bg1: #f2e8ec;
+  --stnd-bg2: #fffcfd;
+  --stnd-bg2-hover: #f6edf0;
+  --stnd-bg3: #f6edf0;
+  --stnd-text1: #6b4855;
+  --stnd-text2: rgba(96, 62, 74, 0.78);
+  --stnd-text3: rgba(96, 62, 74, 0.54);
+  --stnd-hairline: rgba(112, 62, 78, 0.09);
+  --stnd-line: rgba(112, 62, 78, 0.16);
+  --stnd-user-tint: rgba(173, 89, 110, 0.045);
+  --stm-gold: #ad596e;
+  --stnd-em: #967481;
+  --stnd-quote: #4d192b;
+  --white20a: rgba(48, 34, 39, 0.2);
+  --white30a: rgba(48, 34, 39, 0.3);
+  --white50a: rgba(48, 34, 39, 0.5);
+  --white60a: rgba(48, 34, 39, 0.6);
+  --white70a: rgba(48, 34, 39, 0.7);
+}
+
+/* 丁香紫雾 */
+html.stn-look.stn-look-lilac {
+  color-scheme: light;
+  --stnd-canvas: #f6f3fa;
+  --stnd-bg1: #ede8f4;
+  --stnd-bg2: #fcfbff;
+  --stnd-bg2-hover: #f2eef8;
+  --stnd-bg3: #f2eef8;
+  --stnd-text1: #584b73;
+  --stnd-text2: rgba(78, 64, 106, 0.78);
+  --stnd-text3: rgba(78, 64, 106, 0.54);
+  --stnd-hairline: rgba(78, 62, 116, 0.09);
+  --stnd-line: rgba(78, 62, 116, 0.16);
+  --stnd-user-tint: rgba(109, 88, 156, 0.045);
+  --stm-gold: #6d589c;
+  --stnd-em: #85789e;
+  --stnd-quote: #2c1952;
+  --white20a: rgba(40, 34, 54, 0.2);
+  --white30a: rgba(40, 34, 54, 0.3);
+  --white50a: rgba(40, 34, 54, 0.5);
+  --white60a: rgba(40, 34, 54, 0.6);
+  --white70a: rgba(40, 34, 54, 0.7);
+}
+
+/* 石榴冰萃 */
+html.stn-look.stn-look-pomegranate {
+  color-scheme: light;
+  --stnd-canvas: #faf5f7;
+  --stnd-bg1: #f3e9ed;
+  --stnd-bg2: #ffffff;
+  --stnd-bg2-hover: #f6edf0;
+  --stnd-bg3: #f6edf0;
+  --stnd-text1: #69414f;
+  --stnd-text2: rgba(94, 54, 68, 0.78);
+  --stnd-text3: rgba(94, 54, 68, 0.54);
+  --stnd-hairline: rgba(128, 38, 66, 0.09);
+  --stnd-line: rgba(128, 38, 66, 0.16);
+  --stnd-user-tint: rgba(190, 38, 76, 0.045);
+  --stm-gold: #be264c;
+  --stnd-em: #946d7b;
+  --stnd-quote: #4d1124;
+  --white20a: rgba(38, 23, 29, 0.2);
+  --white30a: rgba(38, 23, 29, 0.3);
+  --white50a: rgba(38, 23, 29, 0.5);
+  --white60a: rgba(38, 23, 29, 0.6);
+  --white70a: rgba(38, 23, 29, 0.7);
+}
+
+/* 霜雾冷灰 */
+html.stn-look.stn-look-frost {
+  color-scheme: light;
+  --stnd-canvas: #eff2f6;
+  --stnd-bg1: #e4e9f0;
+  --stnd-bg2: #fafbfd;
+  --stnd-bg2-hover: #eaedf4;
+  --stnd-bg3: #eaedf4;
+  --stnd-text1: #4c596b;
+  --stnd-text2: rgba(62, 74, 92, 0.78);
+  --stnd-text3: rgba(62, 74, 92, 0.54);
+  --stnd-hairline: rgba(42, 58, 82, 0.09);
+  --stnd-line: rgba(42, 58, 82, 0.16);
+  --stnd-user-tint: rgba(61, 90, 128, 0.045);
+  --stm-gold: #3d5a80;
+  --stnd-em: #788699;
+  --stnd-quote: #16253b;
+  --white20a: rgba(28, 36, 48, 0.2);
+  --white30a: rgba(28, 36, 48, 0.3);
+  --white50a: rgba(28, 36, 48, 0.5);
+  --white60a: rgba(28, 36, 48, 0.6);
+  --white70a: rgba(28, 36, 48, 0.7);
+}
+
+/* 月影青岚 */
+html.stn-look.stn-look-moonmist {
+  color-scheme: light;
+  --stnd-canvas: #f0f2fa;
+  --stnd-bg1: #e5e9f6;
+  --stnd-bg2: #fafbff;
+  --stnd-bg2-hover: #eaedf9;
+  --stnd-bg3: #eaedf9;
+  --stnd-text1: #49537d;
+  --stnd-text2: rgba(60, 70, 110, 0.78);
+  --stnd-text3: rgba(60, 70, 110, 0.54);
+  --stnd-hairline: rgba(52, 64, 118, 0.09);
+  --stnd-line: rgba(52, 64, 118, 0.16);
+  --stnd-user-tint: rgba(76, 95, 213, 0.045);
+  --stm-gold: #4c5fd5;
+  --stnd-em: #747fa6;
+  --stnd-quote: #172157;
+  --white20a: rgba(29, 34, 56, 0.2);
+  --white30a: rgba(29, 34, 56, 0.3);
+  --white50a: rgba(29, 34, 56, 0.5);
+  --white60a: rgba(29, 34, 56, 0.6);
+  --white70a: rgba(29, 34, 56, 0.7);
+}
+
+/* 星海暮紫（第二套暗色） */
+html.stn-look.stn-look-twilight {
+  color-scheme: dark;
+  --stnd-canvas: #131422;
+  --stnd-bg1: #0d0e18;
+  --stnd-bg2: #1a1c2e;
+  --stnd-bg2-hover: #24273f;
+  --stnd-bg3: rgba(164, 166, 228, 0.12);
+  --stnd-text1: #e2dbf7;
+  --stnd-text2: rgba(202, 194, 240, 0.78);
+  --stnd-text3: rgba(176, 169, 212, 0.56);
+  --stnd-hairline: rgba(196, 198, 245, 0.09);
+  --stnd-line: rgba(196, 198, 245, 0.16);
+  --stnd-user-tint: rgba(155, 135, 245, 0.055);
+  --stm-gold: #b8a4ff;
+  --stnd-em: #bab0d7;
+  --stnd-quote: #f6f2ff;
 }
 /* 浅底上，提醒 / 正常 / 出错这几个状态色要深一点才看得清 */
 html.stn-look:is(.stn-look-light, .stn-look-warm) .stn-scope,
-html.stn-look:is(.stn-look-light, .stn-look-warm) .stn-panel { --ok: #248a3d; --warnc: #b25000; --bad: #d70015; --stm-gold: #9b6d17; }
+html.stn-look:is(.stn-look-light, .stn-look-warm) .stn-panel { --ok: #248a3d; --warnc: #b25000; --bad: #d70015; --stm-gold: inherit; }
 
 /* ---------- 2. 把酒馆的主题变量换成这一套 ----------
    酒馆把主题颜色直接写在 <html style="…"> 上，所以这里要 !important 才压得过。

@@ -14,7 +14,10 @@ import { loadThemes, stThemes, type StTheme } from '../look/look';
 import { archiveVersion } from './cards/cards';
 import { refreshEnv } from './env/env';
 import { sourceFor, updateSource } from './sources';
-import { deleteNativeTheme, importNativeThemeBackup, isBuiltinOnlyTheme } from './nativeThemeTrash';
+import { currentAccount, snapshot, ThemeBatchError, runThemeBatch, showThemeBatchResult, supportsNamedThemeQueue } from './lukerThemeBatch';
+import { prepareThemeBackupIndex } from './themeBackup';
+import { isTrtHost, runTrtThemeBatch } from './trtThemeBatch';
+import { deleteNativeTheme, withThemeDeleteLock, importNativeThemeBackup, isBuiltinOnlyTheme } from './nativeThemeTrash';
 import { showThemeUndo } from '../ui/themeUndoNotice';
 
 export type TrashKind = 'preset' | 'world' | 'theme' | 'regex';
@@ -39,12 +42,21 @@ function toBase64(text: string): string {
   return btoa(bin);
 }
 
-async function backup(kind: TrashKind, items: Removed[]): Promise<string> {
+async function backup(kind: TrashKind, items: Removed[], verify: boolean | 'trt' = false, at = new Date().toISOString()): Promise<string> {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
-  const file = `stn-deleted-${kind}-${stamp}.json`;
-  const body = JSON.stringify({ stnDeleted: kind, at: new Date().toISOString(), items: items.map(({ name, data, wasGlobal, index }) => ({ name, data, wasGlobal, index })) }, null, 2);
-  const res = await fetch('/api/files/upload', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name: file, data: toBase64(body) }) });
+  const suffix = verify ? '-' + crypto.getRandomValues(new Uint32Array(2)).join('-') : '';
+  const file = `stn-deleted-${kind}-${stamp}${suffix}.json`;
+  const body = JSON.stringify({ stnDeleted: kind, at, items: items.map(({ name, data, wasGlobal, index }) => ({ name, data, wasGlobal, index })) }, null, 2);
+  const res = await fetch('/api/files/upload', {
+    method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name: file, data: toBase64(body) }),
+    ...(verify === 'trt' ? { credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(30000) } as const : {}),
+  });
+  if (verify && !res.ok) throw new ThemeBatchError(`备份上传失败（HTTP ${res.status}），请检查酒馆文件上传权限和空间`);
   if (!res.ok) throw new Error(`错误 ${res.status}`);
+  if (verify) {
+    const path = (await res.json())?.path;
+    if (res.redirected || typeof path !== 'string' || !path.endsWith('/' + file) || (verify === 'trt' && path !== '/user/files/' + file)) throw new ThemeBatchError('无法确认备份路径，请检查酒馆文件上传设置');
+  }
   return file;
 }
 
@@ -53,7 +65,7 @@ const globalWorlds = (): string[] => (loaded.worldInfo?.selected_world_info ?? [
 const REGEX_GLOBAL = 0;
 
 /** 先读出要删的东西（备份和撤销都用它）。读不到的跳过。 */
-async function collect(kind: TrashKind, ids: string[]): Promise<Removed[]> {
+async function collect(kind: TrashKind, ids: string[], account?: string): Promise<Removed[]> {
   const out: Removed[] = [];
   if (kind === 'preset') {
     for (const name of ids) {
@@ -71,6 +83,12 @@ async function collect(kind: TrashKind, ids: string[]): Promise<Removed[]> {
       const t = stThemes.value.find((x: StTheme) => x.name === name && x.source !== 'builtin');
       if (!t) continue;
       let data = t;
+      if (account) {
+        const full = await snapshot(name, account);
+        if (!full) continue;
+        out.push({kind, id:name, name, data:full.data});
+        continue;
+      }
       if (t._summary === true || t.source === 'user') {
         const res = await fetch(`/api/themes/get?name=${encodeURIComponent(name)}&source=user`, { cache: 'no-store' }).catch(() => null);
         if (!res?.ok) continue;
@@ -154,16 +172,36 @@ function after(kind: TrashKind): void {
 /** Theme deletion itself is confirmed by the host. Other callers confirm before calling. */
 export async function trash(kind: TrashKind, ids: string[], onRemoved?: (ids: string[]) => void): Promise<number> {
   const label = TRASH_LABEL[kind];
-  const items = await collect(kind, ids);
+  // Luker scopes private GETs to its session handle. Keep the native
+  // single-delete confirmation and undo flow after the verified backup.
+  let account: string | undefined;
+  let items: Removed[];
+  try {
+    if (kind === 'theme' && !isTrtHost() && supportsNamedThemeQueue()) account = await currentAccount();
+    items = await collect(kind, ids, account);
+    if (account) await currentAccount(account);
+  } catch (error) {
+    if (kind !== 'theme') throw error;
+    toast('error', (error instanceof ThemeBatchError ? error.message : '主题读取失败') + '，未删除。', '删除');
+    return 0;
+  }
   if (!items.length) {
     if (kind === 'theme') toast('warning', '没有取得可删除主题的完整备份，未删除任何主题。', '删除');
     return 0;
   }
   let file = '';
   try {
-    file = await backup(kind, items);
+    file = await backup(kind, items, !!account);
+    if (account) {
+      for (const item of items) {
+        const latest = await snapshot(item.name, account);
+        if (!latest || JSON.stringify(latest.data) !== JSON.stringify(item.data))
+          throw new ThemeBatchError('主题内容已变化，请刷新后再试');
+      }
+      await currentAccount(account);
+    }
   } catch (e) {
-    toast('error', `没能先备份，所以没有删除。请再试一次。（${(e as Error).message}）`, '删除');
+    toast('error', `备份或核验失败，未删除。请再试一次。（${(e as Error).message}）`, '删除');
     return 0;
   }
   const outcome = { cancelled: false };
@@ -222,4 +260,42 @@ export async function trash(kind: TrashKind, ids: string[], onRemoved?: (ids: st
     },
   });
   return done.length;
+}
+
+/** Organize mode only. Never fall back to native clicks after a by-name attempt. */
+export async function trashOrganizedThemes(names: string[], onRemoved: (removed: string[]) => void, protectedNames: string[] = []) {
+  const trt = isTrtHost();
+  if (!trt && !supportsNamedThemeQueue()) return trash('theme', names, onRemoved);
+  const acquired = await withThemeDeleteLock(async () => {
+    const run = trt ? runTrtThemeBatch : runThemeBatch;
+    const index = await prepareThemeBackupIndex().catch(() => null);
+    let timestamp = '';
+    const result = await run(names, copies => backup('theme',
+      copies.map(item => ({ ...item, id: item.name, kind: 'theme' })), trt ? 'trt' : true, timestamp = new Date().toISOString(),
+    ), protectedNames).catch((error: unknown) => {
+      const why = error instanceof ThemeBatchError ? error.message : '整理中断，请刷新酒馆核对列表';
+      toast('error', why + (error instanceof ThemeBatchError ? '。本次未删除。' : '。'), '主题整理');
+      return null;
+    });
+    if (!result) return;
+    let indexWarning = '';
+    if (result.file) {
+      try {
+        if (!index) throw new Error();
+        await index(result.file, result.copies.length, timestamp);
+      } catch {
+        indexWarning = '备份已保存，但未能加入记录，请在结果页下载留存。';
+        toast('warning', indexWarning, '美化备份');
+      }
+    }
+    try {
+      if (result.removed.length) {
+        const removed = new Set(result.removed);
+        stThemes.value = stThemes.value.filter(t => t.source === 'builtin' || !removed.has(t.name));
+        onRemoved(result.removed);
+        void loadThemes(true);
+      }
+    } finally { await showThemeBatchResult(result, indexWarning); }
+  });
+  if (!acquired) toast('info', '已有主题正在删除，请稍候。');
 }

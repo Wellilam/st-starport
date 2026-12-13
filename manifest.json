@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.3.js",
-  "css": "dist/style-3.4.3.css",
+  "js": "dist/entry-3.4.4.js",
+  "css": "dist/style-3.4.4.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.3",
+  "version": "3.4.4",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.3：修复星绘自动生图在切换对话后失效及 Gemini/Claude 推理模型下强制 ToolCall 触发上游 500 报错的问题（支持自动降级回退）；新增星忆 SJC 故事时间戳气泡可见开关、SJC-mid 跳时分隔签与提示词自定义；优化星忆数值输入框编辑体验，并将召回上限放宽至 64 条、保留可见原文上限放宽至 2000 楼。"
+  "stn_whats_new": "来自喵喵大王的更新！🐱 恢复第三方主题的批量预览、导出、删除和备份管理，以及 12 套内置配色；保留星绘自动出图、导演模型和星忆的最新修复。"
 }
