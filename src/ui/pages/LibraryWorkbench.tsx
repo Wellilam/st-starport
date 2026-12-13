@@ -1,6 +1,4 @@
 import { SearchField } from '../SearchField';
-import { themeGroupState, toggleThemeGroup } from '../../core/themeGroupPick';
-import './ThemeGroupPick.css';
 /**
  * 星港共享库工作台基础设施：
  * - ImeSearchInput：全站统一的 IME 安全搜索栏（拼音组词不打断、不自动聚焦、不触发移动端面板回缩）
@@ -12,14 +10,14 @@ import './ThemeGroupPick.css';
  */
 import type { ComponentChildren } from 'preact';
 import { createPortal } from 'preact/compat';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { APP_NAME, askText, confirmText, ctx, currentCharacter, saveSettings, settings, toast } from '../../st/st';
 import { allCharacters, archiveVersion, thumbnailUrl, worldNames, zhCompare } from '../../tools/cards/cards';
 import { setGlobal, trueGlobalWorlds } from '../../tools/env/setup';
 import { refreshEnv } from '../../tools/env/env';
 import { currentBookScopes } from '../../tools/flow/capture';
 import { compareVersions, renameSeries, setSeries, setSeriesBatch, sourceFor, sourcesTick, suggestSeries, updateSource, type SourceKind } from '../../tools/sources';
-import { trash, trashOrganizedThemes, TRASH_LABEL, type TrashKind } from '../../tools/trash';
+import { trash, TRASH_LABEL, type TrashKind } from '../../tools/trash';
 import { openImport } from '../quickImport';
 import { NavRow, Tag } from '../common';
 import { MoreMenu } from '../Menu';
@@ -172,7 +170,7 @@ export function BottomSheetDrawer({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && !document.querySelector('dialog[data-stn-theme-preview][open]')) {
+      if (e.key === 'Escape' && !e.isComposing) {
         e.stopPropagation();
         onClose();
       }
@@ -227,7 +225,7 @@ export function FullScreenPicker({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing && !document.querySelector('dialog[data-stn-theme-preview][open]')) {
+      if (e.key === 'Escape' && !e.isComposing) {
         e.stopPropagation();
         onClose();
       }
@@ -577,9 +575,6 @@ export interface LazyFolderListProps {
   /** 是否在顶部 ⋯ 菜单里收纳智能系列归类建议（世界书库 / 主题库启用） */
   showOverflowMenu?: boolean;
   extraOverflowItems?: DetailOverflowItem[];
-  onPreviewSelected?: (names: string[]) => void;
-  onExportSelected?: (names: string[]) => Promise<void>;
-  exportOnly?: boolean;
   /** 是否显示未分组搜索标签等额外提示 */
   searchPlaceholder?: string;
 }
@@ -612,9 +607,6 @@ export function LazyFolderList({
   organize,
   showOverflowMenu = false,
   extraOverflowItems,
-  onPreviewSelected,
-  onExportSelected,
-  exportOnly = false,
   searchPlaceholder,
 }: LazyFolderListProps) {
   const sourceVersion = sourcesTick.value;
@@ -645,7 +637,6 @@ export function LazyFolderList({
   const [picked, setPicked] = useState<string[]>([]);
   const [moveSheetOpen, setMoveSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [exporting, setExporting] = useState(false);
   const [fi, setFi] = useState(defaultFilter);
   const [query, setQuery] = useState('');
   const [showAllLoose, setShowAllLoose] = useState(false);
@@ -719,24 +710,6 @@ export function LazyFolderList({
     setExpandedKeys(next);
     writeExpandedFolders(kind, next);
   };
-
-  // Keep every theme action reachable above the floating bottom navigation.
-  useLayoutEffect(() => {
-    const anchor = overflowRef.current;
-    const menu = anchor?.querySelector<HTMLElement>('.stm-overflow-menu');
-    if (!overflowOpen || !onExportSelected || !anchor || !menu) return;
-    const sheet = anchor.closest('.stn-sheet');
-    const bounds = anchor.closest('.stn-sheet-body, .stn-body')?.getBoundingClientRect();
-    const dock = sheet?.querySelector('.stm-sheet-dock-host > .stm-resource-tabs')?.getBoundingClientRect();
-    const rect = anchor.getBoundingClientRect();
-    const below = Math.min(innerHeight, bounds?.bottom ?? Infinity, dock?.height ? dock.top : Infinity) - rect.bottom - 12;
-    const above = rect.top - Math.max(0, bounds?.top ?? 0) - 12;
-    const up = below < menu.scrollHeight && above > below;
-    menu.style.top = up ? 'auto' : '';
-    menu.style.bottom = up ? 'calc(100% + 6px)' : '';
-    menu.style.maxHeight = Math.max(72, up ? above : below) + 'px';
-    menu.style.overflowY = 'auto';
-  }, [overflowOpen, onExportSelected]);
 
   useEffect(() => {
     if (!overflowOpen) return;
@@ -1129,7 +1102,6 @@ export function LazyFolderList({
     window.addEventListener('pointercancel', onCancel, true);
   };
 
-  const themeSelection = useMemo(() => managing && kind === 'theme' ? new Set(picked) : null, [managing, kind, picked]);
   const deletable = picked.filter((n) => !locked?.(n));
   const togglePick = (n: string) => setPicked((cur) => (cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]));
   const allPicked = names.length > 0 && names.every((n) => picked.includes(n));
@@ -1137,13 +1109,6 @@ export function LazyFolderList({
     org.stop();
     setPicked([]);
     setMoveSheetOpen(false);
-  };
-
-  const exportPicked = async () => {
-    if (!onExportSelected || busy || exporting || !picked.length) return;
-    setExporting(true);
-    try { await onExportSelected(picked); }
-    finally { setExporting(false); }
   };
 
   const deletePicked = async () => {
@@ -1159,12 +1124,10 @@ export function LazyFolderList({
     if (!ok) return;
     setBusy(true);
     try {
-      const finish = (removed: string[]) => {
-        for (const n of removed) updateSource(kind, n, { author: '', links: [], series: '', version: '', notes: '', ...(kind === 'theme' ? { importedAt: undefined } : {}) });
+      await trash(kind, deletable, (removed) => {
+        for (const n of removed) updateSource(kind, n, { author: '', links: [], series: '', version: '', notes: '' });
         setPicked((cur) => cur.filter((n) => !removed.includes(n)));
-      };
-      if (kind === 'theme') await trashOrganizedThemes(deletable, finish, kept);
-      else await trash(kind, deletable, finish);
+      });
     } finally {
       setBusy(false);
     }
@@ -1186,14 +1149,14 @@ export function LazyFolderList({
       );
     }
     const why = locked?.(n);
-    const checked = themeSelection?.has(n) ?? picked.includes(n);
+    const checked = picked.includes(n);
     return (
       <div
         key={n}
         class={`stm-org-row ${checked ? 'is-checked' : ''}`}
         data-org-item={n}
       >
-        {!exportOnly && <button
+        <button
           type="button"
           class="stm-org-grip"
           aria-label="按住拖动排序"
@@ -1201,19 +1164,19 @@ export function LazyFolderList({
           onPointerDown={(e) => startOrganizeDrag(e, 'item', n, folderName, n)}
         >
           {GRIP_SVG}
-        </button>}
+        </button>
         <label class="stm-org-check-main">
-          <input type="checkbox" disabled={exporting} checked={checked} onChange={() => togglePick(n)} />
+          <input type="checkbox" checked={checked} onChange={() => togglePick(n)} />
           <span class="stm-org-texts">
             <span class="stm-org-title">{n}</span>
             {(why || sub(n)) && <small class="stm-org-sub">{why ?? sub(n)}</small>}
           </span>
         </label>
-        {!exportOnly && <div class="stm-org-quick-moves">
+        <div class="stm-org-quick-moves">
           <button type="button" class="stm-move-mini" disabled={idx === 0} title="置顶" aria-label="置顶" onClick={() => reorderItemInFolder(folderName, n, 0)}>⤒</button>
           <button type="button" class="stm-move-mini" disabled={idx === 0} title="上移" aria-label="上移" onClick={() => reorderItemInFolder(folderName, n, idx - 1)}>↑</button>
           <button type="button" class="stm-move-mini" disabled={idx >= total - 1} title="下移" aria-label="下移" onClick={() => reorderItemInFolder(folderName, n, idx + 1)}>↓</button>
-        </div>}
+        </div>
       </div>
     );
   };
@@ -1257,12 +1220,10 @@ export function LazyFolderList({
       {shownFolders.map(({ folder: f, rows }, fIdx) => {
         const key = `s:${f.series}`;
         const isOpen = Boolean(q) || expandedKeys.has(key);
-        const groupState = themeSelection ? themeGroupState(f.items, themeSelection) : false;
-        const groupLabel = `${groupState === true ? '取消全选' : '全选'}「${f.series}」${q ? '的搜索结果' : ''}（${f.items.length} 套）`;
         return (
           <div key={key} class={`stm-folder-block ${isOpen ? 'is-open' : ''}`} data-org-folder={f.series}>
             <div class="stm-folder-row" data-org-folder-head={f.series}>
-              {managing && !exportOnly && (
+              {managing && (
                 <button
                   type="button"
                   class="stm-org-grip"
@@ -1273,27 +1234,6 @@ export function LazyFolderList({
                   {GRIP_SVG}
                 </button>
               )}
-              {themeSelection && (
-                <button
-                  type="button"
-                  role="checkbox"
-                  class="stm-theme-group-check"
-                  aria-label={groupLabel}
-                  title={groupLabel}
-                  aria-checked={groupState}
-                  disabled={busy || exporting || !f.items.length}
-                  onClick={() => setPicked((cur) => toggleThemeGroup(cur, f.items))}
-                >
-                  <span aria-hidden="true">
-                    {groupState && (
-                      <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
-                        <path d={groupState === true ? 'M5 10l3.2 3.5L15 6.5' : 'M5 10h10'}
-                          stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                    )}
-                  </span>
-                </button>
-              )}
               <button
                 type="button"
                 class="stm-folder-trigger"
@@ -1301,11 +1241,11 @@ export function LazyFolderList({
                 onClick={() => toggleOneFolder(key)}
               >
                 {CHEV_SVG}
-                {!themeSelection && FOLDER_SVG}
+                {FOLDER_SVG}
                 <span class="stm-folder-title">{f.series}</span>
                 <span class="stm-folder-cnt">{f.items.length} {unit}</span>
               </button>
-              {managing && exportOnly ? null : managing ? (
+              {managing ? (
                 <div class="stm-org-quick-moves">
                   <button type="button" class="stm-move-mini" disabled={fIdx === 0} title="置顶分组" onClick={() => reorderFolder(f.series, 0)}>⤒</button>
                   <button type="button" class="stm-move-mini" disabled={fIdx === 0} title="上移分组" onClick={() => reorderFolder(f.series, fIdx - 1)}>↑</button>
@@ -1431,12 +1371,12 @@ export function LazyFolderList({
   // 满宽整理模式：不套外层灰框/圆角卡，直接满宽铺开
   if (managing) {
     return (
-      <div class="stm-org-fullbleed" data-theme-organize={themeSelection ? 'true' : undefined} data-export-only={exportOnly || undefined}>
+      <div class="stm-org-fullbleed">
         <div class="stm-org-topbar">
-          <span class="stm-org-stat">{exportOnly && '导出主题 · '}已选 <b>{picked.length}</b> {unit}</span>
+          <span class="stm-org-stat">已选 <b>{picked.length}</b> {unit}</span>
           <div class="stm-org-top-acts">
-            {!exportOnly && <button type="button" class="stn-btn stn-btn-small" onClick={() => void createEmptyFolder(false)}>+ 新建分组</button>}
-            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={exporting} onClick={doneOrganize}>完成</button>
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => void createEmptyFolder(false)}>+ 新建分组</button>
+            <button type="button" class="stn-btn stn-btn-small stn-btn-primary" onClick={doneOrganize}>完成</button>
           </div>
         </div>
         {allNames.length > 5 && (
@@ -1450,29 +1390,19 @@ export function LazyFolderList({
         )}
         {filterBar && <div class="stm-org-filters">{filterBar}</div>}
         {listContent}
-        <div class="stm-org-bottombar" data-preview-selection={(!exportOnly && !!onPreviewSelected) || undefined} role="toolbar" aria-label={`批量整理${label}`}>
-          {!exportOnly && onPreviewSelected && (
-            <button type="button" class="stn-btn stn-btn-small stm-org-preview" disabled={!picked.length || busy || exporting}
-              onClick={() => onPreviewSelected(picked)}>
-              生成预览图{picked.length ? `（${picked.length} 套）` : ''}
-            </button>
-          )}
-          <button type="button" class="stn-btn stn-btn-small" disabled={exporting || !names.length} onClick={() => setPicked(allPicked ? [] : names)}>
+        <div class="stm-org-bottombar" role="toolbar" aria-label={`批量整理${label}`}>
+          <button type="button" class="stn-btn stn-btn-small" disabled={!names.length} onClick={() => setPicked(allPicked ? [] : names)}>
             {allPicked ? '取消全选' : '全选'}
           </button>
-          {!exportOnly && <button type="button" class="stn-btn stn-btn-small" disabled={!picked.length || exporting} onClick={() => setMoveSheetOpen(true)}>
+          <button type="button" class="stn-btn stn-btn-small" disabled={!picked.length} onClick={() => setMoveSheetOpen(true)}>
             移入分组
-          </button>}
-          {onExportSelected && <button type="button" class="stn-btn stn-btn-small stn-btn-primary stm-org-export"
-            disabled={!picked.length || busy || exporting} onClick={() => void exportPicked()}>
-            {exporting ? '导出中…' : exportOnly && picked.length ? (picked.length > 1 ? '导出 ZIP' : '导出 JSON') : '导出'}
-          </button>}
-          {!exportOnly && <button type="button" class="stn-btn stn-btn-small stn-btn-danger" disabled={!deletable.length || busy || exporting} onClick={() => void deletePicked()}>
+          </button>
+          <button type="button" class="stn-btn stn-btn-small stn-btn-danger" disabled={!deletable.length || busy} onClick={() => void deletePicked()}>
             {busy ? '删除中…' : `删除(${deletable.length})`}
-          </button>}
-          {!onExportSelected && <button type="button" class="stn-btn stn-btn-small stn-btn-primary stm-org-done-push" onClick={doneOrganize}>
+          </button>
+          <button type="button" class="stn-btn stn-btn-small stn-btn-primary stm-org-done-push" onClick={doneOrganize}>
             完成
-          </button>}
+          </button>
         </div>
 
         <BottomSheetDrawer open={moveSheetOpen} title={`将 ${picked.length} ${unit}${label}移入分组`} onClose={() => setMoveSheetOpen(false)}>
@@ -1763,8 +1693,7 @@ export function FullScreenGlobalWorldPicker({
     }
   }, [open]);
 
-  // 宿主按原数组下标读取 #world_info 选项，界面只能排序副本。
-  const allBooks = useMemo(() => (open ? [...worldNames()].sort(zhCompare) : []), [open, archiveVersion.value]);
+  const allBooks = useMemo(() => (open ? worldNames().sort((a, b) => zhCompare(a, b)) : []), [open, archiveVersion.value]);
   const globalList = trueGlobalWorlds();
   const globalSet = new Set(globalList);
   const globalListKey = globalList.join('\0');

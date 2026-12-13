@@ -43,7 +43,6 @@ import { installScriptNotice } from './tools/scripts/notice';
 import { installChatSaves } from './shell/chatSaves';
 import { installRecentWatch } from './shell/recent';
 import { SheetHost } from './shell/Sheet';
-import { handleHubMenuBack } from './ui/hubBack';
 import { closeImport, importModalActive, importOpen } from './ui/quickImport';
 import { CompassHost } from './shell/CompassHost';
 import { compass, dismissCompass, initCompass } from './shell/compassSettings';
@@ -245,8 +244,8 @@ function addSettingsDrawer(): boolean {
   if (document.getElementById('stm_settings')) return true;
   const wrap = document.createElement('div');
   wrap.id = 'stm_settings';
-  const row = (id: string, title: string, desc: string, compact?: string) =>
-    `<label class="stn-check-row stn-set-row"><input type="checkbox" class="stn-cb" id="${id}" /><span class="stn-check-text"><span>${title}</span><small>${desc}</small>${compact ? `<small class="stm-plugin-short">${compact}</small>` : ''}</span></label>`;
+  const row = (id: string, title: string, desc: string) =>
+    `<label class="stn-check-row stn-set-row"><input type="checkbox" class="stn-cb" id="${id}" /><span class="stn-check-text"><span>${title}</span><small>${desc}</small></span></label>`;
   wrap.innerHTML = `
     <div class="inline-drawer">
       <div class="inline-drawer-toggle inline-drawer-header">
@@ -282,10 +281,10 @@ function addSettingsDrawer(): boolean {
         </div>
         <div class="stn-set-group">
           <div class="stn-set-title">界面</div>
-          ${row('stn_shell_switch', '三栏界面', '左栏入口、中间聊天、右边侧栏；左栏底部可以切回原版', '左栏入口、中间聊天、右边侧栏')}
-          ${row('stn_native_drawers', '左栏入口使用酒馆原版面板', '默认关闭（左栏与顶栏入口直达星航台）；开启后保留三栏界面，点击入口改为弹出酒馆原版抽屉', '关闭时，点击入口直达星航台')}
+          ${row('stn_shell_switch', '三栏界面', '左栏入口、中间聊天、右边侧栏；左栏底部可以切回原版')}
+          ${row('stn_native_drawers', '左栏入口使用酒馆原版面板', '默认关闭（左栏与顶栏入口直达星航台）；开启后保留三栏界面，点击入口改为弹出酒馆原版抽屉')}
           ${row('stn_look_switch', LOOK_COPY.lookLabel, LOOK_COPY.lookDesc)}
-          ${row('stn_mes_layout', LOOK_COPY.mesLayoutLabel, LOOK_COPY.mesLayoutDesc, '内置美化下，头像移到名字旁，正文铺满屏幕')}
+          ${row('stn_mes_layout', LOOK_COPY.mesLayoutLabel, LOOK_COPY.mesLayoutDesc)}
         </div>
         <div class="stn-set-group" id="stm_chat_group">
           <div class="stn-set-title">聊天</div>
@@ -459,8 +458,6 @@ function installTauriTavernBackBridge(): void {
   const g = globalThis as unknown as { __TAURITAVERN_HANDLE_BACK__?: () => boolean };
   const prev = g.__TAURITAVERN_HANDLE_BACK__;
   g.__TAURITAVERN_HANDLE_BACK__ = (): boolean => {
-    const preview = document.querySelector<HTMLDialogElement>('dialog[data-stn-theme-preview][open]');
-    if (preview) { preview.dispatchEvent(new Event('cancel', {cancelable:true})); return true; }
     const stitcherCancel = document.querySelector<HTMLElement>(
       '#stm_ps_group_picker_dialog[open] [data-grp-action="cancel"], #stm_ps_confirm_dialog[open] [data-dialog-action="cancel"]',
     ) ?? document.querySelector<HTMLElement>('#stm_ps_preset_content_editor[open] [data-preset-content-close]');
@@ -477,14 +474,7 @@ function installTauriTavernBackBridge(): void {
     if (paraEditorOpen()) { closeParaEditor(); return true; }
     if (naiInspectorOpen()) { closeNaiInspector(); return true; }
     if (importOpen()) { closeImport(); return true; }
-    if (document.querySelector('.stm-plugin-header')) {
-      if (document.querySelector('dialog[open]:not(.ugd-main)')) return typeof prev === 'function' ? Boolean(prev()) : false;
-      const close = Array.from(document.querySelectorAll<HTMLElement>('.stm-rsp-backdrop .stm-rsp-close')).at(-1);
-      if (close) { close.click(); return true; }
-    }
     if (compass.peek().enabled && dismissCompass()) return true;
-    const menuBack = handleHubMenuBack(prev);
-    if (menuBack !== undefined) return menuBack;
     if (detailStack.value.length > 0) { goBack(); return true; }
     if (sheetOpen.value) { closeSheet(); return true; }
     if (!shellActive.value && panelOpen.value) { panelOpen.value = false; return true; }
@@ -584,7 +574,6 @@ async function init(): Promise<void> {
         name="SheetHost"
         onFault={() => {
           document.body.classList.remove('stn-sheet-open');
-          document.documentElement.classList.remove('stn-trt-sheet-open');
           closeSheet();
         }}
       >
@@ -646,10 +635,9 @@ async function init(): Promise<void> {
 
   // One focus at a time: an ST panel opening closes our overlay.
   openDrawers.subscribe((open) => { if (open.length && sheetOpen.value) closeSheet(); });
+  // 窄屏 / 关掉三栏时没有全局星航台 overlay（但独立「星绘」窗口在手机与原版界面都允许保持打开）
   shellActive.subscribe((on) => {
-    // 关闭三栏时保留独立工作台和正在操作三栏开关的插件详情，允许立即切回。
-    if (!on && sheetOpen.value && !sheetStandaloneIllust.value && !sheetStandaloneVoice.value && !sheetStandaloneMemory.value
-      && !document.querySelector('.stm-plugin-slot #stm_settings[data-stm-plugin-path] #stn_shell_switch')) {
+    if (!on && sheetOpen.value && !sheetStandaloneIllust.value && !sheetStandaloneVoice.value && !sheetStandaloneMemory.value) {
       closeSheet();
     }
   });

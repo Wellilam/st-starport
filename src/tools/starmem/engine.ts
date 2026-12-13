@@ -973,6 +973,28 @@ function resolveClassicSummaryPromptForHost(cfg: StarMemConfig): string {
   return buildDefaultClassicSummaryPrompt(cfg.classicSummaryTag);
 }
 
+export function isPresetProvidingStoryClock(): boolean {
+  try {
+    const c = ctx();
+    const prompts: Any[] = Array.isArray(c?.chatCompletionSettings?.prompts) ? c.chatCompletionSettings.prompts : [];
+    for (const p of prompts) {
+      if (p && p.enabled !== false && typeof p.content === 'string') {
+        if (/<time-tracking[\s>]|(?:SJC|SDC|QQJ)-start/i.test(p.content)) return true;
+      }
+    }
+    const ch = currentCharacter();
+    const cardFields = [ch?.data?.post_history_instructions, ch?.data?.system_prompt];
+    for (const f of cardFields) {
+      if (typeof f === 'string' && /<time-tracking[\s>]|(?:SJC|SDC|QQJ)-start/i.test(f)) return true;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+export function resolveStoryClockPromptText(cfg = getStarMemConfig()): string {
+  return cfg.storyClockCustomPrompt.trim() || DEFAULT_SJC_STORY_CLOCK_PROMPT;
+}
+
 function shouldInjectHostStoryClock(cfg: StarMemConfig): boolean {
   if (!cfg.storyClockEnabled || cfg.injectionMode === 'macro-only') return false;
   try {
@@ -987,12 +1009,7 @@ function shouldInjectHostStoryClock(cfg: StarMemConfig): boolean {
     if (peerActive('qianqianjie', 'ST-MyriadKnots') || peerActive('sevendayscal', 'ST-SevenDaysCal')) {
       return false;
     }
-    const prompts: Any[] = Array.isArray(c?.chatCompletionSettings?.prompts) ? c.chatCompletionSettings.prompts : [];
-    for (const p of prompts) {
-      if (p && p.enabled !== false && typeof p.content === 'string') {
-        if (/(?:SJC|SDC|QQJ)-start/i.test(p.content)) return false;
-      }
-    }
+    if (isPresetProvidingStoryClock()) return false;
     if (hasPeerStoryClockInFloors(collectCleanChatFloors({ includeHiddenFloors: true }))) {
       return false;
     }
@@ -1090,7 +1107,7 @@ export function syncStarMemExtensionPrompts(latestUserOverride?: string): void {
   c.setExtensionPrompt(EXT_KEY_DYNAMIC, built.dynamicPrompt, ST_POS_IN_CHAT, cfg.dynamicDepth, false, role);
   c.setExtensionPrompt(
     EXT_KEY_CLOCK,
-    shouldInjectHostStoryClock(cfg) ? DEFAULT_SJC_STORY_CLOCK_PROMPT : '',
+    shouldInjectHostStoryClock(cfg) ? resolveStoryClockPromptText(cfg) : '',
     ST_POS_IN_CHAT,
     0,
     false,
@@ -2910,7 +2927,7 @@ async function runSemanticRecall(
       body: JSON.stringify({
         collectionId: buildStarMemVectorCollectionId(archive.chatKey),
         searchText: [bundle.latestUser, ...keywords].join(' '),
-        topK: 40,
+        topK: Math.max(40, Math.min(128, cfg.vectorRecallTopK * 2)),
         threshold: 0.2,
         ...backend.bodyBase,
       }),
@@ -2925,15 +2942,16 @@ async function runSemanticRecall(
     }
   }
 
-  // 重排：只对通过防天眼锁的候选里向量分最高的 24 条做语境精排
+  // 重排：只对通过防天眼锁的候选里向量分最高的一批条目做语境精排
   const finalScores = new Map(vecScores);
   let rerankScores = new Map<string, number>();
   if (cfg.rerankEnabled && !signal.aborted) {
+    const rerankPoolCap = Math.max(24, Math.min(64, cfg.vectorRecallTopK * 2));
     const pool = eligible
       .map((d) => ({ d, s: vecScores.get(d.docKey) ?? 0 }))
       .filter((x) => x.s >= 0.25)
       .sort((a, b) => b.s - a.s)
-      .slice(0, 24)
+      .slice(0, rerankPoolCap)
       .map((x) => ({ docKey: x.d.docKey, hash: x.d.hash, text: x.d.text }));
     rerankScores = await runStarMemRerank(cfg, bundle.rerankQuery, pool, signal).catch(() => new Map<string, number>());
     if (rerankScores.size > 0) {
@@ -2965,7 +2983,7 @@ async function runSemanticRecall(
       };
     })
     .sort((a, b) => b.final - a.final)
-    .slice(0, 12);
+    .slice(0, Math.max(12, cfg.vectorRecallTopK));
 
   const mergedKeywords = [
     ...keywords,
@@ -3393,6 +3411,15 @@ function registerStarMemMacros(c: Any): void {
         return [built.staticPrompt, built.dynamicPrompt].filter(Boolean).join('\n\n');
       },
       '星港·星忆：完整五维记忆档案（长期冻结块 + 本轮现场召回块）',
+    );
+    c.registerMacro(
+      'starmem_clock',
+      () => {
+        if (!isStarMemActiveNow()) return '';
+        const cfg = getStarMemConfig();
+        return cfg.storyClockEnabled ? resolveStoryClockPromptText(cfg) : '';
+      },
+      '星港·星忆：SJC 故事时间戳（<time-tracking>）指令块',
     );
   } catch (e) {
     console.warn('[StarMem] macro registration skipped', e);

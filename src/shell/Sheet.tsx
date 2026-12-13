@@ -94,20 +94,17 @@ export function SheetHost() {
   useEffect(() => {
     document.body.classList.toggle('stn-sheet-open', open);
     if (!open) return;
-    const trt = Boolean((window as { __TAURITAVERN__?: unknown }).__TAURITAVERN__);
-    if (trt) document.documentElement.classList.add('stn-trt-sheet-open');
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       const sheet = sheetRef.current;
       if (!sheet || getComputedStyle(sheet).visibility === 'hidden') return;
-      if (document.querySelector('dialog[open]:not(.ugd-main)') || document.querySelector('.stn-imp, .sp-bonus-host, .stm-rsp-backdrop')) return;
+      if (document.querySelector('dialog[open]:not(.ugd-main)') || document.querySelector('.stn-imp, .sp-bonus-host')) return;
       closeSheet();
     };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.classList.remove('stn-sheet-open');
-      if (trt) document.documentElement.classList.remove('stn-trt-sheet-open');
     };
   }, [open]);
 

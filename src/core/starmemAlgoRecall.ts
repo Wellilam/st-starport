@@ -1378,7 +1378,8 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
   passing.sort((a, b) => b.calibrated - a.calibrated || b.idxDoc.doc.floor - a.idxDoc.doc.floor);
 
   // MMR Bigram Jaccard 相似去重排序用于明细与 TopK 精选
-  const topK = Math.max(4, Math.min(24, (opts.topK ?? 6) * 2));
+  const reqTopK = Math.max(0, Math.min(64, opts.topK ?? 6));
+  const topK = Math.max(8, Math.min(128, reqTopK * 2));
   const selected: Array<RawCandidate & { calibrated: number }> = [];
   for (const cand of passing) {
     if (selected.length >= topK) break;
@@ -1389,7 +1390,7 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
     selected.push(cand);
   }
 
-  const hits: StarMemAlgoRecallHit[] = selected.slice(0, 12).map((c) => ({
+  const hits: StarMemAlgoRecallHit[] = selected.slice(0, Math.max(12, reqTopK)).map((c) => ({
     docKey: c.idxDoc.doc.docKey,
     kind: c.idxDoc.doc.kind,
     floor: c.idxDoc.doc.floor,

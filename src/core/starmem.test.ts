@@ -26,11 +26,13 @@ import {
   createStarMemSerialQueue,
   createDefaultStarMemConfig,
   createEmptyStarMemArchive,
+  DEFAULT_SJC_STORY_CLOCK_PROMPT,
   detectCustomTagsInMessages,
   diffStarMemVectorHashes,
   extractClassicSummaryBlocks,
   extractClassicSummaryText,
   extractTimelineClockLabel,
+  extractVisibleStoryClockSpans,
   filterBranchVectorStoreItems,
   filterKnowingForPresent,
   findMissingLeadingStarMemEndFloor,
@@ -2648,5 +2650,85 @@ K4 | 删除 | 过时
     );
     expect(fused.get('tl:t16')!).toBeGreaterThan(0.72);
     expect(fused.get('tl:t22')).toBe(0.64);
+  });
+
+  it('supports <time-tracking> SJC-start / SJC-mid / SJC-end markers, visible chat spans, and raised recall & keepVisibleFloors limits', () => {
+    expect(DEFAULT_SJC_STORY_CLOCK_PROMPT).toContain('<time-tracking>');
+    expect(DEFAULT_SJC_STORY_CLOCK_PROMPT).toContain('SJC-mid');
+
+    const rawMes = [
+      '<!-- SJC-start | date=2025年12月14日 | weekday=周日 | time=22:10 -->',
+      '<think>推演时间推进</think>',
+      '陆承宥在公寓削完了最后一只木兔。',
+      '<!-- SJC-mid | date=2025年12月15日 | weekday=周一 | time=08:15 -->',
+      '天亮后院门外传来敲门声。',
+      '<!-- SJC-end | date=2025年12月15日 | weekday=周一 | time=08:40 -->',
+    ].join('\n');
+    const bodyAfterThink = [
+      '陆承宥在公寓削完了最后一只木兔。',
+      '<!-- SJC-mid | date=2025年12月15日 | weekday=周一 | time=08:15 -->',
+      '天亮后院门外传来敲门声。',
+      '<!-- SJC-end | date=2025年12月15日 | weekday=周一 | time=08:40 -->',
+    ].join('\n');
+
+    const parsed = parseSjcTimeMarkers(rawMes);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.mids).toHaveLength(1);
+    expect(parsed!.mids![0]?.date).toBe('2025年12月15日');
+    expect(formatFloorStoryTimeSpan(parsed!)).toBe(
+      '2025年12月14日 周日 22:10 → 2025年12月15日 周一 08:15 → 08:40',
+    );
+
+    const spans = extractVisibleStoryClockSpans(rawMes, bodyAfterThink);
+    expect(spans).not.toBeNull();
+    expect(spans!.headerLabel).toBe('2025年12月14日 周日 22:10 → 2025年12月15日 周一 08:40');
+    expect(spans!.midSpans).toHaveLength(1);
+    expect(spans!.midSpans[0]?.label).toBe('2025年12月15日 周一 08:15');
+
+    // 验证放宽后的召回条数（最高 64）与保留可见原文楼层数（最高 2000）
+    const hiCfg = normalizeStarMemConfig({
+      vectorRecallTopK: 48,
+      maxMemoriesPerChar: 20,
+      keepVisibleFloors: 360,
+      classicKeepFullFloors: 300,
+      maxDynamicTokens: 12000,
+      storyClockShowInChat: false,
+      storyClockCustomPrompt: '<time-tracking>custom</time-tracking>',
+    });
+    expect(hiCfg.vectorRecallTopK).toBe(48);
+    expect(hiCfg.maxMemoriesPerChar).toBe(20);
+    expect(hiCfg.keepVisibleFloors).toBe(360);
+    expect(hiCfg.classicKeepFullFloors).toBe(300);
+    expect(hiCfg.maxDynamicTokens).toBe(12000);
+    expect(hiCfg.storyClockShowInChat).toBe(false);
+    expect(hiCfg.storyClockCustomPrompt).toBe('<time-tracking>custom</time-tracking>');
+
+    // 当注入超过 16 条候选（如 25 条）且不限动态预算时，全量保留不被旧 16 条硬上限截断
+    const bigArchive = createEmptyStarMemArchive('char:big::c1', '陆承宥');
+    bigArchive.lastRecordedFloor = 100;
+    const semanticDocs = Array.from({ length: 25 }, (_, i) => {
+      const uniqueCjk = Array.from({ length: 10 }, (__, k) => String.fromCharCode(0x4e00 + i * 13 + k)).join('');
+      return {
+        docKey: `raw:${i + 1}:0`,
+        hash: i + 101,
+        kind: 'raw' as const,
+        owner: '陆承宥',
+        floor: i + 1,
+        text: `线索${i + 1}：${uniqueCjk}`,
+        presentAtTime: ['陆承宥', '楚曜'],
+      };
+    });
+    const semanticScores = new Map(semanticDocs.map((d, i) => [d.docKey, 0.92 - i * 0.01]));
+    const injected = buildStarMemInjectionPrompts(bigArchive, {
+      config: { ...hiCfg, vectorRecallTopK: 25, maxDynamicTokens: 0 },
+      userName: '楚曜',
+      mainCharName: '陆承宥',
+      latestUserInput: '回顾过往全部二十五段独立线索',
+      latestChatFloor: 110,
+      semanticDocs,
+      semanticScores,
+      semanticComplete: true,
+    });
+    expect(injected.semanticInjectedKeys).toHaveLength(25);
   });
 });

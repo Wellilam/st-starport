@@ -1,6 +1,5 @@
 import { createPortal } from 'preact/compat';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { registerHubMenu } from './hubBack';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { APP_NAME, ILLUSTRATION_NAME, MEMORY_NAME, VOICE_NAME } from '../core/name';
 import { charsTick } from '../shell/characters';
 import { ctx, currentCharacter } from '../st/st';
@@ -141,10 +140,6 @@ export function HubMastheadSwitcher({
           : current === 'hub'
             ? '星航台'
             : '当前对话');
-
-  useLayoutEffect(() => {
-    if (open) return registerHubMenu(() => setOpen(false));
-  }, [open]);
 
   useEffect(() => {
     if (!open) return;

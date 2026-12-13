@@ -13,6 +13,7 @@ import {
   buildDefaultClassicSummaryPrompt,
   cleanCharacterName,
   computeStoryDayIndex,
+  DEFAULT_SJC_STORY_CLOCK_PROMPT,
   extractTimelineClockLabel,
   filterKnowingForPresent,
   findMissingLeadingStarMemEndFloor,
@@ -63,6 +64,7 @@ import {
   importCurrentStarMemJsonText,
   importLegacyPluginMemoriesNow,
   isPresetProvidingClassicSummaryTag,
+  isPresetProvidingStoryClock,
   listOmittedStarMemFloors,
   listStarMemChannelOptions,
   listStarMemRerankChannelOptions,
@@ -101,6 +103,7 @@ import {
   updateStarMemConfig,
 } from '../../tools/starmem/engine';
 import { apiLiveTick, ensureApiVaultLoaded } from '../../tools/studio/apiVault';
+import { refreshStoryClockDisplay } from '../../tools/thinkFold';
 import { Empty, Tag, Toggle } from '../common';
 import { MoreMenu, type MoreItem } from '../Menu';
 import { SearchField } from '../SearchField';
@@ -2213,6 +2216,105 @@ function ThreadEditForm(props: {
 
 // ------------------------------------------------ 5. 记忆与注入设置分页（喵喵大王风格收纳卡 + 胶囊代替下拉框，一屏看完） ---
 
+function StarMemNumInput(props: {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled?: boolean;
+  title?: string;
+  onCommit: (next: number) => number | void;
+}) {
+  const [draft, setDraft] = useState(String(props.value));
+  const focusedRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const latestDraftRef = useRef(String(props.value));
+  const onCommitRef = useRef(props.onCommit);
+  onCommitRef.current = props.onCommit;
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      const s = String(props.value);
+      setDraft(s);
+      latestDraftRef.current = s;
+      dirtyRef.current = false;
+    }
+  }, [props.value]);
+
+  const commitRaw = (raw: string, clampOutOfRange: boolean): number | undefined => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return undefined;
+    if (!clampOutOfRange) {
+      if (typeof props.min === 'number' && parsed < props.min) return undefined;
+      if (typeof props.max === 'number' && parsed > props.max) return undefined;
+    }
+    let finalNum = parsed;
+    if (typeof props.min === 'number' && finalNum < props.min) finalNum = props.min;
+    if (typeof props.max === 'number' && finalNum > props.max) finalNum = props.max;
+    dirtyRef.current = false;
+    const ret = onCommitRef.current(finalNum);
+    return typeof ret === 'number' ? ret : finalNum;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (dirtyRef.current) {
+        commitRaw(latestDraftRef.current, true);
+      }
+    };
+  }, []);
+
+  return (
+    <input
+      class="text_pole"
+      type="number"
+      min={props.min}
+      max={props.max}
+      step={props.step}
+      disabled={props.disabled}
+      title={props.title}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onInput={(e) => {
+        const raw = (e.currentTarget as HTMLInputElement).value;
+        setDraft(raw);
+        latestDraftRef.current = raw;
+        dirtyRef.current = true;
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          commitRaw(raw, false);
+        }, 320);
+      }}
+      onBlur={(e) => {
+        focusedRef.current = false;
+        const raw = (e.currentTarget as HTMLInputElement).value;
+        latestDraftRef.current = raw;
+        if (!raw.trim() || !Number.isFinite(Number(raw.trim()))) {
+          dirtyRef.current = false;
+          setDraft(String(props.value));
+          return;
+        }
+        const saved = commitRaw(raw, true);
+        setDraft(String(typeof saved === 'number' ? saved : props.value));
+      }}
+    />
+  );
+}
+
 function StarMemSettingsSection() {
   void starMemTick.value;
   void apiLiveTick.value;
@@ -2242,6 +2344,7 @@ function StarMemSettingsSection() {
   const [customScribeDraft, setCustomScribeDraft] = useState(cfg.customScribePrompt);
   const [classicTagDraft, setClassicTagDraft] = useState(cfg.classicSummaryTag);
   const [classicPromptDraft, setClassicPromptDraft] = useState(cfg.classicCustomPrompt);
+  const [sjcPromptDraft, setSjcPromptDraft] = useState(cfg.storyClockCustomPrompt);
   const [vecUrlDraft, setVecUrlDraft] = useState(cfg.vectorCustomUrl);
   const [siliconKeyDraft, setSiliconKeyDraft] = useState(cfg.vectorSiliconKey);
   const [vecKeyDraft, setVecKeyDraft] = useState(cfg.vectorCustomKey);
@@ -2258,7 +2361,16 @@ function StarMemSettingsSection() {
     setCustomScribeDraft(cfg.customScribePrompt);
     setClassicTagDraft(cfg.classicSummaryTag);
     setClassicPromptDraft(cfg.classicCustomPrompt);
-  }, [cfg.excludeTags, cfg.extractTags, cfg.excludeRegex, cfg.customScribePrompt, cfg.classicSummaryTag, cfg.classicCustomPrompt]);
+    setSjcPromptDraft(cfg.storyClockCustomPrompt);
+  }, [
+    cfg.excludeTags,
+    cfg.extractTags,
+    cfg.excludeRegex,
+    cfg.customScribePrompt,
+    cfg.classicSummaryTag,
+    cfg.classicCustomPrompt,
+    cfg.storyClockCustomPrompt,
+  ]);
 
   useEffect(() => {
     setVecUrlDraft(cfg.vectorCustomUrl);
@@ -2292,6 +2404,7 @@ function StarMemSettingsSection() {
       customScribePrompt?: string;
       classicSummaryTag?: string;
       classicCustomPrompt?: string;
+      storyClockCustomPrompt?: string;
     },
     immediate = false,
   ) => {
@@ -2309,6 +2422,7 @@ function StarMemSettingsSection() {
           ...(next.customScribePrompt !== undefined ? { customScribePrompt: next.customScribePrompt } : {}),
           ...(next.classicSummaryTag !== undefined ? { classicSummaryTag: next.classicSummaryTag } : {}),
           ...(next.classicCustomPrompt !== undefined ? { classicCustomPrompt: next.classicCustomPrompt } : {}),
+          ...(next.storyClockCustomPrompt !== undefined ? { storyClockCustomPrompt: next.storyClockCustomPrompt } : {}),
         }),
         { flush: true },
       );
@@ -2371,6 +2485,23 @@ function StarMemSettingsSection() {
   const dreamMeta = cfg.autoDream
     ? `每 ${cfg.dreamFloorInterval} 楼 · 闲置 ${cfg.dreamIdleMinutes} 分`
     : '仅手动';
+
+  const presetHasSjc = useMemo(
+    () => isPresetProvidingStoryClock(),
+    [starMemTick.value, chatTick.value, charsTick.value],
+  );
+  const sjcFoldMeta = [
+    !cfg.storyClockEnabled
+      ? '不注入'
+      : cfg.injectionMode === 'macro-only'
+        ? '仅宏调用'
+        : presetHasSjc
+          ? '预设自带'
+          : cfg.storyClockCustomPrompt
+            ? '自定义指令'
+            : '自动注入',
+    cfg.storyClockShowInChat ? '气泡可见' : '隐形注释',
+  ].join(' · ');
 
   const customVecShortName = (cfg.vectorCustomModel || 'bge-m3').split('/').pop() || 'bge-m3';
   const vectorSourceShort =
@@ -2493,18 +2624,14 @@ function StarMemSettingsSection() {
                 <span class="stm-mem-field-title">旧楼去正文留摘要</span>
                 <label class="stm-mem-step-inline">
                   <span>保留最近</span>
-                  <input
-                    class="text_pole"
-                    type="number"
+                  <StarMemNumInput
                     min={2}
-                    max={80}
-                    value={String(cfg.classicKeepFullFloors)}
-                    onChange={(e) =>
-                      updateStarMemConfig(
-                        (p) => ({ ...p, classicKeepFullFloors: Number((e.currentTarget as HTMLInputElement).value) || 12 }),
-                        { flush: true },
-                      )
-                    }
+                    max={2000}
+                    value={cfg.classicKeepFullFloors}
+                    onCommit={(n) => {
+                      updateStarMemConfig((p) => ({ ...p, classicKeepFullFloors: n }), { flush: true });
+                      return getStarMemConfig().classicKeepFullFloors;
+                    }}
                   />
                   <span>楼全文</span>
                 </label>
@@ -2574,19 +2701,15 @@ function StarMemSettingsSection() {
             <span class="stm-mem-field-title">记录频率与时机</span>
             <label class="stm-mem-step-inline">
               <span>每满</span>
-              <input
-                class="text_pole"
-                type="number"
+              <StarMemNumInput
                 min={1}
-                max={200}
+                max={500}
                 disabled={cfg.triggerMode === 'manual'}
-                value={String(cfg.floorInterval)}
-                onChange={(e) =>
-                  updateStarMemConfig(
-                    (p) => ({ ...p, floorInterval: Number((e.currentTarget as HTMLInputElement).value) || 10 }),
-                    { flush: true },
-                  )
-                }
+                value={cfg.floorInterval}
+                onCommit={(n) => {
+                  updateStarMemConfig((p) => ({ ...p, floorInterval: n }), { flush: true });
+                  return getStarMemConfig().floorInterval;
+                }}
               />
               <span>楼记录</span>
             </label>
@@ -2868,37 +2991,29 @@ function StarMemSettingsSection() {
 
             <div class="stm-mem-form-row is-num-grid">
               <label class="stm-mem-field">
-                <span>触发楼层跨度（15~300）</span>
-                <input
-                  class="text_pole"
-                  type="number"
+                <span>触发楼层跨度（15~1000）</span>
+                <StarMemNumInput
                   min={15}
-                  max={300}
+                  max={1000}
                   disabled={!cfg.autoDream}
-                  value={String(cfg.dreamFloorInterval)}
-                  onChange={(e) =>
-                    updateStarMemConfig(
-                      (p) => ({ ...p, dreamFloorInterval: Number((e.currentTarget as HTMLInputElement).value) || 40 }),
-                      { flush: true },
-                    )
-                  }
+                  value={cfg.dreamFloorInterval}
+                  onCommit={(n) => {
+                    updateStarMemConfig((p) => ({ ...p, dreamFloorInterval: n }), { flush: true });
+                    return getStarMemConfig().dreamFloorInterval;
+                  }}
                 />
               </label>
               <label class="stm-mem-field">
                 <span>闲置等待分钟（1~30）</span>
-                <input
-                  class="text_pole"
-                  type="number"
+                <StarMemNumInput
                   min={1}
                   max={30}
                   disabled={!cfg.autoDream}
-                  value={String(cfg.dreamIdleMinutes)}
-                  onChange={(e) =>
-                    updateStarMemConfig(
-                      (p) => ({ ...p, dreamIdleMinutes: Number((e.currentTarget as HTMLInputElement).value) || 3 }),
-                      { flush: true },
-                    )
-                  }
+                  value={cfg.dreamIdleMinutes}
+                  onCommit={(n) => {
+                    updateStarMemConfig((p) => ({ ...p, dreamIdleMinutes: n }), { flush: true });
+                    return getStarMemConfig().dreamIdleMinutes;
+                  }}
                 />
               </label>
             </div>
@@ -2915,6 +3030,100 @@ function StarMemSettingsSection() {
               >
                 立即睡眠整理
               </button>
+            </div>
+          </div>
+        </MemFold>
+
+        <MemFold title="故事时间戳（SJC 时间树锚点）" meta={sjcFoldMeta}>
+          <div class="stm-mem-fold-stack">
+            <div class="stm-mem-set-row">
+              <div class="stm-mem-set-text">
+                <span>注入 SJC 故事时间戳指令</span>
+                <small>
+                  在回复首尾与中途跳时处写入 <code>SJC-start / SJC-mid / SJC-end</code> 注释以校准舞台日期与时间树；检测到预设已含{' '}
+                  <code>&lt;time-tracking&gt;</code> 或同类标记时自动避让（宏模式可用 <code>{'{{starmem_clock}}'}</code>）
+                </small>
+              </div>
+              <Toggle
+                checked={cfg.storyClockEnabled}
+                onChange={(v) => updateStarMemConfig((p) => ({ ...p, storyClockEnabled: v }), { flush: true })}
+              />
+            </div>
+
+            <div class="stm-mem-set-row">
+              <div class="stm-mem-set-text">
+                <span>在聊天气泡中显示故事时间条</span>
+                <small>将原本隐形的 SJC / SDC / QQJ 时间戳注释渲染为楼层顶部起止时间胶囊与正文中途跳时分隔签；关闭后恢复纯隐形注释</small>
+              </div>
+              <Toggle
+                checked={cfg.storyClockShowInChat}
+                onChange={(v) => {
+                  updateStarMemConfig((p) => ({ ...p, storyClockShowInChat: v }), { flush: true });
+                  setTimeout(() => refreshStoryClockDisplay(), 20);
+                }}
+              />
+            </div>
+
+            {presetHasSjc && cfg.storyClockEnabled && cfg.injectionMode !== 'macro-only' && (
+              <small class="stn-muted">
+                检测到当前对话预设或角色卡已自带时间戳规则，星忆已自动避让不重复注入，但仍会照常解析时间树并支持气泡时间条显示。
+              </small>
+            )}
+
+            <div class="stm-mem-field">
+              <div class="stm-mem-card-head">
+                <span>SJC 时间戳提示词（留空使用内置 &lt;time-tracking&gt; 规则）</span>
+                <span class="stm-mem-form-btn-pair">
+                  <button
+                    type="button"
+                    class="stm-mem-link-btn"
+                    onClick={() => {
+                      const txt = sjcPromptDraft.trim() || DEFAULT_SJC_STORY_CLOCK_PROMPT;
+                      void navigator?.clipboard?.writeText?.(txt).then(
+                        () => toast('success', '已复制 SJC 时间戳提示词，可直接粘贴进预设条目', MEMORY_NAME),
+                        () => toast('info', '未能写入剪贴板，请直接在下方文本框复制', MEMORY_NAME),
+                      );
+                    }}
+                  >
+                    复制提示词
+                  </button>
+                  {sjcPromptDraft.trim() ? (
+                    <button
+                      type="button"
+                      class="stm-mem-link-btn"
+                      onClick={() => {
+                        setSjcPromptDraft('');
+                        scheduleFilterCommit({ storyClockCustomPrompt: '' }, true);
+                      }}
+                    >
+                      恢复默认
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      class="stm-mem-link-btn"
+                      onClick={() => {
+                        setSjcPromptDraft(DEFAULT_SJC_STORY_CLOCK_PROMPT);
+                        scheduleFilterCommit({ storyClockCustomPrompt: DEFAULT_SJC_STORY_CLOCK_PROMPT }, true);
+                      }}
+                    >
+                      填入默认模板编辑
+                    </button>
+                  )}
+                </span>
+              </div>
+              <textarea
+                class="text_pole"
+                rows={7}
+                value={sjcPromptDraft}
+                placeholder={DEFAULT_SJC_STORY_CLOCK_PROMPT}
+                onInput={(e) => {
+                  const val = (e.currentTarget as HTMLTextAreaElement).value;
+                  setSjcPromptDraft(val);
+                  scheduleFilterCommit({ storyClockCustomPrompt: val });
+                }}
+                onBlur={(e) => scheduleFilterCommit({ storyClockCustomPrompt: (e.currentTarget as HTMLTextAreaElement).value }, true)}
+              />
             </div>
           </div>
         </MemFold>
@@ -3259,60 +3468,53 @@ function StarMemSettingsSection() {
                     <div class="stm-mem-form-row">
                       <label class="stm-mem-field">
                         <span>相关性门槛（0.1~0.9）</span>
-                        <input
-                          class="text_pole"
-                          type="number"
+                        <StarMemNumInput
                           min={0.1}
                           max={0.9}
                           step={0.02}
-                          value={String(cfg.vectorMinScore)}
-                          onChange={(e) =>
-                            updateStarMemConfig(
-                              (p) => ({ ...p, vectorMinScore: Number((e.currentTarget as HTMLInputElement).value) || 0.42 }),
-                              { flush: true },
-                            )
-                          }
+                          value={cfg.vectorMinScore}
+                          onCommit={(n) => {
+                            updateStarMemConfig((p) => ({ ...p, vectorMinScore: n }), { flush: true });
+                            return getStarMemConfig().vectorMinScore;
+                          }}
                         />
                       </label>
                       <label class="stm-mem-field">
-                        <span>最多召回条数</span>
-                        <input
-                          class="text_pole"
-                          type="number"
+                        <span>最多召回条数（0~64）</span>
+                        <StarMemNumInput
                           min={0}
-                          max={16}
-                          value={String(cfg.vectorRecallTopK)}
-                          onChange={(e) =>
-                            updateStarMemConfig(
-                              (p) => ({ ...p, vectorRecallTopK: Number((e.currentTarget as HTMLInputElement).value) }),
-                              { flush: true },
-                            )
-                          }
+                          max={64}
+                          value={cfg.vectorRecallTopK}
+                          onCommit={(n) => {
+                            updateStarMemConfig((p) => ({ ...p, vectorRecallTopK: n }), { flush: true });
+                            return getStarMemConfig().vectorRecallTopK;
+                          }}
                         />
                       </label>
                       {cfg.vectorEnabled && (
                         <label class="stm-mem-field">
                           <span>最长等待（秒）</span>
-                          <input
-                            class="text_pole"
-                            type="number"
+                          <StarMemNumInput
                             min={1}
                             max={15}
                             step={0.5}
-                            value={String(cfg.vectorTimeoutMs / 1000)}
-                            onChange={(e) =>
+                            value={cfg.vectorTimeoutMs / 1000}
+                            onCommit={(n) => {
                               updateStarMemConfig(
-                                (p) => ({
-                                  ...p,
-                                  vectorTimeoutMs: Math.round((Number((e.currentTarget as HTMLInputElement).value) || 3) * 1000),
-                                }),
+                                (p) => ({ ...p, vectorTimeoutMs: Math.round(n * 1000) }),
                                 { flush: true },
-                              )
-                            }
+                              );
+                              return getStarMemConfig().vectorTimeoutMs / 1000;
+                            }}
                           />
                         </label>
                       )}
                     </div>
+                    {cfg.vectorRecallTopK > 12 && cfg.maxDynamicTokens > 0 && cfg.maxDynamicTokens <= 1500 && (
+                      <small class="stn-muted">
+                        提示：当前最多召回设为 {cfg.vectorRecallTopK} 条，若希望高条数全部注入不被预算裁剪，可在下方「省流与注入设置」同步调高「动态块上限」（或填 0 不限）。
+                      </small>
+                    )}
                   </div>
                 </MemFold>
 
@@ -3436,70 +3638,56 @@ function StarMemSettingsSection() {
             <div class="stm-mem-form-row is-num-grid">
               <label class="stm-mem-field">
                 <span>{cfg.injectionMode === 'macro-only' ? '动态注入深度（按宏位置）' : '动态注入深度'}</span>
-                <input
-                  class="text_pole"
-                  type="number"
+                <StarMemNumInput
                   min={0}
                   max={8}
                   disabled={cfg.injectionMode === 'macro-only'}
                   title={cfg.injectionMode === 'macro-only' ? '仅在「自动注入」模式下生效；宏模式按预设中放置宏的位置展开' : undefined}
-                  value={String(cfg.dynamicDepth)}
-                  onChange={(e) =>
-                    updateStarMemConfig(
-                      (p) => ({ ...p, dynamicDepth: Number((e.currentTarget as HTMLInputElement).value) }),
-                      { flush: true },
-                    )
-                  }
+                  value={cfg.dynamicDepth}
+                  onCommit={(n) => {
+                    updateStarMemConfig((p) => ({ ...p, dynamicDepth: n }), { flush: true });
+                    return getStarMemConfig().dynamicDepth;
+                  }}
                 />
               </label>
               <label class="stm-mem-field">
-                <span>每人召回条数</span>
-                <input
-                  class="text_pole"
-                  type="number"
+                <span>每人召回条数（2~24）</span>
+                <StarMemNumInput
                   min={2}
-                  max={12}
-                  value={String(cfg.maxMemoriesPerChar)}
-                  onChange={(e) =>
-                    updateStarMemConfig(
-                      (p) => ({ ...p, maxMemoriesPerChar: Number((e.currentTarget as HTMLInputElement).value) || 5 }),
-                      { flush: true },
-                    )
-                  }
+                  max={24}
+                  value={cfg.maxMemoriesPerChar}
+                  onCommit={(n) => {
+                    updateStarMemConfig((p) => ({ ...p, maxMemoriesPerChar: n }), { flush: true });
+                    return getStarMemConfig().maxMemoriesPerChar;
+                  }}
                 />
               </label>
               <label class="stm-mem-field">
                 <span>冻结滚动周期</span>
-                <input
-                  class="text_pole"
-                  type="number"
+                <StarMemNumInput
                   min={6}
                   max={40}
                   disabled={!cfg.enableStaticEpoch}
-                  value={String(cfg.epochSize)}
-                  onChange={(e) =>
-                    updateStarMemConfig(
-                      (p) => ({ ...p, epochSize: Number((e.currentTarget as HTMLInputElement).value) || 12 }),
-                      { flush: true },
-                    )
-                  }
+                  value={cfg.epochSize}
+                  onCommit={(n) => {
+                    updateStarMemConfig((p) => ({ ...p, epochSize: n }), { flush: true });
+                    return getStarMemConfig().epochSize;
+                  }}
                 />
               </label>
               <label class="stm-mem-field">
                 <span>动态块上限（0 不限）</span>
-                <input
-                  class="text_pole"
-                  type="number"
+                <StarMemNumInput
                   min={0}
-                  max={6000}
+                  max={20000}
                   step={100}
-                  value={String(cfg.maxDynamicTokens)}
-                  onChange={(e) => {
-                    const rawVal = Number((e.currentTarget as HTMLInputElement).value);
+                  value={cfg.maxDynamicTokens}
+                  onCommit={(n) => {
                     updateStarMemConfig(
-                      (p) => ({ ...p, maxDynamicTokens: rawVal === 0 ? 0 : rawVal || 1500 }),
+                      (p) => ({ ...p, maxDynamicTokens: n === 0 ? 0 : n }),
                       { flush: true },
                     );
+                    return getStarMemConfig().maxDynamicTokens;
                   }}
                 />
               </label>
@@ -3525,19 +3713,15 @@ function StarMemSettingsSection() {
 
             {cfg.autoHideOldFloors && (
               <label class="stm-mem-field">
-                <span>末尾保留可见原文楼层数（4~120，默认 20）</span>
-                <input
-                  class="text_pole"
-                  type="number"
-                  min={4}
-                  max={120}
-                  value={String(cfg.keepVisibleFloors)}
-                  onChange={(e) =>
-                    updateStarMemConfig(
-                      (p) => ({ ...p, keepVisibleFloors: Number((e.currentTarget as HTMLInputElement).value) || 20 }),
-                      { flush: true },
-                    )
-                  }
+                <span>末尾保留可见原文楼层数（2~2000，默认 20）</span>
+                <StarMemNumInput
+                  min={2}
+                  max={2000}
+                  value={cfg.keepVisibleFloors}
+                  onCommit={(n) => {
+                    updateStarMemConfig((p) => ({ ...p, keepVisibleFloors: n }), { flush: true });
+                    return getStarMemConfig().keepVisibleFloors;
+                  }}
                 />
               </label>
             )}
@@ -3561,17 +3745,6 @@ function StarMemSettingsSection() {
               <Toggle
                 checked={cfg.enableStaticEpoch}
                 onChange={(v) => updateStarMemConfig((p) => ({ ...p, enableStaticEpoch: v }), { flush: true })}
-              />
-            </div>
-
-            <div class="stm-mem-set-row">
-              <div class="stm-mem-set-text">
-                <span>注入隐形故事时间戳（SJC）</span>
-                <small>在正文首尾附加对读者不可见的 HTML 时间注释以驱动时间树与舞台日期；检测到七日历或千千结同类标记时自动避让</small>
-              </div>
-              <Toggle
-                checked={cfg.storyClockEnabled}
-                onChange={(v) => updateStarMemConfig((p) => ({ ...p, storyClockEnabled: v }), { flush: true })}
               />
             </div>
           </div>
