@@ -18,13 +18,16 @@ export function galleryFileName(url: string): string {
 
 /** 只在用户点开时读取本地原图元数据，不请求生图/识图模型。切图卸载旧图的请求与复制状态。 */
 function PromptView({ url, item }: { url: string; item?: MessageIllustration }) {
-  const [prompt, setPrompt] = useState<string | null>(item?.assembled?.fullPrompt || item?.assembled?.basePrompt || null);
+  const [prompt, setPrompt] = useState<string | null>(
+    item?.assembled?.fullPrompt || item?.assembled?.basePrompt || null,
+  );
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (prompt !== null) return;
     const controller = new AbortController();
     const read = async () => {
-      if (new URL(url, location.href).origin !== location.origin) return '';
+      const parsedUrl = new URL(url, location.href);
+      if (parsedUrl.origin !== location.origin && parsedUrl.protocol !== 'blob:' && parsedUrl.protocol !== 'data:') return '';
       const response = await fetch(url, { signal: controller.signal });
       if (!response.ok) return '';
       const parsed = await inspectImageBlob(await response.blob());
