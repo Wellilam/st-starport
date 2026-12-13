@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.4.js",
-  "css": "dist/style-3.4.4.css",
+  "js": "dist/entry-3.4.5.js",
+  "css": "dist/style-3.4.5.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.4",
+  "version": "3.4.5",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "来自喵喵大王的更新！🐱 恢复第三方主题的批量预览、导出、删除和备份管理，以及 12 套内置配色；保留星绘自动出图、导演模型和星忆的最新修复。"
+  "stn_whats_new": "星港 3.4.5：星忆 SJC 故事时间戳气泡内显示样式升级为居中渐变细线与四芒星书签分隔签（✦ 日期 · 星期 · 时间 ✦），支持 SJC-start / SJC-mid / SJC-end 原位渲染与预设显示正则自动避让。"
 }

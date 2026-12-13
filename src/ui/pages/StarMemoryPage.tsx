@@ -3053,7 +3053,7 @@ function StarMemSettingsSection() {
             <div class="stm-mem-set-row">
               <div class="stm-mem-set-text">
                 <span>在聊天气泡中显示故事时间条</span>
-                <small>将原本隐形的 SJC / SDC / QQJ 时间戳注释渲染为楼层顶部起止时间胶囊与正文中途跳时分隔签；关闭后恢复纯隐形注释</small>
+                <small>将原本隐形的 SJC / SDC / QQJ 时间戳原位渲染为「&#10022; 日期 · 星期 · 时间 &#10022;」四芒星书签分隔线（已有正则美化时自动避让；关闭后恢复纯隐形注释）</small>
               </div>
               <Toggle
                 checked={cfg.storyClockShowInChat}
