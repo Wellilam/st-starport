@@ -85,7 +85,8 @@ describe('preset/worldbook library + theme beautification V2 redesign contracts'
 
     expect(styleCss).not.toContain('--g0');
     expect(styleCss).not.toContain('--stnd-bg0');
-    expect(styleCss).toContain('html.stn-look.stn-look-light :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-nai-sheet, .stm-para-sheet, .stn-float-menu, .stn-asheet, .st-ps-flat-popover, .stm-gtab-drawer, .stm-gtab-cust-dialog, .stm-drawer-sheet, .stm-fsp-overlay, .stm-org-drag-ghost)');
+    expect(styleCss).toContain('html.stn-look.stn-look-light :is(.stn-panel, .stn-sheet, .stm-modal-card, .stm-nai-sheet, .stm-para-sheet, .stn-float-menu, .stn-asheet, .st-ps-flat-popover, .stm-gtab-drawer, .stm-gtab-cust-dialog, .stm-drawer-sheet, .stm-fsp-overlay, .stm-org-drag-ghost');
+    expect(styleCss).toContain('.stm-hub-switch-popover');
     expect(styleCss).toContain(':is(.stn-sheet-body, .stn-body):has(> .stn-page > .stm-resource-tabs)');
     expect(toolboxTsx).toContain("const orgCtrl = useOrganize('preset');");
     expect(toolboxTsx).toContain("const orgCtrl = useOrganize('world');");

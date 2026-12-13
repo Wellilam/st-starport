@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.1.js",
-  "css": "dist/style-3.4.1.css",
+  "js": "dist/entry-3.4.2.js",
+  "css": "dist/style-3.4.2.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.1：修复第三方浅色与自定义主题下顶栏工作台切换下拉菜单及外挂弹窗底色透明穿透问题。"
+  "stn_whats_new": "星港 3.4.2：修复星忆局部重修误清空前序节点、跨界合卷章节与重修前快照覆盖问题；新增零 LLM 五通道混合算法召回（免配置跨百楼召回往事与原话，支持向量双擎融合）；优化仅用宏模式下的注入深度说明。"
 }

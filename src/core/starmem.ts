@@ -9,7 +9,32 @@
  */
 
 import { parseHybridQuery, type HybridSearchDoc } from './hybridSearch';
+import {
+  clearStarMemAlgoRecallCache,
+  fuseAlgoAndVectorScores,
+  runStarMemHybridAlgoRecall,
+  STARMEM_CONCEPT_SLOTS,
+  type RunStarMemAlgoRecallOptions,
+  type StarMemAlgoQueryIntent,
+  type StarMemAlgoQueryTurn,
+  type StarMemAlgoRecallHit,
+  type StarMemAlgoRecallResult,
+  type StarMemConceptSlot,
+} from './starmemAlgoRecall';
 import { estimateTokens } from './text';
+
+export {
+  clearStarMemAlgoRecallCache,
+  fuseAlgoAndVectorScores,
+  runStarMemHybridAlgoRecall,
+  STARMEM_CONCEPT_SLOTS,
+  type RunStarMemAlgoRecallOptions,
+  type StarMemAlgoQueryIntent,
+  type StarMemAlgoQueryTurn,
+  type StarMemAlgoRecallHit,
+  type StarMemAlgoRecallResult,
+  type StarMemConceptSlot,
+};
 
 export type StarMemRecordEngine = 'scribe' | 'classic-summary';
 export type StarMemTriggerMode = 'after-next-user' | 'immediate' | 'manual';
@@ -125,7 +150,7 @@ export interface StarMemSnapshotState {
 
 export interface StarMemSnapshot {
   id?: string;
-  kind?: 'record' | 'dream';
+  kind?: 'record' | 'dream' | 'repair';
   floor: number;
   createdAt: string;
   label: string;
@@ -202,6 +227,8 @@ export interface StarMemConfig {
   maxDynamicTokens: number;
   /** 是否在聊天末尾 Depth 0 注入隐形故事时间戳指令（SJC-start / SJC-end HTML 注释，驱动时间树与舞台日期；检测到同款标记自动避让） */
   storyClockEnabled: boolean;
+  /** 是否启用零 LLM 五通道混合算法召回（实体别称 + 多字段 BM25F + 10 组叙事概念槽 + 1-hop PMI 共现图 + 近 2 轮指代消解，默认开启，零接口消耗） */
+  algoRecallEnabled: boolean;
   /** 是否开启「语义向量（Embedding）+ BM25」双路混合召回 */
   vectorEnabled: boolean;
   /** 向量来源：'siliconflow'（硅基流动，默认）| 'st-transformers'（酒馆本地模型，仅英文）| 'st-native'（酒馆原生配置）| 'vault:<id>'（连接库向量渠道）| 'custom-openai'（自定义 /v1/embeddings） */
@@ -287,6 +314,7 @@ export function createDefaultStarMemConfig(): StarMemConfig {
     injectionRole: 'system',
     maxDynamicTokens: 1500,
     storyClockEnabled: true,
+    algoRecallEnabled: true,
     vectorEnabled: false,
     vectorChannelId: 'siliconflow',
     vectorSiliconKey: '',
@@ -372,6 +400,7 @@ export function normalizeStarMemConfig(raw: Partial<StarMemConfig> | null | unde
     injectionRole: injRole === 'user' ? 'user' : 'system',
     maxDynamicTokens,
     storyClockEnabled: raw.storyClockEnabled !== false,
+    algoRecallEnabled: raw.algoRecallEnabled !== false,
     vectorEnabled: Boolean(raw.vectorEnabled),
     vectorChannelId:
       typeof raw.vectorChannelId === 'string' && raw.vectorChannelId.trim()
@@ -653,6 +682,12 @@ export function compactStarMemSnapshots(rawSnapshots: readonly StarMemSnapshot[]
     }
     return -1;
   })();
+  const lastRepairInOlderIdx = (() => {
+    for (let i = older.length - 1; i >= 0; i--) {
+      if (older[i]?.kind === 'repair') return i;
+    }
+    return -1;
+  })();
 
   const keptOlder: StarMemSnapshot[] = [];
   let lastKeptFloor = Number.NEGATIVE_INFINITY;
@@ -661,8 +696,9 @@ export function compactStarMemSnapshots(rawSnapshots: readonly StarMemSnapshot[]
     const snap = older[i]!;
     const isFirst = i === 0;
     const isLatestOlderDream = i === lastDreamInOlderIdx;
+    const isLatestOlderRepair = i === lastRepairInOlderIdx;
     const farEnough = snap.floor - lastKeptFloor >= MILESTONE_SNAPSHOT_FLOOR_GAP;
-    if (isFirst || isLatestOlderDream || farEnough) {
+    if (isFirst || isLatestOlderDream || isLatestOlderRepair || farEnough) {
       keptOlder.push(snap);
       lastKeptFloor = Math.max(lastKeptFloor, snap.floor);
     }
@@ -2254,7 +2290,7 @@ export function takeStarMemSnapshot(
   archive: StarMemArchive,
   floor: number,
   label = '',
-  kind: 'record' | 'dream' = 'record',
+  kind: 'record' | 'dream' | 'repair' = 'record',
 ): void {
   const snapState: StarMemSnapshotState = deepCloneState({
     lastRecordedFloor: archive.lastRecordedFloor,
@@ -2268,7 +2304,7 @@ export function takeStarMemSnapshot(
     chapters: archive.chapters,
     threads: archive.threads,
   });
-  // 同类型同楼层重跑时替换旧快照，但「记录前快照」与「睡眠整理前快照」彼此独立共存
+  // 同类型同楼层重跑时替换旧快照，但「记录前快照」「重修前快照」「睡眠整理前快照」彼此独立共存，严禁互相覆盖
   const filtered = archive.snapshots.filter(
     (s) => !(s.floor === floor && (s.kind ?? 'record') === kind),
   );
@@ -2277,7 +2313,13 @@ export function takeStarMemSnapshot(
     kind,
     floor,
     createdAt: new Date().toISOString(),
-    label: label || (kind === 'dream' ? `第 ${floor} 楼睡眠整理前快照` : `第 ${floor} 楼记录前快照`),
+    label:
+      label ||
+      (kind === 'dream'
+        ? `第 ${floor} 楼睡眠整理前快照`
+        : kind === 'repair'
+          ? `第 ${floor} 楼重修前快照`
+          : `第 ${floor} 楼记录前快照`),
     state: snapState,
   });
   archive.snapshots = compactStarMemSnapshots(filtered);
@@ -3105,15 +3147,28 @@ export function buildStarMemInjectionPrompts(
   archive: StarMemArchive,
   opts: {
     config: Pick<StarMemConfig, 'enableStaticEpoch' | 'maxMemoriesPerChar'> &
-      Partial<Pick<StarMemConfig, 'recordEngine' | 'summaryOnlyMode' | 'floorInterval' | 'maxDynamicTokens' | 'vectorRecallTopK' | 'vectorMinScore'>>;
+      Partial<
+        Pick<
+          StarMemConfig,
+          | 'recordEngine'
+          | 'summaryOnlyMode'
+          | 'floorInterval'
+          | 'maxDynamicTokens'
+          | 'algoRecallEnabled'
+          | 'vectorRecallTopK'
+          | 'vectorMinScore'
+        >
+      >;
     userName: string;
     mainCharName: string;
     latestUserInput: string;
+    /** 近 2 轮非系统对话（供零 LLM 混合算法召回做指代消解与上下文门控） */
+    recentTurns?: readonly StarMemAlgoQueryTurn[];
     /** 当前聊天最新消息楼层号（用于标注「尚未入档的最新对话以原文为准」及跳过刚聊过的末尾原文楼层） */
     latestChatFloor?: number;
     /** 当前聊天中已被设为 `is_system=true` 隐藏的楼层集合（古法模式下用于区分已在原消息位发送的摘要与已隐藏可被召回的早期摘要） */
     hiddenFloors?: ReadonlySet<number>;
-    /** 可选的向量 / Rerank 语义相关性分数表（键为 docKey，值为 0~1 相关性） */
+    /** 可选的向量 / Rerank / 混合算法相关性分数表（键为 docKey，值为 0~1 相关性） */
     semanticScores?: ReadonlyMap<string, number>;
     /** semanticScores 是否覆盖了全部候选（本地向量库为 true） */
     semanticComplete?: boolean;
@@ -3134,11 +3189,47 @@ export function buildStarMemInjectionPrompts(
     ...Object.keys(archive.characters),
     ...Object.values(archive.characters).flatMap((c) => c.aliases ?? []),
   ];
+
+  const baseMemCap = Math.max(1, opts.config.maxMemoriesPerChar || 5);
+  const baseSemanticTopK = Math.max(0, Math.min(16, opts.config.vectorRecallTopK ?? 6));
+  const semanticMinScore = opts.config.vectorMinScore ?? 0.42;
+
+  // 若调用方尚未提供外部语义分数且开启了零 LLM 混合算法召回，则在通过防天眼过滤的安全池上即时计算五通道混合分
+  let effectiveSemanticScores = opts.semanticScores;
+  let prefilteredSemanticPool: StarMemVectorDoc[] | null = null;
+  if (!effectiveSemanticScores && opts.config.algoRecallEnabled && opts.latestUserInput.trim()) {
+    prefilteredSemanticPool = filterStarMemVectorDocsForScene(
+      archive,
+      opts.semanticDocs ?? collectStarMemVectorDocs(archive),
+      {
+        userName: opts.userName,
+        mainCharName: opts.mainCharName,
+        latestUserInput: opts.latestUserInput,
+      },
+    );
+    if (prefilteredSemanticPool.length > 0) {
+      const algoRes = runStarMemHybridAlgoRecall({
+        archive,
+        docs: prefilteredSemanticPool,
+        currentInput: opts.latestUserInput,
+        recentTurns: opts.recentTurns,
+        locationHint: summaryOnly ? '' : st.location,
+        situationHint: summaryOnly ? '' : st.situation,
+        excludeNames: userClean ? [userClean] : [],
+        topK: baseSemanticTopK,
+        minScore: semanticMinScore,
+      });
+      if (algoRes.scores.size > 0) {
+        effectiveSemanticScores = algoRes.scores;
+      }
+    }
+  }
+
   const recallBaseOpts: ConversationalRecallOptions = {
     archive,
     excludeNames: userClean ? [userClean] : [],
     protectedEntities: allKnownEntities,
-    semanticScores: opts.semanticScores,
+    semanticScores: effectiveSemanticScores,
     semanticComplete: Boolean(opts.semanticComplete),
     denseGate: 0.35,
   };
@@ -3170,16 +3261,14 @@ export function buildStarMemInjectionPrompts(
     .filter(Boolean)
     .join(' ');
 
-  const baseMemCap = Math.max(1, opts.config.maxMemoriesPerChar || 5);
-  const baseSemanticTopK = Math.max(0, Math.min(16, opts.config.vectorRecallTopK ?? 6));
-  const semanticMinScore = opts.config.vectorMinScore ?? 0.42;
-  const hasSemantic = Boolean(opts.semanticScores && opts.semanticScores.size > 0);
+  const hasSemantic = Boolean(effectiveSemanticScores && effectiveSemanticScores.size > 0);
   const semanticPool: StarMemVectorDoc[] = hasSemantic
-    ? filterStarMemVectorDocsForScene(archive, opts.semanticDocs ?? collectStarMemVectorDocs(archive), {
+    ? (prefilteredSemanticPool ??
+      filterStarMemVectorDocsForScene(archive, opts.semanticDocs ?? collectStarMemVectorDocs(archive), {
         userName: opts.userName,
         mainCharName: opts.mainCharName,
         latestUserInput: opts.latestUserInput,
-      })
+      }))
     : [];
   let lastSemanticKeys: string[] = [];
   const rawBudget = opts.config.maxDynamicTokens;
@@ -3459,7 +3548,7 @@ export function buildStarMemInjectionPrompts(
     lastSemanticKeys = [];
     const semTopK = Math.min(q.semanticTopK, baseSemanticTopK);
     if (semTopK > 0 && hasSemantic && semanticPool.length > 0) {
-      const scores = opts.semanticScores!;
+      const scores = effectiveSemanticScores!;
       const visibleAfter = typeof recentVisibleAfterFloor === 'number' ? recentVisibleAfterFloor : Number.POSITIVE_INFINITY;
       const ranked = semanticPool
         .filter((d) => !usedKeys.has(d.docKey))
@@ -3644,7 +3733,7 @@ export function buildStarMemInjectionPrompts(
     dynamicTokens,
     activeCharacterNames: activeChars,
     ...(trimmedByBudget ? { trimmedByBudget: true } : {}),
-    ...(opts.semanticScores && opts.semanticScores.size > 0 ? { semanticHitCount: opts.semanticScores.size } : {}),
+    ...(effectiveSemanticScores && effectiveSemanticScores.size > 0 ? { semanticHitCount: effectiveSemanticScores.size } : {}),
     ...(lastSemanticKeys.length > 0 ? { semanticInjectedKeys: lastSemanticKeys } : {}),
   };
 }
@@ -4550,7 +4639,23 @@ export function clearStarMemWindowForRerun(archive: StarMemArchive, fromFloor: n
   removed += tlBefore - archive.timeline.length;
 
   const chBefore = archive.chapters.length;
-  archive.chapters = archive.chapters.filter((ch) => ch.locked || ch.toFloor < lo || ch.fromFloor > hi);
+  const nextChapters: StarMemChapterDigest[] = [];
+  for (const ch of archive.chapters) {
+    if (ch.locked || ch.toFloor < lo || ch.fromFloor > hi) {
+      nextChapters.push(ch);
+      continue;
+    }
+    // 若睡眠合卷章节起点早于本次重修起点（如 #1~#86 合卷后玩家从 #85 起重修），必须保留 #1~#84 的前段卷宗并仅收缩右边界，严禁整卷误删
+    if (ch.fromFloor < lo) {
+      nextChapters.push({ ...ch, toFloor: Math.max(ch.fromFloor, lo - 1) });
+      continue;
+    }
+    if (ch.toFloor > hi) {
+      nextChapters.push({ ...ch, fromFloor: Math.min(ch.toFloor, hi + 1) });
+      continue;
+    }
+  }
+  archive.chapters = nextChapters;
   removed += chBefore - archive.chapters.length;
 
   const knBefore = archive.knowing.length;
@@ -4583,8 +4688,19 @@ export function clearStarMemWindowForRerun(archive: StarMemArchive, fromFloor: n
 /**
  * 「全量从头重修」预置清理：清空全部未锁定的自动生成条目与舞台/角色动态字段，
  * 完整保留玩家手动锁定或置顶的设定，从第 0 楼起干干净净重建全套五维档案。
+ * 硬护栏：若调用方传入 `startFloor > 1`（例如仅从 #85 楼开始重修），绝不允许清空 `#0 ~ startFloor - 1` 的前序节点与记忆，
+ * 自动降级为仅清理 `[startFloor, +∞)` 区间，从底层根除局部重修误清空历史数据的风险。
  */
-export function resetUnlockedStarMemForFullRebuild(archive: StarMemArchive): void {
+export function resetUnlockedStarMemForFullRebuild(archive: StarMemArchive, startFloor = 0): void {
+  const safeStart = Math.max(0, Math.floor(Number(startFloor) || 0));
+  if (safeStart > 1) {
+    clearStarMemWindowForRerun(archive, safeStart, Number.MAX_SAFE_INTEGER);
+    archive.lastRecordedFloor = Math.min(archive.lastRecordedFloor, safeStart - 1);
+    archive.lastDreamFloor = Math.min(archive.lastDreamFloor, safeStart - 1);
+    archive.frozenThroughFloor = Math.min(archive.frozenThroughFloor, safeStart - 1);
+    rebuildStarMemFrozenBlock(archive);
+    return;
+  }
   const st = archive.stage;
   const locked = new Set(st.lockedFields);
   if (!locked.has('date')) {

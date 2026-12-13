@@ -2138,6 +2138,7 @@ function ThreadsAndSnapshotsSection({ archive, filterNorm = '' }: { archive: Sta
             <div key={snap.id ?? `${snap.floor}_${snap.createdAt}`} class="stm-mem-snap-line">
               <span class="stm-mem-floor-tag">#{snap.floor}</span>
               {snap.kind === 'dream' && <Tag tone="accent">睡眠前</Tag>}
+              {snap.kind === 'repair' && <Tag tone="accent">重修前</Tag>}
               <span class="stm-mem-snap-label">{snap.label}</span>
               {snap.createdAt && (
                 <small class="stm-mem-item-sub">{snap.createdAt.slice(5, 16).replace('T', ' ')}</small>
@@ -2384,24 +2385,33 @@ function StarMemSettingsSection() {
           : cfg.vectorChannelId === 'custom-openai'
             ? `自定义 ${customVecShortName}`
             : '连接库向量';
-  const vectorFoldMeta = !cfg.vectorEnabled
-    ? '未启用'
-    : [
-        `${vectorSourceShort}${cfg.rerankEnabled ? '+重排' : ''}`,
-        vecHealth === 'ok' ? '已连通' : vecHealth === 'error' ? '连接异常' : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
+  const vectorFoldMeta =
+    !cfg.algoRecallEnabled && !cfg.vectorEnabled
+      ? '未启用'
+      : !cfg.vectorEnabled
+        ? '五通道算法 · 免接口'
+        : [
+            `${cfg.algoRecallEnabled ? '算法+' : ''}${vectorSourceShort}${cfg.rerankEnabled ? '+重排' : ''}`,
+            vecHealth === 'ok' ? '已连通' : vecHealth === 'error' ? '连接异常' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
   const recallDebug = starMemRecallDebug.value;
   const recallDebugMeta = !recallDebug
     ? '暂无记录'
     : recallDebug.mode === 'skipped'
-      ? '窗口内免调'
+      ? `窗口内免调${recallDebug.hits.length > 0 ? ` · 本地 ${recallDebug.hits.length} 条` : ''}`
       : recallDebug.mode === 'fallback'
-        ? '已回退字面检索'
+        ? recallDebug.hits.length > 0
+          ? `算法兜底 · ${recallDebug.hits.length} 条`
+          : '已回退字面检索'
         : recallDebug.mode === 'cache'
           ? `复用缓存 · ${recallDebug.hits.length} 条`
-          : `${recallDebug.hits.length} 条 · ${recallDebug.ms}ms`;
+          : recallDebug.mode === 'algo'
+            ? `五通道算法 · ${recallDebug.hits.length} 条 · ${recallDebug.ms}ms`
+            : recallDebug.mode === 'hybrid'
+              ? `双擎融合 · ${recallDebug.hits.length} 条 · ${recallDebug.ms}ms`
+              : `${recallDebug.hits.length} 条 · ${recallDebug.ms}ms`;
   const injectedKeySet = new Set(preview.semanticInjectedKeys ?? []);
 
   const injectMeta = [
@@ -2909,12 +2919,25 @@ function StarMemSettingsSection() {
           </div>
         </MemFold>
 
-        <MemFold title="语义向量与重排" meta={vectorFoldMeta}>
+        <MemFold title="混合召回与语义向量" meta={vectorFoldMeta}>
           <div class="stm-mem-fold-stack">
             <div class="stm-mem-set-row">
               <div class="stm-mem-set-text">
-                <span>启用语义召回（向量 + 字面混合检索）</span>
-                <small>检索字面未提及但语义关联的往事与历史原话；接口超时或异常时自动回退为字面检索，不阻塞消息发送</small>
+                <span>启用零 LLM 混合算法召回（免配置 · 推荐）</span>
+                <small>
+                  纯本地同步计算（&lt;2ms、零接口消耗）：融合人物别称交集、多字段 BM25F、10 组跨题材叙事概念槽、1-hop 共现图谱与近 2 轮指代消解，不填向量密钥也能跨百楼召回往事与历史原话
+                </small>
+              </div>
+              <Toggle
+                checked={cfg.algoRecallEnabled}
+                onChange={(v) => updateStarMemConfig((p) => ({ ...p, algoRecallEnabled: v }), { flush: true })}
+              />
+            </div>
+
+            <div class="stm-mem-set-row">
+              <div class="stm-mem-set-text">
+                <span>叠加外部语义向量与重排（Embedding 双擎增强）</span>
+                <small>接入硅基流动或自定义向量模型增强深层隐喻检索；外部接口超时或异常时自动由五通道混合算法无缝兜底，不阻塞发送</small>
               </div>
               <Toggle
                 checked={cfg.vectorEnabled}
@@ -3201,35 +3224,41 @@ function StarMemSettingsSection() {
                     )}
                   </div>
                 )}
+              </>
+            )}
 
+            {(cfg.algoRecallEnabled || cfg.vectorEnabled) && (
+              <>
                 <MemFold
                   title="召回细节"
-                  meta={`门槛 ${cfg.vectorMinScore} · ${cfg.vectorRecallTopK} 条 · ${cfg.vectorTimeoutMs / 1000} 秒`}
+                  meta={`门槛 ${cfg.vectorMinScore} · ${cfg.vectorRecallTopK} 条${cfg.vectorEnabled ? ` · ${cfg.vectorTimeoutMs / 1000} 秒` : ''}`}
                 >
                   <div class="stm-mem-fold-stack">
                     <div class="stm-mem-set-row">
                       <div class="stm-mem-set-text">
-                        <span>将已记录楼层原文纳入索引</span>
-                        <small>支持召回历史原话片段，并按当时在场人物过滤，避免未在场角色越界知情</small>
+                        <span>将已记录楼层原文纳入召回</span>
+                        <small>支持找回历史原话片段，并按当时在场人物隔离过滤，避免未在场角色越界知情</small>
                       </div>
                       <Toggle
                         checked={cfg.vectorIndexRawText}
                         onChange={(v) => updateStarMemConfig((p) => ({ ...p, vectorIndexRawText: v }), { flush: true })}
                       />
                     </div>
-                    <div class="stm-mem-set-row">
-                      <div class="stm-mem-set-text">
-                        <span>发送前由副模型扩展检索词</span>
-                        <small>提升隐含线索召回率，但每次发送会增加一次副模型请求与数秒等待；需配置独立副 API</small>
+                    {cfg.vectorEnabled && (
+                      <div class="stm-mem-set-row">
+                        <div class="stm-mem-set-text">
+                          <span>发送前由副模型扩展检索词</span>
+                          <small>提升隐含线索召回率，但每次发送会增加一次副模型请求与数秒等待；需配置独立副 API</small>
+                        </div>
+                        <Toggle
+                          checked={cfg.vectorQueryRewrite}
+                          onChange={(v) => updateStarMemConfig((p) => ({ ...p, vectorQueryRewrite: v }), { flush: true })}
+                        />
                       </div>
-                      <Toggle
-                        checked={cfg.vectorQueryRewrite}
-                        onChange={(v) => updateStarMemConfig((p) => ({ ...p, vectorQueryRewrite: v }), { flush: true })}
-                      />
-                    </div>
+                    )}
                     <div class="stm-mem-form-row">
                       <label class="stm-mem-field">
-                        <span>相似度门槛（0.1~0.9）</span>
+                        <span>相关性门槛（0.1~0.9）</span>
                         <input
                           class="text_pole"
                           type="number"
@@ -3261,47 +3290,69 @@ function StarMemSettingsSection() {
                           }
                         />
                       </label>
-                      <label class="stm-mem-field">
-                        <span>最长等待（秒）</span>
-                        <input
-                          class="text_pole"
-                          type="number"
-                          min={1}
-                          max={15}
-                          step={0.5}
-                          value={String(cfg.vectorTimeoutMs / 1000)}
-                          onChange={(e) =>
-                            updateStarMemConfig(
-                              (p) => ({
-                                ...p,
-                                vectorTimeoutMs: Math.round((Number((e.currentTarget as HTMLInputElement).value) || 3) * 1000),
-                              }),
-                              { flush: true },
-                            )
-                          }
-                        />
-                      </label>
+                      {cfg.vectorEnabled && (
+                        <label class="stm-mem-field">
+                          <span>最长等待（秒）</span>
+                          <input
+                            class="text_pole"
+                            type="number"
+                            min={1}
+                            max={15}
+                            step={0.5}
+                            value={String(cfg.vectorTimeoutMs / 1000)}
+                            onChange={(e) =>
+                              updateStarMemConfig(
+                                (p) => ({
+                                  ...p,
+                                  vectorTimeoutMs: Math.round((Number((e.currentTarget as HTMLInputElement).value) || 3) * 1000),
+                                }),
+                                { flush: true },
+                              )
+                            }
+                          />
+                        </label>
+                      )}
                     </div>
                   </div>
                 </MemFold>
 
-                <MemFold title="本轮召回明细" meta={recallDebugMeta} tone={recallDebug?.mode === 'fallback' ? 'warn' : undefined}>
+                <MemFold title="本轮召回明细" meta={recallDebugMeta} tone={recallDebug?.mode === 'fallback' && recallDebug.hits.length === 0 ? 'warn' : undefined}>
                   <div class="stm-mem-fold-stack">
                     {!recallDebug ? (
-                      <small class="stn-muted">发送消息触发召回后，此处将展示本轮命中的候选条目与评分明细。</small>
+                      <small class="stn-muted">发送消息触发召回后，此处将展示本轮命中的候选条目、触发通道与评分明细。</small>
                     ) : (
                       <>
                         <small class="stn-muted">
                           {recallDebug.mode === 'fallback' || recallDebug.mode === 'skipped'
                             ? recallDebug.reason
-                            : `${recallDebug.mode === 'cache' ? '复用上次结果' : `耗时 ${recallDebug.ms}ms`} · 查询分 ${recallDebug.segments} 段${
-                                recallDebug.keywords.length > 0 ? ` · 关键词：${recallDebug.keywords.join('、')}` : ''
+                            : `${
+                                recallDebug.mode === 'cache'
+                                  ? '复用上次结果'
+                                  : recallDebug.mode === 'algo'
+                                    ? `本地五通道混合算法 · 耗时 ${recallDebug.ms}ms`
+                                    : recallDebug.mode === 'hybrid'
+                                      ? `算法 + 向量双擎融合 · 耗时 ${recallDebug.ms}ms`
+                                      : `向量检索 · 耗时 ${recallDebug.ms}ms`
+                              } · 上下文 ${recallDebug.segments} 段${
+                                recallDebug.keywords.length > 0 ? ` · 识别线索：${recallDebug.keywords.join('、')}` : ''
                               }${recallDebug.rerankApplied ? ' · 已重排' : ''}`}
                         </small>
                         {recallDebug.hits.length > 0 && (
                           <div class="stm-mem-lines">
                             {recallDebug.hits.map((h) => {
                               const injected = injectedKeySet.has(h.docKey);
+                              const scoreParts: string[] = [];
+                              if (typeof h.algo === 'number' && h.algo > 0) {
+                                scoreParts.push(
+                                  `算法 ${h.algo.toFixed(2)}${h.channels && h.channels.length > 0 ? `(${h.channels.join('/')})` : ''}`,
+                                );
+                              }
+                              if (h.vec > 0 || recallDebug.mode === 'vector') {
+                                scoreParts.push(`向量 ${h.vec.toFixed(2)}`);
+                              }
+                              if (typeof h.rerank === 'number') {
+                                scoreParts.push(`重排 ${h.rerank.toFixed(2)}`);
+                              }
                               return (
                                 <div key={h.docKey} class="stm-mem-row">
                                   <div class="stm-mem-row-main is-static">
@@ -3312,8 +3363,8 @@ function StarMemSettingsSection() {
                                     </Tag>
                                     <span class="stm-mem-row-preview">{h.preview}</span>
                                     <small class="stn-muted">
-                                      向量 {h.vec.toFixed(2)}
-                                      {typeof h.rerank === 'number' ? ` · 重排 ${h.rerank.toFixed(2)}` : ''} → {h.final.toFixed(2)}
+                                      {scoreParts.length > 0 ? `${scoreParts.join(' · ')} → ` : ''}
+                                      {h.final.toFixed(2)}
                                     </small>
                                   </div>
                                 </div>
@@ -3353,7 +3404,13 @@ function StarMemSettingsSection() {
               </div>
             </div>
 
-            {cfg.injectionMode !== 'macro-only' && (
+            {cfg.injectionMode === 'macro-only' ? (
+              <small class="stn-muted">
+                宏模式下不自动按深度注入：实际插入位置与深度完全取决于你在预设或世界书条目中放置宏的位置。想保留前缀缓存可把{' '}
+                <code>{'{{starmem_static}}'}</code> 放在顶部条目、把 <code>{'{{starmem_dynamic}}'}</code> 放在浅深度条目；单处放置用{' '}
+                <code>{'{{starmem}}'}</code> 即可。
+              </small>
+            ) : (
               <div class="stm-mem-field">
                 <span>自动注入消息角色</span>
                 <div class="stm-mem-mseg" role="group" aria-label="自动注入角色">
@@ -3378,12 +3435,14 @@ function StarMemSettingsSection() {
 
             <div class="stm-mem-form-row is-num-grid">
               <label class="stm-mem-field">
-                <span>动态注入深度</span>
+                <span>{cfg.injectionMode === 'macro-only' ? '动态注入深度（按宏位置）' : '动态注入深度'}</span>
                 <input
                   class="text_pole"
                   type="number"
                   min={0}
                   max={8}
+                  disabled={cfg.injectionMode === 'macro-only'}
+                  title={cfg.injectionMode === 'macro-only' ? '仅在「自动注入」模式下生效；宏模式按预设中放置宏的位置展开' : undefined}
                   value={String(cfg.dynamicDepth)}
                   onChange={(e) =>
                     updateStarMemConfig(
@@ -3679,6 +3738,9 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
     setRepairOpen(true);
   };
 
+  const repairStartFloorNum = Math.max(0, Math.floor(Number(repairStart) || 0));
+  const effectiveRepairFullRebuild = repairFullRebuild && repairStartFloorNum <= 1;
+
   const handleRunRepair = async () => {
     const s = Math.max(0, Math.floor(Number(repairStart) || 0));
     const e = Math.max(s, Math.floor(Number(repairEnd) || 0));
@@ -3686,7 +3748,7 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
     await repairStarMemSummary({
       startFloor: s,
       endFloor: e,
-      fullRebuild: repairFullRebuild,
+      fullRebuild: repairFullRebuild && s <= 1,
       repairHint,
       includeHiddenFloors: repairIncludeHidden,
     });
@@ -4007,14 +4069,14 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
             )}
             <button
               type="button"
-              aria-pressed={!repairFullRebuild && !(missingLeadEnd !== null && repairStart === '0' && repairEnd === String(missingLeadEnd))}
+              aria-pressed={!effectiveRepairFullRebuild && !(missingLeadEnd !== null && repairStart === '0' && repairEnd === String(missingLeadEnd))}
               onClick={() => openRepairDrawer('recent')}
             >
               最近一段
             </button>
             <button
               type="button"
-              aria-pressed={repairFullRebuild}
+              aria-pressed={effectiveRepairFullRebuild}
               onClick={() => openRepairDrawer('full')}
             >
               从头重修
@@ -4030,7 +4092,13 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
                 min={0}
                 max={maxChatFloor}
                 value={repairStart}
-                onInput={(e) => setRepairStart((e.currentTarget as HTMLInputElement).value)}
+                onInput={(e) => {
+                  const val = (e.currentTarget as HTMLInputElement).value;
+                  setRepairStart(val);
+                  if (Math.floor(Number(val) || 0) > 1 && repairFullRebuild) {
+                    setRepairFullRebuild(false);
+                  }
+                }}
               />
             </label>
             <span class="stn-muted">至</span>
@@ -4056,15 +4124,27 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
 
           <MemFold
             title="重修范围选项"
-            meta={`${repairFullRebuild ? '清空重建' : '覆盖区间'} · ${repairIncludeHidden ? '含隐藏楼' : '跳过隐藏'}`}
+            meta={`${effectiveRepairFullRebuild ? '清空重建' : '仅覆盖区间'} · ${repairIncludeHidden ? '含隐藏楼' : '跳过隐藏'}`}
           >
             <div class="stm-mem-fold-stack">
               <div class="stm-mem-set-row">
                 <div class="stm-mem-set-text">
-                  <span>全量干净重建（清空未锁旧摘要后从头提取）</span>
-                  <small>手改加锁或置顶的条目完整保留</small>
+                  <span>全量干净重建（清空未锁旧摘要后从 #0 楼提取）</span>
+                  <small>
+                    {repairStartFloorNum > 1
+                      ? `当前起始为 #${repairStartFloorNum} 楼，已自动锁定为局部重修，#0~#${repairStartFloorNum - 1} 楼前序节点全部保留`
+                      : '手改加锁或置顶的条目完整保留'}
+                  </small>
                 </div>
-                <Toggle checked={repairFullRebuild} onChange={setRepairFullRebuild} />
+                <Toggle
+                  checked={effectiveRepairFullRebuild}
+                  onChange={(v) => {
+                    if (v && repairStartFloorNum > 1) {
+                      setRepairStart('0');
+                    }
+                    setRepairFullRebuild(v);
+                  }}
+                />
               </div>
               <div class="stm-mem-set-row">
                 <div class="stm-mem-set-text">
