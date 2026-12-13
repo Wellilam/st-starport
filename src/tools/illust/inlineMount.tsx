@@ -1,3 +1,4 @@
+import { staleBonusRedraw } from '../../core/bonusScene';
 /**
  * 聊天消息楼层插图挂载器：
  * 1. 在每条 AI 消息右上角操作栏挂载「🎨 插图」按钮；
@@ -78,6 +79,7 @@ import { openNaiInspector } from './naiInspect';
 import { downloadCleanImage, downloadOriginalImage } from './cleanDownload';
 import { Tag } from '../../ui/common';
 import { MoreMenu, type MoreItem } from '../../ui/Menu';
+import { GenerationRecord } from '../../ui/GenerationRecord';
 import { NaiQuotaBar } from '../../ui/NaiQuotaBar';
 
 const BTN_CLS = 'stm-mes-illust-btn';
@@ -266,6 +268,7 @@ function IllustCard({
       interactionTags: interTags,
       sceneTags: sceneTags,
       ...(item.plan.directorModeId ? { directorModeId: item.plan.directorModeId } : {}),
+      ...(item.plan.bonusPromptEdited ? {bonusPromptEdited:true} : {}),
       ...(trimmedNl ? { nlSummary: trimmedNl } : {}),
       ...(cleanedPresent.length > 0 ? { presentCharacters: cleanedPresent } : {}),
     };
@@ -299,13 +302,18 @@ function IllustCard({
     const nextPlan = buildCurrentPlan();
     setEditing(false);
     void generateIllustrationForMessage(messageId, {
-      overridePlan: nextPlan,
+      overridePlan: item.bonusMeta ? {...nextPlan,bonusPromptEdited:true} : nextPlan,
       replaceIllustId: item.id,
       forceRandomSeed: true,
     });
   };
 
   const onQuickRegenerate = () => {
+    if (staleBonusRedraw(item,cfg.bonus)) {
+      setEditing(true);
+      toast('warning', '这张旧图的提示词和盲盒主题不符。请先修改画面再重绘，或在盲盒中重新选择该主题。');
+      return;
+    }
     void generateIllustrationForMessage(messageId, {
       overridePlan: buildCurrentPlan(),
       replaceIllustId: item.id,
@@ -1041,6 +1049,7 @@ export function IllustLightbox() {
             </small>
           </div>
           <div class="stm-lightbox-btns">
+            <GenerationRecord key={liveItem.imageUrl} url={liveItem.imageUrl} item={liveItem} />
             <button
               type="button"
               class="stn-btn stn-btn-small"

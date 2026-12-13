@@ -1,3 +1,5 @@
+import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
+import { snapshotNaiRequest, type NaiGenerationRecord } from '../../core/naiHistory';
 import { profileEmpty } from '../env/profile';
 import { directorAddressChanged, missingShared, rememberSharedKey, resolveSharedApi, sharedEntry, sharedUrl, vaultRef } from '../studio/sharedApi';
 import { rememberStyle } from '../../core/styleShortcuts';
@@ -3520,6 +3522,8 @@ export async function callDirectorModel(
   messagesOverride?: Array<{ role: 'system' | 'user'; content: string }>,
   opts?: {
     worldInfoScanText?: string;
+    /** 独立脱离剧情的番外禁止回退到会自动挂载当前对话的 quiet 模式。 */
+    isolateStory?: boolean;
     bypassPreset?: boolean;
     /** 显式指定渠道（如 'auto-sub' / 某条副 API 渠道 ID / 'vault:xxx' / 'st-main'）；未传时按星绘全局 directorSource 走 */
     channelChoiceId?: string;
@@ -3539,7 +3543,7 @@ export async function callDirectorModel(
         { role: 'user' as const, content: user },
       ];
   const presetMode = cfg.directorPresetMode;
-  const usePreset = !opts?.bypassPreset && (presetMode === 'current-preset' || presetMode === 'named-preset');
+  const usePreset = !opts?.isolateStory && !opts?.bypassPreset && (presetMode === 'current-preset' || presetMode === 'named-preset');
 
   // 明确指定的划线/番外等渠道 > 本卡的配置 > 全局导演。单独选择不改变主聊天和其它卡。
   const card = cardDirectorChoice(String(currentCharacter()?.avatar || ''));
@@ -3654,6 +3658,7 @@ export async function callDirectorModel(
     );
     if (typeof out === 'string' && out.trim()) return out;
   }
+  if (opts?.isolateStory) throw new Error('当前渠道不支持脱离剧情的独立番外，请选择支持独立请求的导演 API。');
   if (typeof c.generateQuietPrompt === 'function') {
     const out = await raceWithAbort(
       c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}` }),
@@ -3814,36 +3819,38 @@ async function generateViaNovelAIStProxy(
   seed: number,
   model: string,
   signal?: AbortSignal,
-): Promise<{ base64: string; mime: string; model: string }> {
+): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> {
   await syncNaiSecretIfProvided(cfg.naiApiKey);
   const proxySupportsCharPartitions =
     assembled.characterPrompts.length > 0 ? await detectStProxySupportsCharacterPrompts() : true;
   // 若宿主为原版上游 SillyTavern（后端 /api/novelai/generate-image 不读取 characterPrompts 字段），自动回退发送含全部人物与微调词的 fullPrompt，杜绝人物分区词被静默丢弃！
   const effectiveBasePrompt = proxySupportsCharPartitions ? assembled.basePrompt : assembled.fullPrompt;
+  const request = {
+    prompt: effectiveBasePrompt,
+    negative_prompt: assembled.negativePrompt,
+    model,
+    width: cfg.width,
+    height: cfg.height,
+    steps: isNaiV5Medium(model) ? 14 : cfg.steps,
+    scale: cfg.cfgScale,
+    sampler: resolveNaiSampler(model, cfg.sampler),
+    seed,
+    sm: cfg.naiSmea,
+    sm_dyn: cfg.naiDyn,
+    variety_boost: cfg.naiVarietyBoost,
+    novel_url: trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net',
+    // 不传 center（避免 Luker novel-image.js 检测到数字坐标后强制开启 use_coords: true 把人物挤到单侧），并将 1girl/1boy 转为单数主体词
+    characterPrompts: assembled.characterPrompts.map((cp) => ({
+      prompt: toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined),
+      negativePrompt: isNaiV5Medium(model) ? '' : cp.negativePrompt,
+    })),
+  };
+  const naiHistory = snapshotNaiRequest('proxy', model, request);
   const res = await fetch('/api/novelai/generate-image', {
     method: 'POST',
     headers: ctx().getRequestHeaders(),
     signal,
-    body: JSON.stringify({
-      prompt: effectiveBasePrompt,
-      negative_prompt: assembled.negativePrompt,
-      model,
-      width: cfg.width,
-      height: cfg.height,
-      steps: isNaiV5Medium(model) ? 14 : cfg.steps,
-      scale: cfg.cfgScale,
-      sampler: resolveNaiSampler(model, cfg.sampler),
-      seed,
-      sm: cfg.naiSmea,
-      sm_dyn: cfg.naiDyn,
-      variety_boost: cfg.naiVarietyBoost,
-      novel_url: trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net',
-      // 不传 center（避免 Luker novel-image.js 检测到数字坐标后强制开启 use_coords: true 把人物挤到单侧），并将 1girl/1boy 转为单数主体词
-      characterPrompts: assembled.characterPrompts.map((cp) => ({
-        prompt: toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined),
-        negativePrompt: isNaiV5Medium(model) ? '' : cp.negativePrompt,
-      })),
-    }),
+    body: JSON.stringify(request),
   });
   if (!res.ok) {
     const rawDetail = await res.text().catch(() => '');
@@ -3856,7 +3863,7 @@ async function generateViaNovelAIStProxy(
   }
   const rawB64 = (await res.text()).trim().replace(/^data:image\/[^;]+;base64,/, '');
   if (!rawB64) throw new Error('NovelAI 返回了空图像数据');
-  return { base64: rawB64, mime: 'image/png', model };
+  return { base64: rawB64, mime: 'image/png', model, naiHistory };
 }
 
 async function generateViaNovelAIDirect(
@@ -3866,7 +3873,7 @@ async function generateViaNovelAIDirect(
   model: string,
   vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
   signal?: AbortSignal,
-): Promise<{ base64: string; mime: string; model: string }> {
+): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> {
   const token = cfg.naiApiKey.trim();
   if (!token) throw new Error('直连或公益站模式下请先填写 NovelAI API Key / Token');
   const endpointUrl = buildNaiEndpointUrl(cfg.naiApiUrl, 'generate-image');
@@ -3934,14 +3941,15 @@ async function generateViaNovelAIDirect(
     parameters.prefer_brownian = true;
   }
 
-  if (vibeBundle && vibeBundle.vibes.length > 0) {
-    applyVibesToNaiParameters(parameters, {
+  const applied = vibeBundle && vibeBundle.vibes.length > 0
+    ? applyVibesToNaiParameters(parameters, {
       model,
       vibes: vibeBundle.vibes,
       dataById: vibeBundle.dataById,
       normalizeStrength: cfg.naiNormalizeVibeStrength !== false,
-    });
-  }
+    }).applied
+    : [];
+  const naiHistory = snapshotNaiRequest('direct', model, parameters, applied, vibeBundle?.dataById);
 
   const res = await fetch(endpointUrl, {
     method: 'POST',
@@ -3969,7 +3977,7 @@ async function generateViaNovelAIDirect(
   }
   const zipBytes = new Uint8Array(await res.arrayBuffer());
   const unpacked = await extractFirstImageFromZip(zipBytes);
-  return { base64: uint8ToBase64(unpacked.bytes), mime: unpacked.mime, model };
+  return { base64: uint8ToBase64(unpacked.bytes), mime: unpacked.mime, model, naiHistory };
 }
 
 async function generateViaNovelAI(
@@ -3978,7 +3986,7 @@ async function generateViaNovelAI(
   seed: number,
   vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
   signal?: AbortSignal,
-): Promise<{ base64: string; mime: string; model: string; naiSpend?: NaiGenerationSpend }> {
+): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }> {
   const model = cfg.naiModel || 'nai-diffusion-4-5-full';
   const hasKey = Boolean(cfg.naiApiKey.trim());
   const hasActiveVibes = Boolean(vibeBundle && vibeBundle.vibes.length > 0);
@@ -3986,7 +3994,7 @@ async function generateViaNovelAI(
 
   const quotaBefore = await fetchNaiSubscriptionQuota(cfg, { timeoutMs: 2500 });
 
-  const runCore = async (): Promise<{ base64: string; mime: string; model: string }> => {
+  const runCore = async (): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> => {
     // 启用了 Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送 Vibe / V5 参数
     if (((isNaiV5(model) || hasActiveVibes) && hasKey) || cfg.naiMode === 'direct') {
       try {
@@ -5400,6 +5408,7 @@ export function switchIllustrationVersion(messageId: number, illustId: string, s
       plan: v.plan,
       assembled: v.assembled,
       naiSpend: v.naiSpend,
+      naiHistory: v.naiHistory,
       activeVersionIndex: nextIdx,
     };
   });
@@ -5906,6 +5915,12 @@ export async function generateIllustrationForMessage(
     const dp = normalizeDirectorPresets(cfg.directorPresets);
     const bonusThemes = opts.bonusDraw?.themes ?? [];
     const isBonusDraw = bonusThemes.length > 0;
+    const bonusById = new Map(bonusThemes.map(t => [t.id,t]));
+    const skippedThemes = new Set<string>();
+    const reportSkipped = () => {
+      if (!skippedThemes.size) return;
+      toast('warning', '「' + [...skippedThemes].join('、') + '」与返回的画面不符，已跳过，未提交绘图。可在盲盒中指定主题重试。');
+    };
     const sameRoundThemes = !isBonusDraw && Array.isArray(opts.sameRoundBonusThemes) ? opts.sameRoundBonusThemes : [];
     const reqMode = normalizeLegacyBuiltinModeId(opts.directorModeId || (isBonusDraw ? 'default' : dp.activeModeId));
     const effectiveDirectorModeId = isValidDirectorModeId(dp, reqMode) ? reqMode : 'default';
@@ -5949,7 +5964,7 @@ export async function generateIllustrationForMessage(
       );
       const extraThinkTags = settings().thinkTags;
       const useBonusStoryMood = !isBonusDraw || opts.bonusDraw?.useStoryMood !== false;
-      const prevMsgs = !useBonusStoryMood
+      const prevMsgs = isBonusDraw
         ? ''
         : (c.chat as Any[])
             .slice(Math.max(0, messageId - 2), messageId)
@@ -5966,25 +5981,21 @@ export async function generateIllustrationForMessage(
         : undefined;
       const effectiveExplicitChannel = opts.channelChoiceId !== undefined ? opts.channelChoiceId : effectiveBonusChannel;
 
-      const bypassPresetNow = effectiveExplicitChannel !== undefined || Boolean(focusPassage) || isMultiFocus;
+      const bypassPresetNow = !useBonusStoryMood || effectiveExplicitChannel !== undefined || Boolean(focusPassage) || isMultiFocus;
       const usingStPreset =
         !bypassPresetNow && (cfg.directorPresetMode === 'current-preset' || cfg.directorPresetMode === 'named-preset');
       const hasThPresetEngine = typeof (globalThis as { TavernHelper?: { generate?: unknown } }).TavernHelper?.generate === 'function';
       // 使用酒馆对话预设（且由 TavernHelper 原生挂载预设）时，预设自身已注入破限、角色卡、人设与世界书，不再重复拼接双份设定
       const skipRedundantPresetContext = usingStPreset && hasThPresetEngine;
 
-      const liveMemoryContext = cfg.useBaiBaiBook !== false
+      const liveMemoryContext = !isBonusDraw && cfg.useBaiBaiBook !== false
         ? readLiveMemoryBookContext(messageId, charName, user.name)
         : '';
       const cardDesc = skipRedundantPresetContext ? '' : readCurrentCardDescForDirector();
-      const worldInfoContext = skipRedundantPresetContext ? '' : await readFloorActivatedWorldInfo(messageId);
+      const worldInfoContext = isBonusDraw || skipRedundantPresetContext ? '' : await readFloorActivatedWorldInfo(messageId);
 
       // 优先使用页面已渲染后的可见正文段落（已由酒馆和预设正则去掉了思考块、水印、状态栏与选项），与 DOM 挂载段落 100% 对齐
-      const renderedStory = readRenderedStoryTextForFloor(messageId);
-      const effectiveStoryText = renderedStory || message.mes;
-      const directorStoryInput = useBonusStoryMood
-        ? effectiveStoryText
-        : '（本次为独立平行番外特典拍摄，无需受当前楼层紧张或沉重剧情束缚，完全按下方特典企划自由演绎参演角色的神态与鲜活互动）';
+      const effectiveStoryText = useBonusStoryMood ? (readRenderedStoryTextForFloor(messageId) || message.mes) : '';
 
       const wantNlNow = cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel);
       const bonusInstruction = isBonusDraw
@@ -6005,13 +6016,9 @@ export async function generateIllustrationForMessage(
               comicDirectorActive: effectiveDirectorModeId === 'comic',
             })
           : '';
-      const combinedCustomPrompt = [cfg.directorCustomPrompt?.trim(), bonusInstruction]
-        .filter(Boolean)
-        .join('\n\n') || undefined;
-
-      const recentPromptCorpus = collectRecentFloorPromptCorpus(messageId);
+      const recentPromptCorpus = isBonusDraw ? [] : collectRecentFloorPromptCorpus(messageId);
       const { system, user: userPrompt, messages: directorMessages } = buildDirectorPrompt({
-        messageText: directorStoryInput,
+        messageText: effectiveStoryText,
         recentContext: prevMsgs,
         liveMemoryContext,
         cardDesc: cardDesc || undefined,
@@ -6032,7 +6039,11 @@ export async function generateIllustrationForMessage(
         maxImages: effectiveRange.maxImages,
         focusPassage: focusPassage || undefined,
         focusPassages: isMultiFocus ? multiFocusList.map((p) => p.text) : undefined,
-        directorCustomPrompt: combinedCustomPrompt,
+        directorCustomPrompt: cfg.directorCustomPrompt,
+        bonusTask: isBonusDraw
+          ? { kind: 'standalone', instruction: bonusInstruction, useStoryMood: useBonusStoryMood,
+              restyleOnly: bonusThemes.every(t => t.restyleOutfit) }
+          : sameRoundThemes.length ? { kind: 'sameRound', instruction: bonusInstruction } : undefined,
         backend: cfg.backend,
         enableJailbreak: usingStPreset ? false : cfg.enableJailbreak !== false,
         jailbreakPrompt: cfg.jailbreakPrompt || undefined,
@@ -6042,10 +6053,11 @@ export async function generateIllustrationForMessage(
         naiThinkingPrompt: cfg.naiThinkingPrompt || undefined,
         directorPresets: dp,
         directorModeId: effectiveDirectorModeId,
-        recentPromptCorpus: isBonusDraw ? [] : recentPromptCorpus,
+        recentPromptCorpus,
       });
       const rawDirector = await callDirectorModel(system, userPrompt, directorMessages, {
-        worldInfoScanText: effectiveStoryText,
+        worldInfoScanText: isBonusDraw ? '' : effectiveStoryText,
+        isolateStory: !useBonusStoryMood,
         signal,
         ...(effectiveExplicitChannel !== undefined
           ? { channelChoiceId: effectiveExplicitChannel, bypassPreset: true }
@@ -6084,6 +6096,7 @@ export async function generateIllustrationForMessage(
       }
 
       plans = parseDirectorPlans(rawDirector, effectiveStoryText, {
+        ...(isBonusDraw ? {bonusThemeIds:bonusThemes.map(t=>t.id)} : {}),
         minImages: effectiveRange.minImages,
         maxImages: effectiveRange.maxImages,
         extraThinkTags,
@@ -6095,7 +6108,8 @@ export async function generateIllustrationForMessage(
           : undefined,
         defaultModeId: effectiveDirectorModeId,
       }).map((p, idx) => {
-        const bTheme = isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null;
+        const bTheme = isBonusDraw ? bonusById.get(p.bonusPresetId!)! : null;
+        planBonusThemes.push(bTheme);
         const shouldStripComicLeak = Boolean(isBonusDraw && bTheme && !isMultiPanelBonusTheme(bTheme));
         const cleanedInteraction = shouldStripComicLeak
           ? stripLeakedDirectorComicTags(p.interactionTags) || 'medium shot'
@@ -6130,9 +6144,10 @@ export async function generateIllustrationForMessage(
           ...(bTheme && isFullAnimalBonusTheme(bTheme) ? { defaultActorForm: 'full_animal' as const } : {}),
         });
       });
-      planBonusThemes = plans.map((_, idx) =>
-        isBonusDraw ? bonusThemes[Math.min(idx, bonusThemes.length - 1)] : null,
-      );
+      if (isBonusDraw) {
+        const assigned = new Set(planBonusThemes.map(t=>t?.id));
+        for (const theme of bonusThemes) if (!assigned.has(theme.id)) skippedThemes.add(theme.name);
+      }
 
       // 自动记录本楼发生的人物穿搭演进增量快照（特典盲盒平行企划换装与临时变身不污染主线穿搭时间线，全局锁定角色自动保护！）
       if (!isBonusDraw) {
@@ -6173,7 +6188,25 @@ export async function generateIllustrationForMessage(
       }
     }
 
+    // Filter before loading any paid Vibe encodings. Keep valid cards and
+    // ordinary story scenes independent, with their own matched theme.
+    if (!opts.overridePlan && !opts.overridePlans?.length) {
+      const kept: DirectorScenePlan[] = [];
+      const themes: Array<BonusThemePreset | null> = [];
+      for (const [index, plan] of plans.entries()) {
+        const theme = planBonusThemes[index] ?? null;
+        if (theme && !bonusPlanMatches(theme, plan)) {
+          skippedThemes.add(theme.name);
+          continue;
+        }
+        kept.push(plan);
+        themes.push(theme);
+      }
+      plans = kept;
+      planBonusThemes = themes;
+    }
     if (!plans.length) {
+      reportSkipped();
       return null;
     }
 
@@ -6282,6 +6315,7 @@ export async function generateIllustrationForMessage(
       const floorStoryForGate = bTheme
         ? [bTheme.name, bTheme.prompt, opts.bonusDraw?.customNote].filter(Boolean).join('\n')
         : (focusPassage || readRenderedStoryTextForFloor(messageId) || extractStoryBodyForDirector(String(message.mes ?? ''), settings().thinkTags));
+      const styleName = style.name;
       const assembled = validateAndAssemblePrompts({
         plan,
         directorModeId: plan.directorModeId,
@@ -6310,6 +6344,11 @@ export async function generateIllustrationForMessage(
         ...(isFullAnimalBonus ? { defaultActorForm: 'full_animal' as const } : {}),
       });
 
+      if (bTheme && !opts.overridePlan && !opts.overridePlans?.length &&
+          !bonusOutputMatches(bTheme,plan,assembled,cfg.backend==='novelai')) {
+        skippedThemes.add(bTheme.name);
+        return;
+      }
       const oaiResolved = cfg.backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : null;
       const genSize = oaiResolved
         ? { width: oaiResolved.width, height: oaiResolved.height }
@@ -6326,7 +6365,7 @@ export async function generateIllustrationForMessage(
         actualSeed = Math.floor(Math.random() * 2147483647);
       }
 
-      const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string; naiSpend?: NaiGenerationSpend }>(
+      const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }>(
         gateKey,
         async () => {
           if (signal.aborted) throw makeUserAbortError();
@@ -6362,6 +6401,7 @@ export async function generateIllustrationForMessage(
         height: genSize.height,
         plan,
         assembled,
+        ...(result.naiHistory ? { naiHistory: { ...result.naiHistory, styleName } } : {}),
         ...(result.naiSpend ? { naiSpend: result.naiSpend } : {}),
       };
 
@@ -6383,6 +6423,7 @@ export async function generateIllustrationForMessage(
                 height: it.height,
                 plan: it.plan,
                 assembled: it.assembled,
+                ...(it.naiHistory ? { naiHistory: it.naiHistory } : {}),
                 ...(it.naiSpend ? { naiSpend: it.naiSpend } : {}),
               }];
           const versions = [...priorVersions, versionSnap];
@@ -6390,6 +6431,7 @@ export async function generateIllustrationForMessage(
             ...it,
             ...versionSnap,
             naiSpend: versionSnap.naiSpend,
+            naiHistory: versionSnap.naiHistory,
             versions,
             activeVersionIndex: versions.length - 1,
             collapsed: false,
@@ -6469,6 +6511,7 @@ export async function generateIllustrationForMessage(
       return lastRecord;
     }
 
+    reportSkipped();
     if (completedCount === 0 && firstError) {
       throw firstError;
     }
@@ -6543,6 +6586,7 @@ export async function generateManualFloorIllustration(
 export async function generateSampleTestImage(customTags?: string): Promise<MessageIllustration> {
   const cfg = getIllustConfig();
   const style = activeStylePreset();
+  const styleName = style.name;
   const sampleTags = (customTags ?? '').trim() || 'silver hair, long hair, blue eyes, white blouse, gentle smile, looking at viewer, upper body';
   const plan: DirectorScenePlan = {
     cast: 'char',
@@ -6592,7 +6636,7 @@ export async function generateSampleTestImage(customTags?: string): Promise<Mess
     }
   }
 
-  const res: { base64?: string; remoteUrl?: string; mime: string; model: string; naiSpend?: NaiGenerationSpend } = cfg.backend === 'novelai'
+  const res: { base64?: string; remoteUrl?: string; mime: string; model: string; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend } = cfg.backend === 'novelai'
     ? await generateViaNovelAI(runCfg, assembled, seed, naiVibeBundle)
     : cfg.backend === 'sdwebui'
       ? await generateViaSdWebui(runCfg, assembled, seed)
@@ -6612,6 +6656,7 @@ export async function generateSampleTestImage(customTags?: string): Promise<Mess
     height: genSize.height,
     plan,
     assembled,
+    ...(res.naiHistory ? { naiHistory: { ...res.naiHistory, styleName } } : {}),
     ...(res.naiSpend ? { naiSpend: res.naiSpend } : {}),
   };
 }

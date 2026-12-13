@@ -238,7 +238,7 @@ html.stn-look.stn-look-light .stn-bgshade {
 
   .stm-looks-subpage > .stm-sub-pills > .stm-chip-btn[aria-selected="true"] {
     background: color-mix(in srgb, var(--stnd-accent, var(--accent)) 12%, transparent);
-    color: var(--stnd-accent, var(--accent));
+    color: var(--stnd-accent-ink, var(--stnd-accent, var(--accent)));
     font-weight: 600;
   }
 }
@@ -417,7 +417,7 @@ html.stn-look.stn-look-light .stn-bgshade {
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-  color: var(--accent, var(--stnd-accent, #4578f6)) !important;
+  color: var(--stnd-accent-ink, var(--accent, var(--stnd-accent, #4578f6))) !important;
   font-size: 12px !important;
   font-weight: 600 !important;
   line-height: 1.2 !important;
@@ -455,7 +455,7 @@ html.stn-look.stn-look-light .stn-bgshade {
   height: 30px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--accent, var(--stnd-accent, #4578f6)) 12%, transparent);
-  color: var(--accent, var(--stnd-accent, #4578f6));
+  color: var(--stnd-accent-ink, var(--accent, var(--stnd-accent, #4578f6)));
   font-size: 14px;
   line-height: 1;
   flex: none;
@@ -498,7 +498,7 @@ html.stn-look.stn-look-light .stn-bgshade {
 }
 
 .stm-rsp-ver-status.is-update {
-  color: var(--accent, var(--stnd-accent, #4578f6));
+  color: var(--stnd-accent-ink, var(--accent, var(--stnd-accent, #4578f6)));
   font-weight: 600;
   cursor: pointer;
 }
@@ -553,7 +553,7 @@ html.stn-look.stn-look-light .stn-bgshade {
 .stm-rsp-scope-seg button.on {
   background: color-mix(in srgb, var(--accent, var(--stnd-accent, #4578f6)) 12%, transparent) !important;
   border-color: color-mix(in srgb, var(--accent, var(--stnd-accent, #4578f6)) 32%, transparent) !important;
-  color: var(--accent, var(--stnd-accent, #4578f6)) !important;
+  color: var(--stnd-accent-ink, var(--accent, var(--stnd-accent, #4578f6))) !important;
   font-weight: 600 !important;
 }
 
@@ -573,7 +573,7 @@ html.stn-look.stn-look-light .stn-bgshade {
   }
 
   .stm-navb-row2 .stm-gtabs-bar .stm-gtab-item.active {
-    color: var(--accent, var(--stnd-accent, #4578f6));
+    color: var(--stnd-accent-ink, var(--accent, var(--stnd-accent, #4578f6)));
     font-weight: 600;
   }
 
@@ -651,7 +651,7 @@ html.stn-look.stn-look-light .stn-bgshade {
     margin: 0;
     border-radius: 999px;
     border: 1px solid var(--hair, rgba(0, 0, 0, 0.08));
-    background: rgba(24, 30, 42, 0.96);
+    background: color-mix(in srgb, var(--stm-surface-2,var(--stnd-bg2)) 96%, transparent);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     box-shadow: 0 8px 26px rgba(15, 23, 42, 0.24), 0 1px 3px rgba(15, 23, 42, 0.14);
@@ -666,13 +666,12 @@ html.stn-look.stn-look-light .stn-bgshade {
 
   :is(html[data-stm-surface="light"]:not(.stn-look), html.stn-look.stn-look-light)
     :is(.stn-sheet-body .stn-page, .stm-sheet-dock-host) > :is(.stm-resource-tabs, .stm-scope-tabs.stn-vseg) {
-    background: rgba(255, 255, 255, 0.96);
     box-shadow: 0 8px 26px rgba(15, 23, 42, 0.13), 0 1px 3px rgba(15, 23, 42, 0.06);
   }
 
-  html.stn-look.stn-look-warm
+  html.stn-look:is(.stn-look-warm, .stn-look-peach, .stn-look-pomegranate, .stn-look-frost, .stn-look-moonmist, .stn-look-sage, .stn-look-seasalt, .stn-look-sakura, .stn-look-lilac, .stn-look-twilight)
     :is(.stn-sheet-body .stn-page, .stm-sheet-dock-host) > :is(.stm-resource-tabs, .stm-scope-tabs.stn-vseg) {
-    background: rgba(250, 246, 236, 0.96);
+    background: color-mix(in srgb, var(--stnd-bg2) 96%, transparent);
     box-shadow: 0 8px 26px rgba(60, 42, 20, 0.14), 0 1px 3px rgba(60, 42, 20, 0.06);
   }
 
@@ -702,7 +701,7 @@ html.stn-look.stn-look-light .stn-bgshade {
   :is(.stn-sheet-body .stn-page, .stm-sheet-dock-host) > :is(.stm-resource-tabs, .stm-scope-tabs.stn-vseg) > button:is([aria-pressed="true"], [aria-selected="true"]) {
     background: var(--accent, var(--stnd-accent, #4c7ef3));
     border-color: transparent;
-    color: #ffffff;
+    color: var(--stnd-on-accent, #fff);
     font-weight: 600;
     box-shadow: 0 3px 10px color-mix(in srgb, var(--accent, var(--stnd-accent, #4c7ef3)) 28%, transparent);
   }
@@ -861,51 +860,30 @@ html.stn-look.stn-look-light .stn-bgshade {
  *    - 方案 A 顶栏默认收起的「查看我的设定 ▾」抽屉与「快捷微调 / 保存微调」
  *    - 左侧精简筛选 + 右侧紧凑「分组 ⌄」下拉
  * ========================================================================== */
-html.stn-look.stn-look-light .stm-pquick-card {
-  --stnd-bg1: #ffffff;
-  --stnd-bg2: #f6f8fb;
-  --stnd-bg2-hover: #edf1f7;
-  --stnd-bg3: rgba(15, 23, 42, 0.055);
-  --stnd-text1: #1b2230;
-  --stnd-text2: #5b667a;
-  --stnd-text3: #8c96a8;
-  --stnd-hairline: rgba(15, 23, 42, 0.08);
-  --stnd-line: rgba(15, 23, 42, 0.12);
-  --SmartThemeBodyColor: #1b2230;
-  --t1: #1b2230;
-  --t2: #5b667a;
-  --t3: #8c96a8;
-  --g1: #ffffff;
-  --g2: #f6f8fb;
-  --g2h: #edf1f7;
-  --g3: rgba(15, 23, 42, 0.055);
-  --hair: rgba(15, 23, 42, 0.08);
-  --accent: var(--stnd-accent, #4c7ef3);
-  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
-  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
-}
-
+html.stn-look.stn-look-light .stm-pquick-card,
 html.stn-look.stn-look-warm .stm-pquick-card,
-html.stn-look.stn-look-warm .st-ps-wb-help-card {
-  --stnd-bg1: #faf6ec;
-  --stnd-bg2: #f3ecdd;
-  --stnd-bg2-hover: #ebe2ce;
-  --stnd-bg3: rgba(82, 60, 30, 0.075);
-  --stnd-text1: #2c241b;
-  --stnd-text2: #5c4f3e;
-  --stnd-text3: #847461;
-  --stnd-hairline: rgba(82, 60, 30, 0.10);
-  --stnd-line: rgba(82, 60, 30, 0.16);
-  --SmartThemeBodyColor: #2c241b;
-  --t1: #2c241b;
-  --t2: #5c4f3e;
-  --t3: #847461;
-  --g1: #faf6ec;
-  --g2: #f3ecdd;
-  --g2h: #ebe2ce;
-  --g3: rgba(82, 60, 30, 0.075);
-  --hair: rgba(82, 60, 30, 0.10);
-  --accent: var(--stnd-accent, #3d68b8);
+html.stn-look.stn-look-twilight .stm-pquick-card,
+html.stn-look:is(.stn-look-light, .stn-look-warm, .stn-look-twilight) .st-ps-wb-help-card {
+  --stnd-bg1: inherit;
+  --stnd-bg2: inherit;
+  --stnd-bg2-hover: inherit;
+  --stnd-bg3: inherit;
+  --stnd-text1: inherit;
+  --stnd-text2: inherit;
+  --stnd-text3: inherit;
+  --stnd-hairline: inherit;
+  --stnd-line: inherit;
+  --SmartThemeBodyColor: var(--stnd-text1);
+  --t1: var(--stnd-text1);
+  --t2: var(--stnd-text2);
+  --t3: var(--stnd-text3);
+  --g1: var(--stnd-bg1);
+  --g2: var(--stnd-bg2);
+  --g2h: var(--stnd-bg2-hover);
+  --g3: var(--stnd-bg3);
+  --hair: var(--stnd-hairline);
+  --accent: var(--stnd-accent);
+  --stm-gold: inherit;
   --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
   box-shadow: 0 16px 40px rgba(60, 42, 20, 0.18), 0 2px 6px rgba(60, 42, 20, 0.07);
 }
@@ -1503,7 +1481,7 @@ html[data-stm-surface="light"]:not(.stn-look) .stm-pquick-card {
   }
 
   /* 仅内置「纯净浅昼」固定冷浅灰与纯白；第三方浅色主题（绿/粉/奶油等）与护眼暖纸自动沿用各自实底与强调色 */
-  html.stn-look.stn-look-light #stm_pw_wardrobe_modal.stm-embedded-wardrobe {
+  html.stn-look.stn-look-light:not(.stn-look-peach, .stn-look-pomegranate, .stn-look-frost, .stn-look-moonmist, .stn-look-sage, .stn-look-seasalt, .stn-look-sakura, .stn-look-lilac) #stm_pw_wardrobe_modal.stm-embedded-wardrobe {
     --pw-mob-canvas: #f2f4f7;
     --pw-mob-card: #ffffff;
     --pw-mob-soft: #f6f8fb;
@@ -1642,4 +1620,35 @@ html[data-stm-surface="light"]:not(.stn-look) .stm-pquick-card {
     margin-top: 10px;
     border-radius: 12px;
   }
+}
+
+/* 深色内置主题：阅读区保留各自的旁白、对白与斜体；工作区另用亮一档的字。 */
+html.stn-look:not(.stn-look-light, .stn-look-warm, .stn-look-twilight) {
+  --stm-night-ui-primary: #eef5ff;
+  --stm-night-ui-secondary: #c7d7ee;
+  --stm-night-ui-hint: #9fb4d0;
+}
+html.stn-look.stn-look-twilight {
+  --stm-night-ui-primary: #f6f2ff;
+  --stm-night-ui-secondary: #d9d0ef;
+  --stm-night-ui-hint: #b5a9d0;
+}
+html.stn-look:not(.stn-look-light):not(.stn-look-warm)[data-stm-surface="dark"] body
+:is(.stn-panel, .stn-sheet, .stn-nav, .stn-left, .stm-navb-search-drop,
+    .stm-gtab-drawer, .stm-gtab-cust-dialog, .stm-drawer-sheet, .stm-fsp-overlay,
+    .stn-float-menu, .stn-asheet, .stm-pquick-card, .st-ps-flat-popover,
+    .stm-modal-card, .stm-nai-sheet, .stm-para-sheet, .stm-rsp-modal, dialog.sp-im-sheet) {
+  --stnd-text1: var(--stm-night-ui-primary);
+  --stnd-text2: var(--stm-night-ui-secondary);
+  --stnd-text3: var(--stm-night-ui-hint);
+  --SmartThemeBodyColor: var(--stnd-text1);
+  --t1: var(--stnd-text1);
+  --t2: var(--stnd-text2);
+  --t3: var(--stnd-text3);
+}
+html.stn-look:not(.stn-look-light, .stn-look-warm)[data-stm-surface="dark"]
+:is(.stn-panel, .stn-sheet, .stn-nav, .stn-left, .stm-navb-search-drop, .stm-gtab-drawer, .stm-fsp-overlay)
+input::placeholder {
+  color: var(--stm-night-ui-hint) !important;
+  opacity: 1;
 }
