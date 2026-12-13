@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.3.6.js",
-  "css": "dist/style-3.3.6.css",
+  "js": "dist/entry-3.3.7.js",
+  "css": "dist/style-3.3.7.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.3.6",
+  "version": "3.3.7",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "来自喵喵大王的更新！🐱 优化左栏搜索和预设切换，新增悬浮罗盘及导入时间排序，改进扩展更新入口，修复美化搜索遮挡和平板布局问题。"
+  "stn_whats_new": "来自喵喵大王的更新！🐱 搜索、切换和保存更流畅了，手账和许愿池换了新布局，书架和手账能搜分组了。左栏美化和脚本换了位置。"
 }
