@@ -213,9 +213,11 @@ import {
 import {
   applyVibesToNaiParameters,
   CHATU8_SETTINGS_KEY,
+  clampInfoExtracted,
   clampVibeStrength,
   extractChatu8MigrationData,
   naiSupportsVibes,
+  sortVibeItems,
   type Chatu8LlmChannelOption,
   type Chatu8MigrationBundle,
   type Chatu8NaiProfileOption,
@@ -1357,9 +1359,7 @@ export function isBaiBaiAutoSyncOn(): boolean {
 // ------------------------------------------------ NovelAI Vibe 氛围参考库管理 ---
 
 export function allVibeItems(): VibeItem[] {
-  return Object.values(settings().vibes ?? {}).sort((a, b) =>
-    String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')),
-  );
+  return sortVibeItems(Object.values(settings().vibes ?? {}));
 }
 
 export function activeVibeItems(cfg = getIllustConfig()): VibeItem[] {
@@ -1379,24 +1379,36 @@ export function setVibeStrength(vibeId: string, rawStrength: unknown): void {
   const s = settings();
   const item = s.vibes?.[vibeId];
   if (!item) return;
+  const nextStrength = clampVibeStrength(rawStrength, item.strength);
+  if (nextStrength === item.strength && item.createdAt) return;
+  const now = new Date().toISOString();
   s.vibes[vibeId] = {
     ...item,
-    strength: clampVibeStrength(rawStrength, item.strength),
-    updatedAt: new Date().toISOString(),
+    strength: nextStrength,
+    createdAt: item.createdAt || item.updatedAt || now,
+    updatedAt: now,
   };
   saveSettings();
   illustTick.value++;
 }
 
-export function updateVibeMeta(vibeId: string, patch: { name?: string; group?: string }): void {
+export function updateVibeMeta(
+  vibeId: string,
+  patch: { name?: string; group?: string; infoExtracted?: number },
+): void {
   const s = settings();
   const item = s.vibes?.[vibeId];
   if (!item) return;
+  const now = new Date().toISOString();
   s.vibes[vibeId] = {
     ...item,
     ...(patch.name !== undefined ? { name: patch.name.trim() || item.name } : {}),
     ...(patch.group !== undefined ? { group: patch.group.trim() } : {}),
-    updatedAt: new Date().toISOString(),
+    ...(patch.infoExtracted !== undefined
+      ? { infoExtracted: clampInfoExtracted(patch.infoExtracted, item.infoExtracted ?? 1) }
+      : {}),
+    createdAt: item.createdAt || item.updatedAt || now,
+    updatedAt: now,
   };
   saveSettings();
   illustTick.value++;

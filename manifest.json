@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.6.js",
-  "css": "dist/style-3.4.6.css",
+  "js": "dist/entry-3.4.7.js",
+  "css": "dist/style-3.4.7.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.6",
+  "version": "3.4.7",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.6：在星忆面板内置轻量的「新手 30 秒上手指南」交互引导卡（初次未启用时默认展开、支持一键开启星忆与随时收起重开，不增加顶栏按钮拥挤度）。"
+  "stn_whats_new": "星港 3.4.7：修复星绘 NovelAI Vibe 修改强度、提取度或分组后卡片跳到列表第一位的问题；Vibe 参考强度与信息提取度改为 0.01（1%）精细步长，并支持点击数值框直接键盘输入。"
 }
