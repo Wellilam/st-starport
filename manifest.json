@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.5.js",
-  "css": "dist/style-3.4.5.css",
+  "js": "dist/entry-3.4.6.js",
+  "css": "dist/style-3.4.6.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.5",
+  "version": "3.4.6",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.5：星忆 SJC 故事时间戳气泡内显示样式升级为居中渐变细线与四芒星书签分隔签（✦ 日期 · 星期 · 时间 ✦），支持 SJC-start / SJC-mid / SJC-end 原位渲染与预设显示正则自动避让。"
+  "stn_whats_new": "星港 3.4.6：在星忆面板内置轻量的「新手 30 秒上手指南」交互引导卡（初次未启用时默认展开、支持一键开启星忆与随时收起重开，不增加顶栏按钮拥挤度）。"
 }

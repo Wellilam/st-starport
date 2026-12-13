@@ -1672,6 +1672,64 @@ html.stn-look-light #chat .mes :is(.stn-classic-summary-badge, .custom-stn-class
   overflow-wrap: anywhere;
 }
 
+/* 新手 30 秒快速上手引导卡片 */
+.stm-mem-guide-card {
+  border: 1px solid color-mix(in srgb, var(--mem-blue) 22%, var(--mem-rule));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--mem-blue) 6%, var(--mem-card)), var(--mem-card));
+}
+
+.stm-mem-guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.stm-mem-guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.stm-mem-guide-num {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--mem-tint);
+  color: var(--mem-blue);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.stm-mem-guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0%;
+}
+
+.stm-mem-guide-body > b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mem-ink);
+  line-height: 1.4;
+}
+
+.stm-mem-guide-body > small {
+  font-size: 11.5px;
+  color: var(--mem-sub);
+  line-height: 1.5;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 
 
 
