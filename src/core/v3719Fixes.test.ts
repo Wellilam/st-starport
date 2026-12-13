@@ -184,4 +184,12 @@ describe('v3.7.19 core regression suite (global worldbooks, startup recent chats
     expect(isChatu8ThumbnailFile('thumb_614c17a5-bc47-4496-96d5-9a5943c13bf7.jpeg')).toBe(true);
     expect(isChatu8ThumbnailFile('614c17a5-bc47-4496-96d5-9a5943c13bf7.png')).toBe(false);
   });
+
+  it('registers portaled hub switcher and modal popovers in opaque theme surface scope so light themes never bleed through', async () => {
+    const mod = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ mod)) as { readFileSync: (p: URL, enc: string) => string };
+    const css = fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/:is\([^)]*\.stm-hub-switch-popover[^)]*\)\s*\{\s*--stm-display-font:/);
+    expect(css).toContain('background:var(--stm-surface-2,var(--stnd-bg2,var(--stnd-bg1,#181c26)))');
+  });
 });

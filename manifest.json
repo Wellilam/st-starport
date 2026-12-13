@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.0.js",
-  "css": "dist/style-3.4.0.css",
+  "js": "dist/entry-3.4.1.js",
+  "css": "dist/style-3.4.1.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港 3.4.0：新增「星忆」多维客观记忆系统（含滑动时间树、硅基流动向量与重排混合召回、闲置睡眠整合、古法同楼 <summary> 模式）、人设衣柜「AI 人设编织」，升级星绘 ToolCall 管道与智绘姬画廊兼容，精简左栏快捷条并修复全局世界书开关与初进酒馆左栏会话加载。"
+  "stn_whats_new": "星港 3.4.1：修复第三方浅色与自定义主题下顶栏工作台切换下拉菜单及外挂弹窗底色透明穿透问题。"
 }
