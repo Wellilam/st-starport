@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.5.js",
-  "css": "dist/style-3.5.5.css",
+  "js": "dist/entry-3.5.6.js",
+  "css": "dist/style-3.5.6.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.5",
+  "version": "3.5.6",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "预设和世界书的排序管理页新增逐条 Token、启用合计、用量排序和下轮预览。世界书区分常驻与条件条目。修复保存世界书时可能遗漏角色过滤、编辑含逗号的正则关键词时错误拆分的问题。若旧版已覆盖保存过带角色限制的书，请对照备份检查。修复星绘与柏宝绘 R3 在同一楼层生图和盲盒回写时的冲突。"
+  "stn_whats_new": "修复原生导入美化后星港搜不到的问题，优化大型主题库加载。新版 Luker 删除美化时可选择是否备份，跳过备份后无法撤销。楼层插图微调支持 AI 重写提示词。开启纯享阅读后，轻点正文进入浏览器全屏，再点全部恢复。"
 }
