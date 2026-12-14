@@ -1,4 +1,4 @@
-import type { BonusIllustrationMeta, BonusThemePreset, DirectorScenePlan } from '../../core/illust';
+import { stripBaiBaiImageLines, type BonusIllustrationMeta, type BonusThemePreset, type DirectorScenePlan } from '../../core/illust';
 
 // A room may reuse its chat array as well as its floor numbers across swipes and chats.
 // Snapshot values, not the mutable room. The actual message must still be the same too.
@@ -22,10 +22,24 @@ export function captureIllustrationTarget(room: Room, floor: number) {
 }
 
 export type IllustrationTarget = ReturnType<typeof captureIllustrationTarget>;
+
+function sameIllustrationText(before: unknown, after: unknown): boolean {
+  if (before === after) return true;
+  if (typeof before !== 'string' || typeof after !== 'string') return false;
+  const oldStory = stripBaiBaiImageLines(before);
+  const newStory = stripBaiBaiImageLines(after);
+  if (oldStory === newStory) return true;
+  // R3 追加画集盲盒前会执行 trimEnd()。已有盲盒时，仅末行插图被移走才会再次裁掉正文尾空白。
+  if (after === newStory || !after.endsWith('</bonus></bbi_image>') || oldStory.trimEnd() !== newStory) return false;
+  if (!before.endsWith('</bonus></bbi_image>')) return true;
+  const sceneBeforeBonus = /<\/size><\/bbi_image>(?:\n{1,2}<bbi_image>[^\r\n]+<\/bonus><\/bbi_image>)+$/;
+  return sceneBeforeBonus.test(before) && !sceneBeforeBonus.test(after);
+}
+
 export function stillOnIllustrationTarget(room: Room, start: IllustrationTarget): boolean {
   const now = captureIllustrationTarget(room, start.floor);
   return !!now.msg && start.msg === now.msg && start.chat === now.chat && start.entity === now.entity &&
-    start.swipe === now.swipe && start.text === now.text;
+    start.swipe === now.swipe && sameIllustrationText(start.text, now.text);
 }
 
 export interface BonusResult {
