@@ -23,11 +23,22 @@ export function captureIllustrationTarget(room: Room, floor: number) {
 
 export type IllustrationTarget = ReturnType<typeof captureIllustrationTarget>;
 
-function sameIllustrationText(before: unknown, after: unknown): boolean {
+// 同一次任务在每张图生成和回写前都要检查楼层。仅复用该任务最近一对原文的纯文本投影，
+// 不保存校验结论；切聊天、编辑正文、切换 Swipe 仍逐次校验。
+const taskProjections = new WeakMap<IllustrationTarget, {
+  before: string; after: string; oldStory: string; newStory: string;
+}>();
+
+function sameIllustrationText(target: IllustrationTarget, after: unknown): boolean {
+  const before = target.text;
   if (before === after) return true;
   if (typeof before !== 'string' || typeof after !== 'string') return false;
-  const oldStory = stripBaiBaiImageLines(before);
-  const newStory = stripBaiBaiImageLines(after);
+  let pair = taskProjections.get(target);
+  if (!pair || pair.before !== before || pair.after !== after) {
+    pair = { before, after, oldStory: stripBaiBaiImageLines(before), newStory: stripBaiBaiImageLines(after) };
+    if (before.length + after.length <= 131072) taskProjections.set(target, pair);
+  }
+  const { oldStory, newStory } = pair;
   if (oldStory === newStory) return true;
   // R3 追加画集盲盒前会执行 trimEnd()。已有盲盒时，仅末行插图被移走才会再次裁掉正文尾空白。
   if (after === newStory || !after.endsWith('</bonus></bbi_image>') || oldStory.trimEnd() !== newStory) return false;
@@ -39,7 +50,7 @@ function sameIllustrationText(before: unknown, after: unknown): boolean {
 export function stillOnIllustrationTarget(room: Room, start: IllustrationTarget): boolean {
   const now = captureIllustrationTarget(room, start.floor);
   return !!now.msg && start.msg === now.msg && start.chat === now.chat && start.entity === now.entity &&
-    start.swipe === now.swipe && sameIllustrationText(start.text, now.text);
+    start.swipe === now.swipe && sameIllustrationText(start, now.text);
 }
 
 export interface BonusResult {

@@ -2283,6 +2283,20 @@ export function extractStoryBodyForDirector(
   return cleanStoryBody(storyTextFor(rawText, consumer), extraThinkTags);
 }
 
+const DIRECTOR_BLOCK_TAGS = new Set([
+  'think', 'thinking', 'thought', 'reasoning', 'cot', 'prethink', 'guide', '基础确认', '思考',
+  '水印', 'disclaimer', 'disclaimerx', 'guifan', 'talk',
+  'sidestory', 'details', 'small', 'style', 'script',
+  'choice', 'choices', 'options', '摘要', 'sumup', 'characterstatus', '片尾', '特典', '状态栏', 'tucao', 'bts',
+  'bbs_items', 'bbs_vars', 'bbs_start', 'bbs_end',
+  'updatevariable', 'statusplaceholderimpl',
+]);
+function storyBlockPattern(tag: string): RegExp {
+  return new RegExp(`<${escapeRegex(tag)}(?:\\s[^>]*|)>[\\s\\S]*?<\\/${escapeRegex(tag)}>`, 'gi');
+}
+// 全局替换每次从索引 0 开始；固定规则按原顺序复用，用户自定义标签仍按当前值编译。
+const DIRECTOR_BLOCK_PATTERNS = [...DIRECTOR_BLOCK_TAGS].filter(tag => !HTML_PROSE_TAGS.has(tag)).map(storyBlockPattern);
+
 function cleanStoryBody(rawText: string, extraThinkTags?: string[]): string {
   let s = rawText;
   if (!s.trim()) return '';
@@ -2295,19 +2309,14 @@ function cleanStoryBody(rawText: string, extraThinkTags?: string[]): string {
   s = s.replace(/^\s*\[[^\]]+\]:\s*#\s*\([^\r\n]*\)\s*$/gm, '');
 
   // 3) 剥离思考块、水印块、免责声明、小剧场、折叠块、代码块与底部选项块（覆盖茉莉/汤泡饭/众生相/潮汐/Dream/昆仑等常见预设）
-  const blockTags = new Set([
-    'think', 'thinking', 'thought', 'reasoning', 'cot', 'prethink', 'guide', '基础确认', '思考',
-    '水印', 'disclaimer', 'disclaimerx', 'guifan', 'talk',
-    'sidestory', 'details', 'small', 'style', 'script',
-    'choice', 'choices', 'options', '摘要', 'sumup', 'characterstatus', '片尾', '特典', '状态栏', 'tucao', 'bts',
-    'bbs_items', 'bbs_vars', 'bbs_start', 'bbs_end',
-    'updatevariable', 'statusplaceholderimpl',
-    ...(extraThinkTags ?? []).map((t) => String(t).trim().toLowerCase()).filter(Boolean),
-  ]);
-  for (const tag of blockTags) {
-    if (HTML_PROSE_TAGS.has(tag)) continue;
-    const re = new RegExp(`<${escapeRegex(tag)}(?:\\s[^>]*|)>[\\s\\S]*?<\\/${escapeRegex(tag)}>`, 'gi');
-    s = s.replace(re, '\n');
+  if (s.includes('<')) {
+    for (const re of DIRECTOR_BLOCK_PATTERNS) s = s.replace(re, '\n');
+    if (extraThinkTags?.length) {
+      const extra = new Set(extraThinkTags.map(t => String(t).trim().toLowerCase()).filter(Boolean));
+      for (const tag of extra) {
+        if (!DIRECTOR_BLOCK_TAGS.has(tag) && !HTML_PROSE_TAGS.has(tag)) s = s.replace(storyBlockPattern(tag), '\n');
+      }
+    }
   }
   s = s.replace(/```[\s\S]*?```/g, '\n');
 
@@ -3138,6 +3147,37 @@ function fingerprintBody(body: string): string {
   return `${cleaned.slice(0, 48)}_${cleaned.slice(-32)}`;
 }
 
+// 聊天事件和星绘面板都会重复扫描同一批楼层。每个尚存的消息对象至多保留一份文本指纹；
+// 不保存插图列表、Swipe、锚点匹配结果或任务状态，原地改 extra 也必须立即可见。
+type StoryStamp = {
+  raw: string;
+  tags: readonly string[];
+  hasBaiBaiCards: boolean;
+  hash: string;
+  legacyHash?: string;
+  paragraphs?: string[];
+};
+const storyStamps = new WeakMap<object, StoryStamp>();
+
+function swipeStoryStamp(message: object, text: string, extraThinkTags?: string[]): StoryStamp | null {
+  const tags = extraThinkTags ?? [];
+  const cached = storyStamps.get(message);
+  if (cached && cached.raw === text && cached.tags.length === tags.length &&
+      cached.tags.every((tag, i) => tag === tags[i])) return cached;
+
+  const raw = text.trim();
+  const story = stripBaiBaiImageLines(raw).trim();
+  if (!story || story === '...') return null;
+  const stamp: StoryStamp = {
+    raw: text, tags: [...tags], hasBaiBaiCards: story !== raw, hash: computeStoryFingerprint(story, tags),
+  };
+  // 防止特长正文或异常设置被长时间保留。思考标签必须按值快照，不能只看数组地址。
+  if (text.length <= 65536 && tags.length <= 32 && stamp.tags.every(t => typeof t === 'string' && t.length <= 256)) {
+    storyStamps.set(message, stamp);
+  }
+  return stamp;
+}
+
 /**
  * 纯函数读取某条消息在当前 `swipe_id` 下的有效插图列表（彻底解决向右滑 Roll 新回复或原地重生成后旧插图残留在楼层里的问题）：
  * 1. 若当前消息正在重生成占空（正文为空或 `'...'`），立即返回 `[]`；
@@ -3150,10 +3190,10 @@ export function resolveSwipeIllustrations(
   extraThinkTags?: string[],
 ): MessageIllustration[] {
   if (!message || typeof message !== 'object') return [];
-  const rawMes = typeof message.mes === 'string' ? message.mes.trim() : '';
-  const story = stripBaiBaiImageLines(rawMes).trim();
-  const hasBaiBaiCards = story !== rawMes;
-  if (!story || story === '...') return [];
+  const text = message.mes;
+  if (typeof text !== 'string') return [];
+  const rawMes = text.trim();
+  if (!rawMes || rawMes === '...') return [];
 
   const curSwipe = typeof message.swipe_id === 'number' && message.swipe_id >= 0 ? message.swipe_id : 0;
   const swipeInfoArr = Array.isArray(message.swipe_info)
@@ -3162,21 +3202,6 @@ export function resolveSwipeIllustrations(
   const topExtra = message.extra && typeof message.extra === 'object'
     ? (message.extra as Record<string, unknown>)
     : null;
-
-  // 收集更早 Swipe 已拥有的插图 ID（任何在新 Swipe 出现相同 ID 的条目必是酒馆 Roll 时从 message.extra 误克隆的残影）
-  const earlierSwipeIds = new Set<string>();
-  if (swipeInfoArr && curSwipe > 0) {
-    for (let s = 0; s < curSwipe; s++) {
-      const prevSlot = (swipeInfoArr[s]?.extra as Record<string, unknown> | undefined)?.[ILLUST_EXTRA_KEY];
-      if (Array.isArray(prevSlot)) {
-        for (const it of prevSlot) {
-          if (it && typeof it === 'object' && typeof (it as MessageIllustration).id === 'string') {
-            earlierSwipeIds.add((it as MessageIllustration).id);
-          }
-        }
-      }
-    }
-  }
 
   let rawCandidate: unknown = undefined;
   if (swipeInfoArr && swipeInfoArr.length > 0) {
@@ -3198,22 +3223,40 @@ export function resolveSwipeIllustrations(
 
   if (!Array.isArray(rawCandidate) || rawCandidate.length === 0) return [];
 
-  const curHash = computeStoryFingerprint(story, extraThinkTags);
-  let legacyHash: string | undefined;
-  let lazyParas: string[] | null = null;
+  const stamp = swipeStoryStamp(message, text, extraThinkTags);
+  if (!stamp) return [];
+  const { hash: curHash, hasBaiBaiCards } = stamp;
+
+  // 收集更早 Swipe 已拥有的插图 ID（任何在新 Swipe 出现相同 ID 的条目必是酒馆 Roll 时从 message.extra 误克隆的残影）
+  const earlierSwipeIds = swipeInfoArr && curSwipe > 0 ? new Set<string>() : null;
+  if (swipeInfoArr && earlierSwipeIds) {
+    for (let s = 0; s < curSwipe; s++) {
+      const prevSlot = (swipeInfoArr[s]?.extra as Record<string, unknown> | undefined)?.[ILLUST_EXTRA_KEY];
+      if (Array.isArray(prevSlot)) {
+        for (const it of prevSlot) {
+          if (it && typeof it === 'object' && typeof (it as MessageIllustration).id === 'string') {
+            earlierSwipeIds.add((it as MessageIllustration).id);
+          }
+        }
+      }
+    }
+  }
+
+  let lazyParas = stamp.paragraphs;
   const getParas = (): string[] => {
     if (!lazyParas) {
       lazyParas = extractStoryBodyForDirector(rawMes, extraThinkTags)
         .split(/\n+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      if (lazyParas.length <= 128) stamp.paragraphs = lazyParas;
     }
     return lazyParas;
   };
 
   return (rawCandidate as MessageIllustration[]).filter((item) => {
     if (!item || typeof item !== 'object' || !item.id) return false;
-    if (curSwipe > 0 && earlierSwipeIds.has(item.id)) return false;
+    if (earlierSwipeIds?.has(item.id)) return false;
     if (typeof item.swipeId === 'number' && item.swipeId !== curSwipe) return false;
 
     // 原地重新生成（Regenerate）整篇正文彻底换掉时，若记录了当时正文指纹且锚点句在新正文也完全找不到，则不挂载旧图
@@ -3221,8 +3264,8 @@ export function resolveSwipeIllustrations(
     if (item.storyHash && (curHash || hasBaiBaiCards) && item.storyHash !== curHash) {
       // 旧版曾把柏宝绘提示词计入指纹。仅在当前原文能精确复算旧值时兼容，不放宽换 Swipe/换正文检查。
       if (hasBaiBaiCards) {
-        legacyHash ??= fingerprintBody(cleanStoryBody(rawMes, extraThinkTags));
-        if (item.storyHash === legacyHash) return true;
+        stamp.legacyHash ??= fingerprintBody(cleanStoryBody(rawMes, extraThinkTags));
+        if (item.storyHash === stamp.legacyHash) return true;
       }
       const anchor = String(item.plan?.anchorText ?? '').trim();
       if (!anchor) return false;

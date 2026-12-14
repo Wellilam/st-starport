@@ -190,4 +190,72 @@ describe('柏宝绘 R3 同楼生图', () => {
     msg.mes = 'klmnopqrst\n' + scene;
     expect(resolveSwipeIllustrations(msg)).toEqual([]);
   });
+
+  it('refreshes cached text when tags mutate in place, retaining whitespace and duplicate tag semantics', () => {
+    const tags = ['think', 'hidden', ' HIDDEN ', 'p'];
+    const body = '<hidden>应隐藏的额外剧情内容</hidden><p>在灯下她重新打开了一封旧信。</p>';
+    const msg = { mes: body + '\n' + scene, extra: {} };
+    const item = { id: 'a', plan: { anchorText: '' } } as MessageIllustration;
+    applySwipeIllustrationsToMessage(msg, [item], tags);
+    const read = () => resolveSwipeIllustrations(msg, tags).map(it => it.id);
+    for (let i = 0; i < 3; i++) {
+      expect(read()).toEqual(['a']);
+      tags[1] = 'other';
+      expect(read()).toEqual(['a']); // 第三个标签仍生效
+      tags[2] = 'other';
+      expect(read()).toEqual([]);
+      tags[1] = 'hidden';
+      expect(read()).toEqual(['a']);
+      tags[2] = ' HIDDEN ';
+    }
+    msg.mes = body;
+    expect(read()).toEqual(['a']);
+    msg.mes = '新正文。\n' + scene;
+    expect(read()).toEqual([]);
+    msg.mes = body + '\n' + scene;
+    expect(read()).toEqual(['a']);
+  });
+
+  it('always rechecks live image slots, anchors and older swipe IDs on an unchanged message', () => {
+    const item = { id: 'a', plan: { anchorText: '' }, storyHash: computeStoryFingerprint(story) };
+    const current = [item];
+    const previous: typeof current = [];
+    const msg = { mes: tagged, swipe_id: 1, swipe_info: [
+      { extra: { starmap_illust: previous } }, { extra: { starmap_illust: current } },
+    ] };
+    const read = () => resolveSwipeIllustrations(msg).map(it => it.id);
+    expect(read()).toEqual(['a']);
+    previous.push(item);
+    expect(read()).toEqual([]);
+    previous.pop();
+    item.storyHash = 'mismatched';
+    expect(read()).toEqual([]);
+    item.plan.anchorText = '她在灯下打开一封旧信。';
+    expect(read()).toEqual(['a']);
+    current.pop();
+    expect(read()).toEqual([]);
+    current.push({ ...item, id: 'b' });
+    expect(read()).toEqual(['b']);
+    msg.swipe_id = 0;
+    expect(read()).toEqual([]);
+  });
+
+  it('never reuses a task decision across edited, restored, replaced or moved messages', () => {
+    const msg = { mes: story, swipe_id: 0 };
+    const room = { chat: [msg], chatId: 'A', characterId: 1 };
+    const target = captureIllustrationTarget(room, 0);
+    msg.mes = tagged;
+    for (let i = 0; i < 3; i++) {
+      expect(stillOnIllustrationTarget(room, target)).toBe(true);
+      msg.mes = tagged.replace('旧信', '新信');
+      expect(stillOnIllustrationTarget(room, target)).toBe(false);
+      msg.mes = tagged;
+      expect(stillOnIllustrationTarget(room, target)).toBe(true);
+      expect(stillOnIllustrationTarget({ ...room, chatId: 'B' }, target)).toBe(false);
+      expect(stillOnIllustrationTarget({ ...room, chat: [{ ...msg }] }, target)).toBe(false);
+      msg.swipe_id = 1;
+      expect(stillOnIllustrationTarget(room, target)).toBe(false);
+      msg.swipe_id = 0;
+    }
+  });
 });
