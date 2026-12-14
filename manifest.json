@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.3.js",
-  "css": "dist/style-3.5.3.css",
+  "js": "dist/entry-3.5.4.js",
+  "css": "dist/style-3.5.4.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.3",
+  "version": "3.5.4",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "来自喵喵大王的更新！🐱 这次把星忆从头到尾捋了一遍。想让 AI 看哪些记忆、放在哪儿，现在都能自己选，还能一键全放在聊天记录前。不调也能照旧用。时间树可以按日期、章节或楼层跳转，正文清洗方案能跟着角色卡和预设走。选模型能搜了，添加 API 后也能直接回到刚才那一页。另有新手动画、六类提示词编辑和人设编织等改进。"
+  "stn_whats_new": "重要修复！星航台现在可以正常开关预设正则，修改角色卡正则也会保存到对应的角色卡。旧版操作可能误写入当时使用的预设，如果发现规则异常，请核对预设备份。正则和脚本页新增多选 JSON 导入，导入后默认关闭。加快首次打开预设列表的速度，修复部分脚本开关未等保存完成就刷新、Gemini 流式用量漏读和 TRT 非流式回复漏记的问题。"
 }
