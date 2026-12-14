@@ -1563,3 +1563,70 @@ describe('StarMem reliability, directional relationship evolution, and UX contra
     ).toBe(7);
   });
 });
+
+describe('星忆提示词方案', () => {
+  it('保留六类方案，过滤未知用途，不覆盖默认的防开天眼策略', async () => {
+    const { memoryInstructionKeys, normalizeStarMemConfig } = await import('./starmem');
+    const cfg = normalizeStarMemConfig({
+      instructionPresets: memoryInstructionKeys.map(key => ({ key, name: ' 故事 ', text: ' 记下约定 ' })),
+      queryInstruction: ' 补充人名 ',
+      dreamInstruction: '保留日期',
+      recallInstruction: '优先约定',
+    });
+    expect(cfg.instructionPresets).toHaveLength(6);
+    expect(cfg.instructionPresets[0]).toMatchObject({name:'故事',text:'记下约定'});
+    expect(cfg.queryInstruction).toBe('补充人名');
+    expect(cfg.rawUnknownPresencePolicy).toBe('strict');
+    expect(normalizeStarMemConfig(cfg)).toEqual(cfg);
+    expect(normalizeStarMemConfig({ instructionPresets: JSON.parse('[{"key":"other","name":"a","text":"b"}]') }).instructionPresets).toEqual([]);
+  });
+});
+
+describe('星忆工作台入口回归', () => {
+  it('手动睡眠整理仅有一个执行入口，档案管理与记忆设置都先显示设置', async () => {
+    const mod = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ mod)) as { readFileSync:(p:URL,enc:string)=>string };
+    const source = fs.readFileSync(new URL('../ui/pages/StarMemoryPage.tsx', import.meta.url), 'utf8');
+    const panel = source.slice(source.indexOf('function DreamSettings('),source.indexOf('function MemFold('));
+    expect(source.match(/runStarMemDreamConsolidation\s*\(/g)).toHaveLength(1);
+    expect(panel).toContain('if (!confirming || !ready');
+    expect(panel).toContain('runStarMemDreamConsolidation({ manual: true })');
+    expect(panel).toContain('onClick={start}>确认整理');
+    expect(panel).toContain('setConfirming(false)}>取消');
+    for (const field of ['autoDream','dreamIdleMinutes','dreamFloorInterval']) {
+      expect(panel).toContain('cfg.'+field);
+    }
+    expect(source).toContain("onClick: () => setPanel('dream')");
+    expect(source).toContain("openDream={()=>setPanel('dream')}");
+  });
+});
+
+describe('星忆完整模板与旧版叮嘱', () => {
+  it('编辑完整模板后可往返保存，旧版提取叮嘱仍只进入正文', async () => {
+    const { normalizeStarMemConfig, activeMemoryTemplate, defaultMemoryTemplate, memoryRequestPrompt } = await import('./starmem');
+    const old = normalizeStarMemConfig({customScribePrompt:'记下地点'});
+    expect(activeMemoryTemplate(old,'customScribePrompt')).toBe(defaultMemoryTemplate('customScribePrompt'));
+    expect(memoryRequestPrompt(old,'总结','内置')).toBe('内置');
+    const text = '完整模板'.repeat(2000);
+    const cfg = normalizeStarMemConfig(JSON.parse(JSON.stringify(normalizeStarMemConfig({
+      ...old, systemTemplates:{customScribePrompt:text},
+      instructionPresets:[{key:'customScribePrompt',name:'方案',text,full:true}],
+    }))));
+    expect(cfg.customScribePrompt).toBe('记下地点');
+    expect(activeMemoryTemplate(cfg,'customScribePrompt')).toBe(text);
+    expect(cfg.instructionPresets[0]).toEqual({key:'customScribePrompt',name:'方案',text,full:true});
+    expect(memoryRequestPrompt(cfg,'总结','内置')).toBe(text);
+  });
+  it('各任务独立选择模板，召回条数随配置替换，附加要求只追加一次', async () => {
+    const { normalizeStarMemConfig, memoryRequestPrompt, activeMemoryTemplate, memoryInstructionKeys } = await import('./starmem');
+    const cfg = normalizeStarMemConfig({vectorRecallTopK:4,recallInstruction:'留意约定',
+      systemTemplates:{queryInstruction:'词',dreamInstruction:'合并',recallInstruction:'最多 {{topK}} 条'},
+    });
+    for (const key of memoryInstructionKeys) expect(activeMemoryTemplate(cfg,key).trim()).not.toBe('');
+    const prompt = memoryRequestPrompt(cfg,'LLM 召回','内置');
+    expect(prompt).toContain('最多 4 条');
+    expect(prompt.split('留意约定')).toHaveLength(2);
+    expect(memoryRequestPrompt(cfg,'扩展检索词','内置')).toBe('词');
+    expect(memoryRequestPrompt(cfg,'睡眠整理','内置')).toBe('合并');
+  });
+});
