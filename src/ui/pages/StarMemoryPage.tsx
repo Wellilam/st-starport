@@ -65,8 +65,10 @@ import {
   detectCurrentChatCustomTags,
   exportCurrentStarMemJson,
   formatStarMemDimensionNames,
+  getActiveStarMemLlmRecallModelLabel,
   getActiveStarMemModelLabel,
   getStarMemConfig,
+  hasIndependentStarMemLlmRecallApi,
   importCurrentStarMemJsonText,
   importLegacyPluginMemoriesNow,
   isPresetProvidingClassicSummaryTag,
@@ -95,6 +97,9 @@ import {
   starMemActiveArchive,
   starMemBusy,
   starMemLastError,
+  starMemLlmRecallBusy,
+  starMemLlmRecallHealth,
+  starMemLlmRecallStatus,
   starMemRecallDebug,
   starMemStaleFromFloor,
   starMemStatusText,
@@ -105,6 +110,7 @@ import {
   starMemVectorProgress,
   starMemVectorStatus,
   syncCurrentProtagonistToWardrobeSnapshot,
+  testStarMemLlmRecallNow,
   testStarMemVectorConnectionNow,
   triggerManualStarMemAccountLatest,
   updateStarMemConfig,
@@ -2859,13 +2865,19 @@ function StarMemRecallSummaryView(props: {
       ? '复用本轮上次检索结果'
       : recallDebug.mode === 'algo'
         ? `本地混合检索 · ${recallDebug.ms}ms`
-        : recallDebug.mode === 'hybrid'
-          ? `本地 + 向量双擎融合 · ${recallDebug.ms}ms`
-          : recallDebug.mode === 'skipped'
-            ? '对话在可见窗口内（本地匹配）'
-            : recallDebug.mode === 'fallback'
-              ? recallDebug.reason || '已自动回退本地检索'
-              : `向量检索 · ${recallDebug.ms}ms`;
+        : recallDebug.mode === 'tri-hybrid'
+          ? `本地 + 向量 + LLM 三擎协同 · ${recallDebug.ms}ms`
+          : recallDebug.mode === 'llm-hybrid'
+            ? `本地 + LLM 双擎精挑 · ${recallDebug.ms}ms`
+            : recallDebug.mode === 'llm'
+              ? `副模型 LLM 智能召回 · ${recallDebug.ms}ms`
+              : recallDebug.mode === 'hybrid'
+                ? `本地 + 向量双擎融合 · ${recallDebug.ms}ms`
+                : recallDebug.mode === 'skipped'
+                  ? '对话在可见窗口内（本地匹配）'
+                  : recallDebug.mode === 'fallback'
+                    ? recallDebug.reason || '已自动回退本地检索'
+                    : `向量检索 · ${recallDebug.ms}ms`;
 
   return (
     <div class="stm-mem-fold-stack">
@@ -2892,7 +2904,9 @@ function StarMemRecallSummaryView(props: {
         </div>
       ) : (
         <div class="stm-mem-recall-calm">
-          本轮未发现需要额外补充的早期往事（近期可见对话与当前现场档案已涵盖所需信息）。
+          {recallDebug.llmExplicitNone
+            ? '副模型审阅候选目录后确认本轮对话无需额外补充早期往事（近期可见对话与当前现场档案已涵盖所需信息）。'
+            : '本轮未发现需要额外补充的早期往事（近期可见对话与当前现场档案已涵盖所需信息）。'}
         </div>
       )}
 
@@ -2925,8 +2939,10 @@ function StarMemRecallSummaryView(props: {
         <div class="stm-mem-fold-stack">
           <small class="stn-muted">
             {modeSummary} · 参考上下文 {recallDebug.segments} 段
+            {recallDebug.llmApplied && recallDebug.llmModel ? ` · 精挑模型：${recallDebug.llmModel}` : ''}
             {recallDebug.keywords.length > 0 ? ` · 识别线索：${recallDebug.keywords.join('、')}` : ''}
             {recallDebug.rerankApplied ? ' · 已执行语境重排' : ''}
+            {recallDebug.reason && recallDebug.mode !== 'fallback' ? ` · ${recallDebug.reason}` : ''}
           </small>
           {recallDebug.hits.length > 0 && (
             <div class="stm-mem-lines">
@@ -2949,6 +2965,9 @@ function StarMemRecallSummaryView(props: {
                 }
                 if (typeof h.rerank === 'number') {
                   scoreParts.push(`重排 ${h.rerank.toFixed(2)}`);
+                }
+                if (typeof h.llmRank === 'number') {
+                  scoreParts.push(`LLM精选 #${h.llmRank}`);
                 }
                 return (
                   <div key={`dbg_${h.docKey}`} class="stm-mem-row">
@@ -3090,6 +3109,12 @@ function StarMemSettingsSection() {
   const vecBusy = starMemVectorBusy.value;
   const vecStatus = starMemVectorStatus.value;
   const vecHealth = starMemVectorHealth.value;
+  const llmBusy = starMemLlmRecallBusy.value;
+  const llmStatus = starMemLlmRecallStatus.value;
+  const llmHealth = starMemLlmRecallHealth.value;
+  const hasIndependentLlmApi = hasIndependentStarMemLlmRecallApi(cfg);
+  const llmRecallModelLabel = getActiveStarMemLlmRecallModelLabel(cfg);
+  const independentSubChannels = channels.filter((c) => c.id !== 'st-main');
   const cardTarget = currentCardPolicyKey();
   const curPolicy: StarMemCardPolicy = cardTarget.key ? (cfg.cardPolicies[cardTarget.key] ?? 'inherit') : 'inherit';
   const effectiveOn = isStarMemEffectiveForCard(cfg, cardTarget.key || null);
@@ -3276,13 +3301,25 @@ function StarMemSettingsSection() {
             ? `自定义 ${customVecShortName}`
             : '连接库向量';
   const vectorFoldMeta =
-    !cfg.algoRecallEnabled && !cfg.vectorEnabled
+    !cfg.algoRecallEnabled && !cfg.vectorEnabled && !cfg.llmRecallEnabled
       ? '未启用'
-      : !cfg.vectorEnabled
+      : !cfg.vectorEnabled && !cfg.llmRecallEnabled
         ? '五通道算法 · 免接口'
         : [
-            `${cfg.algoRecallEnabled ? '算法+' : ''}${vectorSourceShort}${cfg.rerankEnabled ? '+重排' : ''}`,
-            vecHealth === 'ok' ? '已连通' : vecHealth === 'error' ? '连接异常' : '',
+            [
+              cfg.algoRecallEnabled ? '算法' : '',
+              cfg.vectorEnabled ? `${vectorSourceShort}${cfg.rerankEnabled ? '+重排' : ''}` : '',
+              cfg.llmRecallEnabled ? `LLM(${hasIndependentLlmApi ? llmRecallModelLabel : '待选副API'})` : '',
+            ]
+              .filter(Boolean)
+              .join('+'),
+            cfg.vectorEnabled && vecHealth === 'ok'
+              ? '向量已通'
+              : cfg.vectorEnabled && vecHealth === 'error'
+                ? '向量异常'
+                : cfg.llmRecallEnabled && llmHealth === 'ok'
+                  ? 'LLM已通'
+                  : '',
           ]
             .filter(Boolean)
             .join(' · ');
@@ -3319,7 +3356,15 @@ function StarMemSettingsSection() {
           ? '即时记录'
           : '手动记录'
       : '',
-    cfg.vectorEnabled ? '本地+向量双擎' : cfg.algoRecallEnabled ? '本地召回已启用' : '仅基础注入',
+    cfg.vectorEnabled && cfg.llmRecallEnabled
+      ? '本地+向量+LLM三擎'
+      : cfg.llmRecallEnabled
+        ? '本地+LLM双擎'
+        : cfg.vectorEnabled
+          ? '本地+向量双擎'
+          : cfg.algoRecallEnabled
+            ? '本地召回已启用'
+            : '仅基础注入',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -3972,7 +4017,7 @@ function StarMemSettingsSection() {
           </div>
         </MemFold>
 
-        <MemFold title="长期记忆检索（混合召回与可选向量）" meta={vectorFoldMeta}>
+        <MemFold title="长期记忆检索（混合召回 / LLM / 可选向量）" meta={vectorFoldMeta}>
           <div class="stm-mem-fold-stack">
             <div class="stm-mem-set-row">
               <div class="stm-mem-set-text">
@@ -3986,6 +4031,103 @@ function StarMemSettingsSection() {
                 onChange={(v) => updateStarMemConfig((p) => ({ ...p, algoRecallEnabled: v }), { flush: true })}
               />
             </div>
+
+            <div class="stm-mem-set-row">
+              <div class="stm-mem-set-text">
+                <span>可选增强：副模型 LLM 智能语境召回（免配向量 · 支持与向量混用）</span>
+                <small>
+                  用便宜快速的独立副模型阅读防天眼安全候选目录，精准捕捉字面未提的潜台词、隐喻与伏笔；可免配向量单独使用，也可与下方语义向量同时开启混用（向量全库捞针 + LLM 终审去噪）
+                </small>
+              </div>
+              <Toggle
+                checked={cfg.llmRecallEnabled}
+                onChange={(v) => updateStarMemConfig((p) => ({ ...p, llmRecallEnabled: v }), { flush: true })}
+              />
+            </div>
+
+            {cfg.llmRecallEnabled && (
+              <div class="stm-mem-card is-compact-box">
+                <div class="stm-mem-fold-stack">
+                  <div class="stm-mem-field">
+                    <div class="stm-mem-card-head">
+                      <span>LLM 召回所用副模型渠道</span>
+                      <button
+                        type="button"
+                        class="stm-mem-link-btn"
+                        onClick={() => {
+                          requestedModelsTab.value = 'connections';
+                          openGlobal('models', { asSheet: true });
+                        }}
+                      >
+                        管理连接库 ↗
+                      </button>
+                    </div>
+                    <select
+                      class="text_pole stm-mem-channel-select"
+                      value={cfg.llmRecallChannelId}
+                      onChange={(e) =>
+                        updateStarMemConfig(
+                          (p) => ({ ...p, llmRecallChannelId: (e.currentTarget as HTMLSelectElement).value }),
+                          { flush: true },
+                        )
+                      }
+                    >
+                      <option value="">
+                        跟随星忆记忆提取副模型（{!starMemUsesMainModel(cfg.channelId) ? activeModelLabel : '当前为主模型，请下方另选独立渠道'}）
+                      </option>
+                      {independentSubChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          {ch.label}
+                        </option>
+                      ))}
+                    </select>
+                    {!hasIndependentLlmApi ? (
+                      <small class="stm-mem-ctrl-sub is-err">
+                        发送前实时召回需使用独立副 API（避免与主模型回复争抢同一酒馆主连接）。请在此选择一个连接库独立副模型（推荐 Flash / DeepSeek 等轻量快模型），或将上方「记忆提取 API」设为独立副渠道。
+                      </small>
+                    ) : (
+                      <small class="stn-muted">
+                        当前生效精挑模型：{llmRecallModelLabel}
+                        {cfg.vectorEnabled ? ' · 已与下方语义向量组成「本地 + 向量捞针 + LLM 终审」三擎混用' : ' · 当前为免向量「本地初筛 + LLM 精挑」模式'}
+                      </small>
+                    )}
+                  </div>
+
+                  <div class="stm-mem-form-row">
+                    <label class="stm-mem-field">
+                      <span>送审候选目录上限（16~80 条，推荐 40）</span>
+                      <StarMemNumInput
+                        min={16}
+                        max={80}
+                        value={cfg.llmRecallCandidateLimit}
+                        onCommit={(n) => {
+                          updateStarMemConfig((p) => ({ ...p, llmRecallCandidateLimit: n }), { flush: true });
+                          return getStarMemConfig().llmRecallCandidateLimit;
+                        }}
+                      />
+                    </label>
+                    <div class="stm-mem-field">
+                      <span>连通性与延迟实测</span>
+                      <div class="stm-mem-form-acts">
+                        <button
+                          type="button"
+                          class="stn-btn stn-btn-small"
+                          disabled={llmBusy || !hasIndependentLlmApi}
+                          onClick={() => { void testStarMemLlmRecallNow(); }}
+                        >
+                          {llmBusy ? '测试中…' : '测试 LLM 召回'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {llmStatus && (
+                    <small class={`stm-mem-ctrl-sub ${llmHealth === 'error' ? 'is-err' : ''}`}>
+                      {llmStatus}
+                    </small>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div class="stm-mem-set-row">
               <div class="stm-mem-set-text">
@@ -4280,7 +4422,7 @@ function StarMemSettingsSection() {
               </>
             )}
 
-            {(cfg.algoRecallEnabled || cfg.vectorEnabled) && (
+            {(cfg.algoRecallEnabled || cfg.llmRecallEnabled || cfg.vectorEnabled) && (
               <>
                 <MemFold
                   title="召回细节"

@@ -20,6 +20,8 @@ import {
   buildStarMemDreamMessages,
   buildStarMemFileName,
   buildStarMemInjectionPrompts,
+  buildStarMemLlmRecallCatalog,
+  buildStarMemLlmRecallMessages,
   buildStarMemScribeMessages,
   buildStarMemVectorCollectionId,
   characterMatchesNormalizedText,
@@ -47,6 +49,7 @@ import {
   formatProtagonistWardrobeSyncBlock,
   formatStarMemReadableMarkdown,
   fuseAlgoAndVectorScores,
+  fuseStarMemMultiEngineScores,
   hasAnyStarMemContent,
   hasPeerStoryClockInFloors,
   inspectStarMemDreamCandidates,
@@ -59,6 +62,7 @@ import {
   normalizeStarMemConfig,
   normalizeRerankRelevanceScore,
   parseSjcTimeMarkers,
+  parseStarMemLlmRecallResponse,
   planPendingStarMemBatches,
   planStarMemScribeSlices,
   planTargetedStarMemRetrySlice,
@@ -176,8 +180,18 @@ export function updateStarMemConfig(
   settings().starMem = next;
   if (opts.flush) void flushSettingsNow();
   else saveSettings();
-  if (!next.vectorEnabled) {
+  if (
+    prev.llmRecallEnabled !== next.llmRecallEnabled ||
+    prev.llmRecallChannelId !== next.llmRecallChannelId ||
+    prev.llmRecallCandidateLimit !== next.llmRecallCandidateLimit ||
+    (next.llmRecallEnabled && !next.llmRecallChannelId && prev.channelId !== next.channelId)
+  ) {
     activeSemanticResult = null;
+    starMemLlmRecallStatus.value = '';
+    starMemLlmRecallHealth.value = 'idle';
+  }
+  if (!next.vectorEnabled) {
+    if (!next.llmRecallEnabled) activeSemanticResult = null;
     starMemVectorStatus.value = '';
     starMemVectorHealth.value = 'idle';
   } else if (
@@ -1089,7 +1103,7 @@ export function computeCurrentStarMemPreview(latestUserOverride?: string): Assem
   }
   const latestUserInput = latestUserOverride ?? latestUserInputFromChat();
   const sem =
-    cfg.vectorEnabled &&
+    (cfg.vectorEnabled || cfg.llmRecallEnabled) &&
     activeSemanticResult &&
     activeSemanticResult.chatKey === archive.chatKey &&
     activeSemanticResult.latestUser === String(latestUserInput ?? '').trim()
@@ -2298,6 +2312,29 @@ const SILICONFLOW_SITE_URLS = {
 
 /** 向量连接健康状态（设置页状态点颜色用） */
 export const starMemVectorHealth = signal<'idle' | 'ok' | 'error'>('idle');
+/** 副模型 LLM 智能召回连通测试状态 */
+export const starMemLlmRecallHealth = signal<'idle' | 'ok' | 'error'>('idle');
+export const starMemLlmRecallStatus = signal<string>('');
+export const starMemLlmRecallBusy = signal<boolean>(false);
+
+/** 解析 LLM 召回实际可用的独立副 API 渠道 ID（绝不借用酒馆主连接，防止发送拦截时重入主生成锁） */
+export function resolveEffectiveLlmRecallChannelId(cfg = getStarMemConfig()): string {
+  const explicit = cfg.llmRecallChannelId.trim();
+  if (explicit && !starMemUsesMainModel(explicit)) return explicit;
+  if (!starMemUsesMainModel(cfg.channelId)) return cfg.channelId;
+  return '';
+}
+
+export function hasIndependentStarMemLlmRecallApi(cfg = getStarMemConfig()): boolean {
+  return Boolean(resolveEffectiveLlmRecallChannelId(cfg));
+}
+
+export function getActiveStarMemLlmRecallModelLabel(cfg = getStarMemConfig()): string {
+  const chan = resolveEffectiveLlmRecallChannelId(cfg);
+  if (!chan) return '未配置独立副 API';
+  const ep = resolveSubApiEndpoint(chan);
+  return ep?.model || ep?.label || '独立副模型';
+}
 
 class VectorHttpError extends Error {
   constructor(
@@ -2400,18 +2437,22 @@ export interface StarMemRecallDebugHit {
   algo?: number;
   channels?: string[];
   rerank?: number;
+  llmRank?: number;
   final: number;
 }
 
 export interface StarMemRecallDebug {
   at: string;
-  /** algo = 零 LLM 五通道混合算法；vector = 纯向量；hybrid = 算法+向量双擎融合；cache = 复用上次结果；skipped = 全文均在可见窗口内免调外部接口；fallback = 外部接口异常回退 */
-  mode: 'algo' | 'vector' | 'hybrid' | 'cache' | 'skipped' | 'fallback';
+  /** algo = 零 LLM 五通道混合算法；vector = 纯向量；hybrid = 本地+向量双擎；llm = 纯副模型 LLM；llm-hybrid = 本地+副模型 LLM 双擎；tri-hybrid = 本地+向量+副模型 LLM 三擎混用；cache = 复用上次结果；skipped = 全文均在可见窗口内免调外部接口；fallback = 外部接口异常回退 */
+  mode: 'algo' | 'vector' | 'hybrid' | 'llm' | 'llm-hybrid' | 'tri-hybrid' | 'cache' | 'skipped' | 'fallback';
   reason: string;
   ms: number;
   segments: number;
   keywords: string[];
   rerankApplied: boolean;
+  llmApplied?: boolean;
+  llmModel?: string;
+  llmExplicitNone?: boolean;
   complete: boolean;
   hits: StarMemRecallDebugHit[];
   /** 本轮最终放入 <相关往事·语义召回> 发送给主模型的条目 docKey */
@@ -2997,6 +3038,9 @@ function vectorConfigFingerprint(cfg: StarMemConfig): string {
     cfg.vectorIndexRawText ? 'raw' : 'noraw',
     cfg.rawUnknownPresencePolicy,
     cfg.vectorQueryRewrite ? 'rw' : 'norw',
+    cfg.llmRecallEnabled
+      ? `llm:${resolveEffectiveLlmRecallChannelId(cfg)}:${cfg.llmRecallCandidateLimit}`
+      : 'nollm',
   ].join(',');
 }
 
@@ -3161,78 +3205,167 @@ async function runSemanticRecall(
     : null;
   const algoHitByKey = new Map((algoRes?.hits ?? []).map((h) => [h.docKey, h]));
 
-  const backend = await resolveStarMemVectorBackend(cfg, signal);
-  const keywords = await rewriteSemanticKeywords(cfg, bundle, signal).catch(() => [] as string[]);
-
   const vecScores = new Map<string, number>();
-  let complete = false;
-
-  if (backend.kind === 'direct-openai') {
-    const texts = [...bundle.segments, ...(keywords.length > 0 ? [keywords.join('，')] : [])];
-    const vecs = await fetchDirectOpenAiEmbeddings(backend.baseUrl, backend.apiKey, backend.model, texts, signal);
-    let weights = computeQuerySegmentWeights(bundle.segments.map((s) => s.length));
-    if (keywords.length > 0) weights = [...weights.map((w) => w * 0.8), 0.2];
-    const queryVec = combineWeightedQueryVectors(vecs, weights);
-    const byHashScore = await scoreAllLocalVectors(archive.chatKey, backend.scopeKey, queryVec);
-    let covered = 0;
-    for (const d of docs) {
-      const s = byHashScore.get(d.hash);
-      if (typeof s === 'number') {
-        vecScores.set(d.docKey, s);
-        covered++;
-      }
-    }
-    complete = docs.length > 0 && covered / docs.length >= 0.9;
-  } else {
-    const res = await fetch('/api/vector/query', {
-      method: 'POST',
-      headers: c.getRequestHeaders(),
-      body: JSON.stringify({
-        collectionId: buildStarMemVectorCollectionId(archive.chatKey, backend.scopeKey),
-        searchText: [bundle.latestUser, ...keywords].join(' '),
-        topK: Math.max(40, Math.min(128, cfg.vectorRecallTopK * 2)),
-        threshold: 0.2,
-        ...backend.bodyBase,
-      }),
-      signal,
-    });
-    if (!res.ok) throw new Error(`向量查询失败 (${res.status})`);
-    const json = (await res.json()) as { metadata?: Array<{ hash?: number; docKey?: string; score?: number }> };
-    for (const m of Array.isArray(json?.metadata) ? json.metadata : []) {
-      const mapped = byHash.get(Number(m?.hash));
-      const docKey = (typeof m?.docKey === 'string' && m.docKey) || mapped?.docKey || '';
-      if (docKey) vecScores.set(docKey, Number(m?.score) || 0);
-    }
-  }
-
-  // 重排：只对通过防天眼锁的候选里向量分最高的一批条目做语境精排
-  const finalScores = new Map(vecScores);
   let rerankScores = new Map<string, number>();
-  if (cfg.rerankEnabled && !signal.aborted) {
-    const rerankPoolCap = Math.max(24, Math.min(64, cfg.vectorRecallTopK * 2));
-    const pool = eligible
-      .map((d) => ({ d, s: vecScores.get(d.docKey) ?? 0 }))
-      .filter((x) => x.s >= 0.25)
-      .sort((a, b) => b.s - a.s)
-      .slice(0, rerankPoolCap)
-      .map((x) => ({ docKey: x.d.docKey, hash: x.d.hash, text: x.d.text }));
-    rerankScores = await runStarMemRerank(cfg, bundle.rerankQuery, pool, signal).catch(() => new Map<string, number>());
-    if (rerankScores.size > 0) {
-      for (const [k, v] of finalScores) {
-        const r = rerankScores.get(k);
-        finalScores.set(k, typeof r === 'number' ? r * 0.75 + v * 0.25 : v * 0.8);
+  let vectorApplied = false;
+  let complete = false;
+  let keywords: string[] = [];
+  const partialNotes: string[] = [];
+
+  // 第 1 阶段（可选）：外部语义向量（Embedding）+ Rerank 全库跨措辞大海捞针
+  if (cfg.vectorEnabled) {
+    try {
+      const backend = await resolveStarMemVectorBackend(cfg, signal);
+      keywords = !cfg.llmRecallEnabled
+        ? await rewriteSemanticKeywords(cfg, bundle, signal).catch(() => [] as string[])
+        : [];
+
+      if (backend.kind === 'direct-openai') {
+        const texts = [...bundle.segments, ...(keywords.length > 0 ? [keywords.join('，')] : [])];
+        const vecs = await fetchDirectOpenAiEmbeddings(backend.baseUrl, backend.apiKey, backend.model, texts, signal);
+        let weights = computeQuerySegmentWeights(bundle.segments.map((s) => s.length));
+        if (keywords.length > 0) weights = [...weights.map((w) => w * 0.8), 0.2];
+        const queryVec = combineWeightedQueryVectors(vecs, weights);
+        const byHashScore = await scoreAllLocalVectors(archive.chatKey, backend.scopeKey, queryVec);
+        let covered = 0;
+        for (const d of docs) {
+          const s = byHashScore.get(d.hash);
+          if (typeof s === 'number') {
+            vecScores.set(d.docKey, s);
+            covered++;
+          }
+        }
+        complete = docs.length > 0 && covered / docs.length >= 0.9;
+      } else {
+        const res = await fetch('/api/vector/query', {
+          method: 'POST',
+          headers: c.getRequestHeaders(),
+          body: JSON.stringify({
+            collectionId: buildStarMemVectorCollectionId(archive.chatKey, backend.scopeKey),
+            searchText: [bundle.latestUser, ...keywords].join(' '),
+            topK: Math.max(40, Math.min(128, cfg.vectorRecallTopK * 2)),
+            threshold: 0.2,
+            ...backend.bodyBase,
+          }),
+          signal,
+        });
+        if (!res.ok) throw new Error(`向量查询失败 (${res.status})`);
+        const json = (await res.json()) as { metadata?: Array<{ hash?: number; docKey?: string; score?: number }> };
+        for (const m of Array.isArray(json?.metadata) ? json.metadata : []) {
+          const mapped = byHash.get(Number(m?.hash));
+          const docKey = (typeof m?.docKey === 'string' && m.docKey) || mapped?.docKey || '';
+          if (docKey) vecScores.set(docKey, Number(m?.score) || 0);
+        }
       }
+      vectorApplied = true;
+
+      if (cfg.rerankEnabled && !signal.aborted) {
+        const rerankPoolCap = Math.max(24, Math.min(64, cfg.vectorRecallTopK * 2));
+        const pool = eligible
+          .map((d) => ({ d, s: vecScores.get(d.docKey) ?? 0 }))
+          .filter((x) => x.s >= 0.25)
+          .sort((a, b) => b.s - a.s)
+          .slice(0, rerankPoolCap)
+          .map((x) => ({ docKey: x.d.docKey, hash: x.d.hash, text: x.d.text }));
+        rerankScores = await runStarMemRerank(cfg, bundle.rerankQuery, pool, signal).catch(() => new Map<string, number>());
+      }
+    } catch (vecErr) {
+      if (!cfg.llmRecallEnabled) throw vecErr;
+      partialNotes.push(`向量接口异常已降级由 LLM 接管（${humanizeVectorError(vecErr).slice(0, 46)}）`);
     }
   }
 
-  const fusedScores =
-    algoRes && algoRes.scores.size > 0 ? fuseAlgoAndVectorScores(algoRes.scores, finalScores) : finalScores;
+  const vecFinalScores = new Map(vecScores);
+  if (rerankScores.size > 0) {
+    for (const [k, v] of vecFinalScores) {
+      const r = rerankScores.get(k);
+      vecFinalScores.set(k, typeof r === 'number' ? r * 0.75 + v * 0.25 : v * 0.8);
+    }
+  }
+
+  let fusedScores: Map<string, number> =
+    vectorApplied && algoRes && algoRes.scores.size > 0
+      ? fuseAlgoAndVectorScores(algoRes.scores, vecFinalScores)
+      : vectorApplied
+        ? vecFinalScores
+        : algoRes
+          ? new Map(algoRes.scores)
+          : new Map();
+
+  // 第 2 阶段（可选）：副模型 LLM 智能语境终审精挑（支持免向量独立运行，也支持对向量+本地候选池做语境精挑去噪）
+  let llmApplied = false;
+  let llmExplicitNone = false;
+  let llmModelLabel = '';
+  let llmRankByDocKey = new Map<string, number>();
+
+  if (cfg.llmRecallEnabled && !signal.aborted) {
+    const llmChan = resolveEffectiveLlmRecallChannelId(cfg);
+    if (!llmChan) {
+      if (!vectorApplied && !algoRes) {
+        throw new Error('副模型 LLM 召回需要先配置独立副 API（避免与主模型争抢同一酒馆连接）');
+      }
+      partialNotes.push('尚未配置独立副 API，LLM 召回已自动跳过');
+    } else if (eligible.length > 0) {
+      try {
+        const catalog = buildStarMemLlmRecallCatalog({
+          eligibleDocs: eligible,
+          algoScores: algoRes?.scores,
+          vectorScores: vectorApplied ? vecFinalScores : undefined,
+          limit: cfg.llmRecallCandidateLimit,
+        });
+        if (catalog.lines.length > 0) {
+          const llmMsgs = buildStarMemLlmRecallMessages({
+            catalogLines: catalog.lines,
+            segments: bundle.segments,
+            stageHint: cfg.summaryOnlyMode
+              ? undefined
+              : {
+                  time: [archive.stage.date, archive.stage.time].filter(Boolean).join(' '),
+                  location: archive.stage.location,
+                  present: archive.stage.present,
+                  situation: archive.stage.situation,
+                },
+            topK: Math.max(1, cfg.vectorRecallTopK || 6),
+          });
+          const llmSig = timeoutSignal(Math.max(5500, cfg.vectorTimeoutMs + 4000), signal) ?? signal;
+          const rawReply = await dispatchScribeRequest(llmChan, llmMsgs, llmSig);
+          const parsed = parseStarMemLlmRecallResponse(
+            rawReply,
+            catalog.idToDocKey,
+            Math.max(1, cfg.vectorRecallTopK || 6),
+          );
+          if (!parsed.parsedValid) {
+            throw new Error('副模型未返回可识别的 <pick> 编号');
+          }
+          const multi = fuseStarMemMultiEngineScores({
+            baseScores: fusedScores,
+            catalogDocKeys: catalog.catalogKeySet,
+            llmPickedDocKeys: parsed.pickedDocKeys,
+            llmExplicitNone: parsed.explicitNone,
+            minScore: cfg.vectorMinScore,
+          });
+          fusedScores = multi.scores;
+          llmRankByDocKey = multi.llmRankByDocKey;
+          llmApplied = true;
+          llmExplicitNone = parsed.explicitNone;
+          llmModelLabel = getActiveStarMemLlmRecallModelLabel(cfg);
+          complete = true;
+        }
+      } catch (llmErr) {
+        if (!vectorApplied && (!algoRes || algoRes.scores.size === 0)) {
+          throw llmErr;
+        }
+        partialNotes.push(`副模型召回未完成（${humanizeVectorError(llmErr).slice(0, 44)}），已由${vectorApplied ? '向量+本地' : '本地算法'}兜底`);
+      }
+    }
+  }
 
   const hits: StarMemRecallDebugHit[] = eligible
-    .filter((d) => fusedScores.has(d.docKey))
+    .filter((d) => (fusedScores.get(d.docKey) ?? 0) > 0.05)
     .map((d) => {
       const aScore = algoRes?.scores.get(d.docKey);
       const aHit = algoHitByKey.get(d.docKey);
+      const lRank = llmRankByDocKey.get(d.docKey);
       return {
         docKey: d.docKey,
         kind: d.kind,
@@ -3242,6 +3375,7 @@ async function runSemanticRecall(
         ...(typeof aScore === 'number' ? { algo: aScore } : {}),
         ...(aHit?.channels ? { channels: aHit.channels } : {}),
         ...(rerankScores.has(d.docKey) ? { rerank: rerankScores.get(d.docKey)! } : {}),
+        ...(typeof lRank === 'number' ? { llmRank: lRank } : {}),
         final: fusedScores.get(d.docKey) ?? 0,
       };
     })
@@ -3253,6 +3387,19 @@ async function runSemanticRecall(
     ...(algoRes ? [...algoRes.matchedEntities, ...algoRes.matchedConcepts] : []),
   ].filter((v, idx, arr) => v && arr.indexOf(v) === idx).slice(0, 12);
 
+  const debugMode: StarMemRecallDebug['mode'] =
+    llmApplied && vectorApplied
+      ? 'tri-hybrid'
+      : llmApplied && algoRes
+        ? 'llm-hybrid'
+        : llmApplied
+          ? 'llm'
+          : vectorApplied && algoRes
+            ? 'hybrid'
+            : vectorApplied
+              ? 'vector'
+              : 'algo';
+
   return {
     key: bundle.key,
     chatKey: archive.chatKey,
@@ -3262,12 +3409,15 @@ async function runSemanticRecall(
     docs,
     debug: {
       at: new Date().toISOString(),
-      mode: algoRes ? 'hybrid' : 'vector',
-      reason: '',
+      mode: debugMode,
+      reason: partialNotes.join('；'),
       ms: Date.now() - started,
       segments: bundle.segments.length,
       keywords: mergedKeywords,
       rerankApplied: rerankScores.size > 0,
+      llmApplied,
+      ...(llmModelLabel ? { llmModel: llmModelLabel } : {}),
+      ...(llmExplicitNone ? { llmExplicitNone: true } : {}),
       complete,
       hits,
     },
@@ -3279,7 +3429,7 @@ function startSemanticRecall(archive: StarMemArchive, bundle: SemanticQueryBundl
   if (activeSemanticResult && activeSemanticResult.key === bundle.key) return Promise.resolve(activeSemanticResult);
   if (semanticInflight && semanticInflight.key === bundle.key) return semanticInflight.promise;
   const cfg = getStarMemConfig();
-  const hardMs = cfg.vectorTimeoutMs + (cfg.vectorQueryRewrite ? 9000 : 5000);
+  const hardMs = cfg.vectorTimeoutMs + (cfg.llmRecallEnabled ? 8500 : cfg.vectorQueryRewrite ? 9000 : 5000);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), hardMs);
   const promise = runSemanticRecall(archive, bundle, ctrl.signal)
@@ -3344,11 +3494,63 @@ function isChatWithinVisibleContextForVectorSkip(chatList: Any[], archive: StarM
 export function prefetchStarMemSemanticRecall(): void {
   const cfg = getStarMemConfig();
   const archive = starMemActiveArchive.value;
-  if (!cfg.vectorEnabled || !archive || !isStarMemActiveNow() || !hasAnyStarMemContent(archive)) return;
+  if ((!cfg.vectorEnabled && !cfg.llmRecallEnabled) || !archive || !isStarMemActiveNow() || !hasAnyStarMemContent(archive)) return;
   const chat: Any[] = Array.isArray(ctx()?.chat) ? ctx().chat : [];
   if (isChatWithinVisibleContextForVectorSkip(chat, archive, cfg)) return;
   const bundle = buildSemanticQueryBundle(chat, archive);
   if (bundle) void startSemanticRecall(archive, bundle);
+}
+
+/** 一键实弹测试副模型 LLM 召回连通性与 `<pick>` 解析延迟 */
+export async function testStarMemLlmRecallNow(): Promise<boolean> {
+  const cfg = getStarMemConfig();
+  const llmChan = resolveEffectiveLlmRecallChannelId(cfg);
+  if (!llmChan) {
+    starMemLlmRecallStatus.value = '请先为星忆或 LLM 召回选择一个独立副 API 渠道';
+    starMemLlmRecallHealth.value = 'error';
+    toast('warning', 'LLM 召回需要配置独立副 API（避免发送前与主回复抢同一酒馆主连接）', MEMORY_NAME);
+    bumpStarMem();
+    return false;
+  }
+
+  starMemLlmRecallBusy.value = true;
+  bumpStarMem();
+  const started = Date.now();
+  try {
+    const sig = timeoutSignal(15_000) ?? new AbortController().signal;
+    const idMap = new Map<string, string>([
+      ['M1', 'tl:1'],
+      ['M2', 'tl:2'],
+    ]);
+    const msgs = buildStarMemLlmRecallMessages({
+      catalogLines: [
+        '[M1] #12 [事件] 食堂中午供应红烧排骨与紫菜汤',
+        '[M2] #34 [事件] 林雾在暴雨夜把档案室备用铜钥匙塞进主角大衣口袋，叮嘱绝不能弄丢',
+      ],
+      segments: ['主角摸了摸大衣口袋里冰凉的铜制品，走到档案室门前停下脚步。'],
+      topK: 2,
+    });
+    const raw = await dispatchScribeRequest(llmChan, msgs, sig);
+    const parsed = parseStarMemLlmRecallResponse(raw, idMap, 2);
+    if (!parsed.parsedValid || !parsed.pickedDocKeys.includes('tl:2')) {
+      throw new Error(`模型返回未命中预期条目（${String(raw ?? '').trim().slice(0, 60) || '空响应'}）`);
+    }
+    const costMs = Date.now() - started;
+    const modelLbl = getActiveStarMemLlmRecallModelLabel(cfg);
+    starMemLlmRecallStatus.value = `已连通 · ${modelLbl} · ${costMs}ms`;
+    starMemLlmRecallHealth.value = 'ok';
+    toast('success', `LLM 召回测试通过（${modelLbl}，耗时 ${costMs}ms）`, MEMORY_NAME);
+    return true;
+  } catch (err) {
+    const msg = humanizeVectorError(err);
+    starMemLlmRecallStatus.value = `测试失败：${msg}`;
+    starMemLlmRecallHealth.value = 'error';
+    toast('error', `LLM 召回测试失败：${msg}`, MEMORY_NAME);
+    return false;
+  } finally {
+    starMemLlmRecallBusy.value = false;
+    bumpStarMem();
+  }
 }
 
 export async function testStarMemVectorConnectionNow(): Promise<boolean> {
@@ -3588,7 +3790,7 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
 
   const archive = starMemActiveArchive.value;
   if (!archive || !hasAnyStarMemContent(archive)) return;
-  if (!cfg.vectorEnabled) {
+  if (!cfg.vectorEnabled && !cfg.llmRecallEnabled) {
     if (cfg.algoRecallEnabled) {
       const algoDebug = computeLocalAlgoRecallDebug(archive, fullChat, latestUser);
       if (algoDebug) {
@@ -3605,12 +3807,12 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
         ? {
             ...algoInWin,
             mode: 'skipped',
-            reason: '当前对话均在可见窗口内，已免调外部向量接口（仅执行本地 0ms 混合算法匹配）',
+            reason: '当前对话均在可见窗口内，已免调外部召回接口（仅执行本地 0ms 混合算法匹配）',
           }
         : {
             at: new Date().toISOString(),
             mode: 'skipped',
-            reason: '当前对话均处于主模型可见上下文窗口内，自动免调外部向量与重排接口',
+            reason: '当前对话均处于主模型可见上下文窗口内，自动免调外部向量与 LLM 召回接口',
             ms: 0,
             segments: 0,
             keywords: [],
@@ -3636,7 +3838,10 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
     return;
   }
 
-  const waitMs = cfg.vectorTimeoutMs + (cfg.vectorQueryRewrite ? 6000 : 0);
+  const waitMs =
+    cfg.vectorTimeoutMs +
+    (cfg.llmRecallEnabled ? 5500 : 0) +
+    (cfg.vectorEnabled && cfg.vectorQueryRewrite && !cfg.llmRecallEnabled ? 5000 : 0);
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
   const result = await Promise.race([
     startSemanticRecall(archive, bundle),
@@ -3650,8 +3855,9 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
     starMemRecallDebug.value = attachActualInjectionSnapshot(result.debug, latestUser);
     bumpStarMem();
   } else if (!starMemRecallDebug.value || starMemRecallDebug.value.mode !== 'fallback') {
+    const engineLabel = cfg.vectorEnabled && cfg.llmRecallEnabled ? '向量+LLM召回' : cfg.llmRecallEnabled ? '副模型LLM召回' : '外部向量';
     const timeoutReason = cfg.algoRecallEnabled
-      ? `外部向量超过 ${Math.round(waitMs / 100) / 10} 秒未返回，本轮已由本地五通道混合算法召回发出（后台向量结果留给重新生成复用）`
+      ? `${engineLabel}超过 ${Math.round(waitMs / 100) / 10} 秒未返回，本轮已由本地五通道混合算法召回发出（后台结果留给重新生成复用）`
       : `超过 ${Math.round(waitMs / 100) / 10} 秒未返回，本轮已用字面检索发出（后台结果会留给重新生成复用）`;
     const algoTimeoutFallback = cfg.algoRecallEnabled
       ? computeLocalAlgoRecallDebug(archive, fullChat, latestUser, timeoutReason)

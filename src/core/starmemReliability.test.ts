@@ -3,6 +3,8 @@ import {
   applyStarMemDreamOutput,
   applyStarMemScribeOutput,
   buildStarMemInjectionPrompts,
+  buildStarMemLlmRecallCatalog,
+  buildStarMemLlmRecallMessages,
   buildStarMemScribeMessages,
   buildStarMemVectorCollectionId,
   clearStarMemWindowForRerun,
@@ -15,10 +17,12 @@ import {
   encodeBytesBase64,
   filterStarMemVectorDocsForScene,
   forkStarMemArchiveForBranch,
+  fuseStarMemMultiEngineScores,
   inspectStarMemDreamCandidates,
   keepOnlyStarMemBlocks,
   mergeStarMemCharacterInto,
   normalizeStarMemArchive,
+  parseStarMemLlmRecallResponse,
   parseTimelineRecordsFromBlock,
   planStarMemScribeSlices,
   planTargetedStarMemRetrySlice,
@@ -1063,5 +1067,141 @@ describe('StarMem reliability, directional relationship evolution, and UX contra
       excludeNames: ['陆泽'],
     });
     expect(algoOut.hits.some((h) => h.docKey === 'rel:林雾:rh1')).toBe(true);
+  });
+
+  it('16) supports standalone sub-LLM recall and Vector + Local + LLM tri-engine fusion with false-positive denoising', () => {
+    const archive = createEmptyStarMemArchive('char:linwu.png::llm_tri_recall', '林雾');
+    archive.lastRecordedFloor = 45;
+    archive.frozenThroughFloor = 25;
+    archive.stage.present = ['林雾', '陆泽'];
+    archive.timeline.push(
+      {
+        id: 'tl_rain_noise',
+        floor: 8,
+        time: '第1天 18:00',
+        location: '便利店',
+        present: ['林雾', '陆泽'],
+        summary: '暴雨天两人在便利店买关东煮躲雨闲聊天气',
+        cause: '',
+        effect: '',
+      },
+      {
+        id: 'tl_key_pact',
+        floor: 16,
+        time: '第2天 23:10',
+        location: '旧档案室走廊',
+        present: ['林雾', '陆泽'],
+        summary: '林雾将刻有梅花暗纹的铜钥匙交给陆泽，约定只在钟声敲响三次时打开三楼铁柜',
+        cause: '调查失踪案',
+        effect: '立下开启铁柜的暗号约定',
+      },
+    );
+    archive.characters['周叙'] = {
+      name: '周叙',
+      identity: '调查员',
+      currentMood: '',
+      attitudeToUser: '',
+      unresolvedMind: '',
+      recentAnswered: [],
+      relations: {},
+      memories: [
+        {
+          id: 'mem_secret_zhou',
+          floor: 20,
+          summary: '私下藏匿账本底片',
+          detail: '周叙独自在暗房把底片封进铅盒，林雾与陆泽均不在场且毫不知情',
+        },
+      ],
+      updatedFloor: 20,
+    };
+
+    // 1) 防开天眼过滤：不在场角色（周叙）的私密记忆绝不会进入喂给副模型 LLM 的候选目录
+    const allDocs = collectStarMemVectorDocs(archive);
+    const latestUser = '听到走廊尽头钟声敲了第三下，我摸向口袋里那枚带花纹的冷硬金属。';
+    const eligible = filterStarMemVectorDocsForScene(archive, allDocs, {
+      userName: '陆泽',
+      mainCharName: '林雾',
+      latestUserInput: latestUser,
+    });
+    expect(eligible.some((d) => d.docKey.includes('mem_secret_zhou'))).toBe(false);
+
+    // 2) 向量 + 本地 + LLM 混用建池：假设向量接口对“暴雨闲聊”（tl:tl_rain_noise）也给了 0.49 的假阳性分，对铜钥匙约定给了 0.61
+    const mockVectorScores = new Map<string, number>([
+      ['tl:tl_rain_noise', 0.49],
+      ['tl:tl_key_pact', 0.61],
+    ]);
+    const mockAlgoScores = new Map<string, number>([['tl:tl_key_pact', 0.44]]);
+    const catalog = buildStarMemLlmRecallCatalog({
+      eligibleDocs: eligible,
+      algoScores: mockAlgoScores,
+      vectorScores: mockVectorScores,
+      limit: 24,
+    });
+    expect(catalog.lines.length).toBe(2);
+    expect(catalog.lines[0]).toContain('#8');
+    expect(catalog.lines[1]).toContain('#16');
+
+    const msgs = buildStarMemLlmRecallMessages({
+      catalogLines: catalog.lines,
+      segments: ['走廊外又开始下起雨。', '林雾抬头看向挂钟。', latestUser],
+      stageHint: { location: '三楼走廊', present: ['林雾', '陆泽'] },
+      topK: 4,
+    });
+    expect(msgs[1].content).toContain('[M2] #16');
+
+    // 3) 推理副模型带 <think> 思考块返回 <pick>M2</pick>，准确挑中 #16 铜钥匙约定并剔除 #8 便利店躲雨假阳性
+    const parsed = parseStarMemLlmRecallResponse(
+      '<think>M1只是普通躲雨，M2的三声钟声与梅花铜钥匙直接对应玩家摸口袋的潜台词。</think>\n<pick>M2</pick>',
+      catalog.idToDocKey,
+      4,
+    );
+    expect(parsed).toEqual({
+      pickedDocKeys: ['tl:tl_key_pact'],
+      explicitNone: false,
+      parsedValid: true,
+    });
+
+    // 4) 三擎融合评分：M2 获得高置信共振加分（> 0.85），而落选的假阳性 M1（原分 0.49）被自动压到门槛 0.42 以下（0.2842）不注入！
+    const triFused = fuseStarMemMultiEngineScores({
+      baseScores: mockVectorScores,
+      catalogDocKeys: catalog.catalogKeySet,
+      llmPickedDocKeys: parsed.pickedDocKeys,
+      llmExplicitNone: parsed.explicitNone,
+      minScore: 0.42,
+    });
+    expect(triFused.llmRankByDocKey.get('tl:tl_key_pact')).toBe(1);
+    expect(triFused.scores.get('tl:tl_key_pact')!).toBeGreaterThan(0.85);
+    expect(triFused.scores.get('tl:tl_rain_noise')!).toBeLessThan(0.42);
+
+    // 注入结果校验：只有 #16 真正进入发给主模型的提示词，#8 假阳性被干净挡在门外
+    const cfg = createDefaultStarMemConfig();
+    cfg.enabled = true;
+    cfg.llmRecallEnabled = true;
+    cfg.vectorEnabled = true;
+    cfg.vectorMinScore = 0.42;
+    const built = buildStarMemInjectionPrompts(archive, {
+      config: cfg,
+      userName: '陆泽',
+      mainCharName: '林雾',
+      latestUserInput: latestUser,
+      latestChatFloor: 46,
+      semanticDocs: allDocs,
+      semanticScores: triFused.scores,
+      semanticComplete: true,
+    });
+    expect(built.semanticInjectedKeys).toContain('tl:tl_key_pact');
+    expect(built.semanticInjectedKeys).not.toContain('tl:tl_rain_noise');
+
+    // 5) 当副模型明确返回 <pick>NONE</pick> 时，正确识别 explicitNone 并压低目录内低相关噪音
+    const noneParsed = parseStarMemLlmRecallResponse('<pick>NONE</pick>', catalog.idToDocKey, 4);
+    expect(noneParsed).toEqual({ pickedDocKeys: [], explicitNone: true, parsedValid: true });
+    const noneFused = fuseStarMemMultiEngineScores({
+      baseScores: new Map([['tl:tl_rain_noise', 0.46]]),
+      catalogDocKeys: catalog.catalogKeySet,
+      llmPickedDocKeys: [],
+      llmExplicitNone: true,
+      minScore: 0.42,
+    });
+    expect(noneFused.scores.get('tl:tl_rain_noise')!).toBeLessThan(0.42);
   });
 });

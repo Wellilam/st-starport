@@ -294,6 +294,12 @@ export interface StarMemConfig {
   storyClockCustomPrompt: string;
   /** 是否启用零 LLM 五通道混合算法召回（实体别称 + 多字段 BM25F + 10 组叙事概念槽 + 1-hop PMI 共现图 + 近 2 轮指代消解，默认开启，零接口消耗） */
   algoRecallEnabled: boolean;
+  /** 是否开启「副模型 LLM 智能语境召回」（可免配向量单独使用，也可与语义向量同时开启混用由向量捞针 + LLM 终审去噪） */
+  llmRecallEnabled: boolean;
+  /** LLM 召回使用的副模型渠道 ID（留空 '' 默认跟随星忆提取副模型 channelId；也可单独指定连接库中更快的轻量副模型） */
+  llmRecallChannelId: string;
+  /** 送交副模型精挑的防天眼安全候选目录最大条数（16~80，默认 40） */
+  llmRecallCandidateLimit: number;
   /** 是否开启「语义向量（Embedding）+ BM25」双路混合召回 */
   vectorEnabled: boolean;
   /** 向量来源：'siliconflow'（硅基流动，默认）| 'st-transformers'（酒馆本地模型，仅英文）| 'st-native'（酒馆原生配置）| 'vault:<id>'（连接库向量渠道）| 'custom-openai'（自定义 /v1/embeddings） */
@@ -384,6 +390,9 @@ export function createDefaultStarMemConfig(): StarMemConfig {
     storyClockShowInChat: true,
     storyClockCustomPrompt: '',
     algoRecallEnabled: true,
+    llmRecallEnabled: false,
+    llmRecallChannelId: '',
+    llmRecallCandidateLimit: 40,
     vectorEnabled: false,
     vectorChannelId: 'siliconflow',
     vectorSiliconKey: '',
@@ -474,6 +483,17 @@ export function normalizeStarMemConfig(raw: Partial<StarMemConfig> | null | unde
     storyClockCustomPrompt:
       typeof raw.storyClockCustomPrompt === 'string' ? raw.storyClockCustomPrompt.trim().slice(0, 2000) : '',
     algoRecallEnabled: raw.algoRecallEnabled !== false,
+    llmRecallEnabled: Boolean(raw.llmRecallEnabled),
+    llmRecallChannelId: typeof raw.llmRecallChannelId === 'string' ? raw.llmRecallChannelId.trim() : '',
+    llmRecallCandidateLimit: Math.max(
+      16,
+      Math.min(
+        80,
+        Number.isFinite(Number(raw.llmRecallCandidateLimit)) && Number(raw.llmRecallCandidateLimit) > 0
+          ? Math.round(Number(raw.llmRecallCandidateLimit))
+          : 40,
+      ),
+    ),
     vectorEnabled: Boolean(raw.vectorEnabled),
     vectorChannelId:
       typeof raw.vectorChannelId === 'string' && raw.vectorChannelId.trim()
@@ -7629,4 +7649,271 @@ export function buildProtagonistWeaverRequest(
     '',
     syncBlock,
   ].join('\n');
+}
+
+// ------------------------------------------------ 11. 副模型 LLM 智能语境召回与三擎（本地 + 向量 + LLM）融合 ---
+
+export interface StarMemLlmCatalogItem {
+  shortId: string;
+  docKey: string;
+  kind: StarMemVectorDoc['kind'];
+  floor: number;
+  line: string;
+}
+
+export interface StarMemLlmCatalog {
+  items: StarMemLlmCatalogItem[];
+  idToDocKey: Map<string, string>;
+  catalogKeySet: Set<string>;
+  lines: string[];
+}
+
+const LLM_CATALOG_KIND_LABELS: Record<StarMemVectorDoc['kind'], string> = {
+  timeline: '事件',
+  chapter: '卷宗',
+  'char-mem': '人物记事',
+  'rel-change': '关系演变',
+  knowing: '秘密知情',
+  raw: '历史原话',
+};
+
+const LLM_BACKBONE_KIND_PRIORITY: Record<StarMemVectorDoc['kind'], number> = {
+  'rel-change': 5,
+  chapter: 4,
+  'char-mem': 3,
+  timeline: 2,
+  knowing: 1,
+  raw: 0,
+};
+
+/**
+ * 从已通过「防开天眼」过滤的安全文档集中，构建送交副模型精挑的紧凑单行编号目录：
+ * - 单开 LLM 时：融合本地五通道初筛高分 + 伏笔/关系演变/卷宗/时间线骨架兜底（即使完全无字面重合也能看到关键暗线）；
+ * - 向量 + LLM 混用时：向量全库跨措辞捞针池 + 本地实体/概念池 + 剧情骨架池三路分层合流，再按时间顺序排列编号。
+ */
+export function buildStarMemLlmRecallCatalog(opts: {
+  eligibleDocs: readonly StarMemVectorDoc[];
+  algoScores?: ReadonlyMap<string, number>;
+  vectorScores?: ReadonlyMap<string, number>;
+  limit?: number;
+}): StarMemLlmCatalog {
+  const limit = Math.max(8, Math.min(80, Math.round(opts.limit ?? 40)));
+  const docs = opts.eligibleDocs;
+  if (docs.length === 0) {
+    return { items: [], idToDocKey: new Map(), catalogKeySet: new Set(), lines: [] };
+  }
+
+  const pickedMap = new Map<string, StarMemVectorDoc>();
+  const tryAdd = (doc: StarMemVectorDoc | undefined) => {
+    if (doc && pickedMap.size < limit && !pickedMap.has(doc.docKey)) {
+      pickedMap.set(doc.docKey, doc);
+    }
+  };
+
+  if (docs.length <= limit) {
+    for (const d of docs) pickedMap.set(d.docKey, d);
+  } else {
+    const byKey = new Map(docs.map((d) => [d.docKey, d]));
+    const hasVec = Boolean(opts.vectorScores && opts.vectorScores.size > 0);
+    const hasAlgo = Boolean(opts.algoScores && opts.algoScores.size > 0);
+
+    if (hasVec) {
+      const vecQuota = hasAlgo ? Math.ceil(limit * 0.45) : Math.ceil(limit * 0.75);
+      const vecRanked = [...opts.vectorScores!.entries()]
+        .filter(([k, s]) => s > 0.18 && byKey.has(k))
+        .sort((a, b) => b[1] - a[1]);
+      for (const [k] of vecRanked) {
+        if (pickedMap.size >= vecQuota) break;
+        tryAdd(byKey.get(k));
+      }
+    }
+
+    if (hasAlgo) {
+      const algoCap = hasVec ? Math.ceil(limit * 0.85) : Math.ceil(limit * 0.65);
+      const algoRanked = [...opts.algoScores!.entries()]
+        .filter(([k, s]) => s > 0.05 && byKey.has(k))
+        .sort((a, b) => b[1] - a[1]);
+      for (const [k] of algoRanked) {
+        if (pickedMap.size >= algoCap) break;
+        tryAdd(byKey.get(k));
+      }
+    }
+
+    // 剧情骨架安全网：补入尚未入选的未回收伏笔、关系转折、章节卷宗与关键时间线（确保字面零重合的伏笔呼应也不漏）
+    if (pickedMap.size < limit) {
+      const backbone = [...docs]
+        .filter((d) => !pickedMap.has(d.docKey))
+        .sort((a, b) => {
+          const pa = LLM_BACKBONE_KIND_PRIORITY[a.kind] ?? 0;
+          const pb = LLM_BACKBONE_KIND_PRIORITY[b.kind] ?? 0;
+          if (pb !== pa) return pb - pa;
+          return b.floor - a.floor;
+        });
+      for (const d of backbone) {
+        if (pickedMap.size >= limit) break;
+        tryAdd(d);
+      }
+    }
+  }
+
+  // 按楼层先后排列，方便副模型顺着时间线理解前因后果与关系演变方向
+  const ordered = [...pickedMap.values()].sort((a, b) => a.floor - b.floor || a.docKey.localeCompare(b.docKey));
+  const items: StarMemLlmCatalogItem[] = [];
+  const idToDocKey = new Map<string, string>();
+  const catalogKeySet = new Set<string>();
+  const lines: string[] = [];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const d = ordered[i];
+    const shortId = `M${i + 1}`;
+    const kindLabel = LLM_CATALOG_KIND_LABELS[d.kind] ?? '往事';
+    const summary = summarizeStarMemDocPlainText(d.text, 92);
+    const line = `[${shortId}] #${d.floor} [${kindLabel}] ${summary}`;
+    items.push({ shortId, docKey: d.docKey, kind: d.kind, floor: d.floor, line });
+    idToDocKey.set(shortId, d.docKey);
+    catalogKeySet.add(d.docKey);
+    lines.push(line);
+  }
+
+  return { items, idToDocKey, catalogKeySet, lines };
+}
+
+/** 构造副模型极速记忆精挑请求（要求仅返回一行 `<pick>M3, M1...</pick>` 或 `<pick>NONE</pick>`，输出 < 30 Token） */
+export function buildStarMemLlmRecallMessages(opts: {
+  catalogLines: readonly string[];
+  segments: readonly string[];
+  stageHint?: {
+    time?: string;
+    location?: string;
+    present?: readonly string[];
+    situation?: string;
+  };
+  topK?: number;
+}): Array<{ role: 'system' | 'user'; content: string }> {
+  const maxPick = Math.max(1, Math.min(20, Math.round(opts.topK ?? 6)));
+  const stageParts: string[] = [];
+  if (opts.stageHint?.time) stageParts.push(`时间：${opts.stageHint.time}`);
+  if (opts.stageHint?.location) stageParts.push(`地点：${opts.stageHint.location}`);
+  if (opts.stageHint?.present?.length) stageParts.push(`在场：${opts.stageHint.present.join('、')}`);
+  if (opts.stageHint?.situation) stageParts.push(`情境：${opts.stageHint.situation.slice(0, 120)}`);
+
+  const segLabels =
+    opts.segments.length === 3
+      ? ['上轮玩家', '上轮角色回复', '本轮最新输入']
+      : opts.segments.map((_, idx) => `近期对话${idx + 1}`);
+
+  return [
+    {
+      role: 'system',
+      content: [
+        '你是长篇角色扮演的记忆检索引擎。请根据【当前情境与最新对话】，从【候选往事目录】中挑出对写好下一轮回复真正有价值的往事编号。',
+        '挑选准则：',
+        '1. 重点捕捉：直接提及的人/事/物、潜台词与隐喻呼应、当前人物态度或关系边界的形成原因、未兑现的约定与承诺、触发的伏笔、过往与当下的反差对比。',
+        `2. 按相关性从高到低排序，最多挑选 ${maxPick} 条；宁缺毋滥，不要把仅字面撞词但与当前剧情毫无关联的日常硬凑进来。`,
+        '3. 若所有候选均与本轮无关或无需补充旧事，直接输出 <pick>NONE</pick>。',
+        '4. 只输出一行 <pick>编号1, 编号2</pick>（例如 <pick>M5, M2, M14</pick> 或 <pick>NONE</pick>），禁止输出任何解释、分析或续写。',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: [
+        ...(stageParts.length > 0 ? [`【当前现场】${stageParts.join(' ｜ ')}`] : []),
+        '【最新对话】',
+        ...opts.segments.map((s, idx) => `${segLabels[idx] || '片段'}：${s}`),
+        '',
+        '【候选往事目录】',
+        ...opts.catalogLines,
+      ].join('\n'),
+    },
+  ];
+}
+
+/** 容错解析副模型返回的 `<pick>...</pick>`（自动剥离推理模型的 `<think>` 块，兼容 JSON 数组与裸编号容错） */
+export function parseStarMemLlmRecallResponse(
+  rawReply: string,
+  idToDocKey: ReadonlyMap<string, string>,
+  maxPicks = 12,
+): { pickedDocKeys: string[]; explicitNone: boolean; parsedValid: boolean } {
+  const stripped = String(rawReply ?? '')
+    .replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, '')
+    .replace(/^[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/i, '')
+    .trim();
+  if (!stripped) {
+    return { pickedDocKeys: [], explicitNone: false, parsedValid: false };
+  }
+
+  const tagMatch = /<pick\b[^>]*>([\s\S]*?)<\/\s*pick\s*>/i.exec(stripped);
+  const targetBody = (tagMatch ? tagMatch[1] : stripped).trim();
+
+  if (/^(?:none|null|empty|nil|无|空|无需补充|无相关|没有|\[\s*\])$/i.test(targetBody)) {
+    return { pickedDocKeys: [], explicitNone: true, parsedValid: true };
+  }
+
+  // 若整段文本过长且未带 <pick> 标签，仅在较短回复或明确含 JSON 数组时提取裸 M\d+，防止把走神续写里的字母误判为编号
+  if (!tagMatch && stripped.length > 260 && !/\[[\s"']*M\d+/i.test(stripped)) {
+    return { pickedDocKeys: [], explicitNone: false, parsedValid: false };
+  }
+
+  const cap = Math.max(1, Math.min(32, maxPicks));
+  const pickedDocKeys: string[] = [];
+  const seen = new Set<string>();
+  const tokenRe = /\bM(\d{1,3})\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(targetBody)) !== null) {
+    const normId = `M${Number(m[1])}`;
+    const docKey = idToDocKey.get(normId);
+    if (docKey && !seen.has(docKey)) {
+      seen.add(docKey);
+      pickedDocKeys.push(docKey);
+      if (pickedDocKeys.length >= cap) break;
+    }
+  }
+
+  if (pickedDocKeys.length > 0) {
+    return { pickedDocKeys, explicitNone: false, parsedValid: true };
+  }
+  if (tagMatch && /\b(?:none|无|空)\b/i.test(targetBody)) {
+    return { pickedDocKeys: [], explicitNone: true, parsedValid: true };
+  }
+  return { pickedDocKeys: [], explicitNone: false, parsedValid: false };
+}
+
+/**
+ * 融合「本地算法 / 语义向量底分」与「副模型 LLM 终审精挑结果」：
+ * - 被 LLM 选中的条目按名次获得高置信相关性分，若同时有向量/算法高分则获得三擎共振加成；
+ * - 已经送进 LLM 目录审阅但被 LLM 明确落选的条目自动降权（过滤掉“仅字面或向量撞词但剧情无关”的假阳性噪音）；
+ * - 目录外极高置信度命中仍安全保留在尾部兜底。
+ */
+export function fuseStarMemMultiEngineScores(opts: {
+  baseScores: ReadonlyMap<string, number>;
+  catalogDocKeys: ReadonlySet<string>;
+  llmPickedDocKeys: readonly string[];
+  llmExplicitNone: boolean;
+  minScore: number;
+}): { scores: Map<string, number>; llmRankByDocKey: Map<string, number> } {
+  const out = new Map<string, number>();
+  const llmRankByDocKey = new Map<string, number>();
+  const pickedCount = opts.llmPickedDocKeys.length;
+  const floorPass = Math.max(0.15, Math.min(0.88, opts.minScore));
+
+  for (let i = 0; i < pickedCount; i++) {
+    const key = opts.llmPickedDocKeys[i];
+    llmRankByDocKey.set(key, i + 1);
+    const rankDecay = pickedCount > 1 ? (i / (pickedCount - 1)) * 0.24 : 0;
+    const llmScore = Math.max(floorPass + 0.08, 0.95 - rankDecay);
+    const base = opts.baseScores.get(key) ?? 0;
+    const fused = base > 0 ? Math.min(0.99, llmScore * 0.78 + base * 0.25) : llmScore;
+    out.set(key, Math.round(fused * 10000) / 10000);
+  }
+
+  const rejectScale = opts.llmExplicitNone ? 0.52 : 0.58;
+  for (const [key, base] of opts.baseScores.entries()) {
+    if (llmRankByDocKey.has(key) || base <= 0) continue;
+    const adjusted = opts.catalogDocKeys.has(key) ? base * rejectScale : base * 0.9;
+    if (adjusted > 0.01) {
+      out.set(key, Math.round(adjusted * 10000) / 10000);
+    }
+  }
+
+  return { scores: out, llmRankByDocKey };
 }
