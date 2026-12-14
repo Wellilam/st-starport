@@ -1705,7 +1705,7 @@ K4 | 删除 | 过时
     expect(mentioned.some((d) => d.docKey === 'raw:4:0')).toBe(true);
     expect(mentioned.some((d) => d.docKey === 'mem:楚曜:cm1')).toBe(true);
 
-    const cfg = createDefaultStarMemConfig();
+    const cfg = { ...createDefaultStarMemConfig(), vectorEnabled: true, vectorIndexRawText: true };
     const scores = new Map<string, number>([
       ['raw:2:0', 0.81],
       ['raw:4:0', 0.97],
@@ -2763,7 +2763,7 @@ K4 | 删除 | 过时
     });
     const semanticScores = new Map(semanticDocs.map((d, i) => [d.docKey, 0.92 - i * 0.01]));
     const injected = buildStarMemInjectionPrompts(bigArchive, {
-      config: { ...hiCfg, vectorRecallTopK: 25, maxDynamicTokens: 0 },
+      config: { ...hiCfg, vectorRecallTopK: 25, maxDynamicTokens: 0, vectorIndexRawText: true },
       userName: '楚曜',
       mainCharName: '陆承宥',
       latestUserInput: '回顾过往全部二十五段独立线索',

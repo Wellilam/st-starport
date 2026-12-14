@@ -28,6 +28,7 @@ import {
   isAiStoryChatMessage,
   isErroredOrRateLimitedFloorMessage,
   isStoryChatMessage,
+  listDirectorModeOptions,
   NAI_MODELS,
   normalizeBonusSettings,
   normalizeDirectorPresets,
@@ -58,6 +59,7 @@ import {
   generatingFloorAnchors,
   generatingFloors,
   generatingIllusts,
+  getDirectorPresets,
   getIllustConfig,
   handleMessageSwipedOrRegenerated,
   illustErrors,
@@ -158,6 +160,11 @@ function IllustCard({
 
   const [instruction, setInstruction] = useState('');
   const [rewriting, setRewriting] = useState(false);
+  const dp = getDirectorPresets();
+  const directorModeOptions = useMemo(() => listDirectorModeOptions(dp), [dp]);
+  const [tempDirectorModeId, setTempDirectorModeId] = useState<string>(
+    () => item.plan.directorModeId || dp.activeModeId || 'default',
+  );
   const rewrite = useRef<AbortController | null>(null);
   const stopRewrite = () => {
     rewrite.current?.abort();
@@ -175,9 +182,11 @@ function IllustCard({
     setNlSummary(plan.nlSummary ?? '');
     setInterTags(plan.interactionTags);
     setSceneTags(plan.sceneTags);
+    if (plan.directorModeId) setTempDirectorModeId(plan.directorModeId);
   };
   useEffect(() => {
     loadFields(item.plan);
+    setTempDirectorModeId(item.plan.directorModeId || getDirectorPresets().activeModeId || 'default');
     setInstruction('');
     setRewriting(false);
     return () => {
@@ -287,6 +296,7 @@ function IllustCard({
           )
         : null;
     const trimmedNl = nlSummary.trim();
+    const effectiveMode = (tempDirectorModeId || item.plan.directorModeId || '').trim();
     return {
       cast,
       orientation,
@@ -296,7 +306,7 @@ function IllustCard({
       userDynamicTags: syncedSlots ? syncedSlots.userDynamicTags : userTags,
       interactionTags: interTags,
       sceneTags: sceneTags,
-      ...(item.plan.directorModeId ? { directorModeId: item.plan.directorModeId } : {}),
+      ...(effectiveMode ? { directorModeId: effectiveMode } : {}),
       ...(item.bonusMeta ? { bonusPresetId: item.bonusMeta.themeId } : {}),
       ...(item.plan.bonusPromptEdited ? { bonusPromptEdited: true } : {}),
       ...(trimmedNl ? { nlSummary: trimmedNl } : {}),
@@ -325,12 +335,14 @@ function IllustCard({
     nlSummary,
     interTags,
     sceneTags,
+    tempDirectorModeId,
     illustTick.value,
   ]);
 
   const refine = async (redraw: boolean) => {
     const note = instruction.trim();
-    if (!note || item.bonusMeta || rewrite.current || cardBusy) return;
+    if (item.bonusMeta || rewrite.current || cardBusy) return;
+    if (redraw && !note) return;
     const plan = buildCurrentPlan();
     const target = captureIllustrationTarget(ctx(), messageId);
     const controller = new AbortController();
@@ -347,13 +359,24 @@ function IllustCard({
       const selectedText = plan.anchorText?.trim() || readRenderedStoryTextForFloor(messageId) ||
         extractStoryBodyForDirector(String(target.text ?? ''), settings().thinkTags);
       const [draft] = await generateSelectionPlanDrafts({
-        messageId, selectedText, anchorText: plan.anchorText, instruction: note,
-        existingDrafts: [plan], directorModeId: plan.directorModeId, count: 1,
-        refineOnly: true, signal: controller.signal,
+        messageId,
+        selectedText,
+        anchorText: plan.anchorText,
+        instruction: note || undefined,
+        existingDrafts: note ? [plan] : undefined,
+        directorModeId: tempDirectorModeId || plan.directorModeId,
+        count: 1,
+        refineOnly: true,
+        signal: controller.signal,
       });
       if (!valid()) return;
       if (!draft) throw Error('没有收到可用的生图词');
-      const next = { ...draft, anchorText: plan.anchorText, orientation: draft.orientation ?? plan.orientation };
+      const next: DirectorScenePlan = {
+        ...draft,
+        directorModeId: tempDirectorModeId || draft.directorModeId || plan.directorModeId,
+        anchorText: plan.anchorText,
+        orientation: draft.orientation ?? plan.orientation,
+      };
       if (next.presentCharacters?.length) {
         const slots = syncPlanSlotsFromPresentCharacters(next, next.presentCharacters, { charName: cardCharName, userName: cardUserName });
         next.charDynamicTags = slots.charDynamicTags;
@@ -388,6 +411,7 @@ function IllustCard({
       overridePlan: nextPlan,
       replaceIllustId: item.id,
       forceRandomSeed: true,
+      directorModeId: nextPlan.directorModeId || tempDirectorModeId,
     });
   };
 
@@ -768,16 +792,30 @@ function IllustCard({
               <label class="stn-field">
                 <span class="stn-field-label">AI 修改要求（可选）</span>
                 <textarea class="text_pole" rows={2} value={instruction} disabled={rewriting}
-                  placeholder="例如，换成俯视特写，保留人物服装和背景"
+                  placeholder="可选：输入 AI 修改要求（如：换成俯视特写，保留人物服装和背景），留空点重写即按所选模式换一版构图"
                   onInput={e => setInstruction(e.currentTarget.value)} />
               </label>
-              <div>
-                <small class="stn-muted">沿用划线生图渠道，重写后可先检查提示词。</small>
+              <div class="stm-floor-refine-bar">
+                <select
+                  class="text_pole stn-select stm-floor-temp-mode"
+                  aria-label="临时导演分镜模式"
+                  title="仅对本图的「AI 重写」与本次重绘生效，不影响全局默认导演模式"
+                  value={tempDirectorModeId}
+                  disabled={rewriting || Boolean(cardBusy)}
+                  onChange={(e) => setTempDirectorModeId((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  {directorModeOptions.map((m) => (
+                    <option key={m.id} value={m.id}>临时：{m.shortLabel}</option>
+                  ))}
+                </select>
                 {rewriting
                   ? <button type="button" class="stn-btn stn-btn-small" onClick={stopRewrite}>停止改词</button>
-                  : <button type="button" class="stn-btn stn-btn-small" disabled={!!cardBusy || !instruction.trim()}
+                  : <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={!!cardBusy}
                       onClick={() => void refine(false)}><i class="fa-solid fa-wand-magic-sparkles" /> AI 重写</button>}
               </div>
+              <small class="stn-muted stm-floor-refine-hint">
+                所选临时模式将同时用于「AI 重写」与本次重绘，不影响全局导演模式（沿用划线生图渠道，重写后可先检查提示词）。
+              </small>
             </div>
           )}
           <fieldset class="stm-floor-slots" disabled={rewriting}>

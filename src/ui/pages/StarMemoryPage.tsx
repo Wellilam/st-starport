@@ -4540,10 +4540,10 @@ function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
 
                   <div class="stm-mem-form-row">
                     <label class="stm-mem-field">
-                      <span>提交给副模型的候选记忆上限（16~80 条，推荐 40）</span>
+                      <span>提交给副模型的候选记忆上限（16~200 条，推荐 60）</span>
                       <StarMemNumInput
                         min={16}
-                        max={80}
+                        max={200}
                         value={cfg.llmRecallCandidateLimit}
                         onCommit={(n) => {
                           updateStarMemConfig((p) => ({ ...p, llmRecallCandidateLimit: n }), { flush: true });
@@ -4570,6 +4570,9 @@ function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
                       {llmStatus}
                     </small>
                   )}
+                  <small class="stn-muted">
+                    档案条数不超过上限时，整份目录一次给全并按楼层固定顺序，支持缓存的接口会更省；超过上限时按早中近三段时间、在场角色和进行中伏笔分层抽样。每 10 条大约多 600~1000 输入 Token。
+                  </small>
                 </div>
               </div>
             )}
@@ -4847,17 +4850,19 @@ function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
                   meta={`门槛 ${cfg.vectorMinScore} · ${cfg.vectorRecallTopK} 条${cfg.vectorEnabled ? ` · ${cfg.vectorTimeoutMs / 1000} 秒` : ''}`}
                 >
                   <div class="stm-mem-fold-stack">
+                    {cfg.vectorEnabled && (
                     <div class="stm-mem-set-row">
                       <div class="stm-mem-set-text">
-                        <span>将已记录楼层原文纳入召回</span>
-                        <small>开启时可找回历史原话；关闭时只从已整理的档案找，不把旧楼正文放进召回候选。当前对话照常发送。</small>
+                        <span>外部向量额外检索旧楼原文</span>
+                        <small>默认关闭。本地算法始终只从整理好的档案里找；开启后仅由语义向量额外找回历史原话（状态栏会先剥掉，原话最多占召回名额的三分之一）。当前对话照常发送。</small>
                       </div>
                       <Toggle
                         checked={cfg.vectorIndexRawText}
                         onChange={(v) => updateStarMemConfig((p) => ({ ...p, vectorIndexRawText: v }), { flush: true })}
                       />
                     </div>
-                    {cfg.vectorIndexRawText && (
+                    )}
+                    {cfg.vectorEnabled && cfg.vectorIndexRawText && (
                       <div class="stm-mem-field">
                         <span>原文切片无法推断当时在场人物时的隔离策略</span>
                         <div class="stm-mem-mseg" role="group" aria-label="未知在场原话策略">
@@ -5004,7 +5009,7 @@ function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
                 />
               </label>
               </div>
-              <small>填 0 不限。长期记忆和聊天原文另计。</small>
+              <small>默认 0 不限，按各板块条数发送。填数字后超出时自动精简，本轮往事召回至少保留四分之一额度。长期记忆和聊天原文另计。</small>
               <b class="mem-group-title">聊天原文</b>
             <div class="stm-mem-set-row">
               <div class="stm-mem-set-text">

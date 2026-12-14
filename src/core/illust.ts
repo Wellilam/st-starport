@@ -33,7 +33,14 @@ export * from './directorModes';
 export * from './directorTransport';
 export * from './comfyWorkflow';
 export * from './naiQuota';
+export * from './naiPreciseRef';
 export * from './illustBonus';
+import {
+  clampPreciseRefFidelity,
+  clampPreciseRefStrength,
+  NAI_PRECISE_REF_MAX_STRENGTH_V5,
+  normalizeNaiPreciseRefType,
+} from './naiPreciseRef';
 import {
   defaultBonusSettings,
   resolveBuiltinBonusId,
@@ -497,6 +504,11 @@ export function defaultIllustConfig(): IllustConfig {
     naiNoiseSchedule: 'karras',
     naiQualityToggle: true,
     naiUcPreset: 'heavy',
+    naiPreciseRefEnabled: false,
+    naiPreciseRefType: 'character',
+    naiPreciseRefPreferOutfit: false,
+    naiPreciseRefStrength: 1,
+    naiPreciseRefFidelity: 1,
     activeVibeIds: [],
     naiNormalizeVibeStrength: true,
     vibeAutoBindOnImport: true,
@@ -594,6 +606,11 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
     directorPresetMode,
     directorPresets,
     directorTransport,
+    naiPreciseRefEnabled: Boolean(merged.naiPreciseRefEnabled),
+    naiPreciseRefType: normalizeNaiPreciseRefType(merged.naiPreciseRefType),
+    naiPreciseRefPreferOutfit: Boolean(merged.naiPreciseRefPreferOutfit),
+    naiPreciseRefStrength: clampPreciseRefStrength(merged.naiPreciseRefStrength, NAI_PRECISE_REF_MAX_STRENGTH_V5, 1),
+    naiPreciseRefFidelity: clampPreciseRefFidelity(merged.naiPreciseRefFidelity, 1),
     bonus: normalizeBonusSettings(merged.bonus),
   };
 }

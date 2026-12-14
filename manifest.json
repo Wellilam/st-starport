@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.6.js",
-  "css": "dist/style-3.5.6.css",
+  "js": "dist/entry-3.5.7.js",
+  "css": "dist/style-3.5.7.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.6",
+  "version": "3.5.7",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复原生导入美化后星港搜不到的问题，优化大型主题库加载。新版 Luker 删除美化时可选择是否备份，跳过备份后无法撤销。楼层插图微调支持 AI 重写提示词。开启纯享阅读后，轻点正文进入浏览器全屏，再点全部恢复。"
+  "stn_whats_new": "星忆升级剧情联想召回、状态栏防干扰过滤、古法隐藏配对玩家输入与分层候选目录；星绘微调重绘新增临时导演模式切换，并支持 NovelAI V4.5 / V5 精准参考垫图锁脸。"
 }

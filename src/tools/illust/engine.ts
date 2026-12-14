@@ -59,11 +59,13 @@ import {
   parseNaiSubscriptionResponse,
   type NaiGenerationSpend,
   type NaiQuotaSnapshot,
+  applyPreciseRefsToNaiParameters,
   buildAppearanceExtractPrompt,
   buildDirectorPrompt,
   buildDirectorTransportRequest,
   buildFallbackMinimalImagesBody,
   buildNaiEndpointUrl,
+  buildNaiGenerateRequestInit,
   buildNaiRootUrl,
   buildOpenAiImageEditsEndpointUrl,
   buildOpenAiImageEndpointUrl,
@@ -97,7 +99,9 @@ import {
   isValidDirectorModeId,
   MAX_MULTI_SELECTION_PASSAGES,
   mergeDirectorPresetsImport,
+  naiPreciseRefCaps,
   naiSkipCfgAboveSigma,
+  naiSupportsPreciseRef,
   normalizeDirectorPresets,
   normalizeDirectorTransport,
   normalizeImageCountRange,
@@ -116,6 +120,7 @@ import {
   parseStylePresetsJsonImport,
   parseStylePresetsZipEntries,
   prepareDirectorTransportMessages,
+  preparePreciseRefPngBase64FromSource,
   CHAT_GALLERY_ARCHIVE_META_KEY,
   collectAllMessageIllustrations,
   ILLUST_HISTORY_EXTRA_KEY,
@@ -296,6 +301,7 @@ const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'naiMode', 'naiApiUrl', 'naiModel', 'naiSmea', 'naiDyn', 'naiVarietyBoost',
   'naiUseCharPrompts', 'naiNaturalLanguage', 'naiCfgRescale', 'naiNoiseSchedule',
   'naiQualityToggle', 'naiUcPreset',
+  'naiPreciseRefEnabled', 'naiPreciseRefType', 'naiPreciseRefPreferOutfit', 'naiPreciseRefStrength', 'naiPreciseRefFidelity',
   'activeVibeIds', 'naiNormalizeVibeStrength', 'vibeAutoBindOnImport', 'vibeAutoApplyBoundStyle', 'vibeAutoSyncParamsToStyle',
   'sdMode', 'sdApiUrl', 'sdModel', 'sdScheduler',
   'comfyApiUrl',
@@ -4357,7 +4363,42 @@ async function generateViaNovelAIDirect(
     parameters.prefer_brownian = true;
   }
 
-  const applied = vibeBundle && vibeBundle.vibes.length > 0
+  // 1) 精准参考（Precise Reference · V4.5 / V5 Full & Curated）：自动读取本幕出镜角色的参考图并按官方几何桶裁切打包
+  const prCaps = naiPreciseRefCaps(model);
+  const preparedPreciseRefs: Array<{ name: string; pngBase64: string }> = [];
+  if (cfg.naiPreciseRefEnabled && prCaps.supported && prCaps.imageMode && assembled.refImages?.length) {
+    for (const ref of assembled.refImages) {
+      if (signal?.aborted) throw makeUserAbortError();
+      try {
+        const pngBase64 = await preparePreciseRefPngBase64FromSource(ref.imageUrl, prCaps.imageMode, signal);
+        if (pngBase64) preparedPreciseRefs.push({ name: ref.name, pngBase64 });
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        console.warn(`[StarPort] 读取精准参考图「${ref.name}」失败:`, err);
+      }
+    }
+  }
+  const prResult = preparedPreciseRefs.length > 0
+    ? applyPreciseRefsToNaiParameters(parameters, {
+        model,
+        refType: cfg.naiPreciseRefType,
+        preferSameOutfit: cfg.naiPreciseRefPreferOutfit,
+        strength: cfg.naiPreciseRefStrength,
+        fidelity: cfg.naiPreciseRefFidelity,
+        preparedRefs: preparedPreciseRefs,
+      })
+    : { applied: [], pngBase64s: [] };
+
+  if (prResult.skippedReason === 'unsupported_outfit') {
+    toast('warning', '「仅锁定同款服装」仅 NAI V5 支持，V4.5 请切换为「仅锁定人物五官」，本次已跳过垫图。');
+  }
+
+  // 2) Vibe 氛围参考：NovelAI 官方协议规定 V4.5 下精准参考与 Vibe 互斥（本图已挂精准参考时跳过 Vibe）
+  const hasActivePreciseRefs = prResult.applied.length > 0;
+  if (hasActivePreciseRefs && vibeBundle && vibeBundle.vibes.length > 0 && naiSupportsVibes(model)) {
+    console.info('[StarPort] 本图已挂载 NAI 精准参考，按官方协议自动跳过互斥的 Vibe 编码');
+  }
+  const applied = !hasActivePreciseRefs && vibeBundle && vibeBundle.vibes.length > 0
     ? applyVibesToNaiParameters(parameters, {
       model,
       vibes: vibeBundle.vibes,
@@ -4365,20 +4406,30 @@ async function generateViaNovelAIDirect(
       normalizeStrength: cfg.naiNormalizeVibeStrength !== false,
     }).applied
     : [];
-  const naiHistory = snapshotNaiRequest('direct', model, parameters, applied, vibeBundle?.dataById);
+  const naiHistory = snapshotNaiRequest(
+    'direct',
+    model,
+    parameters,
+    applied,
+    vibeBundle?.dataById,
+    prResult.applied,
+  );
 
-  const res = await fetch(endpointUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+  const reqInit = buildNaiGenerateRequestInit(
+    {
       input: assembled.basePrompt,
       model,
       action: 'generate',
       parameters,
-    }),
+    },
+    prResult.pngBase64s,
+    token,
+  );
+
+  const res = await fetch(endpointUrl, {
+    method: 'POST',
+    headers: reqInit.headers,
+    body: reqInit.body,
     signal,
   });
 
@@ -4406,19 +4457,31 @@ async function generateViaNovelAI(
   const model = cfg.naiModel || 'nai-diffusion-4-5-full';
   const hasKey = Boolean(cfg.naiApiKey.trim());
   const hasActiveVibes = Boolean(vibeBundle && vibeBundle.vibes.length > 0);
+  const wantPreciseRef = Boolean(cfg.naiPreciseRefEnabled && assembled.refImages && assembled.refImages.length > 0);
+  const canUsePreciseRef = wantPreciseRef && naiSupportsPreciseRef(model);
+  if (wantPreciseRef && !naiSupportsPreciseRef(model)) {
+    toast(
+      'info',
+      isNaiV5Medium(model)
+        ? '当前 NAI V5 Medium 极速档暂不支持精准参考垫图（需切 V5 Full / Curated 或 V4.5），本次已按文字锁脸出图。'
+        : '当前所选 NovelAI 模型不支持精准参考垫图（需 V4.5 或 V5 Full / Curated），本次已按文字锁脸出图。',
+    );
+  } else if (canUsePreciseRef && !hasKey) {
+    toast('info', '启用 NAI 精准参考垫图需在 NovelAI 设置中填写 API Key（走直连协议发送垫图分包），本次已按文字锁脸出图。');
+  }
   const isOfficial = (trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net') === 'https://image.novelai.net';
 
   const quotaBefore = await fetchNaiSubscriptionQuota(cfg, { timeoutMs: 2500 });
 
   const runCore = async (): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> => {
-    // 启用了 Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送 Vibe / V5 参数
-    if (((isNaiV5(model) || hasActiveVibes) && hasKey) || cfg.naiMode === 'direct') {
+    // 启用了精准参考、Vibe、NAI V5 或直连/公益站且有 Key 时，优先走标准直连协议以完整发送垫图 / Vibe / V5 参数
+    if (((isNaiV5(model) || hasActiveVibes || canUsePreciseRef) && hasKey) || cfg.naiMode === 'direct') {
       try {
         return await generateViaNovelAIDirect(cfg, assembled, seed, model, vibeBundle, signal);
       } catch (e) {
         if (signal?.aborted || isAbortError(e)) throw e;
-        // 若官方站直连遇到浏览器网络/跨域拦截且非 V5、也未启用 Vibe，自动回退酒馆后端代理兜底
-        if (isOfficial && !isNaiV5(model) && !hasActiveVibes && e instanceof TypeError) {
+        // 若官方站直连遇到浏览器网络/跨域拦截且非 V5、也未启用 Vibe 或精准参考，自动回退酒馆后端代理兜底
+        if (isOfficial && !isNaiV5(model) && !hasActiveVibes && !canUsePreciseRef && e instanceof TypeError) {
           return await generateViaNovelAIStProxy(cfg, assembled, seed, model, signal);
         }
         throw e;
