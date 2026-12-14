@@ -43,6 +43,7 @@ import {
   filterStarMemVectorDocsForScene,
   findMissingLeadingStarMemEndFloor,
   forkStarMemArchiveForBranch,
+  formatFloorStoryEventTime,
   formatProtagonistWardrobeSyncBlock,
   formatStarMemReadableMarkdown,
   fuseAlgoAndVectorScores,
@@ -60,6 +61,7 @@ import {
   parseSjcTimeMarkers,
   planPendingStarMemBatches,
   planStarMemScribeSlices,
+  planTargetedStarMemRetrySlice,
   pruneChatMessagesForClassicSummary,
   quantizeFloatVectorToInt8,
   reconcileStarMemWithChatFloor,
@@ -72,6 +74,7 @@ import {
   runStarMemHybridAlgoRecall,
   shouldAutoTriggerStarMemDream,
   shouldSkipExternalVectorRecall,
+  summarizeStarMemDocPlainText,
   syncClassicSummariesIntoArchive,
   takeStarMemSnapshot,
   type AssembledStarMemInjection,
@@ -85,7 +88,10 @@ import {
   type StarMemCardPolicy,
   type StarMemCharacterRecord,
   type StarMemConfig,
+  type StarMemDimensionExtractStatus,
+  type StarMemDimensionKey,
   type StarMemFloorBatch,
+  type StarMemLastExtractSummary,
   type StarMemScribeSlice,
   type StarMemVectorDoc,
 } from '../../core/starmem';
@@ -180,8 +186,10 @@ export function updateStarMemConfig(
     prev.vectorCustomModel !== next.vectorCustomModel ||
     prev.vectorCustomUrl !== next.vectorCustomUrl ||
     prev.vectorSiliconModel !== next.vectorSiliconModel ||
+    prev.vectorSiliconSite !== next.vectorSiliconSite ||
     prev.vectorSiliconKey !== next.vectorSiliconKey ||
-    prev.vectorIndexRawText !== next.vectorIndexRawText
+    prev.vectorIndexRawText !== next.vectorIndexRawText ||
+    prev.rawUnknownPresencePolicy !== next.rawUnknownPresencePolicy
   ) {
     activeSemanticResult = null;
     if (prev.vectorSiliconKey !== next.vectorSiliconKey || prev.vectorChannelId !== next.vectorChannelId) {
@@ -234,6 +242,32 @@ export function isStarMemActiveNow(): boolean {
 
 export function listStarMemChannelOptions(): SubApiChannelOption[] {
   return listSubApiChannelOptions();
+}
+
+const STARMEM_DIMENSION_LABELS: Record<StarMemDimensionKey, string> = {
+  stage: '舞台现场',
+  timeline: '事件时间线',
+  characters: '人物档案',
+  knowing: '知情边界',
+  threads: '伏笔线索',
+};
+
+export function formatStarMemDimensionNames(dims: readonly StarMemDimensionKey[]): string {
+  return dims.map((d) => STARMEM_DIMENSION_LABELS[d] || d).join('、');
+}
+
+/** 返回当前生效的星忆提取模型易读名称（供首页状态栏展示） */
+export function getActiveStarMemModelLabel(cfg = getStarMemConfig()): string {
+  if (cfg.recordEngine === 'classic-summary') {
+    return `同楼尾随摘要 (<${cfg.classicSummaryTag}>)`;
+  }
+  const ep = resolveSubApiEndpoint(cfg.channelId);
+  if (ep) {
+    return ep.model ? `${ep.label || '独立副模型'} · ${ep.model}` : ep.label || '独立副模型';
+  }
+  const opts = listSubApiChannelOptions();
+  const matched = opts.find((o) => o.id === cfg.channelId) ?? opts[0];
+  return matched?.label ? matched.label.replace(/^\[[^\]]+\]\s*/, '') : '当前对话主模型';
 }
 
 export interface StarMemAuxChannelOption {
@@ -1332,6 +1366,8 @@ export interface StarMemBatchRunOptions {
   includeHiddenFloors?: boolean;
   /** 重修前预先拍好的快照文案（提供则在首批次落盘前先保存一份整体重修前快照） */
   preRepairSnapshotLabel?: string;
+  /** 定向补记缺失维度时仅请求并校验指定维度，避免重复提取已成功板块 */
+  onlyDimensions?: readonly StarMemDimensionKey[];
 }
 
 export interface StarMemRepairOptions {
@@ -1392,6 +1428,20 @@ async function runStarMemBatchesNow(
   let error: string | undefined;
   let fullRebuildApplied = false;
   let preRepairSnapTaken = false;
+  let partialGapWarning = '';
+  const summaryAcc: StarMemLastExtractSummary = {
+    at: new Date().toISOString(),
+    startFloor: Number.POSITIVE_INFINITY,
+    endFloor: 0,
+    eventsAdded: 0,
+    charactersUpdated: 0,
+    relationsAdded: 0,
+    knowingAdded: 0,
+    threadsUpdated: 0,
+    stageUpdated: false,
+    dimensionStatuses: {},
+    retriedDimensions: [],
+  };
   const actionWord = opts.repairHint || opts.fullRebuild || opts.preRepairSnapshotLabel ? '重修' : '记录';
 
   try {
@@ -1415,6 +1465,13 @@ async function runStarMemBatchesNow(
 
       const actualStart = batchFloors[0]!.floor;
       const actualEnd = batchFloors[batchFloors.length - 1]!.floor;
+      const storyTimeByFloor = new Map<number, string>();
+      for (const fl of batchFloors) {
+        if (fl.storyTime) {
+          const evTime = formatFloorStoryEventTime(fl.storyTime);
+          if (evTime) storyTimeByFloor.set(fl.floor, evTime);
+        }
+      }
 
       // 找批次起点之前的最近一条 AI 回复尾部作为前情衔接
       let prevAiSnippet = '';
@@ -1429,13 +1486,37 @@ async function runStarMemBatchesNow(
       const combinedAiText = batchFloors.filter((f) => !f.isUser).map((f) => f.text).join('\n');
       const combinedUserText = batchFloors.filter((f) => f.isUser).map((f) => f.text).join('\n');
       const appeared = detectAppearedCharactersForFloor(promptArchive, combinedAiText, combinedUserText, mainCharName, userName);
-      const slices: StarMemScribeSlice[] = planStarMemScribeSlices(appeared);
+
+      const matchingGap =
+        !opts.fullRebuild && !opts.repairHint && !opts.preRepairSnapshotLabel
+          ? (liveForPrompt.pendingGaps ?? []).find(
+              (g) => g.startFloor === actualStart && g.endFloor === actualEnd && g.failedDimensions.length > 0,
+            )
+          : undefined;
+      const scopedDims: StarMemDimensionKey[] | null =
+        opts.onlyDimensions && opts.onlyDimensions.length > 0
+          ? [...opts.onlyDimensions]
+          : matchingGap
+            ? [...matchingGap.failedDimensions]
+            : null;
+
+      const requiredDims: StarMemDimensionKey[] = scopedDims
+        ? scopedDims
+        : appeared.length > 0
+          ? ['stage', 'timeline', 'characters']
+          : ['stage', 'timeline'];
+
+      const scopedSlice = scopedDims ? planTargetedStarMemRetrySlice(scopedDims, appeared) : null;
+      const slices: StarMemScribeSlice[] = scopedSlice ? [scopedSlice] : planStarMemScribeSlices(appeared);
 
       const rangeText = actualStart < actualEnd ? `#${actualStart}~#${actualEnd}` : `#${actualEnd}`;
       const progressTag = validBatches.length > 1 ? `（第 ${idx + 1}/${validBatches.length} 批）` : '';
-      starMemStatusText.value = `正在${actionWord} ${rangeText} 楼${progressTag}${slices.length > 1 ? ` · ${slices.length} 片并发` : ''}…`;
+      starMemStatusText.value = scopedDims
+        ? `正在补记 ${rangeText} 楼缺失板块（${formatStarMemDimensionNames(scopedDims)}）${progressTag}…`
+        : `正在${actionWord} ${rangeText} 楼${progressTag}${slices.length > 1 ? ` · ${slices.length} 片并发` : ''}…`;
       bumpStarMem();
 
+      const sliceErrors: unknown[] = [];
       const sliceOutputs = await runConcurrentSlices(slices, cfg.maxConcurrency, async (slice) => {
         const baseMsgs = buildStarMemScribeMessages({
           floor: actualEnd,
@@ -1461,7 +1542,7 @@ async function runStarMemBatchesNow(
                   mIdx === baseMsgs.length - 1
                     ? {
                         ...m,
-                        content: `${m.content}\n\n【格式强校验重试】上次输出未能解析出标准结构块。请缩短内部思考，直接以顶格【舞台】、【时间线】、【角色·姓名】标准块名输出结果！`,
+                        content: `${m.content}\n\n【格式强校验重试】上次输出未能解析出标准结构块。请缩短内部思考，直接以顶格【舞台】、【时间线】（无新事件写「无新增」）、【角色·姓名】标准块名输出结果！`,
                       }
                     : m,
                 );
@@ -1476,9 +1557,60 @@ async function runStarMemBatchesNow(
             await sleepWithAbort(1200, ctrl.signal);
           }
         }
-        if (lastErr) throw lastErr;
+        if (lastErr) sliceErrors.push(lastErr);
         return '';
       });
+      if (ctrl.signal.aborted) break;
+
+      let mergedOutput = sliceOutputs.filter(Boolean).join('\n\n');
+      if (!mergedOutput.trim() && sliceErrors.length > 0) {
+        throw sliceErrors[0];
+      }
+
+      // 预检各维度状态：若有必要板块遗漏或解析失败，仅针对缺失板块做 1 次轻量定向补提，不重跑已成功分片
+      const retriedDimsThisBatch: StarMemDimensionKey[] = [];
+      if (mergedOutput.trim() && !ctrl.signal.aborted) {
+        const probeArch = normalizeStarMemArchive(promptArchive);
+        const probeRes = applyStarMemScribeOutput(probeArch, mergedOutput, {
+          floor: actualEnd,
+          startFloor: actualStart,
+          userName,
+          sanitizeCliches: cfg.sanitizeCliches,
+          enableStaticEpoch: false,
+          expectedDimensions: requiredDims,
+          storyTimeByFloor,
+        });
+        if (probeRes.failedRequiredDimensions.length > 0 && !scopedDims) {
+          const retrySlice = planTargetedStarMemRetrySlice(probeRes.failedRequiredDimensions, appeared);
+          if (retrySlice) {
+            retriedDimsThisBatch.push(...probeRes.failedRequiredDimensions);
+            starMemStatusText.value = `正在补提 ${rangeText} 楼缺失板块（${formatStarMemDimensionNames(probeRes.failedRequiredDimensions)}）…`;
+            bumpStarMem();
+            try {
+              const retryMsgs = buildStarMemScribeMessages({
+                floor: actualEnd,
+                startFloor: actualStart,
+                userName,
+                charName: mainCharName,
+                batchFloors,
+                prevContextSnippet: prevAiSnippet,
+                archive: probeArch,
+                slice: retrySlice,
+                detailLevel: cfg.detailLevel,
+                customScribePrompt: cfg.customScribePrompt,
+                repairHint: opts.repairHint,
+              });
+              const rawRetry = await dispatchScribeRequest(cfg.channelId, retryMsgs, ctrl.signal);
+              const keptRetry = keepOnlyStarMemBlocks(rawRetry, retrySlice.allow, retrySlice.deny);
+              if (keptRetry.trim()) {
+                mergedOutput = `${mergedOutput}\n\n${keptRetry}`.trim();
+              }
+            } catch (retryErr) {
+              if ((retryErr as Error)?.name === 'AbortError') throw retryErr;
+            }
+          }
+        }
+      }
       if (ctrl.signal.aborted) break;
 
       // 应用到此刻最新的档案（包含期间面板上的手改），同步完成，没有覆盖窗口
@@ -1486,20 +1618,43 @@ async function runStarMemBatchesNow(
       if (!live) break;
       // 等待期间这批楼层被删掉了：放弃本批结果，交给删楼回滚处理
       if (actualEnd > currentMaxValidChatFloor()) break;
-      const isRerun = live.lastRecordedFloor > 0 && actualStart <= live.lastRecordedFloor;
-      const mergedOutput = sliceOutputs.filter(Boolean).join('\n\n');
+      const isRerun = !scopedDims && live.lastRecordedFloor > 0 && actualStart <= live.lastRecordedFloor;
       if (!mergedOutput.trim()) {
         throw new Error(
           `模型未输出有效的【舞台/时间线/角色】结构块（可能是推理思考耗尽输出上限或接口异常，请点「立即记录」或「重修」重试）`,
         );
       }
 
-      // 先在沙盒副本上试合并，确认真正提取到至少 1 个有效五维板块，再落盘覆盖重算窗口，绝不因无效输出清空旧数据或假推进水位线
+      // 按维度事务校验：先探明本次真正通过校验的维度，重修/重算时仅替换已验证维度，未通过维度完整保留旧数据防静默丢失
+      const verifyProbe = normalizeStarMemArchive(live);
+      const verifyRes = applyStarMemScribeOutput(verifyProbe, mergedOutput, {
+        floor: actualEnd,
+        startFloor: actualStart,
+        userName,
+        sanitizeCliches: cfg.sanitizeCliches,
+        enableStaticEpoch: false,
+        expectedDimensions: requiredDims,
+        storyTimeByFloor,
+      });
+      const isSatisfiedStatus = (st: StarMemDimensionExtractStatus) =>
+        st === 'extracted' || st === 'unchanged' || st === 'locked_skip';
+      const verifiedDims = new Set<StarMemDimensionKey>();
+      for (const dim of ['stage', 'timeline', 'characters'] as const) {
+        if (isSatisfiedStatus(verifyRes.dimensionStatuses[dim])) verifiedDims.add(dim);
+      }
+      const logSliceIncluded = slices.some((s) => s.allow.includes('知情') || s.allow.includes('伏笔'));
+      if (isSatisfiedStatus(verifyRes.dimensionStatuses.knowing) || (logSliceIncluded && verifiedDims.has('timeline') && verifyRes.dimensionStatuses.knowing !== 'parse_error')) {
+        verifiedDims.add('knowing');
+      }
+      if (isSatisfiedStatus(verifyRes.dimensionStatuses.threads) || (logSliceIncluded && verifiedDims.has('timeline') && verifyRes.dimensionStatuses.threads !== 'parse_error')) {
+        verifiedDims.add('threads');
+      }
+
       const trial = normalizeStarMemArchive(live);
       if (opts.fullRebuild && !fullRebuildApplied) {
-        resetUnlockedStarMemForFullRebuild(trial, firstBatchStart);
+        resetUnlockedStarMemForFullRebuild(trial, firstBatchStart, verifiedDims);
       } else if (isRerun) {
-        clearStarMemWindowForRerun(trial, actualStart, actualEnd);
+        clearStarMemWindowForRerun(trial, actualStart, actualEnd, verifiedDims);
       }
       const applied = applyStarMemScribeOutput(trial, mergedOutput, {
         floor: actualEnd,
@@ -1508,13 +1663,38 @@ async function runStarMemBatchesNow(
         sanitizeCliches: cfg.sanitizeCliches,
         enableStaticEpoch: cfg.enableStaticEpoch,
         epochSize: cfg.epochSize,
+        expectedDimensions: requiredDims,
+        storyTimeByFloor,
       });
       applyFloorStoryTimesToArchive(trial, allFloors);
-      if (applied.updatedSections.length === 0) {
+      const anySatisfied =
+        applied.updatedSections.length > 0 ||
+        Object.values(applied.dimensionStatuses).some((st) => st === 'unchanged' || st === 'locked_skip');
+      if (!anySatisfied) {
         throw new Error(
           '模型返回内容未能解析出任何有效五维记忆字段（请重试或检查副 API 模型输出格式）',
         );
       }
+
+      summaryAcc.at = new Date().toISOString();
+      summaryAcc.startFloor = Math.min(summaryAcc.startFloor, actualStart);
+      summaryAcc.endFloor = Math.max(summaryAcc.endFloor, actualEnd);
+      summaryAcc.eventsAdded += applied.counts.eventsAdded;
+      summaryAcc.charactersUpdated += applied.counts.charactersUpdated;
+      summaryAcc.relationsAdded += applied.counts.relationsAdded;
+      summaryAcc.knowingAdded += applied.counts.knowingAdded;
+      summaryAcc.threadsUpdated += applied.counts.threadsUpdated;
+      summaryAcc.stageUpdated = summaryAcc.stageUpdated || applied.counts.stageUpdated;
+      summaryAcc.dimensionStatuses = { ...summaryAcc.dimensionStatuses, ...applied.dimensionStatuses };
+      if (retriedDimsThisBatch.length > 0) {
+        summaryAcc.retriedDimensions = [
+          ...new Set([...(summaryAcc.retriedDimensions ?? []), ...retriedDimsThisBatch]),
+        ];
+      }
+      trial.lastExtractSummary = {
+        ...summaryAcc,
+        startFloor: Number.isFinite(summaryAcc.startFloor) ? summaryAcc.startFloor : actualStart,
+      };
 
       if (opts.preRepairSnapshotLabel) {
         // 整次「重修总结」只在第一批落盘前保存一份独立的 repair 类型完整快照，后续子批次不再打 record 快照，严防同楼层快照被后续子批次覆盖
@@ -1540,19 +1720,33 @@ async function runStarMemBatchesNow(
       }
 
       const staleFl = starMemStaleFromFloor.value;
-      if (staleFl !== null && actualStart <= staleFl && actualEnd >= staleFl) {
+      if (staleFl !== null && actualStart <= staleFl && actualEnd >= staleFl && applied.failedRequiredDimensions.length === 0) {
         starMemStaleFromFloor.value = null;
       }
 
       okBatches.push({ startFloor: actualStart, endFloor: actualEnd });
       await saveActiveStarMemArchive(trial, { immediateServer: Boolean(opts.preRepairSnapshotLabel) });
+
+      if (applied.failedRequiredDimensions.length > 0) {
+        partialGapWarning = `第 ${rangeText} 楼已保存成功部分，但缺失「${formatStarMemDimensionNames(applied.failedRequiredDimensions)}」，未跳过楼层水位，可随时一键补记`;
+        break;
+      }
     }
 
-    if (!opts.silentToast && okBatches.length > 0) {
+    if (partialGapWarning && !opts.silentToast) {
+      toast('warning', partialGapWarning, MEMORY_NAME);
+    } else if (!opts.silentToast && okBatches.length > 0) {
       const first = okBatches[0]!;
       const last = okBatches[okBatches.length - 1]!;
       const label = first.startFloor < last.endFloor ? `#${first.startFloor}~#${last.endFloor}` : `#${last.endFloor}`;
-      toast('success', `已完成 ${label} 楼记忆${actionWord}`, MEMORY_NAME);
+      const deltaParts: string[] = [];
+      if (summaryAcc.eventsAdded > 0) deltaParts.push(`新增 ${summaryAcc.eventsAdded} 个事件`);
+      if (summaryAcc.charactersUpdated > 0) deltaParts.push(`更新 ${summaryAcc.charactersUpdated} 个人物`);
+      if (summaryAcc.relationsAdded > 0) deltaParts.push(`记录 ${summaryAcc.relationsAdded} 次关系变化`);
+      if (summaryAcc.knowingAdded > 0) deltaParts.push(`新增 ${summaryAcc.knowingAdded} 条知情`);
+      if (summaryAcc.threadsUpdated > 0) deltaParts.push(`更新 ${summaryAcc.threadsUpdated} 条伏笔`);
+      const detailTail = deltaParts.length > 0 ? `：${deltaParts.join('、')}` : '（本批确认无新增事件）';
+      toast('success', `已完成 ${label} 楼记忆${actionWord}${detailTail}`, MEMORY_NAME);
     }
   } catch (err) {
     const msg = (err as Error)?.name === 'AbortError' ? `已停止${actionWord}` : String((err as Error)?.message || err);
@@ -1625,6 +1819,23 @@ export async function accountStarMemFloors(
   };
 }
 
+/** 一键补记当前档案中曾部分失败的缺失维度区间（仅请求缺失板块，不重跑已成功板块）。 */
+export function retryPendingStarMemGaps(): Promise<{ okBatches: StarMemFloorBatch[]; error?: string }> {
+  return enqueueStarMemTask(async () => {
+    const chatKey = currentStarMemChatKey();
+    if (!chatKey) return { okBatches: [] };
+    if (!freshActiveArchive(chatKey)) await loadCurrentChatStarMemArchive();
+    const archive = freshActiveArchive(chatKey);
+    if (!archive || !archive.pendingGaps || archive.pendingGaps.length === 0) {
+      return { okBatches: [] };
+    }
+    const gapBatches = archive.pendingGaps
+      .slice(0, 4)
+      .map((g) => ({ startFloor: g.startFloor, endFloor: g.endFloor }));
+    return runStarMemBatchesNow(normalizeBatches(gapBatches), { silentToast: false });
+  });
+}
+
 /**
  * 自动检查并按自定义楼层间隔（`floorInterval`）执行待记录批次。
  * 队列里已有任务时直接跳过，不往上堆；真正要记哪些楼层在任务开始时才计算。
@@ -1642,6 +1853,9 @@ export async function runPendingStarMemAccounting(opts: {
     }
     const cfg = getStarMemConfig();
     const floors = collectCleanChatFloors();
+    const gapBatches = (archive.pendingGaps ?? [])
+      .slice(0, 1)
+      .map((g) => ({ startFloor: g.startFloor, endFloor: g.endFloor }));
     const pendingBatches = planPendingStarMemBatches(
       floors,
       archive.lastRecordedFloor,
@@ -1649,11 +1863,17 @@ export async function runPendingStarMemAccounting(opts: {
       cfg.floorInterval,
       {
         isBeforeNewUserGeneration: opts.isBeforeNewUserGeneration,
-        maxAutoBatches: 2,
+        maxAutoBatches: gapBatches.length > 0 ? 1 : 2,
       },
     );
-    if (pendingBatches.length === 0) return;
-    await runStarMemBatchesNow(normalizeBatches(pendingBatches), { silentToast: true });
+    const mergedBatches: StarMemFloorBatch[] = [...gapBatches];
+    for (const pb of pendingBatches) {
+      if (!mergedBatches.some((x) => x.startFloor === pb.startFloor && x.endFloor === pb.endFloor)) {
+        mergedBatches.push(pb);
+      }
+    }
+    if (mergedBatches.length === 0) return;
+    await runStarMemBatchesNow(normalizeBatches(mergedBatches), { silentToast: true });
   });
 }
 
@@ -1692,6 +1912,13 @@ export function triggerManualStarMemAccountLatest(): Promise<void> {
     const cfg = getStarMemConfig();
     const batchSpan = Math.max(6, cfg.floorInterval);
     const latestAi = aiFloors[aiFloors.length - 1]!.floor;
+    if (archive.pendingGaps && archive.pendingGaps.length > 0) {
+      const gapBatches = archive.pendingGaps
+        .slice(0, 4)
+        .map((g) => ({ startFloor: g.startFloor, endFloor: g.endFloor }));
+      await runStarMemBatchesNow(normalizeBatches(gapBatches), { silentToast: false });
+      return;
+    }
     const missingLeadEnd = findMissingLeadingStarMemEndFloor(floors, archive, cfg.floorInterval);
 
     if (missingLeadEnd !== null) {
@@ -2187,6 +2414,12 @@ export interface StarMemRecallDebug {
   rerankApplied: boolean;
   complete: boolean;
   hits: StarMemRecallDebugHit[];
+  /** 本轮最终放入 <相关往事·语义召回> 发送给主模型的条目 docKey */
+  injectedRecallKeys?: string[];
+  /** 本轮提示词（含角色当前记忆/知情表/近期脉络/语义召回）实际已发送给主模型的全部条目 docKey */
+  allInjectedKeys?: string[];
+  /** 是否因动态 Token 预算上限触发过分级裁剪 */
+  trimmedByBudget?: boolean;
 }
 
 /** 最近一轮语义召回的明细（设置页「召回明细」展示用） */
@@ -2222,7 +2455,7 @@ async function resolveStarMemVectorBackend(
     if (!apiKey) throw new Error('尚未填写硅基流动 API Key');
     const model = cfg.vectorSiliconModel || 'BAAI/bge-m3';
     const baseUrl = await resolveSiliconBase(cfg, signal);
-    return { kind: 'direct-openai', scopeKey: `sf:${model}`, baseUrl, apiKey, model };
+    return { kind: 'direct-openai', scopeKey: `sf:${baseUrl}:${model}`, baseUrl, apiKey, model };
   }
 
   if (chan === 'st-transformers') {
@@ -2233,10 +2466,12 @@ async function resolveStarMemVectorBackend(
     const vecExt = (ctx()?.extensionSettings?.vectors ?? {}) as Record<string, unknown>;
     const src = String(vecExt.source || 'transformers').trim() || 'transformers';
     const model = String(vecExt[`${src}_model`] ?? vecExt.model ?? '').trim();
-    const apiUrl = String(vecExt.vllm_url ?? vecExt.ollama_url ?? vecExt.llamacpp_url ?? '').trim();
+    const apiUrl = String(
+      vecExt.vllm_url ?? vecExt.ollama_url ?? vecExt.llamacpp_url ?? vecExt.openai_url ?? vecExt.reverse_proxy ?? '',
+    ).trim();
     return {
       kind: 'st-server',
-      scopeKey: `st-native:${src}:${model}`,
+      scopeKey: `st-native:${src}:${model}:${apiUrl}`,
       bodyBase: { source: src, ...(model ? { model } : {}), ...(apiUrl ? { apiUrl } : {}) },
     };
   }
@@ -2250,7 +2485,7 @@ async function resolveStarMemVectorBackend(
     const key = entry.url ? await readApiEntryKey(entry, signal) : '';
     return {
       kind: 'st-server',
-      scopeKey: `vault:${entry.id}:${entry.source}:${entry.model}:${entry.url}`,
+      scopeKey: `vault:${entry.id}:${entry.source}:${entry.model}:${entry.url}:${entry.workersAccountId ?? ''}`,
       bodyBase: {
         source: entry.source || 'openai',
         ...(entry.model ? { model: entry.model } : {}),
@@ -2436,16 +2671,22 @@ async function scoreAllLocalVectors(chatKey: string, scopeKey: string, queryVec:
   return out;
 }
 
-async function purgeStarMemVectorStore(chatKey: string): Promise<void> {
+async function purgeStarMemVectorStore(chatKey: string, backendScopeKey?: string): Promise<void> {
   if (!chatKey) return;
   clearDecodedVecCache(chatKey);
   await idbDel(localStoreKey(chatKey)).catch(() => {});
-  await fetch('/api/vector/purge', {
-    method: 'POST',
-    headers: ctx().getRequestHeaders(),
-    body: JSON.stringify({ collectionId: buildStarMemVectorCollectionId(chatKey) }),
-    signal: serverDeadline(),
-  }).catch(() => {});
+  const ids = new Set<string>([buildStarMemVectorCollectionId(chatKey)]);
+  if (backendScopeKey) {
+    ids.add(buildStarMemVectorCollectionId(chatKey, backendScopeKey));
+  }
+  for (const collectionId of ids) {
+    await fetch('/api/vector/purge', {
+      method: 'POST',
+      headers: ctx().getRequestHeaders(),
+      body: JSON.stringify({ collectionId }),
+      signal: serverDeadline(),
+    }).catch(() => {});
+  }
 }
 
 /** 当前档案应有的全部向量文档；只有当前打开的聊天才能读到楼层原文并切片。 */
@@ -2503,7 +2744,7 @@ export async function syncStarMemVectorsNow(
   try {
     const backend = await resolveStarMemVectorBackend(cfg, timeoutSignal(10_000, ctrl.signal));
     if (ctrl.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (opts.forceRebuild) await purgeStarMemVectorStore(archive.chatKey);
+    if (opts.forceRebuild) await purgeStarMemVectorStore(archive.chatKey, backend.scopeKey);
 
     if (backend.kind === 'direct-openai') {
       const count = await syncDirectLocalVectorStore(archive.chatKey, backend, activeDocs, {
@@ -2522,7 +2763,7 @@ export async function syncStarMemVectorsNow(
       return true;
     }
 
-    const collectionId = buildStarMemVectorCollectionId(archive.chatKey);
+    const collectionId = buildStarMemVectorCollectionId(archive.chatKey, backend.scopeKey);
     const headers = ctx().getRequestHeaders();
     const listRes = await fetch('/api/vector/list', {
       method: 'POST',
@@ -2734,12 +2975,27 @@ let activeSemanticResult: SemanticRecallResult | null = null;
 let semanticInflight: { key: string; promise: Promise<SemanticRecallResult | null> } | null = null;
 
 function vectorConfigFingerprint(cfg: StarMemConfig): string {
+  const vaultDetail = cfg.vectorChannelId.startsWith('vault:')
+    ? (() => {
+        const entryId = cfg.vectorChannelId.slice('vault:'.length).trim();
+        const entry = auxiliaryApiEntries.value.find(
+          (x) => x.mode === 'embed' && (x.id === entryId || x.nativeProfileId === entryId),
+        );
+        return entry ? `${entry.source}:${entry.model}:${entry.url}:${entry.workersAccountId ?? ''}` : '';
+      })()
+    : '';
   return [
     cfg.vectorChannelId,
+    vaultDetail,
+    cfg.vectorSiliconSite,
     cfg.vectorSiliconModel,
+    cfg.vectorCustomUrl,
     cfg.vectorCustomModel,
-    cfg.rerankEnabled ? `${cfg.rerankChannelId}:${cfg.rerankSiliconModel}` : 'norr',
+    cfg.rerankEnabled
+      ? `${cfg.rerankChannelId}:${cfg.rerankSiliconModel}:${cfg.rerankCustomUrl}:${cfg.rerankCustomModel}`
+      : 'norr',
     cfg.vectorIndexRawText ? 'raw' : 'noraw',
+    cfg.rawUnknownPresencePolicy,
     cfg.vectorQueryRewrite ? 'rw' : 'norw',
   ].join(',');
 }
@@ -2820,11 +3076,16 @@ function computeLocalAlgoRecallDebug(
   const c = ctx();
   const userName = String(c?.name1 || '玩家');
   const docs = currentStarMemVectorDocs(archive);
-  const eligible = filterStarMemVectorDocsForScene(archive, docs, {
-    userName,
-    mainCharName: currentCardDisplayName(),
-    latestUserInput: latestUser,
-  });
+  const eligible = filterStarMemVectorDocsForScene(
+    archive,
+    docs,
+    {
+      userName,
+      mainCharName: currentCardDisplayName(),
+      latestUserInput: latestUser,
+    },
+    { rawUnknownPresencePolicy: cfg.rawUnknownPresencePolicy },
+  );
   if (eligible.length === 0) return null;
   const recentTurns = extractRecentAlgoTurnsFromChat(chatList, latestUser);
   const algoRes = runStarMemHybridAlgoRecall({
@@ -2852,7 +3113,7 @@ function computeLocalAlgoRecallDebug(
       docKey: h.docKey,
       kind: h.kind,
       floor: h.floor,
-      preview: h.preview,
+      preview: summarizeStarMemDocPlainText(h.preview, 76),
       vec: 0,
       algo: h.finalScore,
       channels: h.channels,
@@ -2876,7 +3137,9 @@ async function runSemanticRecall(
     mainCharName: currentCardDisplayName(),
     latestUserInput: bundle.latestUser,
   };
-  const eligible = filterStarMemVectorDocsForScene(archive, docs, scene);
+  const eligible = filterStarMemVectorDocsForScene(archive, docs, scene, {
+    rawUnknownPresencePolicy: cfg.rawUnknownPresencePolicy,
+  });
   const byHash = new Map<number, StarMemVectorDoc>(docs.map((d) => [d.hash, d]));
 
   // 先同步跑完 <2ms 的零 LLM 五通道混合算法，以便与向量/重排做双擎校准融合
@@ -2925,7 +3188,7 @@ async function runSemanticRecall(
       method: 'POST',
       headers: c.getRequestHeaders(),
       body: JSON.stringify({
-        collectionId: buildStarMemVectorCollectionId(archive.chatKey),
+        collectionId: buildStarMemVectorCollectionId(archive.chatKey, backend.scopeKey),
         searchText: [bundle.latestUser, ...keywords].join(' '),
         topK: Math.max(40, Math.min(128, cfg.vectorRecallTopK * 2)),
         threshold: 0.2,
@@ -2974,7 +3237,7 @@ async function runSemanticRecall(
         docKey: d.docKey,
         kind: d.kind,
         floor: d.floor,
-        preview: d.text.slice(0, 64),
+        preview: summarizeStarMemDocPlainText(d.text, 76),
         vec: vecScores.get(d.docKey) ?? 0,
         ...(typeof aScore === 'number' ? { algo: aScore } : {}),
         ...(aHit?.channels ? { channels: aHit.channels } : {}),
@@ -3312,13 +3575,24 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
     }
   }
 
+  const attachActualInjectionSnapshot = (dbg: StarMemRecallDebug | null, userText: string) => {
+    if (!dbg) return null;
+    const builtNow = computeCurrentStarMemPreview(userText);
+    return {
+      ...dbg,
+      injectedRecallKeys: builtNow.semanticInjectedKeys ?? [],
+      allInjectedKeys: builtNow.allInjectedDocKeys ?? [],
+      trimmedByBudget: Boolean(builtNow.trimmedByBudget),
+    };
+  };
+
   const archive = starMemActiveArchive.value;
   if (!archive || !hasAnyStarMemContent(archive)) return;
   if (!cfg.vectorEnabled) {
     if (cfg.algoRecallEnabled) {
       const algoDebug = computeLocalAlgoRecallDebug(archive, fullChat, latestUser);
       if (algoDebug) {
-        starMemRecallDebug.value = algoDebug;
+        starMemRecallDebug.value = attachActualInjectionSnapshot(algoDebug, latestUser);
         bumpStarMem();
       }
     }
@@ -3326,23 +3600,26 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
   }
   if (isChatWithinVisibleContextForVectorSkip(fullChat, archive, cfg)) {
     const algoInWin = cfg.algoRecallEnabled ? computeLocalAlgoRecallDebug(archive, fullChat, latestUser) : null;
-    starMemRecallDebug.value = algoInWin
-      ? {
-          ...algoInWin,
-          mode: 'skipped',
-          reason: '当前对话均在可见窗口内，已免调外部向量接口（仅执行本地 0ms 混合算法匹配）',
-        }
-      : {
-          at: new Date().toISOString(),
-          mode: 'skipped',
-          reason: '当前对话均处于主模型可见上下文窗口内，自动免调外部向量与重排接口',
-          ms: 0,
-          segments: 0,
-          keywords: [],
-          rerankApplied: false,
-          complete: false,
-          hits: [],
-        };
+    starMemRecallDebug.value = attachActualInjectionSnapshot(
+      algoInWin
+        ? {
+            ...algoInWin,
+            mode: 'skipped',
+            reason: '当前对话均在可见窗口内，已免调外部向量接口（仅执行本地 0ms 混合算法匹配）',
+          }
+        : {
+            at: new Date().toISOString(),
+            mode: 'skipped',
+            reason: '当前对话均处于主模型可见上下文窗口内，自动免调外部向量与重排接口',
+            ms: 0,
+            segments: 0,
+            keywords: [],
+            rerankApplied: false,
+            complete: false,
+            hits: [],
+          },
+      latestUser,
+    );
     bumpStarMem();
     return;
   }
@@ -3350,8 +3627,12 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
   if (!bundle) return;
 
   if (activeSemanticResult && activeSemanticResult.key === bundle.key) {
-    starMemRecallDebug.value = { ...activeSemanticResult.debug, mode: 'cache', reason: '同一轮重新生成 / 翻页，直接复用上次召回', ms: 0 };
     syncStarMemExtensionPrompts(latestUser);
+    starMemRecallDebug.value = attachActualInjectionSnapshot(
+      { ...activeSemanticResult.debug, mode: 'cache', reason: '同一轮重新生成 / 翻页，直接复用上次召回', ms: 0 },
+      latestUser,
+    );
+    bumpStarMem();
     return;
   }
 
@@ -3366,6 +3647,8 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
   if (waitTimer) clearTimeout(waitTimer);
   if (result) {
     syncStarMemExtensionPrompts(latestUser);
+    starMemRecallDebug.value = attachActualInjectionSnapshot(result.debug, latestUser);
+    bumpStarMem();
   } else if (!starMemRecallDebug.value || starMemRecallDebug.value.mode !== 'fallback') {
     const timeoutReason = cfg.algoRecallEnabled
       ? `外部向量超过 ${Math.round(waitMs / 100) / 10} 秒未返回，本轮已由本地五通道混合算法召回发出（后台向量结果留给重新生成复用）`
@@ -3373,17 +3656,20 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
     const algoTimeoutFallback = cfg.algoRecallEnabled
       ? computeLocalAlgoRecallDebug(archive, fullChat, latestUser, timeoutReason)
       : null;
-    starMemRecallDebug.value = algoTimeoutFallback ?? {
-      at: new Date().toISOString(),
-      mode: 'fallback',
-      reason: timeoutReason,
-      ms: waitMs,
-      segments: bundle.segments.length,
-      keywords: [],
-      rerankApplied: false,
-      complete: false,
-      hits: [],
-    };
+    starMemRecallDebug.value = attachActualInjectionSnapshot(
+      algoTimeoutFallback ?? {
+        at: new Date().toISOString(),
+        mode: 'fallback',
+        reason: timeoutReason,
+        ms: waitMs,
+        segments: bundle.segments.length,
+        keywords: [],
+        rerankApplied: false,
+        complete: false,
+        hits: [],
+      },
+      latestUser,
+    );
     bumpStarMem();
   }
 }

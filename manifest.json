@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.4.9.js",
-  "css": "dist/style-3.4.9.css",
+  "js": "dist/entry-3.5.0.js",
+  "css": "dist/style-3.5.0.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.4.9",
+  "version": "3.5.0",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "来自喵喵大王的更新！🐱 修复了盲盒的一些乱七八糟的 bug。"
+  "stn_whats_new": "星港 3.5.0：星绘新增「Vibe ↔ 画师串」双向绑定与独立参数记忆（支持将所选 Vibe 种类与每张独立强度/提取度整套绑定到画师串、导入原图自动提串/同名配对、自动联动切换与手动套用）；星忆全面升级五维独立提取判定、事务式重修防丢档、方向性人物关系演变与白话召回明细。"
 }
