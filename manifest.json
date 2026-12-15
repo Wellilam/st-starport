@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.8.js",
-  "css": "dist/style-3.5.8.css",
+  "js": "dist/entry-3.5.9.js",
+  "css": "dist/style-3.5.9.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.8",
+  "version": "3.5.9",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘新增按场景自动分流生图模型、随机画师池、多版本重绘对比与插图上下文重定位；星忆支持伏笔失败结局、柏宝书无损迁移与本轮召回原文查看；切卡配置串行防串用，并优化手账跳楼定位。"
+  "stn_whats_new": "新增五组成对头像，最近两楼显示大图，历史楼层自动缩小。思维链支持九款样式与实时预览。修复楼层信息开关、用量和日期显示。在常规设置中可隐藏快捷发图图标，一键打开酒馆高级格式化设置。"
 }
