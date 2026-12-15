@@ -44,7 +44,20 @@ export type StarMemRecordEngine = 'scribe' | 'classic-summary';
 export type StarMemTriggerMode = 'after-next-user' | 'immediate' | 'manual';
 export type StarMemCardPolicy = 'inherit' | 'on' | 'off';
 export type StarMemCertainty = '确知' | '推测' | '误解';
-export type StarMemThreadStatus = 'active' | 'resolved' | 'cancelled';
+// resolved 保留旧档中没有明确结果的完结记录。
+export const THREAD_LABELS = {
+  active: '进行中', resolved: '已完结', done: '已完成', cancelled: '已取消', failed: '已失败',
+} as const;
+export type StarMemThreadStatus = keyof typeof THREAD_LABELS;
+
+function parseThreadStatus(text: string): StarMemThreadStatus {
+  if (/延期|搁置|暂缓|推迟|暂停|未完成|未完结|进行中|^open$|^active$/i.test(text)) return 'active';
+  if (/失败|^fail(ed)?$/i.test(text)) return 'failed';
+  if (/取消|作废|放弃|中止|^cancel(l?ed)?$/i.test(text)) return 'cancelled';
+  if (/完成|达成|^done$/i.test(text)) return 'done';
+  if (/完结|已完|结束|解决|回收|了结|^resolved?$/i.test(text)) return 'resolved';
+  return 'active';
+}
 export type StarMemDetailLevel = 'concise' | 'standard' | 'detailed';
 export type StarMemInjectionMode = 'auto' | 'macro-only';
 export type StarMemInjectionRole = 'system' | 'user';
@@ -841,7 +854,7 @@ export function normalizeStarMemArchive(
         .map((th, idx) => ({
           id: String(th.id || `th_${idx}`),
           title: String(th.title).trim(),
-          status: th.status === 'cancelled' ? 'cancelled' : th.status === 'resolved' ? 'resolved' : 'active',
+          status: parseThreadStatus(th.status),
           progress: String(th.progress ?? '').trim(),
           startedFloor: Math.max(0, Math.floor(Number(th.startedFloor) || 0)),
           updatedFloor: Math.max(0, Math.floor(Number(th.updatedFloor) || 0)),
@@ -2795,8 +2808,8 @@ const SCRIBE_SYSTEM_PROMPT = `你是星港「星忆」系统的后台客观档�
 知情人 | 知道了什么具体事实 | 获知途径 | 确知/推测/误解
 
 【伏笔】
-（仅当出现新承诺/悬念/危机，或已有伏笔取得进展/完结/取消时填写；每行一条，竖线分隔）
-伏笔标题 | 进行中/已完结/已取消 | 当前最新进展或完结取消原因
+（仅当出现新承诺/悬念/危机，或已有伏笔有进展或已了结时填写。延期、搁置仍算进行中；兑现才算已完成，主动放弃算已取消，确定未能达成算已失败。每行一条，竖线分隔）
+伏笔标题 | 进行中/已完成/已取消/已失败 | 最新进展或一句话说明结局原因
 
 【角色·角色真实姓名】
 （玩家主控角色本人与每个本批实际出场互动的角色均需各自单独一块，例：【角色·玩家角色名】、【角色·沈清秋】）
@@ -3325,18 +3338,14 @@ export function applyStarMemScribeOutput(
       const title = parts[0]!;
       if (!title || isBlankFieldValue(title)) continue;
       const statusText = parts[1] || '';
-      const nextStatus: StarMemThreadStatus = /取消|作废|放弃|中止|失败/.test(statusText)
-        ? 'cancelled'
-        : /完结|已完|结束|解决|达成|回收/.test(statusText)
-          ? 'resolved'
-          : 'active';
-      const progress = (parts[2] ?? parts[1] ?? '').trim();
+      const nextStatus = parseThreadStatus(statusText);
+      const progress = parts.length === 2 && nextStatus === 'active' ? statusText : parts.slice(2).join('|').trim();
 
       const existing = archive.threads.find((t) => t.title === title || (title.length >= 4 && t.title.includes(title)));
       if (existing) {
         if (!existing.locked) {
           existing.status = nextStatus;
-          if (progress) existing.progress = progress;
+          if (!isBlankFieldValue(progress)) existing.progress = progress;
           existing.updatedFloor = floor;
           counts.threadsUpdated++;
           if (!updated.includes('伏笔')) updated.push('伏笔');
@@ -4861,7 +4870,7 @@ export function buildStarMemInjectionPrompts(
       bodySections.push(`<近期事件脉络>\n${tlLines.join('\n')}\n</近期事件脉络>`);
     }
 
-    // 5. 未完结伏笔 + 刚完结/取消事项短期回注
+    // 5. 进行中伏笔 + 近期已了结事项短期回注
     if (sends('threads') && q.activeThreadsCap > 0) {
       const activeThreads = archive.threads
         .filter((t) => t.status === 'active')
@@ -4885,7 +4894,7 @@ export function buildStarMemInjectionPrompts(
       const recentlyClosed = archive.threads
         .filter(
           (t) =>
-            (t.status === 'resolved' || t.status === 'cancelled') &&
+            t.status !== 'active' &&
             archive.lastRecordedFloor > 0 &&
             archive.lastRecordedFloor - t.updatedFloor <= recentClosedWindow,
         )
@@ -4895,11 +4904,11 @@ export function buildStarMemInjectionPrompts(
 
       if (recentlyClosed.length > 0) {
         const closedLines = recentlyClosed.map((t) => {
-          const tag = t.status === 'cancelled' ? '[已取消/作废]' : '[已完结]';
-          return `- ${tag} ${t.title}${!q.compactFields && t.progress ? `：${t.progress}` : ''}`;
+          const tag = t.status === 'cancelled' ? '[已取消/作废]' : `[${THREAD_LABELS[t.status]}]`;
+          return `- ${tag} ${t.title}${t.progress ? `：${clipFieldIfNeeded(t.progress, q.maxFieldChars)}` : ''}`;
         });
         bodySections.push(
-          `<近期已了结事项>\n提示：以下约定或事件近期已明确完结或取消，切勿当成未完成事项重新触发。\n${closedLines.join('\n')}\n</近期已了结事项>`,
+          `<近期已了结事项>\n提示：以下约定或事件近期已了结，取消和失败均未兑现，切勿当成未完成事项重新触发。\n${closedLines.join('\n')}\n</近期已了结事项>`,
         );
       }
     }
@@ -6625,7 +6634,7 @@ export function formatStarMemReadableMarkdown(archive: StarMemArchive, userName 
   if (archive.threads.length > 0) {
     lines.push('\n## 伏笔与事件链');
     for (const th of archive.threads) {
-      const badge = th.status === 'active' ? '进行中' : th.status === 'cancelled' ? '已取消' : '已完结';
+      const badge = THREAD_LABELS[th.status];
       lines.push(`- [${badge}] **${th.title}**${th.progress ? `：${th.progress}` : ''}`);
     }
   }
@@ -7095,6 +7104,7 @@ export interface LegacyMemoryImportResult {
   charactersAdded: number;
   knowingAdded: number;
   threadsAdded: number;
+  threadsRepaired: number;
   stageUpdated: boolean;
   lastRecordedFloor: number;
 }
@@ -7152,6 +7162,7 @@ export function convertLegacyMemorySourcesToStarMem(
     charactersAdded: 0,
     knowingAdded: 0,
     threadsAdded: 0,
+    threadsRepaired: 0,
     stageUpdated: false,
     lastRecordedFloor: archive.lastRecordedFloor,
   };
@@ -7399,29 +7410,50 @@ export function convertLegacyMemorySourcesToStarMem(
     }
 
     if (Array.isArray(bbsSnap.plans)) {
-      for (const rawPl of bbsSnap.plans) {
-        const pl = asObj(rawPl);
+      const plans = bbsSnap.plans.map((raw) => {
+        const pl = asObj(raw);
         const title = String(pl?.title ?? pl?.name ?? pl?.content ?? '').trim();
-        if (!title) continue;
-        const stRaw = String(pl?.status ?? '').toLowerCase();
-        const status: StarMemThreadStatus =
-          stRaw.includes('cancel') || stRaw.includes('fail') || stRaw.includes('取消')
-            ? 'cancelled'
-            : stRaw.includes('done') || stRaw.includes('resolv') || stRaw.includes('完')
-              ? 'resolved'
-              : 'active';
-        if (!archive.threads.some((t) => t.title === title)) {
+        return { pl, title };
+      });
+      for (const { pl, title } of plans) {
+        if (!pl || !title) continue;
+        const planId = String(pl.id ?? '').trim();
+        const id = planId ? `th_bbs_plan_${planId}` : `th_bbs_title_${computeStarMemVectorHash(title)}`;
+        const state = parseThreadStatus(String(pl.status ?? '').trim());
+        const outcome = parseThreadStatus(String(pl.outcome ?? '').trim());
+        const status = state === 'resolved' && outcome !== 'active' ? outcome : state;
+        const reason = status === 'active' ? '' : String(pl.resolvedReason ?? '').trim();
+        const progress = reason || String(pl.note ?? pl.detail ?? pl.desc ?? '').trim();
+
+        // 旧版只有序号和标题前 48 字。前缀有歧义时保留原记录。
+        const short = title.slice(0, 48);
+        const existing = archive.threads.find((t) => t.id === id)
+          || archive.threads.find((t) => !t.id.startsWith('th_bbs_plan_') && t.title === title)
+          || (short !== title && plans.filter((p) => p.title.startsWith(short)).length === 1
+            && archive.threads.find((t) => /^th_bbs_[0-9]+$/.test(t.id) && t.title === short));
+        if (existing) {
+          if (existing.locked || !existing.id.startsWith('th_bbs_') || existing.updatedFloor > bbsMaxFloor) continue;
+          if (existing.status !== 'resolved' && existing.status !== 'active' && existing.status !== status) continue;
+          if (existing.status !== 'active' && status === 'active') continue;
+          if (existing.status === 'active' && status !== 'active') existing.updatedFloor = bbsMaxFloor;
+          const nextProgress = reason || existing.progress || progress;
+          if (existing.status === status && existing.progress === nextProgress && existing.title === title) continue;
+          existing.title = title;
+          existing.status = status;
+          existing.progress = nextProgress;
+          res.threadsRepaired++;
+        } else {
           archive.threads.push({
-            id: `th_bbs_${archive.threads.length}`,
-            title: title.slice(0, 48),
+            id,
+            title,
             status,
-            progress: String(pl?.note ?? pl?.detail ?? pl?.desc ?? '').trim(),
+            progress,
             startedFloor: 1,
             updatedFloor: bbsMaxFloor,
           });
           res.threadsAdded++;
-          bbsHit = true;
         }
+        bbsHit = true;
       }
     }
   }
@@ -7547,11 +7579,7 @@ export function convertLegacyMemorySourcesToStarMem(
           const title = String(r[iTitle >= 0 ? iTitle : 1] ?? '').trim();
           if (!title) continue;
           const stRaw = iStatus >= 0 ? String(r[iStatus] ?? '').trim() : '';
-          const status: StarMemThreadStatus = /取消|失败|放弃/.test(stRaw)
-            ? 'cancelled'
-            : /完成|完结|达成|已完/.test(stRaw)
-              ? 'resolved'
-              : 'active';
+          const status = parseThreadStatus(stRaw);
           const prog = iDesc >= 0 ? String(r[iDesc] ?? '').trim() : stRaw;
           if (!archive.threads.some((t) => t.title === title)) {
             archive.threads.push({
@@ -7766,7 +7794,7 @@ export function collectStarMemVectorDocs(
   for (const th of archive.threads) {
     if (!th.title.trim() && !th.progress.trim()) continue;
     const docKey = `th:${th.id}`;
-    const statusLabel = th.status === 'active' ? '进行中' : th.status === 'cancelled' ? '已取消' : '已完结';
+    const statusLabel = THREAD_LABELS[th.status];
     const span = th.startedFloor && th.startedFloor !== th.updatedFloor ? `#${th.startedFloor}~#${th.updatedFloor}` : `#${th.updatedFloor}`;
     const text = `[伏笔 · ${statusLabel} · ${span}] ${th.title}${th.progress ? `：${th.progress}` : ''}`.trim();
     docs.push({

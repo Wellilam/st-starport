@@ -82,6 +82,7 @@ import {
   activeChatu8ExtId,
   activateStylePreset,
   activeStylePreset,
+  allStylePresets,
   allIllustProfiles,
   allVibeItems,
   applyBaiBaiPlan,
@@ -249,6 +250,8 @@ function ImportedSourceActions({ source, counts, onCleared }: { source: Imported
     </button>
   );
 }
+
+import { SceneSettingsPanel } from './SceneSettingsPanel';
 
 export function IllustGlobalPage() {
   const cardHost = useCardLocalHost();
@@ -4614,6 +4617,7 @@ export function IllustGlobalPage() {
 
         {illustTab === 'styles' && (
           <>
+            <SceneSettingsPanel cfg={cfg} styles={allStylePresets()} save={sceneSettings => updateIllustConfig({sceneSettings})} />
             <input ref={coverInputRef} type="file" accept="image/*" hidden onChange={(e) => { void handleCoverPicked(e); }} />
             <input ref={styleJsonInputRef} type="file" accept=".zip,.json,application/zip,application/json" hidden onChange={(e) => { void handleStyleJsonPicked(e); }} />
 

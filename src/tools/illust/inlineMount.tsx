@@ -1,3 +1,4 @@
+import { VersionCompare } from '../../ui/VersionCompare';
 import { bonusPromptChanged, captureIllustrationTarget, stillOnIllustrationTarget } from './bonusRun';
 import { staleBonusRedraw } from '../../core/bonusScene';
 /**
@@ -19,6 +20,7 @@ import {
   drawRandomBonusThemes,
   extractStoryBodyForDirector,
   findBestParagraphIndex,
+  findIllustrationParagraph,
   fmtPct1,
   formatNaiSpendCompact,
   formatNaiSpendShort,
@@ -88,7 +90,7 @@ import {
 } from './engine';
 import { BonusDeckStage } from './BonusDeckStage';
 import { openStarPaint } from '../../ui/views';
-import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, STATUS_MOUNT_CLS } from './domStory';
+import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, storySegments, STATUS_MOUNT_CLS } from './domStory';
 import { openNaiInspector } from './naiInspect';
 import { downloadCleanImage, downloadOriginalImage } from './cleanDownload';
 import { Tag } from '../../ui/common';
@@ -133,6 +135,7 @@ function IllustCard({
   const liveQuotaSnap = naiQuotaSnap.value;
   const quotaLoading = naiQuotaLoading.value;
   const cfg = getIllustConfig();
+  const editorRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   const [quotaOpen, setQuotaOpen] = useState<boolean>(() => manualQuotaOpenSet.has(item.id));
   const [quickRailOpen, setQuickRailOpen] = useState(false);
@@ -318,7 +321,7 @@ function IllustCard({
     if (!editing) return null;
     try {
       const p = buildCurrentPlan();
-      return previewAssembledPromptForPlan(messageId, p, p.anchorText, p.directorModeId);
+      return previewAssembledPromptForPlan(messageId, p, p.anchorText, p.directorModeId, item);
     } catch {
       return null;
     }
@@ -409,6 +412,7 @@ function IllustCard({
     setEditing(false);
     void generateIllustrationForMessage(messageId, {
       overridePlan: nextPlan,
+      previewStyleIds: [liveAssembledPreview?.sceneChoice?.styleId],
       replaceIllustId: item.id,
       forceRandomSeed: true,
       directorModeId: nextPlan.directorModeId || tempDirectorModeId,
@@ -625,7 +629,15 @@ function IllustCard({
         {verCount > 1 && (
           <div class="stm-ver-overlay" onClick={(e) => e.stopPropagation()} role="group" aria-label="切换重绘版本">
             <button type="button" class="stm-ver-btn" title="上一版重绘结果" aria-label="上一版" onClick={() => switchIllustrationVersion(messageId, item.id, -1)}>‹</button>
-            <span class="stm-ver-num">{verIdx + 1} / {verCount}</span>
+            <VersionCompare key={verIdx} versions={item.versions!} active={verIdx}
+              onLoad={cardBusy || rewriting ? undefined : version => {
+                loadFields({ ...version.plan, anchorText: item.plan.anchorText, captionZh: item.plan.captionZh,
+                  orientation: version.plan.orientation ?? (version.width > version.height ? 'landscape' : 'portrait') });
+                setTempDirectorModeId(version.plan.directorModeId || dp.activeModeId || 'default');
+                setInstruction('');
+                setEditing(true);
+                requestAnimationFrame(() => editorRef.current?.scrollIntoView({ block: 'nearest' }));
+              }} />
             <button type="button" class="stm-ver-btn" title="下一版重绘结果" aria-label="下一版" onClick={() => switchIllustrationVersion(messageId, item.id, 1)}>›</button>
           </div>
         )}
@@ -785,7 +797,7 @@ function IllustCard({
       )}
 
       {editing && (
-        <div class="stm-illust-editor" onClick={(e) => e.stopPropagation()}>
+        <div ref={editorRef} class="stm-illust-editor" onClick={(e) => e.stopPropagation()}>
           <NaiQuotaBar compact />
           {!item.bonusMeta && (
             <div class="stm-floor-refine">
@@ -985,7 +997,8 @@ function IllustCard({
           </fieldset>
           {liveAssembledPreview && (
             <details class="stm-illust-raw-preview">
-              <summary>查看重绘将发送给 {cfg.backend} 的实时合成提示词</summary>
+              <summary>查看重绘将发送给 {liveAssembledPreview.sceneChoice?.backend ?? cfg.backend} 的实时合成提示词</summary>
+              {liveAssembledPreview.sceneChoice && <small>{liveAssembledPreview.sceneChoice.adult ? 'NSFW' : 'SFW'} · {liveAssembledPreview.sceneChoice.model} · {liveAssembledPreview.sceneChoice.styleName} · 命中 {liveAssembledPreview.sceneChoice.matched.join(' / ') || '无'}</small>}
               {liveAssembledPreview.characterPrompts.length > 0 ? (
                 <div class="stm-sel-preview-box">
                   <div>
@@ -1008,6 +1021,7 @@ function IllustCard({
           )}
           <details class="stm-illust-raw-preview">
             <summary>查看上次出图记录（{item.backend} · Seed: {item.seed}）</summary>
+            {item.assembled.sceneChoice && <small>{item.assembled.sceneChoice.adult ? 'NSFW' : 'SFW'} · {item.model} · {item.assembled.sceneChoice.styleName}</small>}
             <code>{item.assembled.fullPrompt}</code>
           </details>
           <div class="stm-illust-editor-foot">
@@ -1172,11 +1186,11 @@ export function IllustLightbox() {
       <div class="stm-lightbox-inner" onClick={(e) => e.stopPropagation()}>
         <div class="stm-lightbox-stage">
           <img src={liveItem.imageUrl} alt={liveItem.plan.captionZh} referrerPolicy="no-referrer" />
-          {lbCtx && verCount > 1 && (
+          {verCount > 1 && (
             <div class="stm-ver-overlay" role="group" aria-label="切换重绘版本">
-              <button type="button" class="stm-ver-btn" title="上一版 (←)" aria-label="上一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, -1)}>‹</button>
-              <span class="stm-ver-num">{verIdx + 1} / {verCount}</span>
-              <button type="button" class="stm-ver-btn" title="下一版 (→)" aria-label="下一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, 1)}>›</button>
+              {lbCtx && <button type="button" class="stm-ver-btn" title="上一版 (←)" aria-label="上一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, -1)}>‹</button>}
+              <VersionCompare key={verIdx} versions={liveItem.versions!} active={verIdx} />
+              {lbCtx && <button type="button" class="stm-ver-btn" title="下一版 (→)" aria-label="下一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, 1)}>›</button>}
             </div>
           )}
           <button
@@ -1384,7 +1398,8 @@ function syncSingleMessageDom(mesEl: Element): void {
   if (!hasStatus && !list.length) return;
 
   const blocks = collectStoryParagraphBlocks(mesText);
-  const paraTexts = blocks.map((el) => (el.textContent || '').trim());
+  const segments = storySegments(blocks);
+  const paraTexts = segments.map(s => s.text);
 
   // 1) 同步整楼加载中 / 报错状态条（单图重绘已在对应 IllustCard 底部原位渲染，不再跑到整楼末尾；划线生图直接挂在所选段落下方）
   if (hasStatus) {
@@ -1395,7 +1410,7 @@ function syncSingleMessageDom(mesEl: Element): void {
       ? findBestParagraphIndex(paraTexts, anchorHint, { allowLooseKeywordMatch: true })
       : -1;
     if (statusParaIdx >= 0) {
-      mountHostInStory(mesText, blocks, statusParaIdx, anchorHint, statusHost);
+      segments[statusParaIdx].lastNode.after(statusHost);
     } else if (mesText.parentElement) {
       mesText.after(statusHost);
     } else {
@@ -1415,13 +1430,7 @@ function syncSingleMessageDom(mesEl: Element): void {
 
   const groupedByPara = new Map<number, MessageIllustration[]>();
   for (const item of storyItems) {
-    let idx = cfg.placement === 'inline'
-      ? findBestParagraphIndex(paraTexts, item.plan.anchorText)
-      : -1;
-    // 若开启了文中内嵌但原句因跨轮微调仍未直接命中，尝试结合中文画面标题做宽松定位
-    if (cfg.placement === 'inline' && idx === -1 && item.plan.captionZh) {
-      idx = findBestParagraphIndex(paraTexts, `${item.plan.anchorText} ${item.plan.captionZh}`, { allowLooseKeywordMatch: true });
-    }
+    const idx = cfg.placement === 'inline' ? findIllustrationParagraph(paraTexts, item) : -1;
     const arr = groupedByPara.get(idx) ?? [];
     arr.push(item);
     groupedByPara.set(idx, arr);
@@ -1430,7 +1439,8 @@ function syncSingleMessageDom(mesEl: Element): void {
   for (const [pIdx, items] of groupedByPara.entries()) {
     const host = document.createElement('div');
     host.className = `${MOUNT_CLS} stn-scope`;
-    mountHostInStory(mesText, blocks, pIdx, items[0]?.plan.anchorText ?? '', host);
+    if (pIdx >= 0) segments[pIdx].lastNode.after(host);
+    else mountHostInStory(mesText, blocks, host);
     render(
       <>
         {items.map((it) => (
@@ -1444,7 +1454,7 @@ function syncSingleMessageDom(mesEl: Element): void {
   if (bonusItems.length > 0) {
     const bonusHost = document.createElement('div');
     bonusHost.className = `${MOUNT_CLS} stn-scope`;
-    mountHostInStory(mesText, blocks, -1, '', bonusHost);
+    mountHostInStory(mesText, blocks, bonusHost);
     render(
       <BonusDeckStage
         messageId={mesId}

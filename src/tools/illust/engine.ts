@@ -1,3 +1,4 @@
+import { resolveScene } from '../../core/sceneRules';
 import { BonusBatch, captureIllustrationTarget, stillOnIllustrationTarget, type BonusResult, type IllustrationTarget } from './bonusRun';
 import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
 import { snapshotNaiRequest, type NaiGenerationRecord } from '../../core/naiHistory';
@@ -30,6 +31,8 @@ import {
   applyBonusLibrarySelectiveImport,
   applyStylePresetsImportPlan,
   applySwipeIllustrationsToMessage,
+  illustrationHint,
+  computeStoryFingerprint,
   buildBonusDirectorInstruction,
   buildComfyAiLocatorPrompt,
   buildSameRoundBonusInstruction,
@@ -290,7 +293,7 @@ export function bumpIllust(): void {
 
 const LOCAL_ILLUST_PREFS_KEY = 'stn-illust-prefs-v1';
 const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
-  'enabled', 'autoGenerate', 'autoGeneratePaused', 'placement', 'backend', 'activeStyleId',
+  'enabled', 'autoGenerate', 'autoGeneratePaused', 'placement', 'backend', 'activeStyleId', 'sceneSettings',
   'directorSource', 'directorPresetMode', 'directorPresetName',
   'directorApiRef', 'directorModelOverride', 'activeDirectorChannelId', 'directorApiUrl', 'directorModel', 'directorReasoningEffort', 'directorStream', 'directorTemperature',
   'directorCustomHeaders', 'directorCustomBody', 'directorMergeSystemUser', 'directorTransport',
@@ -3104,6 +3107,30 @@ export function listCurrentChatGalleryIllustrations(): Array<{
   return merged;
 }
 
+// 只允许重新定位当前回复里仍存在的原槽，不能把其他 Swipe 或历史版本写回。
+export function galleryPlacement(floor: number, item: MessageIllustration) {
+  const message = ctx().chat?.[floor];
+  const tags = settings().thinkTags;
+  const slot = resolveSwipeIllustrations(message, tags, true).find(it => it.id === item.id && it.imageUrl === item.imageUrl);
+  if (!slot || slot.bonusMeta) return;
+  const text = message.mes;
+  const paragraphs = extractStoryBodyForDirector(text, tags).split(/\n+/).map(s => s.trim()).filter(Boolean);
+  return {
+    paragraphs,
+    select(index: number) {
+      const current = ctx().chat?.[floor];
+      const list = resolveSwipeIllustrations(current, tags, true);
+      if (current !== message || current.mes !== text || !list.includes(slot)) {
+        toast('warning', '楼层或插图已变化，请重新打开画廊。');
+        return;
+      }
+      writeMessageIllustrations(floor, list.map(it => it === slot ? {
+        ...it, placementHint: illustrationHint(paragraphs, index), storyHash: computeStoryFingerprint(text, tags),
+      } : it));
+    },
+  };
+}
+
 export function writeMessageIllustrations(messageId: number, list: MessageIllustration[]): void {
   const c = ctx();
   const message = c.chat?.[messageId];
@@ -4516,8 +4543,10 @@ async function generateViaSdWebui(
   assembled: AssembledPrompt,
   seed: number,
   signal?: AbortSignal,
+  checkpoint?: string,
 ): Promise<{ base64: string; mime: string; model: string }> {
   const payload = {
+    ...(checkpoint && { override_settings: { sd_model_checkpoint: checkpoint }, override_settings_restore_afterwards: true }),
     prompt: assembled.fullPrompt,
     negative_prompt: assembled.negativePrompt,
     width: cfg.width,
@@ -6042,7 +6071,7 @@ export async function generateSelectionPlanDrafts(opts: {
       cardDesc: cardDesc || undefined,
       userPersonaDesc: user.description || undefined,
       worldInfoContext: worldInfoContext || undefined,
-      wantNaturalLanguage: cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
+      wantNaturalLanguage: needsSceneSummary(cfg) || cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel),
       wantFullNaturalPrompt: cfg.backend === 'openai' && shouldUseNaturalPromptForOpenAi(cfg.oaiModel, cfg.oaiPromptMode),
       charName,
       userName: user.name,
@@ -6164,15 +6193,40 @@ export async function generateSelectionPlanDrafts(opts: {
   });
 }
 
+// 分流要等分镜完成后才知道目标后端，预先同时索取标签与场景摘要。
+function needsSceneSummary(cfg: IllustConfig): boolean {
+  return [cfg.sceneSettings?.sfw, cfg.sceneSettings?.nsfw].some(r =>
+    r?.backend === 'openai' && shouldUseNaturalPromptForOpenAi(r.model || cfg.oaiModel, cfg.oaiPromptMode)
+    || r?.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(r.model || cfg.naiModel));
+}
+
+function sceneChoice(result: ReturnType<typeof resolveScene>) {
+  const { cfg, style, adult, rules, randomized } = result;
+  const model = cfg.backend === 'novelai' ? cfg.naiModel : cfg.backend === 'openai' ? cfg.oaiModel :
+    cfg.backend === 'sdwebui' ? cfg.sdModel : '当前工作流';
+  return { styleId: style.id, styleName: style.name, backend: cfg.backend, model, adult, randomized,
+    matched: rules.map(rule => rule.keywords) };
+}
+
+let lastRandomStyle = '';
+const previewStyles = new WeakMap<DirectorScenePlan, string>();
+export const previewStyleFor = (plan: DirectorScenePlan) => previewStyles.get(plan);
+
 export function previewAssembledPromptForPlan(
   messageId: number,
   plan: DirectorScenePlan,
   paragraphText?: string,
   directorModeId?: string,
+  previous?: MessageIllustration,
 ): AssembledPrompt {
   const c = ctx();
   const message = c.chat?.[messageId];
-  const cfg = getIllustConfig();
+  const result = resolveScene(getIllustConfig(), { ...plan, anchorText: plan.anchorText || paragraphText || '' }, allStylePresets(), {
+    category: previous?.bonusMeta?.categoryId, previous: lastRandomStyle,
+    reuse: previous?.assembled.sceneChoice?.styleId ?? previewStyles.get(plan),
+  });
+  const { cfg, style } = result;
+  if (result.randomized) previewStyles.set(plan, style.id);
   const char = currentCharacter();
   const user = activeUserInfo();
   const charName = String(char?.name || message?.name || '角色');
@@ -6182,14 +6236,13 @@ export function previewAssembledPromptForPlan(
   const userAnchor = lockPrefs.enableUserLock ? rawUserAnchor : null;
   const userSexHint = rawUserAnchor?.subjectTag || user.description || undefined;
   const rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
-  const style = activeStylePreset();
   const dp = normalizeDirectorPresets(cfg.directorPresets);
   const floorStoryText =
     readRenderedStoryTextForFloor(messageId) ||
     (typeof message?.mes === 'string' ? extractStoryBodyForDirector(message.mes, settings().thinkTags) : '');
 
-  return validateAndAssemblePrompts({
-    plan,
+  const preview = validateAndAssemblePrompts({
+    plan: result.scene,
     directorModeId: directorModeId || plan.directorModeId || dp.activeModeId,
     charAnchor,
     userAnchor,
@@ -6212,6 +6265,8 @@ export function previewAssembledPromptForPlan(
     charName,
     userName: user.name,
   });
+  if (cfg.sceneSettings) preview.sceneChoice = sceneChoice(result);
+  return preview;
 }
 
 // ------------------------------------------------ 主工作流：为指定楼层生成 / 重绘插图 ---
@@ -6223,6 +6278,8 @@ export async function generateIllustrationForMessage(
     overridePlan?: DirectorScenePlan;
     /** 传入确认好的多张分槽计划（用于划线生词微调弹窗确认出 1~4 张图，无需二次请求导演模型） */
     overridePlans?: DirectorScenePlan[];
+    /** 划线确认会复制分镜，把已预览的画风带到对应的新对象。 */
+    previewStyleIds?: (string | undefined)[];
     /** 在某张已有插图槽位上重绘（保留历史版本供 ‹ 1/2 › 翻页对比，不覆盖旧图） */
     replaceIllustId?: string;
     /** 来自 AI 回复自动配图时置 true：若配置了 minImages=0，允许平淡过渡楼层静默跳过不出图；手动点击保底至少 1 张 */
@@ -6307,7 +6364,7 @@ export async function generateIllustrationForMessage(
   const userAnchor = lockPrefs.enableUserLock ? rawUserAnchor : null;
   const userSexHint = rawUserAnchor?.subjectTag || user.description || undefined;
   let rosterState = getEffectiveChatRosterState({ targetFloor: messageId });
-  const style = activeStylePreset();
+  const styles = allStylePresets();
 
   jobTargets.set(abortCtrl, target);
   if (targetIllustId) activeIllustAborts.set(targetIllustId, abortCtrl);
@@ -6507,7 +6564,7 @@ export async function generateIllustrationForMessage(
       // 优先使用页面已渲染后的可见正文段落（已由酒馆和预设正则去掉了思考块、水印、状态栏与选项），与 DOM 挂载段落 100% 对齐
       const effectiveStoryText = useBonusStoryMood ? (readRenderedStoryTextForFloor(messageId) || stripBaiBaiImageLines(message.mes)) : '';
 
-      const wantNlNow = cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel);
+      const wantNlNow = needsSceneSummary(cfg) || cfg.backend === 'novelai' && cfg.naiNaturalLanguage && isNaiV4Family(cfg.naiModel);
       const bonusInstruction = isBonusDraw
         ? buildBonusDirectorInstruction({
             themes: bonusThemes,
@@ -6745,27 +6802,26 @@ export async function generateIllustrationForMessage(
       return null;
     }
 
-    const backendLabel = cfg.backend === 'novelai'
-      ? 'NovelAI'
-      : cfg.backend === 'sdwebui'
-        ? 'SD WebUI'
-        : cfg.backend === 'comfyui'
-          ? 'ComfyUI'
-          : `GPT / ${cfg.oaiModel || 'image-2'}`;
+    const existingReplacingTarget = targetIllustId
+      ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)
+      : undefined;
 
-    const gateKey = cfg.backend === 'novelai'
-      ? `novelai::${trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net'}`
-      : cfg.backend === 'sdwebui'
-        ? `sdwebui::${trimSlash(cfg.sdApiUrl) || 'http://127.0.0.1:7860'}`
-        : cfg.backend === 'comfyui'
-          ? `comfyui::${trimSlash(cfg.comfyApiUrl) || 'http://127.0.0.1:8188'}`
-          : `openai::${trimSlash(cfg.oaiApiUrl) || 'https://api.openai.com'}`;
+    const scenes = plans.map((plan, i) => {
+      const result = resolveScene(cfg, plan, styles, {
+        category: planBonusThemes[i]?.category ?? existingReplacingTarget?.bonusMeta?.categoryId,
+        previous: lastRandomStyle,
+        reuse: existingReplacingTarget?.assembled.sceneChoice?.styleId ?? opts.previewStyleIds?.[i],
+      });
+      if (result.randomized) lastRandomStyle = result.style.id;
+      return result;
+    });
     const concurrency = normalizeConcurrency(cfg.concurrency);
-    const minIntervalMs = cfg.backend === 'comfyui' ? 250 : 1500;
-
-    // 若当前为 NovelAI 通道且勾选了 Vibe，在进入多图并发池前统一预读并补齐编码（只做一次，不重复弹提示）
-    let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
-    if (cfg.backend === 'novelai') {
+    // 同批可混用不同后端和 NAI 版本，每个实际使用的模型只预读一次。
+    const bundles = new Map<string, { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> }>();
+    const prepared = new Set<string>();
+    for (const { cfg } of scenes) {
+      if (cfg.backend !== 'novelai' || prepared.has(cfg.naiModel)) continue;
+      prepared.add(cfg.naiModel);
       const selectedVibes = activeVibeItems(cfg);
       if (selectedVibes.length > 0) {
         const model = cfg.naiModel || 'nai-diffusion-4-5-full';
@@ -6793,7 +6849,7 @@ export async function generateIllustrationForMessage(
             normalizeStrength: cfg.naiNormalizeVibeStrength !== false,
           });
           showVibeSkippedNoticeIfAny([...loadSkipped, ...dryCheck.skipped]);
-          naiVibeBundle = { vibes: selectedVibes, dataById: dataMap };
+          bundles.set(cfg.naiModel, { vibes: selectedVibes, dataById: dataMap });
         }
       }
     }
@@ -6816,12 +6872,26 @@ export async function generateIllustrationForMessage(
       .filter(Boolean);
 
     const sharedBatchBoxStyle = pickBonusBoxStyle(opts.bonusDraw?.boxTheme ?? cfg.bonus?.boxTheme ?? 'random');
-    const existingReplacingTarget = targetIllustId
-      ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)
-      : undefined;
-
     const runSceneIndex = async (i: number): Promise<void> => {
       checkLive();
+      const { cfg, style, scene, sdOverride } = scenes[i];
+      const naiVibeBundle = bundles.get(cfg.naiModel);
+      const minIntervalMs = cfg.backend === 'comfyui' ? 250 : 1500;
+      const backendLabel = cfg.backend === 'novelai'
+        ? 'NovelAI'
+        : cfg.backend === 'sdwebui'
+          ? 'SD WebUI'
+          : cfg.backend === 'comfyui'
+            ? 'ComfyUI'
+            : `GPT / ${cfg.oaiModel || 'image-2'}`;
+
+      const gateKey = cfg.backend === 'novelai'
+        ? `novelai::${trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net'}`
+        : cfg.backend === 'sdwebui'
+          ? `sdwebui::${trimSlash(cfg.sdApiUrl) || 'http://127.0.0.1:7860'}`
+          : cfg.backend === 'comfyui'
+            ? `comfyui::${trimSlash(cfg.comfyApiUrl) || 'http://127.0.0.1:8188'}`
+            : `openai::${trimSlash(cfg.oaiApiUrl) || 'https://api.openai.com'}`;
       const bTheme = planBonusThemes[i] ?? null;
       const plan: DirectorScenePlan = {
         ...plans[i],
@@ -6857,7 +6927,7 @@ export async function generateIllustrationForMessage(
         : (focusPassage || readRenderedStoryTextForFloor(messageId) || extractStoryBodyForDirector(String(message.mes ?? ''), settings().thinkTags));
       const styleName = style.name;
       const assembled = validateAndAssemblePrompts({
-        plan,
+        plan: { ...scene, directorModeId: plan.directorModeId },
         directorModeId: plan.directorModeId,
         charAnchor,
         userAnchor,
@@ -6884,6 +6954,7 @@ export async function generateIllustrationForMessage(
         ...(isFullAnimalBonus ? { defaultActorForm: 'full_animal' as const } : {}),
       });
 
+      if (cfg.sceneSettings) assembled.sceneChoice = sceneChoice(scenes[i]);
       if (bTheme && !opts.overridePlan && !opts.overridePlans?.length &&
           !bonusOutputMatches(bTheme,plan,assembled,cfg.backend==='novelai')) {
         batch?.record(bTheme.id, 'mismatch');
@@ -6911,7 +6982,7 @@ export async function generateIllustrationForMessage(
           checkLive();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
           if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
-          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed, signal);
+          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed, signal, sdOverride);
           if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, actualSeed, signal);
           return generateViaOpenAIImage(runCfg, assembled, actualSeed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`, signal);
         },
