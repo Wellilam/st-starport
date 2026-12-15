@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.9.js",
-  "css": "dist/style-3.5.9.css",
+  "js": "dist/entry-3.5.10.js",
+  "css": "dist/style-3.5.10.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.9",
+  "version": "3.5.10",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增五组成对头像，最近两楼显示大图，历史楼层自动缩小。思维链支持九款样式与实时预览。修复楼层信息开关、用量和日期显示。在常规设置中可隐藏快捷发图图标，一键打开酒馆高级格式化设置。"
+  "stn_whats_new": "修复星绘旧场景配置缺少字段时无法生图、删楼后同楼号漏配图，以及流式回复结束和 Luker 刷新楼层时插图未回填的问题。减少长对话中的重复定位与刷新。"
 }
