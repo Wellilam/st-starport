@@ -6481,3 +6481,7 @@ html[data-stm-surface="dark"]:not(.stn-look) .st-ps-flat-stitch-window {
   .st-ps-flat-manage .st-ps-row-head:has(.st-ps-tk-row) { gap:4px; padding-inline:8px }
   .st-ps-flat-manage .st-ps-row-head:has(.st-ps-tk-row) .st-ps-row-meta-line { min-width:0; overflow:hidden; gap:4px }
 }
+
+.st-ps-switch-profile-actions {
+  flex-wrap: wrap;
+}
