@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.14.js",
-  "css": "dist/style-3.5.14.css",
+  "js": "dist/entry-3.5.15.js",
+  "css": "dist/style-3.5.15.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.14",
+  "version": "3.5.15",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "角色总表和书架新增「角色世界书」，不用进入聊天就能绑定、换绑或解绑主世界书，也能将附加书设为主书。解绑保留卡内原稿和世界书文件，星港不会自动绑回。重排字体库，优化芙芙左栏、书架数量、长标题和列表分隔线。已安装芙芙的用户无需重新下载主题。"
+  "stn_whats_new": "修复芙芙输入栏图标在部分设备上变成色块的问题，调整复选框、搜索、书架和工作台图标。思维链横线随字号和行距对齐。在「主题美化 → 样式调整 → 字体排版」可选择仅更换聊天正文或全局界面字体。更新星港后刷新酒馆即可，无需重新下载芙芙。"
 }
