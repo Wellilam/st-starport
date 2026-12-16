@@ -30,6 +30,20 @@ def check_desktop(tab, transitions, photo):
     result=measure()
     if not transitions:
         return result
+    tab.evaluate("""()=>{
+        const row=document.createElement('div');
+        row.className='stn-gen';row.dataset.s='done';
+        row.innerHTML='<i class="stn-gen-bird fa-solid fa-compass"></i><span>写完了 · 1 分 9 秒 · 5,619 字 · 8,091 tokens</span>';
+        document.querySelector('#chat').append(row);
+        row.scrollIntoView({block:'end'});
+    }""")
+    assert tab.evaluate("""()=>getComputedStyle(document.querySelector('#chat>.stn-gen')).color===
+        getComputedStyle(document.querySelector('#chat')).color"""), '生成状态颜色未跟随纸面正文'
+    for pose in ['happy','fail','wait','typing']:
+        tab.locator('#send_form').evaluate('(e,p)=>e.dataset.pose=p',pose)
+        tab.screenshot(path=photo('-pose-'+pose))
+    tab.evaluate("""()=>{document.querySelector('#chat>.stn-gen').remove();
+        delete document.querySelector('#send_form').dataset.pose}""")
     result['inks']=check_inks(tab,'left')
     start=tab.evaluate('document.documentElement.dataset.fufuPaper')
     for ink in ['warm','twilight','seasalt',start]:
@@ -91,9 +105,59 @@ def check_desktop(tab, transitions, photo):
     return result
 
 
+def check_shell_menus(tab, photo):
+    popup=tab.locator('body > .stn-action-pop')
+    def show(button):
+        button.click()
+        popup.wait_for()
+        assert popup.evaluate("""el=>{
+            const r=el.getBoundingClientRect();
+            return r.left>=7 && r.right<=innerWidth-7 && r.top>=7 && r.bottom<=innerHeight-7 &&
+              el.scrollWidth<=el.clientWidth+1;
+        }"""), '桌面操作菜单越界'
+    def close():
+        tab.keyboard.press('Escape')
+        popup.wait_for(state='detached')
+    show(tab.locator('.stn-foot-more > button'))
+    assert popup.locator('[role=menuitem]').evaluate_all("""rows=>rows.length>=6 &&
+        new Set(rows.map(e=>getComputedStyle(e).fontSize)).size===1 &&
+        rows.every(e=>getComputedStyle(e).borderTopWidth==='0px')"""), '更多菜单按钮与链接不一致'
+    tab.screenshot(path=photo('-more'))
+    close()
+    show(tab.locator('.stn-home-new > button'))
+    close()
+    show(tab.locator('.stn-hcard-act-more').nth(1))
+    last=popup.locator('button.danger')
+    last.scroll_into_view_if_needed()
+    assert last.evaluate("""e=>{const b=e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))}"""), '卡片菜单末项被截断'
+    tab.screenshot(path=photo('-card-menu'))
+    popup.get_by_text('归入分类',exact=False).click()
+    popup.locator('.stn-tag-new input').wait_for()
+    tab.screenshot(path=photo('-folder-menu'))
+    close()
+
+
 def check_desktop_shelf(tab, photo):
     grid=tab.locator('.stn-home-grid').first
     count=grid.locator('.stn-hcard').count()
+    def check_captions():
+        assert grid.locator('.stn-hcard-text').evaluate_all("""items=>items.slice(0,8).every(el=>{
+            const css=getComputedStyle(el),cat=getComputedStyle(el,'::after'),box=el.getBoundingClientRect();
+            const center=(box.left+parseFloat(css.paddingLeft)+box.right-parseFloat(css.paddingRight))/2;
+            const edge=el.closest('.stn-hcard').getBoundingClientRect().bottom;
+            const sleeping=cat.content!=='none' && el.closest('.stn-hcard').matches(':nth-child(4n+1)');
+            const drop=sleeping ? parseFloat(cat.height)*.30 : 0;
+            const paws=box.bottom-parseFloat(cat.bottom)+(sleeping ? parseFloat(cat.translate.split(' ')[1])*parseFloat(cat.height)/100 : 0)-drop;
+            return (!sleeping || (parseFloat(cat.width)>=Math.min(box.width*.45,142)-1 && drop<parseFloat(getComputedStyle(el.closest('.stn-home-grid')).rowGap))) &&
+                (cat.content==='none'||Math.abs(paws-edge)<=1.5) &&
+                [...el.children].filter(child=>child.offsetWidth).every(child=>{
+                    const r=child.getBoundingClientRect();
+                    return Math.abs((r.left+r.right)/2-center)<1 && getComputedStyle(child).textAlign==='center';
+                });
+        })"""), '角色卡文字偏离可用区域中心或芙芙未贴底'
+    check_captions()
+    check_shell_menus(tab,photo)
     def name_size():
         return grid.locator('.stn-hcard-name').first.evaluate('e=>parseFloat(getComputedStyle(e).fontSize)')
     assert abs(name_size()-default_desktop_menu(tab))<.01
@@ -101,6 +165,9 @@ def check_desktop_shelf(tab, photo):
     tab.get_by_role('button', name='列表视图').click()
     tab.locator('.stn-home-grid.list').first.wait_for()
     assert abs(name_size()-default_desktop_menu(tab))<.01
+    tab.locator('.stn-hcard-act-more').first.click()
+    tab.locator('body > .stn-hcard-menu .danger').scroll_into_view_if_needed()
+    tab.keyboard.press('Escape')
     assert grid.locator('.stn-hcard').count()==count and grid.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     tab.screenshot(path=photo('-list'))
     tab.get_by_role('button', name='画廊视图').click()
@@ -118,6 +185,7 @@ def check_desktop_shelf(tab, photo):
         tab.evaluate('n=>lab.updateStudioTypo({fontSize:17,menuFontSize:n})',n)
         tab.wait_for_timeout(250)
         sizes=measure()
+        check_captions()
         assert sizes['name']==n and not sizes['clipped'] and sizes['overflow']<=2, sizes
         samples.append(sizes)
     assert samples[1]['date']>samples[0]['date'], samples
@@ -132,6 +200,11 @@ def check_desktop_shelf(tab, photo):
     assert grid.locator('.stn-hcard.selected').count()==1
     assert grid.locator('.stn-hcard-check').evaluate_all("""es=>es.length>0 && es.every(e=>
         getComputedStyle(e).borderRadius!=='50%' && getComputedStyle(e.closest('.stn-hcard').querySelector('img')).filter==='none')""")
+    check_captions()
+    for selector in ['.stm-folder-assign-btn','.stn-tag-btn']:
+        tab.locator(selector).click()
+        tab.locator('body > .stn-tag-menu .stn-tag-new input').wait_for()
+        tab.keyboard.press('Escape')
     tab.screenshot(path=photo('-multi'))
     toggle.click()
     assert not grid.locator('.stn-hcard.selected').count()
