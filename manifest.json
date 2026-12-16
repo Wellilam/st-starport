@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.5.js",
-  "css": "dist/style-3.6.5.css",
+  "js": "dist/entry-3.6.6.js",
+  "css": "dist/style-3.6.6.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.5",
+  "version": "3.6.6",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "Vertex AI 支持导入服务账号 JSON、复用已启用的账号和设置地区。聊天连接可手动添加模型，拉取列表失败也能保存和切换。角色总表显示添加日期与陪伴天数，取消逐档统计双方发言。更新芙芙高清书架，修复桌面菜单裁切，优化抽卡分组横滑与聊天顶栏。iOS 版 TRT 纯享阅读增加「上一屏」和「恢复全屏」。"
+  "stn_whats_new": "修复手机从后台切回酒馆时长聊天向上跳的问题。离开时在底部，回来后仍停在底部，手动翻阅时不打断。电脑版「芙芙的手账」正式适配！优化桌面书架和侧栏菜单，修复分类分隔线遮挡数量的问题。已启用芙芙的用户更新星港后刷新即可，无需重新下载 CSS。"
 }
