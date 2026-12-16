@@ -17,7 +17,7 @@ WORKBENCH = {'preset-group':'presets','world-entry':'worlds','order-menu':'world
 CHILD = ['find','dependencies','remarks','card-world','persona-menu','usage','rotation']
 NATIVE_CHAT = ['history','floor-edit','delete-bar','chat-tools','commands']
 CHAT = [*NATIVE_CHAT,'desktop','paragraph-editor','export-format','chat','chat-title','compass','rail','rail-edit','options','extensions','typing','waiting','reading','reasoning','thinking','host-dialog','catalog','native-preset','native-card',*SAVES]
-EXTRA = ['writer-solo','shop-update','toast-stack','toast-deck','left-choices','right-choices','shelf','left','recent','right','toast','drawer',*CHAT,*DRAW,*CHILD,*WORKBENCH,*MEMORY,*STUDIO]
+EXTRA = ['writer-solo','shop-update','shop-native','toast-stack','toast-deck','left-choices','right-choices','shelf','left','recent','right','toast','drawer',*CHAT,*DRAW,*CHILD,*WORKBENCH,*MEMORY,*STUDIO]
 
 
 def memory_scene(tab,page):
@@ -167,7 +167,7 @@ def studio_scene(tab,page):
         tab.locator('.stm-scope-tabs button:visible').nth(1).click()
     else:
         i={'voice-library':1,'voice-options':3,'paint-connect':1,'paint-director':2}[page]
-        tab.locator('.stm-sheet-dock-host button:visible').nth(i).click()
+        tab.locator('.stm-sheet-dock-host button:visible, .stn-sheet-body .stm-studio-segbar button:visible').nth(i).click()
 
 
 def show_scene(tab,page,host):

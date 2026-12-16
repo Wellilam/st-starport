@@ -60,6 +60,15 @@ function DrawHost() {
   return <><SheetHost/>{gachaOpen.value&&<GachaDialog/>}</>;
 }
 window.lab = {
+  async classicShop(){
+    const {ThemeShop}=await import('../../src/ui/pages/ThemeShop');
+    const {trash,trashOrganizedThemes}=await import('../../src/tools/trash');
+    const {listThemeBackups,readThemeBackup,restoreThemeBackup}=await import('../../src/tools/themeBackup');
+    settings().shellEnabled=shellOn.value=false;
+    document.body.classList.remove('stn-shell');
+    render(<ThemeShop/>,root);
+    Object.assign(window.lab,{trash,trashOrganizedThemes,listThemeBackups,readThemeBackup,restoreThemeBackup});
+  },
   toggleFufu(on){
     if(on)document.documentElement.dataset.stnTemplate='paper';
     else delete document.documentElement.dataset.stnTemplate;
@@ -139,6 +148,9 @@ window.lab = {
     }
   },
   show(key,detail) {
+    if(detail==='looks' && !compact.value){
+      settings().themeInfo={...settings().themeInfo,'海边日记':{series:'海边小镇'},'纸上旅行':{series:'海边小镇'}};
+    }
     if(detail==='chat-title')c.characters[0].name=c.characters[4].name;
     const choicesKey=(fufuReady.value?'st-starport':'st-starport.paper')+'.choices.v1.left';
     if(detail==='paragraph-editor'){

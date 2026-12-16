@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.2.js",
-  "css": "dist/style-3.6.2.css",
+  "js": "dist/entry-3.6.3.js",
+  "css": "dist/style-3.6.3.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.2",
+  "version": "3.6.3",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "手机和电脑可分别设置正文字号与菜单字号。头像支持始终使用小头像并独立选款，芙芙未选款时默认用拍立得。优化角色书架滚动、桌面书架排版和星撰控件，修复芙芙回复成功时误炸毛，改善思考时的毛球动画。"
+  "stn_whats_new": "修复原生酒馆主题商店下载、更新与删除备份恢复，三栏改为使用提醒。电脑版菜单字号最高可调到 32px，书架、聊天楼层信息、主题库、世界书和工具面板同步缩放。细化芙芙书架的手绘书页、书签和星光。"
 }

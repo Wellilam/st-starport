@@ -5,8 +5,8 @@ from playwright.sync_api import sync_playwright
 
 from notices import luker_files, show_deck, check_deck
 from gallery import write_gallery
-from desktop import check_desktop, check_desktop_shelf, check_workspace
-from shop_test import install_store,show_store,exercise_store
+from desktop import check_desktop_menu, check_desktop, check_desktop_shelf, check_workspace
+from shop_test import install_store,show_store,exercise_store,exercise_native_store
 from controls import check_host_dialog, check_picker_gestures, check_large_menu, check_marks, check_fold, check_suggestions, check_layout_tabs, check_single_picker, check_font_cards, check_paper_checkboxes, check_reading_numbers
 from controls import check_css_editor, check_toast_cats, check_selects, check_inks, check_header, check_mvu, check_picker, check_segment, check_shortcuts
 from checks import (check_body_layout, check_avatar_quality, check_chat, check_child, check_draw, check_host_window,
@@ -144,7 +144,9 @@ def run(args):
                             entry['skipped']='仅检查宽屏鼠标三栏'
                             results.append(entry)
                             continue
-                        if page=='shop-update':
+                        if page=='shop-native':
+                            exercise_native_store(tab)
+                        elif page=='shop-update':
                             install_store(tab, args.host)
                             show_scene(tab,'looks',args.host)
                             show_store(tab)
@@ -168,6 +170,8 @@ def run(args):
                         tab.screenshot(path=photo())
                         if not compact and args.mouse and (desk or label=='native') and (page in MODULES or page in ('shelf','desktop','regex-cards','regex-presets','scripts-list')):
                             entry['workspace']=check_workspace(tab,page,desk,args.transitions,photo)
+                        if desk and args.transitions:
+                            entry['menuScale']=check_desktop_menu(tab,page)
                         if page in ('writer','writer-solo') and args.transitions:
                             from desktop import check_writer
                             check_writer(tab,photo,paper)
