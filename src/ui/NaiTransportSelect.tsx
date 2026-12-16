@@ -1,4 +1,4 @@
-import { naiTransportNames, type NaiTransport } from '../core/naiTransport';
+import { usesAstraNai, naiTransportNames, type NaiTransport } from '../core/naiTransport';
 import { updateIllustConfig } from '../tools/illust/engine';
 
 const hints = {
@@ -13,7 +13,7 @@ export function NaiTransportSelect({ value, mobile = false }: { value: NaiTransp
     onChange={e => updateIllustConfig({ naiTransport: e.currentTarget.value as NaiTransport })}>
     {Object.entries(naiTransportNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
   </select>;
-  const help = <small class="stn-muted">{hints[value]}</small>;
+  const help = <small class="stn-muted">{usesAstraNai({ naiTransport: value }) ? '由 Astra 使用当前连接代发，支持 V5、精准参考和 Vibe。失败时不会转为浏览器直连。' : hints[value]}</small>;
   return mobile ? <>{select}{help}</> : <label class="stn-field">
     <span class="stn-field-head"><span class="stn-field-label">NAI 发送方式</span></span>
     {select}{help}

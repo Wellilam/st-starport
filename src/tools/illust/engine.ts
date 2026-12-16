@@ -1,6 +1,6 @@
 import { fetchDirectApi, proxyLoginConflict } from '../../core/tavernProxyAuth';
 import { naiKeyHint, projectNaiConnection, resolveNaiAccess, resolveNaiQuotaAccess } from '../studio/naiConnection';
-import { NativeNaiUnavailable, naiGenerationBody, naiNativeGeneration, canQueryNaiQuota, requestNai, requestNativeNai } from '../../core/naiTransport';
+import { usesAstraNai, NativeNaiUnavailable, naiGenerationBody, naiNativeGeneration, canQueryNaiQuota, requestNai, requestNativeNai } from '../../core/naiTransport';
 import { resolveScene } from '../../core/sceneRules';
 import { BonusBatch, captureIllustrationTarget, stillOnIllustrationTarget, type BonusResult, type IllustrationTarget } from './bonusRun';
 import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
@@ -91,6 +91,7 @@ import {
   hasStyleBoundRecipe,
   injectComfyWorkflowPlaceholders,
   isDirectorThinkingTruncatedError,
+  isDirectorContextLimit,
   isErroredOrRateLimitedFloorMessage,
   isGptNaturalOnlyStyle,
   isNaiArtistOnlyStyle,
@@ -200,6 +201,7 @@ import {
 } from '../ecosystem';
 import {
   apiVaultEntries,
+  subApiAuth,
   saveApiVaultEntry,
   verifyApiSecretBinding,
   type ApiVaultEntry,
@@ -208,6 +210,7 @@ import {
   requestChatViaStPreset,
   requestChatViaStProxy,
 } from '../studio/apiVault';
+import { astraRelay, hasAstraRelay } from '../studio/astraRelay';
 import {
   IllustHttpError,
   isAbortError,
@@ -2427,21 +2430,21 @@ export async function extractVisualCharacterFieldsFromImage(
   let rawBaseUrl = '';
   let endpoint = '';
   let apiKey = '';
-  let customSecretId = '';
+  let customSecretId: string | undefined;
+  let provider = 'custom';
   let model = '';
 
   if (subEp) {
     rawBaseUrl = subEp.rawUrl;
     endpoint = `${trimSlash(subEp.rawUrl)}/chat/completions`;
-    apiKey = subEp.apiKey.trim();
-    customSecretId = !apiKey && subEp.vaultEntry?.source === 'custom' ? subEp.vaultEntry.secretId || '' : '';
-    if (customSecretId) await verifyApiSecretBinding('custom', customSecretId);
+    ({ apiKey, customSecretId, provider } = await subApiAuth(subEp));
     model = subEp.model.trim() || 'gpt-4o-mini';
   } else if (cfg.oaiApiRef || (cfg.oaiApiUrl.trim() && cfg.oaiApiKey.trim())) {
     const creds = await imageCredentials(getIllustConfig());
     rawBaseUrl = normalizeOpenAiBaseUrl(creds.cfg.oaiApiUrl);
     endpoint = buildOpenAiImageEndpointUrl(creds.cfg.oaiApiUrl, 'chat');
     apiKey = creds.cfg.oaiApiKey.trim();
+    provider = creds.provider;
     customSecretId = !apiKey ? creds.secretId.trim() : '';
     model = resolveOpenAiProtocol(creds.cfg.oaiApiUrl, creds.cfg.oaiModel, creds.cfg.oaiProtocol) === 'chat'
       ? (creds.cfg.oaiModel.trim() || 'gpt-4o-mini')
@@ -2467,7 +2470,10 @@ export async function extractVisualCharacterFieldsFromImage(
     let txt = '';
     const c = ctx();
     let handledByServer = false;
-    if (rawBaseUrl && typeof c?.getRequestHeaders === 'function') {
+    if (hasAstraRelay('chat', provider)) {
+      txt = await requestChatViaStProxy({ rawUrl: rawBaseUrl, apiKey, provider, customSecretId, model, temperature: 0.25, messages });
+      handledByServer = true;
+    } else if (rawBaseUrl && typeof c?.getRequestHeaders === 'function') {
       try {
         const proxyBody = !apiKey && customSecretId
           ? {
@@ -2522,7 +2528,8 @@ export async function extractVisualCharacterFieldsFromImage(
     if (!txt.trim()) return null;
     const parsed = parseRosterAutoExtractResponse(txt);
     return parsed[0] ?? null;
-  } catch {
+  } catch (err) {
+    if (hasAstraRelay('chat', provider)) throw err;
     return null;
   }
 }
@@ -3923,6 +3930,7 @@ export async function callDirectorModel(
   messagesOverride?: Array<{ role: 'system' | 'user'; content: string }>,
   opts?: {
     worldInfoScanText?: string;
+    requireCompletePlan?: boolean;
     /** 独立脱离剧情的番外禁止回退到会自动挂载当前对话的 quiet 模式。 */
     isolateStory?: boolean;
     bypassPreset?: boolean;
@@ -3964,6 +3972,7 @@ export async function callDirectorModel(
           rawUrl: string;
           apiKey: string;
           customSecretId?: string;
+          provider?: string;
           model: string;
           temperature?: number;
           reasoningEffort?: string;
@@ -3975,18 +3984,12 @@ export async function callDirectorModel(
       | undefined;
 
     if (subEndpoint) {
-      const vault = subEndpoint.vaultEntry;
-      const customSecretId = !subEndpoint.apiKey && vault?.source === 'custom' ? vault.secretId : undefined;
-      if (!subEndpoint.apiKey && vault?.secretId && !customSecretId) {
-        throw new Error('此连接的密钥无法读取，请在星绘副 API 配置中填写密钥');
-      }
-      if (customSecretId) await verifyApiSecretBinding('custom', customSecretId);
+      const auth = await subApiAuth(subEndpoint, opts?.signal);
       const customHeaders = parseCustomHeadersInput(subEndpoint.customHeaders);
       const customBody = parseCustomBodyInput(subEndpoint.customBody);
       presetCustomChannel = {
         rawUrl: subEndpoint.rawUrl,
-        apiKey: subEndpoint.apiKey,
-        customSecretId,
+        ...auth,
         model: subEndpoint.model,
         temperature: subEndpoint.temperature,
         reasoningEffort: subEndpoint.reasoningEffort,
@@ -4002,10 +4005,12 @@ export async function callDirectorModel(
         requestChatViaStPreset({
           presetMode,
           presetName: cfg.directorPresetName,
+          requireCompletePlan: opts?.requireCompletePlan,
           messages: msgList,
           worldInfoScanText: opts?.worldInfoScanText,
           directorTransport: activeTransport,
           customChannel: presetCustomChannel,
+          signal: opts?.signal,
         }),
         opts?.signal,
       );
@@ -4042,12 +4047,7 @@ export async function callDirectorModel(
   if (subEndpoint) {
     const customHeaders = parseCustomHeadersInput(subEndpoint.customHeaders);
     const customBody = parseCustomBodyInput(subEndpoint.customBody);
-    const vault = subEndpoint.vaultEntry;
-    const customSecretId = !subEndpoint.apiKey && vault?.source === 'custom' ? vault.secretId : undefined;
-    if (!subEndpoint.apiKey && vault?.secretId && !customSecretId) {
-      throw new Error('此连接的密钥无法读取，请在星绘副 API 配置中填写密钥');
-    }
-    if (customSecretId) await verifyApiSecretBinding('custom', customSecretId);
+    const auth = await subApiAuth(subEndpoint, opts?.signal);
 
     const runProxyOnce = async (activeTransport: DirectorTransportConfig, disableTools: boolean) => {
       const built = buildDirectorTransportRequest(msgList, activeTransport, {
@@ -4057,9 +4057,9 @@ export async function callDirectorModel(
         reasoningEffort: subEndpoint.reasoningEffort,
       });
       return requestChatViaStProxy({
+        requireCompletePlan: opts?.requireCompletePlan,
         rawUrl: subEndpoint.rawUrl,
-        apiKey: subEndpoint.apiKey,
-        customSecretId,
+        ...auth,
         model: subEndpoint.model,
         temperature: subEndpoint.temperature,
         reasoningEffort: subEndpoint.reasoningEffort,
@@ -4145,13 +4145,14 @@ export async function callDirectorModel(
         throw makeUserAbortError();
       }
       const rawMsg = (rawErr as Error)?.message || String(rawErr);
-      if (safeLen > 4096 && /max_tokens|max_completion_tokens|range|InvalidParameter/i.test(rawMsg)) {
+      if (safeLen > 4096 && !isDirectorContextLimit(rawMsg) && /max_tokens|max_completion_tokens|range|InvalidParameter/i.test(rawMsg)) {
         out = await runRaw(4096);
       } else {
         throw rawErr;
       }
     }
     if (typeof out === 'string' && out.trim()) return out;
+    if (opts?.requireCompletePlan) throw new Error('酒馆主模型没有返回正文，请检查生成结果。');
   }
   if (opts?.isolateStory) throw new Error('当前渠道不支持脱离剧情的独立番外，请选择支持独立请求的导演 API。');
   if (typeof c.generateQuietPrompt === 'function') {
@@ -4160,6 +4161,7 @@ export async function callDirectorModel(
       opts?.signal,
     );
     if (typeof out === 'string' && out.trim()) return out;
+    throw new Error('酒馆主模型没有返回正文，请检查生成结果。');
   }
   throw new Error('当前未配置副 API 且酒馆主聊天模型未连接，请先在「星绘 › 独立导演 API」或「API 保险箱」添加一条副 API。');
 }
@@ -4225,7 +4227,7 @@ export async function fetchNaiSubscriptionQuota(
   if (sameNaiAccount(cfg,getIllustConfig())) naiQuotaLoading.value = true;
   try {
     const { cfg: connection, assertCurrent } = await resolveNaiQuotaAccess(cfg, ctrl.signal);
-    const res = connection.naiApiKey.trim()
+    const res = usesAstraNai(connection) || connection.naiApiKey.trim()
       ? (await requestNai(connection, '额度查询', baseHost + '/user/subscription', () => undefined, ctrl.signal)).response
       : await requestNativeNai('额度查询', '/api/novelai/status', {
           method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ novel_url: baseHost }),
@@ -4359,7 +4361,7 @@ async function generateViaNovelAIFull(
   assertCurrent?: () => void,
 ): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> {
   const token = cfg.naiApiKey.trim();
-  if (!token) throw new Error('请在「星绘 › 生图接口」填写当前接入点的 NovelAI 密钥。');
+  if (!token && !usesAstraNai(cfg)) throw new Error('请在「星绘 › 生图接口」填写当前接入点的 NovelAI 密钥。');
   const endpointUrl = buildNaiEndpointUrl(cfg.naiApiUrl, 'generate-image');
   const v5 = isNaiV5(model);
   const v5Medium = isNaiV5Medium(model);
@@ -4481,6 +4483,11 @@ async function generateViaNovelAIFull(
   );
   const naiHistory = snapshotNaiRequest(route === 'direct' ? 'direct' : 'proxy',
     model, parameters, applied, vibeBundle?.dataById, prResult.applied);
+  if (route === 'astra') {
+    const item = (await response.json()).data?.[0];
+    if (!item?.b64_json) throw new Error('Astra 未收到有效的 NovelAI 图片，请核对站点记录。');
+    return { base64: item.b64_json, mime: item.mime_type, model, naiHistory };
+  }
   let unpacked;
   try {
     unpacked = await extractFirstImageFromZip(new Uint8Array(await response.arrayBuffer()));
@@ -4517,7 +4524,7 @@ async function generateViaNovelAI(
   const { cfg: connection, secretId, assertCurrent } = await resolveNaiAccess(cfg, !full, signal);
   const hasKey = Boolean(connection.naiApiKey.trim());
   const native = naiNativeGeneration(cfg, full);
-  if (!native && !hasKey && !secretId) throw new Error(naiKeyHint + ' 已停止生图。');
+  if (!usesAstraNai(cfg) && !native && !hasKey && !secretId) throw new Error(naiKeyHint + ' 已停止生图。');
   const quotaBefore = await fetchNaiSubscriptionQuota(cfg, { timeoutMs: 2500 });
   assertCurrent();
   const generate = async () => {
@@ -4909,18 +4916,17 @@ async function directorProbe(cfg: IllustConfig, draft?: { vaultRef?: string; url
   if (!ref) return { url:(draft?.url ?? cfg.directorApiUrl).trim(), key:draft?.key ?? cfg.directorApiKey };
   const {url, apiKey:key, entry} = await resolveSharedApi(ref,'director',allowSecretId);
   if (directorAddressChanged(draft?.url ?? cfg.directorApiUrl, url)) throw new Error('副 API 地址已变更，请重新打开后再试。');
-  const customSecretId = !key && entry.source === 'custom' ? entry.secretId : undefined;
-  if (customSecretId) await verifyApiSecretBinding('custom', customSecretId);
-  return {url,key,customSecretId};
+  const {customSecretId, provider} = await subApiAuth({apiKey:key, vaultEntry:entry});
+  return {url,key,customSecretId,provider};
 }
 
 /** 拉取导演渠道的模型列表（支持传入表单当前未保存的草稿 url/key 直接拉取） */
 export async function fetchDirectorModels(override?: { url?: string; key?: string; vaultRef?: string }): Promise<string[]> {
   const cfg = getIllustConfig();
   const canUseServerSecret = typeof ctx()?.getRequestHeaders === 'function';
-  const {url,key,customSecretId} = await directorProbe(cfg, override, canUseServerSecret);
+  const {url,key,customSecretId,provider} = await directorProbe(cfg, override, canUseServerSecret);
   if (!url) throw new Error('请先填写导演 Base URL');
-  return fetchModelsFromEndpoint(url, key, customSecretId ? 'custom' : 'openai', undefined, customSecretId);
+  return fetchModelsFromEndpoint(url, key, provider ?? 'custom', undefined, customSecretId);
 }
 
 /** 用当前导演渠道（或正在编辑的表单草稿）发一句极短请求，确认地址、Key、模型都能用，并返回上游详细报错 */
@@ -4934,7 +4940,7 @@ export async function testDirectorConnection(override?: {
 }): Promise<string> {
   const started = Date.now();
   const cfg = getIllustConfig();
-  const {url,key,customSecretId} = await directorProbe(cfg, override);
+  const {url,key,customSecretId,provider} = await directorProbe(cfg, override);
   const model = (override?.model ?? cfg.directorModel).trim() || 'gpt-4o-mini';
   if ((override || cfg.directorSource === 'custom') && url) {
     const customHeaders = parseCustomHeadersInput(override ? override.customHeaders : cfg.directorCustomHeaders, { strict: true });
@@ -4942,7 +4948,7 @@ export async function testDirectorConnection(override?: {
     const reply = await requestChatViaStProxy({
       rawUrl: url,
       apiKey: key,
-      customSecretId,
+      customSecretId, provider,
       model,
       temperature: 0.2,
       maxTokens: 512,
@@ -5087,7 +5093,7 @@ export async function testDirectorToolTransport(override?: {
   const started = Date.now();
   const cfg = getIllustConfig();
   const transport = getDirectorTransport();
-  const {url:rawUrl,key,customSecretId} = await directorProbe(cfg, override);
+  const {url:rawUrl,key,customSecretId,provider} = await directorProbe(cfg, override);
   const url = normalizeOpenAiBaseUrl(rawUrl);
   if (!url) {
     throw new Error('请先切换到「独立导演 API」并填写有效的 Base URL 与模型名');
@@ -5122,7 +5128,7 @@ export async function testDirectorToolTransport(override?: {
   const reply = await requestChatViaStProxy({
     rawUrl: url,
     apiKey: key,
-    customSecretId,
+    customSecretId, provider,
     model,
     temperature: 0.4,
     maxTokens: 2048,
@@ -5144,13 +5150,13 @@ export async function testDirectorToolTransport(override?: {
   return `工具 ${built.resolvedToolName || 'tool'} 解包成功（生成「${plans[0]?.captionZh || '分镜'}」）· ${ms}ms`;
 }
 
-export async function fetchOpenAiImageModels(rawUrl: string, apiKey: string, customSecretId?: string): Promise<string[]> {
+export async function fetchOpenAiImageModels(rawUrl: string, apiKey: string, customSecretId?: string, provider = 'custom'): Promise<string[]> {
   const key = apiKey.trim();
   const secretId = String(customSecretId ?? '').trim();
   if (!key && !secretId) throw new Error('请先填写生图接口的 API Key');
-  if (!key && secretId) await verifyApiSecretBinding('custom', secretId);
+  if (!key && secretId && !hasAstraRelay('models', provider)) await verifyApiSecretBinding('custom', secretId);
   const fallbackUrl = String(rawUrl || '').trim() || 'https://img.pipiwangcom.com/api/v1/images/generations';
-  return fetchModelsFromEndpoint(fallbackUrl, key, !key && secretId ? 'custom' : 'openai', undefined, !key ? secretId : undefined);
+  return fetchModelsFromEndpoint(fallbackUrl, key, hasAstraRelay('models', provider) ? provider : !key && secretId ? 'custom' : 'openai', undefined, !key ? secretId : undefined);
 }
 
 /** 记录当前会话中明确返回 404/405/501 不支持 `/images/edits` 垫图端点的网关，后续自动跳过免多余探测 */
@@ -5436,13 +5442,14 @@ async function resolveRemoteGeneratedImageOrThrow(
 }
 
 async function imageCredentials(cfg: IllustConfig, signal?: AbortSignal) {
-  if (!cfg.oaiApiRef) return {cfg, secretId:''};
+  if (!cfg.oaiApiRef) return {cfg, secretId:'', provider:'custom'};
   const allowServerSecret = Boolean(typeof ctx()?.getRequestHeaders === 'function' && isLukerServerHost());
   const {url, apiKey, entry, temporary} = await resolveSharedApi(cfg.oaiApiRef, 'image', allowServerSecret, signal);
   // Luker 可直接读已有的 custom secret。临时输入和其它类型不写进酒馆密钥槽。
-  const secretId = !temporary && entry.source === 'custom' && !entry.apiKey ? entry.secretId || '' : '';
-  if (!apiKey && secretId) await verifyApiSecretBinding('custom', secretId);
-  return {cfg:{...cfg, oaiApiUrl:url, oaiApiKey:apiKey}, secretId};
+  const relay = hasAstraRelay('image', entry.source);
+  const secretId = !temporary && (relay || entry.source === 'custom') && !apiKey ? entry.secretId || '' : '';
+  if (!apiKey && secretId && !relay) await verifyApiSecretBinding('custom', secretId);
+  return {cfg:{...cfg, oaiApiUrl:url, oaiApiKey:apiKey}, secretId, provider:entry.source};
 }
 
 async function generateViaOpenAIImage(
@@ -5456,6 +5463,8 @@ async function generateViaOpenAIImage(
   cfg = credentials.cfg;
   const key = cfg.oaiApiKey.trim();
   const serverSecretId = credentials.secretId.trim();
+  const relay = hasAstraRelay('image', credentials.provider);
+  const imageAuth = { provider: credentials.provider, apiKey: key || undefined, secretId: serverSecretId || undefined };
   if (!key && !serverSecretId) throw new Error('请先在「星航台 › 剧情生图」填写 GPT / OpenAI 生图接口的 API Key');
   const model = cfg.oaiModel.trim() || 'image-2';
   const protocol = resolveOpenAiProtocol(cfg.oaiApiUrl, model, cfg.oaiProtocol);
@@ -5516,7 +5525,7 @@ async function generateViaOpenAIImage(
   //    - 在 Luker 服务端优先走 `/api/sd/chat-image/generate`，由服务端直接拉取外链图片并转回 Base64 落盘入画廊。
   // =========================================================================
   if (protocol === 'chat') {
-    if (hasStServer && lukerChatImageRouteState !== 'unsupported') {
+    if (!relay && hasStServer && lukerChatImageRouteState !== 'unsupported') {
       let secretId = cfg.oaiApiRef ? credentials.secretId : await ensureIsolatedIllustSecretId(key);
       if (secretId) {
         const serverRefs = resolvedRefs.length > 0 ? await stageRefsForServerDispatch(resolvedRefs, signal) : [];
@@ -5585,6 +5594,10 @@ async function generateViaOpenAIImage(
     const initialChatPayload = multimodalReqBody ?? textOnlyChatBody;
 
     const postChatServerFirst = async (payload: Record<string, unknown>) => {
+      if (relay) {
+        const res = await astraRelay('image', { ...imageAuth, apiUrl: endpoint, mode: 'chat', payload }, signal);
+        return { res, text: await res.text() };
+      }
       if (hasStServer) {
         const proxyBody = !key && serverSecretId
           ? {
@@ -5682,7 +5695,7 @@ async function generateViaOpenAIImage(
             .join('; ')}): Strictly preserve each character's exact face, eye color/shape, hair color, and hairstyle from their assigned column while composing a brand-new unified scene below (do NOT render a split reference sheet in the output).]`
         : '';
 
-  if (hasStServer && isLukerServerHost()) {
+  if (!relay && hasStServer && isLukerServerHost()) {
     let secretId = cfg.oaiApiRef ? credentials.secretId : await ensureIsolatedIllustSecretId(key);
     if (secretId) {
       const wantServerEdits = resolvedRefs.length > 0 && !isDalleLegacy && !unsupportedEditsEndpoints.has(editsCacheKey);
@@ -5766,10 +5779,10 @@ async function generateViaOpenAIImage(
   }
 
   // 非 Luker 环境下的标准图像接口（支持服务端 /proxy/ 代转发内网/跨域请求 + 浏览器直连）
-  if (!key) {
+  if (!key && !relay) {
     throw new Error('此副 API 的密钥不可读取，请重新选择并补填密钥或更换连接。');
   }
-  if (resolvedRefs.length > 0 && !isDalleLegacy && !isInternalUrl) {
+  if (resolvedRefs.length > 0 && !isDalleLegacy && (relay || !isInternalUrl)) {
     if (!unsupportedEditsEndpoints.has(editsCacheKey)) {
       const refBlob = await buildCompositeRefSheetBlob(resolvedRefs, 1280);
       if (refBlob) {
@@ -5786,7 +5799,7 @@ async function generateViaOpenAIImage(
 
         let editsHttpResponded = false;
         try {
-          const editsRes = await fetchDirectApi(editsEndpoint, {
+          const editsRes = relay ? await astraRelay('image', { ...imageAuth, apiUrl: editsEndpoint, payload: form }, signal) : await fetchDirectApi(editsEndpoint, {
             method: 'POST',
             headers: { Authorization: `Bearer ${key}` },
             body: form,
@@ -5804,7 +5817,7 @@ async function generateViaOpenAIImage(
             }
           } else if (editsRes.status === 404 || editsRes.status === 405 || editsRes.status === 501) {
             unsupportedEditsEndpoints.add(editsCacheKey);
-          } else if (editsRes.status === 401 || editsRes.status === 402 || editsRes.status === 403 || editsRes.status === 429) {
+          } else if (relay || editsRes.status === 401 || editsRes.status === 402 || editsRes.status === 403 || editsRes.status === 429) {
             throw new IllustHttpError(
               `生图垫图接口返回 HTTP ${editsRes.status}${editsRaw ? `：${editsRaw.slice(0, 200)}` : ''}`,
               editsRes.status,
@@ -5813,7 +5826,7 @@ async function generateViaOpenAIImage(
           }
           console.info(`[StarPort] 当前网关 /images/edits 未接受垫图请求 (HTTP ${editsRes.status})，自动无感回退 /images/generations 文字硬锁脸`);
         } catch (err) {
-          if (signal?.aborted || isAbortError(err) || err instanceof IllustHttpError) throw err;
+          if (relay || signal?.aborted || isAbortError(err) || err instanceof IllustHttpError) throw err;
           console.info('[StarPort] 当前网关 /images/edits 跨域或未开放，自动无感回退 /images/generations 文字硬锁脸');
         }
         if (editsHttpResponded) {
@@ -5824,6 +5837,10 @@ async function generateViaOpenAIImage(
   }
 
   const postImagesBody = async (payload: Record<string, unknown>) => {
+    if (relay) {
+      const res = await astraRelay('image', { ...imageAuth, apiUrl: endpoint, payload }, signal);
+      return { res, text: await res.text() };
+    }
     const reqInit: RequestInit = {
       method: 'POST',
       headers: {
@@ -6019,6 +6036,17 @@ export function readBaiBaiBookLiveContext(messageId: number, charName: string, u
 
 // ------------------------------------------------ 划线生词草稿生成与即时合成预览（0 生图点数消耗） ---
 
+function recentDirectorContext(chat: Any[], floor: number, userName: string, charName: string, extraThinkTags?: string[]): string {
+  const recent: string[] = [];
+  for (let i = floor - 1; i >= 0 && recent.length < 2; i--) {
+    const m = chat[i];
+    if (!isStoryChatMessage(m)) continue;
+    const text = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
+    if (text) recent.unshift((m.name || (m.is_user ? userName : charName)) + '：' + text);
+  }
+  return recent.join('\n');
+}
+
 export async function generateSelectionPlanDrafts(opts: {
   messageId: number;
   selectedText: string;
@@ -6068,15 +6096,7 @@ export async function generateSelectionPlanDrafts(opts: {
   const rosterState = getEffectiveChatRosterState({ targetFloor: opts.messageId });
   const extraThinkTags = settings().thinkTags;
 
-  const prevMsgs = (c.chat as Any[])
-    .slice(Math.max(0, opts.messageId - 2), opts.messageId)
-    .filter((m) => isStoryChatMessage(m))
-    .map((m) => {
-      const cleaned = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
-      return cleaned ? `${m.name || (m.is_user ? user.name : charName)}：${cleaned.slice(-320)}` : '';
-    })
-    .filter(Boolean)
-    .join('\n');
+  const prevMsgs = recentDirectorContext(c.chat, opts.messageId, user.name, charName, extraThinkTags);
 
   const liveMemoryContext = cfg.useBaiBaiBook !== false
     ? readLiveMemoryBookContext(opts.messageId, charName, user.name)
@@ -6134,6 +6154,7 @@ export async function generateSelectionPlanDrafts(opts: {
     : (cfg.selectionChannelId || 'auto-sub');
   const firstPrompt = buildSelectionDirectorReq(cfg.enableNaiThinking !== false);
   let rawDirector = await callDirectorModel(firstPrompt.system, firstPrompt.user, firstPrompt.messages, {
+    requireCompletePlan: true,
     bypassPreset: true,
     channelChoiceId: effectiveChoice,
     signal: opts.signal,
@@ -6160,6 +6181,7 @@ export async function generateSelectionPlanDrafts(opts: {
     if (!opts.signal?.aborted && cfg.enableNaiThinking !== false && isDirectorThinkingTruncatedError(parseErr)) {
       const noThinkPrompt = buildSelectionDirectorReq(false);
       rawDirector = await callDirectorModel(noThinkPrompt.system, noThinkPrompt.user, noThinkPrompt.messages, {
+        requireCompletePlan: true,
         bypassPreset: true,
         channelChoiceId: effectiveChoice,
         signal: opts.signal,
@@ -6558,17 +6580,7 @@ export async function generateIllustrationForMessage(
       );
       const extraThinkTags = settings().thinkTags;
       const useBonusStoryMood = !isBonusDraw || opts.bonusDraw?.useStoryMood !== false;
-      const prevMsgs = isBonusDraw
-        ? ''
-        : (c.chat as Any[])
-            .slice(Math.max(0, messageId - 2), messageId)
-            .filter((m) => isStoryChatMessage(m))
-            .map((m) => {
-              const cleaned = extractStoryBodyForDirector(String(m.mes), extraThinkTags);
-              return cleaned ? `${m.name || (m.is_user ? user.name : charName)}：${cleaned.slice(-320)}` : '';
-            })
-            .filter(Boolean)
-            .join('\n');
+      const prevMsgs = isBonusDraw ? '' : recentDirectorContext(c.chat, messageId, user.name, charName, extraThinkTags);
 
       const effectiveBonusChannel = isBonusDraw
         ? (opts.bonusDraw?.channelId || cfg.bonus?.channelId || '').trim() || undefined
@@ -6655,6 +6667,7 @@ export async function generateIllustrationForMessage(
 
       const callFloorDirector = (req: ReturnType<typeof buildFloorDirectorReq>) =>
         callDirectorModel(req.system, req.user, req.messages, {
+          requireCompletePlan: true,
           worldInfoScanText: isBonusDraw ? '' : effectiveStoryText,
           isolateStory: !useBonusStoryMood,
           signal,
@@ -6692,7 +6705,7 @@ export async function generateIllustrationForMessage(
         rawParsedPlans = parseFloorPlans(rawDirector);
       } catch (parseErr) {
         if (!signal.aborted && cfg.enableNaiThinking !== false && isDirectorThinkingTruncatedError(parseErr)) {
-          setStatus('思维链过长自动精简重试…');
+          setStatus('未收到完整画面方案，关闭思维链重试一次…');
           rawDirector = await callFloorDirector(buildFloorDirectorReq(false));
           checkLive();
           rawParsedPlans = parseFloorPlans(rawDirector);
@@ -6855,7 +6868,7 @@ export async function generateIllustrationForMessage(
         const model = cfg.naiModel || 'nai-diffusion-4-5-full';
         if (!naiSupportsVibes(model)) {
           showVibeSkippedNoticeIfAny(selectedVibes.map((v) => ({ name: v.name, reason: '当前 NAI V5 暂未开放 Vibe 协议' })));
-        } else if (!cfg.naiApiRef && !cfg.naiApiKey.trim()) {
+        } else if (!usesAstraNai(cfg) && !cfg.naiApiRef && !cfg.naiApiKey.trim()) {
           toast('info', '当前已勾选 Vibe 氛围参考，但尚未在 NovelAI 设置中填写 API Key，本次暂不叠加 Vibe。');
         } else {
           setStatus('正在加载 Vibe 氛围参考编码…');
@@ -6864,9 +6877,10 @@ export async function generateIllustrationForMessage(
           for (const v of selectedVibes) {
             checkLive();
             try {
-              const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; });
+              const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; }, { signal });
               dataMap.set(v.id, d);
             } catch (err) {
+              if (signal.aborted || isAbortError(err)) throw err;
               loadSkipped.push({ name: v.name, reason: (err as Error).message || '读取失败' });
             }
           }
@@ -7313,7 +7327,7 @@ export async function generateSampleTestImage(customTags?: string): Promise<Mess
   let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
   if (cfg.backend === 'novelai') {
     const selectedVibes = activeVibeItems(cfg);
-    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && (cfg.naiApiRef || cfg.naiApiKey.trim())) {
+    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && (usesAstraNai(cfg) || cfg.naiApiRef || cfg.naiApiKey.trim())) {
       const dataMap = new Map<string, NaiVibeData>();
       for (const v of selectedVibes) {
         try {
@@ -7444,7 +7458,7 @@ export async function generateRawIllustration(opts: RawIllustGenerateOptions): P
   let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
   if (cfg.backend === 'novelai' && useStyle) {
     const selectedVibes = activeVibeItems(cfg);
-    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && (cfg.naiApiRef || cfg.naiApiKey.trim())) {
+    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && (usesAstraNai(cfg) || cfg.naiApiRef || cfg.naiApiKey.trim())) {
       const dataMap = new Map<string, NaiVibeData>();
       for (const v of selectedVibes) {
         try {

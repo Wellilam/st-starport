@@ -1,3 +1,4 @@
+import { astraRelay, hasAstraRelay } from '../tools/studio/astraRelay';
 import { proxyLoginConflict } from './tavernProxyAuth';
 import { isNaiV5 } from './illust';
 import type { IllustConfig } from '../st/st';
@@ -10,13 +11,17 @@ export type NaiTransport = IllustConfig['naiTransport'];
 type Connection = Pick<IllustConfig, 'naiApiUrl' | 'naiApiKey' | 'naiTransport' | 'naiApiRef'>;
 export const naiTransportNames = { auto: '自动 · 酒馆优先', server: '仅酒馆代发', direct: '仅浏览器直连' };
 
+export function usesAstraNai(cfg: Pick<Connection, 'naiTransport'>): boolean {
+  return cfg.naiTransport !== 'direct' && hasAstraRelay('novelai');
+}
+
 export function naiOfficial(cfg: Pick<Connection, 'naiApiUrl'>): boolean {
   return buildNaiRootUrl(cfg.naiApiUrl) === 'https://image.novelai.net';
 }
 
 export function naiReady(cfg: Connection & {naiModel?:string}): boolean {
   if (cfg.naiApiRef) return Boolean(cfg.naiApiUrl.trim());
-  return Boolean(cfg.naiApiKey.trim()) || (cfg.naiTransport !== 'direct' && !isNaiV5(cfg.naiModel || '') && naiOfficial(cfg));
+  return Boolean(cfg.naiApiKey.trim()) || (cfg.naiTransport !== 'direct' && (usesAstraNai(cfg) || !isNaiV5(cfg.naiModel || '')) && naiOfficial(cfg));
 }
 
 export function canQueryNaiQuota(cfg: Connection): boolean {
@@ -24,7 +29,7 @@ export function canQueryNaiQuota(cfg: Connection): boolean {
 }
 
 export function naiNativeGeneration(cfg: Connection & Pick<IllustConfig, 'naiMode'>, needsFullProtocol: boolean): boolean {
-  if (cfg.naiApiRef || cfg.naiTransport === 'direct' || !naiOfficial(cfg) || needsFullProtocol) return false;
+  if (usesAstraNai(cfg) || cfg.naiApiRef || cfg.naiTransport === 'direct' || !naiOfficial(cfg) || needsFullProtocol) return false;
   // Preserve the existing official, standard-model connection and saved tavern credentials.
   return !cfg.naiApiKey.trim() || cfg.naiMode === 'st-proxy';
 }
@@ -120,10 +125,24 @@ export async function requestNativeNai(operation: Operation, endpoint: string, i
 }
 
 export async function requestNai(
-  cfg: Pick<Connection, 'naiTransport' | 'naiApiKey'>, operation: Operation, endpoint: string,
-  makeBody: (direct: boolean) => BodyInit | undefined, signal?: AbortSignal, notify?: (reason: string) => void,
+  cfg: Pick<Connection, 'naiTransport' | 'naiApiKey'> & { naiRelayAuth?: { provider: string; secretId: string } }, operation: Operation, endpoint: string,
+  makeBody: (direct: boolean) => string | FormData | undefined, signal?: AbortSignal, notify?: (reason: string) => void,
 ) {
   const token = cfg.naiApiKey.trim();
+  if (usesAstraNai(cfg)) {
+    const body = makeBody(true);
+    const response = await astraRelay('novelai', {
+      apiUrl: endpoint, ...cfg.naiRelayAuth, apiKey: token || undefined,
+      action: operation === '额度查询' ? 'subscription' : operation === 'Vibe 编码' ? 'encode-vibe' : undefined,
+      payload: typeof body === 'string' ? JSON.parse(body) : body,
+    }, signal);
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new IllustHttpError('Astra NAI ' + operation + '失败（HTTP ' + response.status + '）' + detail.slice(0, 180),
+        response.status, parseRetryHintMs(response.headers.get('retry-after'), detail));
+    }
+    return { response, route: 'astra' as const };
+  }
   if (!token) throw new Error('NAI ' + operation + '需要在「星绘 › 生图接口」填写当前接入点的密钥。');
   if (!/^https?:\/\//i.test(endpoint)) throw new Error('NovelAI 接口地址请填写完整的 http 或 https 地址。');
   return request(operation, cfg.naiTransport === 'direct' ? 'direct' : 'proxy', endpoint, (route) => {

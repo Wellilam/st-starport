@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.16.js",
-  "css": "dist/style-3.5.16.css",
+  "js": "dist/entry-3.6.0.js",
+  "css": "dist/style-3.6.0.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.16",
+  "version": "3.6.0",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复调整菜单字号、留白、调色和材质时面板透出聊天的问题。仅拖动正文字号时预览聊天，松手或中断即恢复。「主题美化 → 样式调整 → 字体排版」新增正文位置。可一键偏左、居中、偏右或满屏，也能分别调节左右留白与段落对齐。芙芙默认正文更宽，自动补偿滚动条占位。"
+  "stn_whats_new": "新增星轨离场推演与世界时钟、星撰写卡台与 MVU 前端预览，星忆支持 Horae 时间线，修复星绘长文截断、误重试和误用示例绘图词。"
 }
