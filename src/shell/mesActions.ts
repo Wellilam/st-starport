@@ -1,3 +1,5 @@
+import { metaLine } from './metaLine';
+import { fufuReady } from '../look/fufuPalette';
 import { portraitDay } from '../core/portraitDate';
 import { installAvatarZoom } from './avatarZoom';
 import { isSeries, latestTwo, portraitSelector } from '../core/portraitSeries';
@@ -36,8 +38,8 @@ export function setMesLayout(on: boolean): void {
   mesLayoutOn.value = on;
 }
 
-/** 真的在排：设置开着，而且用的是星航适配美化。别人的美化下消息保持原样，按那个美化的排版显示 */
-const mesLayoutActive = computed(() => mesLayoutOn.value && lookShown());
+/** 芙芙的照片、纸签和楼层依赖手机排版。只在手账加载完成后接管，不改用户偏好。 */
+const mesLayoutActive = computed(() => fufuReady.value || (mesLayoutOn.value && lookShown()));
 /** 现在手机上的消息按工具箱排：三栏、手机布局、沉浸阅读生效 */
 const phoneOn = computed(() => shellOn.value && compact.value && mesLayoutActive.value);
 /** 大头美化模式：开启时统一把楼层/时间归拢到名字下方，并在顶置居左模式下将大头像并入标题行 */
@@ -64,35 +66,6 @@ function avatarToHeader(mes: Element, on: boolean): void {
 }
 
 // ------------------------------- 时间、楼层、计时、token：名字下面一行 ---
-
-const META = 'stn-mes-meta';
-const STATS = ['.mesIDDisplay', '.mes_timer', '.tokenCounterDisplay'];
-
-function metaLine(mes: Element, on: boolean): void {
-  const line = mes.querySelector(':scope > .mes_block > .ch_name .alignItemsBaseline');
-  if (!line) return;
-  const meta = line.querySelector(`:scope > .${META}`);
-  if (on && !meta) {
-    const m = document.createElement('div');
-    m.className = META;
-    const ts = line.querySelector(':scope > .timestamp');
-    if (ts) m.append(ts);
-    for (const sel of STATS) {
-      const el = mes.querySelector(`.mesAvatarWrapper > ${sel}`);
-      if (el) m.append(el);
-    }
-    line.append(m);
-  } else if (!on && meta) {
-    const ts = meta.querySelector(':scope > .timestamp');
-    if (ts) line.append(ts);
-    const wrap = mes.querySelector('.mesAvatarWrapper');
-    for (const sel of STATS) {
-      const el = meta.querySelector(`:scope > ${sel}`);
-      if (el && wrap) wrap.append(el);
-    }
-    meta.remove();
-  }
-}
 
 // ---------------------------------------------- 最后一条：正文下面一行 ---
 
@@ -187,9 +160,9 @@ function makeBar(mes: Element): HTMLElement {
     if (isStarMemActiveNow() && Number.isInteger(mesId) && mesId >= 0) {
       const omitted = isFloorManuallyOmittedForStarMem(mesId);
       items.push({
-        label: omitted ? '恢复计入星忆' : '星忆忽略此楼',
+        label: omitted ? '恢复计入星忆' : '从星忆排除此楼',
         icon: omitted ? 'fa-eye' : 'fa-eye-slash',
-        run: () => { toggleOmitStarMemFloor(mesId); },
+        run: () => { toggleOmitStarMemFloor(mesId, 'menu'); },
       });
     }
     openFloatMenu(b, '这条消息', items);
@@ -275,7 +248,7 @@ let installed = false;
  */
 function themeTip(): void {
   // 已经在用星航适配美化（比如刚点了这条提示换过去）就不用提醒
-  if (!shellOn.value || lookShown()) return;
+  if (!shellOn.value || lookShown() || fufuReady.peek()) return;
   const pu = ctx().powerUserSettings ?? {};
   const css = String(pu.custom_css ?? '');
   const theme = String(pu.theme ?? '');

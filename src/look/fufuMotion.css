@@ -1,0 +1,116 @@
+.stm-fufu-zzz{display:none}
+@media(max-width:1440px){
+ html[data-stm-fufu] body.stn-shell.stn-compact #send_form{
+  box-sizing:border-box;padding:0 8px max(10px,env(safe-area-inset-bottom))!important;
+  &[data-pose=wait]:has(#send_textarea){--cat:var(--ff-wait);--ff-paws:.381}
+  & #nonQRFormItems{display:flex;gap:0;align-items:center;position:relative}
+  & #nonQRFormItems :is(#leftSendForm,#rightSendForm){padding:0;gap:0;position:relative;display:flex;flex-wrap:nowrap;flex:none;width:auto!important}
+  & #nonQRFormItems :is(#leftSendForm,#rightSendForm)>:is(#options_button,#extensionsMenuButton,#stm_chat_vision_btn,#send_but,#mes_stop){
+   padding:0!important;box-sizing:border-box;min-width:0!important;width:clamp(30px,8.9vw,38px);height:38px;margin:0;opacity:1;text-shadow:none!important;position:relative;color:var(--ff-ink)!important
+  }
+  & #options_button{--ff-shape:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a10 10 0 1 0 .01 0 M12 7v10M7 12h10' fill='none' stroke='black' stroke-width='1.35' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E")}
+  & #extensionsMenuButton{--ff-shape:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 16 16 4Q19 1 22 6L9 19 3 21Z M14 6l5 5M4 16l5 3' fill='none' stroke='black' stroke-width='1.35' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E")}
+  & #stm_chat_vision_btn{--ff-shape:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 5h18v15H3Z M3 17l6-6 4 4 3-2 5 4M16 8a1 1 0 1 0 .01 0' fill='none' stroke='black' stroke-width='1.35' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E")}
+  & #nonQRFormItems :is(div#options_button,#extensionsMenuButton,#stm_chat_vision_btn:not(.is-busy)):before{
+   content:""!important;display:block;position:absolute;inset:0;pointer-events:none;background:var(--ff-ink)!important;mask:var(--ff-shape) center/23px 23px no-repeat
+  }
+  & #nonQRFormItems #send_but:not([aria-label="停止"]):before{content:none!important}
+  & #leftSendForm{order:1}
+  & #rightSendForm{order:3}
+  & #nonQRFormItems #send_textarea{margin:0;border:none!important;box-shadow:none!important;outline:0;min-width:0;order:2;resize:none;box-sizing:border-box}
+  &[data-composer-draft-layout=flex][data-composer-draft-wrap] #nonQRFormItems #send_textarea{order:0!important;flex:1 0 100%!important}
+  & #nonQRFormItems .stm-fufu-zzz{position:absolute;left:calc(64% - var(--ff-size)*.57);top:calc(-1 * var(--ff-size)*.34);pointer-events:none;z-index:3;color:var(--ff-ink);font:italic bold 12px/1 Georgia,serif;transform:rotate(-22deg)}
+  &[data-pose=wait] #nonQRFormItems .stm-fufu-zzz{display:flex;align-items:end}
+  & .stm-fufu-zzz i{animation:stmFufuDoze 1.9s ease-in-out infinite}
+  & .stm-fufu-zzz i:nth-child(2){animation-delay:-1.55s;margin-bottom:2px}
+  & .stm-fufu-zzz i:nth-child(3){animation-delay:-1.2s;margin-bottom:4px}
+  & .stm-fufu-zzz i:nth-child(4){animation-delay:-.85s;margin-bottom:6px}
+ }
+ html[data-stm-fufu] body.stn-shell.stn-compact.stn-mes-layout #chat .mes details:is([data-stm-fold="fufu"],.ff-feed details.mes_reasoning_details){
+  &>summary{display:flex;align-items:center;position:relative;list-style:none}
+  &>summary:before{width:37.5px!important;height:25px!important;top:8px!important;left:27px!important}
+  & .stm-fold-bar{display:flex!important;align-items:center;flex:1;gap:0!important;min-width:0;font:16px/1.4 var(--ff-hand)!important;color:var(--ff-ink)!important}
+  & .stm-fold-text{letter-spacing:.035em;white-space:nowrap;font-variant-numeric:tabular-nums}
+  & .stm-fold-bar>time{margin-left:auto!important}
+  &:is([data-busy],[data-state=thinking]):not(:has(.reasoning_edit_textarea))>summary:before{
+   animation:none!important;transform:none!important;
+   @media(prefers-reduced-motion:no-preference){
+    left:19px!important;top:calc(50% - 14px)!important;width:50px!important;height:28px!important;
+    background:var(--ff-paper-rolling) center/contain no-repeat!important;
+   }
+  }
+ }
+}
+@keyframes stmFufuDoze{0%,100%{transform:translateY(1px);opacity:.24}45%{transform:translateY(-4px);opacity:1}}
+@media(prefers-reduced-motion:reduce){
+ html[data-stm-fufu] body.stn-shell.stn-compact #send_form .stm-fufu-zzz i{animation:none}
+}
+
+/* Only the paper slip takes space under #chat. The pet overlaps the scroll
+   area without a painted band, and the last line can scroll past its ears. */
+@media(max-width:1440px){
+ html[data-stm-fufu] body.stn-shell.stn-compact{
+  --ff-pet-width:clamp(95px,30.7vw,126px);
+  --ff-pet-clearance:calc(var(--ff-pet-width) * .42 + 8px);
+  @media(max-height:500px){--ff-pet-width:clamp(68px,23dvh,98px)}
+  & #sheld #form_sheld,& #sheld #send_form{
+   overflow:visible!important;border:none!important;box-shadow:none!important;
+   background:transparent!important;backdrop-filter:none!important;
+  }
+  & #sheld #send_form{
+   --ff-size:var(--ff-pet-width);
+   & #nonQRFormItems:has(#send_textarea){
+    margin-top:0!important;
+    &::after{display:block!important;pointer-events:none}
+   }
+  }
+  /* A visible native footer comes before the composer. Give it the same
+     scroll clearance as the final message, without adding a fixed overlay. */
+  & #form_sheld>:is(#dialogue_del_mes,#current_chat_tools_panel){margin-bottom:var(--ff-pet-clearance)!important}
+  & #sheld #chat{
+   scroll-padding-bottom:var(--ff-pet-clearance);
+   &::after{content:"";display:block;flex:0 0 var(--ff-pet-clearance);pointer-events:none}
+  }
+ }
+ html[data-stm-fufu] body.stn-shell.stn-compact.stn-mes-layout{
+  --ff-note:color-mix(in srgb,#fff 96%,var(--accent-pen));
+  --ff-ruling:color-mix(in srgb,var(--accent-pen) 19%,transparent);
+  & #chat .mes details:is(.mes_reasoning_details,.custom-stn-think):not(:has(.reasoning_edit_textarea)){
+   background:var(--draw-punch) left 6px top/13px 21px no-repeat round,var(--ff-stock),var(--ff-note)!important;
+   background-blend-mode:normal,normal,normal!important;
+   filter:drop-shadow(0 1px 1px color-mix(in srgb,var(--ff-ink) 12%,transparent))!important;
+   box-shadow:none!important;
+   &[open]>:is(.mes_reasoning,.custom-stn-think-body){
+    background:repeating-linear-gradient(transparent 0 calc(1lh - 1px),var(--ff-ruling) calc(1lh - 1px) 1lh)!important;
+    border-top:1px solid var(--ff-ruling)!important;color:var(--ff-ink)!important
+   }
+  }
+ }
+ html[data-stm-fufu][data-fufu-ink="月夜蓝"] body.stn-shell.stn-compact.stn-mes-layout{
+  --ff-note:color-mix(in srgb,var(--ff-paper-tone) 97%,var(--ff-ink));
+  --ff-ruling:color-mix(in srgb,var(--ff-ink) 12%,transparent);
+  & #chat .mes .mes_block>.stn-mes-meta{background:none!important;box-shadow:none!important;border:0!important;width:100%}
+  & :is(#sheld,.ff-feed){background:var(--ff-page)!important}
+  & :is(#chat,#form_sheld,#send_form){background:transparent!important;box-shadow:none!important;backdrop-filter:none!important}
+  & #send_form #nonQRFormItems:has(#send_textarea){filter:none!important;background:var(--ff-stock),var(--ff-note)!important}
+  & #chat .mes .mes_block>.ch_name .name_text{
+   filter:none!important;
+   &:before{background:var(--ff-stock),var(--ff-note)!important}
+  }
+  & #chat .mes details:is(.mes_reasoning_details,.custom-stn-think):not(:has(.reasoning_edit_textarea)){
+   filter:none!important;border-image:none!important;
+   &::before{content:"";position:absolute;inset:0;pointer-events:none;border-image:var(--draw-looseleaf) 10 / 10px / 0 stretch round;opacity:.38}
+  }
+ }
+}
+
+@media(max-width:1440px){
+ html[data-stm-fufu][data-fufu-paper="twilight"] body.stn-shell.stn-compact.stn-mes-layout{
+  & #chat .mes details:is(.mes_reasoning_details,.custom-stn-think)::after,
+  & #chat .mes .ch_name>.mesAvatarWrapper::before,
+  & #send_form #nonQRFormItems::before{filter:hue-rotate(56deg) saturate(.74)}
+  & #chat .mes .ch_name .stn-mes-meta::after{
+   background:repeating-linear-gradient(90deg,var(--soft-pen) 0 4px,transparent 4px 7px)!important
+  }
+ }
+}

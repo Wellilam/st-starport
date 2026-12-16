@@ -4,11 +4,13 @@
  * Views (see ui/views.ts): 信息流 / 变量 live in the right-side dock; 这张卡 / 全局 / 维护 open as
  * large overlays when the three-column shell is active, and as dock tabs otherwise.
  */
+import { installThemeExtras } from './look/themeExtras';
 import { installChatGuard } from './st/chatGuard';
 import { installUploadProgress } from './st/upload';
 import { installSlowLoadNotice } from './tools/diag';
 import { Component, render, type ComponentChildren } from 'preact';
 import './style.css';
+import { closeStarSelect, installStarSelect } from './ui/StarSelect';
 import './shell/shell.css';
 import './look/look.css';
 import './look/thoughtLook.css';
@@ -42,11 +44,13 @@ import { installThWatch } from './tools/scripts/th';
 import { installScriptNotice } from './tools/scripts/notice';
 import { installChatSaves } from './shell/chatSaves';
 import { installRecentWatch } from './shell/recent';
+import { installCardScanWatch } from './tools/cards/chatScan';
 import { SheetHost } from './shell/Sheet';
 import { handleHubMenuBack } from './ui/hubBack';
 import { closeImport, importModalActive, importOpen } from './ui/quickImport';
 import { CompassHost } from './shell/CompassHost';
 import { compass, dismissCompass, initCompass } from './shell/compassSettings';
+import { installStorePolicy } from './look/installStorePolicy';
 import { Shell, initShellState, leaveShell, setShellEnabled, shellOn } from './shell/Shell';
 import { initNativeDrawerMode, nativeDrawersOn, setNativeDrawersEnabled } from './shell/nativeMode';
 import { archiveVersion, installCardsWatch, migrateRegexOwners } from './tools/cards/cards';
@@ -460,6 +464,7 @@ function installTauriTavernBackBridge(): void {
   const g = globalThis as unknown as { __TAURITAVERN_HANDLE_BACK__?: () => boolean };
   const prev = g.__TAURITAVERN_HANDLE_BACK__;
   g.__TAURITAVERN_HANDLE_BACK__ = (): boolean => {
+    if (closeStarSelect()) return true;
     const preview = document.querySelector<HTMLDialogElement>('dialog[data-stn-theme-preview][open]');
     if (preview) { preview.dispatchEvent(new Event('cancel', {cancelable:true})); return true; }
     const stitcherCancel = document.querySelector<HTMLElement>(
@@ -524,8 +529,10 @@ function addSlashCommand(): void {
 
 async function init(): Promise<void> {
   await Promise.all([preloadModules(), loadInstalledManifest()]);
+  installStarSelect();
   installLongTaskLog();
   applyLook();
+  installThemeExtras();
   watchStThemeSwitch();
   // 别人的主题底色是半透明的时候，三栏界面的底色垫一层实色（见 look.ts）
   watchSurface();
@@ -573,6 +580,7 @@ async function init(): Promise<void> {
 
   initNativeDrawerMode();
   initShellState();
+  safeInstall('themeStorePolicy', installStorePolicy);
   initCompass();
   const shellRoot = document.createElement('div');
   shellRoot.id = 'stn-shell-root';
@@ -642,6 +650,7 @@ async function init(): Promise<void> {
   safeInstall('drawers', installDrawers);
   safeInstall('drawerPolish', installDrawerPolish);
   safeInstall('recentWatch', installRecentWatch);
+  safeInstall('cardScanWatch', installCardScanWatch);
   safeInstall('charactersWatch', installCharactersWatch);
   safeInstall('avatarRotation', installAvatarRotation);
 

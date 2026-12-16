@@ -1,0 +1,199 @@
+import {recentChats} from '../../src/shell/recent';
+import {installThoughtLook} from '../../src/look/thoughtLook';
+import {installThemeExtras} from '../../src/look/themeExtras';
+import {useState} from 'preact/hooks';
+import {render} from 'preact';
+import {installStarSelect} from '../../src/ui/StarSelect';
+import {SheetHost} from '../../src/shell/Sheet';
+import GachaDialog from '../../src/ui/GachaDialog';
+import {gachaOpen} from '../../src/ui/views';
+import {installDrawers} from '../../src/shell/drawers';
+import {installChatSaves} from '../../src/shell/chatSaves';
+import {PureReadingHost} from '../../src/ui/FloorCatalogDialog';
+import {FontsTypoPanel} from '../../src/ui/pages/ThemeStudioView';
+import {activeFontId,studioFonts,resetStudioTypo,updateStudioTypo,installThemeStudioRuntime,updateStudioBigAvatar,studioTypo} from '../../src/tools/studio/themeStudio';
+import {allItems} from '../../src/core/compass';
+import SheetBody from '../../src/shell/SheetBody';
+import {sharpImage} from '../../src/shell/sharpImg';
+import {Shell, shellOn, compact, homeActive, setNavOpen} from '../../src/shell/Shell';
+import {Panel, panelOpen, openPanel} from '../../src/ui/Panel';
+import {openCurrent} from '../../src/ui/current/navigation';
+import {normalizeStarMemArchive} from '../../src/core/starmem';
+import {currentStarMemChatKey,starMemActiveArchive,starMemTick} from '../../src/tools/starmem/engine';
+import {memoryStudioTab} from '../../src/ui/views';
+import {installPerfEngine} from '../../src/tools/perfEngine';
+import {Compass} from '../../src/shell/Compass';
+import {HubMastheadSwitcher} from '../../src/ui/HubSwitcher';
+import {shellActive,sheetOpen,setGlobalTab,configureViews} from '../../src/ui/views';
+import {setPaper,fufuReady} from '../../src/look/fufuPalette';
+import {fufuActive,customPaperLayout,selectedPaperTheme,pauseAvatars} from '../../src/look/storePolicy';
+import {loaded,ctx,settings} from '../../src/st/st';
+import {lookOn,stThemes} from '../../src/look/look';
+import {compactViewport} from '../../src/core/paperViewport';
+import {installMesActions} from '../../src/shell/mesActions';
+import {installFufuPet} from '../../src/look/fufuPet';
+import {renderAll,setFloorOn,setTimerOn,setTokensOn,setTimestampsOn} from '../../src/tools/flow/usage';
+import {unpackTheme} from '../../src/look/themePackages';
+import {compactFufu} from '../../src/look/fufuAssets';
+
+const c=ctx(), root=document.querySelector('#stn-shell-root');
+loaded.openai={openai_setting_names:{'日常叙事':0},openai_settings:c.getPresetManager().getPresetList().presets,oai_settings:c.chatCompletionSettings};
+loaded.worldInfo={loadWorldInfo:c.loadWorldInfo,world_names:['海边小镇'],selected_world_info:['海边小镇']};
+loaded.personas={user_avatar:'example.png'};
+loaded.extensions={extension_settings:c.extensionSettings};
+stThemes.value=c.themes.list();
+lookOn.value=false;
+settings().shellEnabled=shellOn.value=shellActive.value=true;
+settings().showBird=false;
+configureViews({openInDock:v=>window.dock=v,beforeSheet:()=>{}});
+function LabCompass(){
+ const [prefs,set]=useState({enabled:true,left:false,y:.52,items:['hub','regex','presets','models','worlds','looks','scripts','plugins']});
+ return <Compass shell prefs={prefs} onChange={v=>{window.lab.drop=v;set({...prefs,...v})}} onOpen={()=>{}}/>;
+}
+function DrawHost() {
+  return <><SheetHost/>{gachaOpen.value&&<GachaDialog/>}</>;
+}
+window.lab = {
+  ready:()=>fufuReady.value, setPaper:id=>setPaper(document,id,false), refresh:renderAll, setFloorOn,setTimerOn,setTokensOn,setTimestampsOn,
+  sharpImage, openCurrent, openPanel, installPerfEngine, pauseAvatars, lookOn, allItems, resetStudioTypo, updateStudioTypo, installThoughtLook, installThemeStudioRuntime, updateStudioBigAvatar, studioTypo,
+  // Compare against this theme's rendered tokens. A solid paper is valid
+  // when the author did not supply a texture or a nine-slice border.
+  paperSurface(node){
+    const current=getComputedStyle(node);
+    const probe=document.createElement('div');
+    probe.style.cssText='position:fixed;visibility:hidden;pointer-events:none';
+    document.body.append(probe);
+    try{
+      return ['--page-paper','--page-control','--page-wash'].some(key=>{
+        probe.style.background='var('+key+')';
+        const ref=getComputedStyle(probe);
+        return current.backgroundColor===ref.backgroundColor && current.backgroundImage===ref.backgroundImage &&
+          (ref.backgroundImage!=='none' || ref.backgroundColor!=='rgba(0, 0, 0, 0)');
+      });
+    }finally{probe.remove()}
+  },
+  paperFrame(node){
+    const css=getComputedStyle(node);
+    if(css.getPropertyValue('--stn-frame').trim())return css.borderImageSource!=='none';
+    return parseFloat(css.borderTopWidth)>0 && css.borderTopColor!=='rgba(0, 0, 0, 0)';
+  },
+  sampleFonts(){
+    studioFonts.value=[{id:'sample',name:'试阅字体',family:'Sample',kind:'local'},{id:'online',name:'在线字体示例',family:'Online',kind:'url'}];
+    activeFontId.value='';
+  },
+  readingControls() {
+    const holder=document.createElement('div');
+    holder.id='lab-typography';
+    holder.style.cssText='position:fixed;left:-200vw;width:360px';
+    document.body.append(holder);
+    render(<FontsTypoPanel/>,holder);
+  },
+  showHost() {
+    installDrawers();
+    if(document.querySelector('#select_chat_div'))installChatSaves();
+  },
+  async start({variant,theme,ink}) {
+    const style=document.querySelector('#custom-style');
+    const bytes=theme==='native'?new Uint8Array():new Uint8Array(await (await fetch('/candidate')).arrayBuffer());
+    const css=variant?await unpackTheme(variant,bytes):new TextDecoder().decode(bytes);
+    const fufu=theme==='fufu';
+    style.textContent=fufu?compactFufu(css):css;
+    c.powerUserSettings.custom_css=style.textContent;
+    if(fufu&&variant){
+      const {cssHash}=await import('../../src/look/shopUpdates');
+      if(await cssHash('fufu',style.textContent)!==variant.cssSha256)throw Error('安装版哈希不同');
+    }
+    const paper=fufu||getComputedStyle(document.documentElement).getPropertyValue('--stn-template').trim()==='paper';
+    if(paper)document.documentElement.dataset.stnTemplate='paper';
+    function layout(){
+      const mobile=compactViewport();
+      document.body.classList.toggle('stn-compact',mobile);
+      compact.value=mobile;
+      customPaperLayout.value=!fufu&&paper&&mobile;
+    }
+    layout();
+    addEventListener('resize',layout);
+    selectedPaperTheme.value=fufu?c.powerUserSettings.theme:'';
+    pauseAvatars.value=fufu;
+    fufuActive.value=fufu;
+    installStarSelect();
+    installThemeExtras();
+    installFufuPet();
+    if(fufu)setPaper(document,ink,false);
+    if(document.querySelector('#chat'))installMesActions();
+  },
+  show(key,detail) {
+    if(key==='left'){
+      recentChats.value=c.characters.map(({name,avatar,chat},i)=>({
+        key:'sample'+i,avatar,group:'',fileName:chat+'.jsonl',chatId:chat,name,
+        thumb:c.getThumbnailUrl('avatar',avatar),preview:['今天去海边走走吧。','明天见。','窗外的雨刚刚停了。'][i%3],
+        time:Date.now()-(i+1)*86400000,pinned:false,messages:12+i,
+      }));
+      localStorage.removeItem('st-starport.choices.v1.left');
+      localStorage.removeItem('st-starport.choices.v1.left.strip');
+    }
+    if(detail==='left-choices'){
+      // Exercise a pre-migration save with the same shortcut on both rows.
+      localStorage.setItem('st-starport.choices.v1.left.strip',JSON.stringify(['api','星航台']));
+    }
+    if(detail.startsWith('thought'))settings().thoughtOptions={design:'cat',duration:true,titles:{}};
+    if(detail==='api-mvu'){
+      c.extensionSettings.mvu_settings={更新方式:'额外模型解析',额外模型解析配置:{
+        模型来源:'自定义',api方案列表:[{名称:'默认'}],当前api方案:'默认',模型名称:'example-model-long-name-preview',
+      }};
+    }
+    const draw=key==='gacha';
+    if(draw) {
+      localStorage.setItem('stm-fate-mode','trio');
+      const originals=c.characters.slice();
+      const folders=['海边小镇','长篇故事','夏日来信','沿途风景','新朋友','旅途日记'];
+      settings().charFolders=folders;
+      settings().cards={};
+      c.characters=Array.from({length:204},(_,i)=>{
+        const item=originals[i%originals.length];
+        const avatar=i+'.png',name=item.name+(i>7?' · '+i:'');
+        settings().cards[avatar]={cardName:name,notes:'夏天的海风',links:[],extensions:[],folders:[folders[i%folders.length]]};
+        return {...item,avatar,name,date_last_chat:i<6?0:item.date_last_chat,fav:i%13===0};
+      });
+      // Keep draws repeatable without changing randomness outside this fixture.
+      let seed=31;Math.random=()=>((seed=seed*16807%2147483647)/2147483647);
+    }
+    const tools=draw||['left','shelf','chat','right','rail'].includes(key);
+    homeActive.value=draw||key==='shelf';
+    c.characterId=homeActive.value?undefined:0;
+    if(key==='memory'||detail==='mem-dock') {
+      const people=['林彻','贺明舒','沈知夏','陆屿','林澄'];
+      const facts=['旧船坞里有一张最早的地图','灯塔每晚七点准时亮灯','退潮可步行过海'];
+      c.chat=Array.from({length:13},(_,i)=>({...c.chat[0],name:i%2?c.name1:c.name2,is_user:!!(i%2),
+        mes:'第 '+i+' 楼。海面泛着银光，远处传来汽笛声。'}));
+      const archive={
+        lastRecordedFloor:10,
+        stage:{date:'2026-06-01',time:'18:30',location:'海岸 · 灯塔',present:people.slice(0,3),situation:'等待退潮，准备沿小路去找旧船坞。'},
+        knowing:facts.map((fact,i)=>({holder:people[i],fact,certainty:i===1?'推测':'确定',floor:i*2+2})),
+        characters:Object.fromEntries(people.map((name,i)=>[name,{name,identity:['灯塔看守人','旅行者','船长','向导','摄影师'][i],
+          memories:[{floor:2,summary:'约定去灯塔找一张老照片',pinned:true},{floor:4,summary:'再次相遇，结伴同行'}]}])),
+        timeline:['初到小镇','约定出发','发现一张老照片','打开信封','海边短暂停留'].map((summary,i)=>({
+          id:'node'+i,floor:i*2+2,location:'海岸',summary,time:'2026-06-0'+(i+1)+' 18:0'+i,participants:people.slice(0,2),
+          cause:'听说灯塔有旧时留下的地图',effect:'决定趁退潮时一起过去',
+        })),
+        threads:['信的来历','找回老照片','灯塔的约定'].map((title,i)=>({title,status:i?'active':'resolved',progress:'发现了邮戳',startedFloor:2,updatedFloor:4})),
+      };
+      starMemActiveArchive.value=normalizeStarMemArchive(['mem-start','mem-wizard'].includes(detail)?{}:archive,currentStarMemChatKey(),c.name2);
+      memoryStudioTab.value='archive';
+      starMemTick.value++;
+    }
+    document.body.classList.toggle('stn-home', homeActive.value);
+    sheetOpen.value=!tools;
+    panelOpen.value=key==='right';
+    if(tools){
+      setNavOpen(key==='left');
+      render(<><Shell/><PureReadingHost/>{draw&&<DrawHost/>}{key==='right'&&<Panel/>}{key==='rail'&&<LabCompass/>}</>,root);
+      renderAll();
+    } else {
+      setGlobalTab(key);
+      render(<section key={key} class="stn-sheet stn-scope" data-stn-part="panel" role="dialog" aria-label="星航台">
+        <SheetBody phone={compact.value} title={<HubMastheadSwitcher current="hub" subLabel="星航台" compactLabel/>}/>
+      </section>,root);
+    }
+  },
+};

@@ -1,3 +1,9 @@
+import { watchCompactViewport, compactViewport } from '../core/paperViewport';
+import { pet } from '../look/fufuPet';
+import { fufuActive } from '../look/storePolicy';
+import { SideChoices } from '../ui/SideChoices';
+import { usePickerViewport } from '../ui/PickerSheet';
+import type { ComponentChildren } from 'preact';
 /**
  * 三栏外壳：左栏（全局设定 + 最近的聊天）+ 中间顶部导航条 + 右侧聊天工具箱。
  * 手机（≤ 1000px，body.stn-compact）：同一套东西换个排法——左栏变成 ☰ 打开的抽屉，
@@ -103,7 +109,7 @@ export const homeActive = signal(false);
 /** Phone / narrow window: the left column becomes a drawer opened from ☰. */
 export const compact = signal(false);
 export const navOpen = signal(false);
-const COMPACT_MAX = 1000;
+
 function readOnline(): void {
   const st = String(ctx().onlineStatus ?? '');
   apiOnline.value = !!st && st !== 'no_connection';
@@ -113,12 +119,10 @@ function readOnline(): void {
 let inTempChat = false;
 
 // 用媒体查询判断窄屏：读 window.innerWidth 会在酒馆改页面的同时强制重新排版（手机上每次换聊天 6–14 毫秒）
-const compactQuery = typeof matchMedia === 'function' ? matchMedia(`(max-width: ${COMPACT_MAX}px)`) : null;
-
 function applyBodyClasses(): void {
   const b = document.body.classList;
   b.toggle('stn-shell', shellOn.value);
-  compact.value = compactQuery ? compactQuery.matches : (window.innerWidth || 1280) <= COMPACT_MAX;
+  compact.value = compactViewport();
   if (!compact.value) navOpen.value = false;
   b.toggle('stn-compact', compact.value);
   b.toggle('stn-nav-open', navOpen.value);
@@ -131,6 +135,10 @@ function applyBodyClasses(): void {
 }
 
 export function setShellEnabled(on: boolean): void {
+  if (!on && fufuActive.peek()) {
+    toast('info','芙芙的手账仅适配三栏模式，请先切换其他主题。','三栏界面');
+    return;
+  }
   shellOn.value = on;
   settings().shellEnabled = on;
   saveSettings();
@@ -325,7 +333,7 @@ function AddedRow({ it }: { it: CharItem }) {
       <span class="stn-recent-main">
         <span class="stn-recent-line1">
           <span class="stn-recent-name">{it.name}</span>
-          <span class="stn-recent-time">{shortTime(it.added)}</span>
+          <span class="stn-recent-time" title="导入时间">{shortTime(it.added)}</span>
         </span>
         <span class="stn-recent-preview">{it.lastChat ? `上次聊过 ${shortTime(it.lastChat)}` : '还没聊过'}</span>
       </span>
@@ -438,10 +446,11 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
 
   return (
     <section class="stm-topbar-dock" aria-label="快捷总控">
+      <SideChoices side="left" visible={navOpen.value}>
       <div class="stm-topbar-bento">
         {CURATED_TOPBAR_KEYS.map(({ key, short }) => {
           if (key === 'looks') {
-            return <button key={key} type="button" class={`stm-topbar-tile ${beautyActive ? 'active' : ''}`} title="打开主题美化库"
+            return <button key={key} data-side-name={short} type="button" class={`stm-topbar-tile ${beautyActive ? 'active' : ''}`} title="打开主题美化库"
               onClick={() => {
                 if (beautyActive) closeSheet();
                 else {
@@ -458,7 +467,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           }
           if (key === 'regex') {
             const selected = hubOpen && curTab === key;
-            return <button key={key} type="button" class={`stm-topbar-tile ${selected ? 'active' : ''}`}
+            return <button key={key} data-side-name={short} type="button" class={`stm-topbar-tile ${selected ? 'active' : ''}`}
               title={`打开「${short}」`} onClick={() => { if (selected) closeSheet(); else openGlobal(key); onAction?.(); }}>
               <span class="stm-topbar-tile-ico"><i class="fa-solid fa-code fa-fw" aria-hidden="true" /></span>
               <span class="stm-topbar-tile-lbl">{short}</span>
@@ -474,7 +483,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           const count = key === 'worldinfo' && w.count > 0 ? w.count : 0;
           return (
             <button
-              key={key}
+              key={key} data-side-name={short}
               type="button"
               class={`stm-topbar-tile ${active ? 'active' : ''}`}
               title={warnText ? `${short}（${warnText}）` : `打开「${short}」`}
@@ -555,7 +564,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           const h = extButtonHandlers(x);
           return (
             <button
-              key={x.id}
+              key={x.id} data-side-id={`ext:${x.id}`}
               type="button"
               class={`stm-ext-mini-pill ${active ? 'active' : ''}`}
               title={`打开「${x.label}」`}
@@ -568,6 +577,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           );
         })}
       </div>
+      </SideChoices>
     </section>
   );
 }
@@ -632,7 +642,7 @@ function DrawerInput({ query, commit }: { query: string; commit: (value: string)
     setDraft(value);
     commit(value);
   };
-  return <input type="search" placeholder="搜索角色、对话、预设等…" aria-label="统一搜索"
+  return <input type="search" autoComplete="off" placeholder="搜索角色、对话、预设等…" aria-label="统一搜索"
     value={draft} onCompositionStart={() => { composing.current = true; }}
     onCompositionEnd={e => finish(e.currentTarget.value)}
     onInput={e => {
@@ -647,6 +657,12 @@ function DrawerInput({ query, commit }: { query: string; commit: (value: string)
     }} />;
 }
 
+// Preserve the original child structure for other themes. The illustrated
+// drawer needs a scrollable middle when its artwork is taller than the screen.
+function LeftBody({ children }: { children: ComponentChildren }) {
+  return compact.value && fufuActive.value ? <div class="stn-left-main">{children}</div> : <>{children}</>;
+}
+
 function LeftColumn() {
   void charsTick.value;
   const [q, setQ] = useState('');
@@ -654,6 +670,8 @@ function LeftColumn() {
   const phone = compact.value;
   const query = q.trim();
   const visible = !phone || navOpen.value;
+  const drawer = useRef<HTMLElement>(null);
+  usePickerViewport(drawer, phone && visible && fufuActive.value);
   const searching = !!query && visible;
   const [warm, setWarm] = useState(false);
   useEffect(() => {
@@ -671,15 +689,15 @@ function LeftColumn() {
   const autoClose = (e: MouseEvent) => {
     if (!phone) return;
     const el = (e.target as HTMLElement).closest('button, a');
-    if (!el || el.closest('.stm-dsearch, .stm-left-search-wrap, .stn-left-head, .stm-left-sec-head, .stn-foot-more, .stn-recent-more')) return;
+    if (!el || el.closest('.ff-choices, .ff-personalize, .stm-dsearch, .stm-left-search-wrap, .stn-left-head, .stm-left-sec-head, .stn-foot-more, .stn-recent-more')) return;
     setTimeout(() => setNavOpen(false), 0);
   };
 
   return (
-    <aside class="stn-left stm-left-sidebar" aria-label={`${APP_NAME}导航栏`} onClickCapture={autoClose}>
+    <aside ref={drawer} class="stn-left stm-left-sidebar" aria-label={`${APP_NAME}导航栏`} onClickCapture={autoClose}>
       <div class="stn-left-head stm-left-head">
         <div class="stn-left-brand">
-          <button type="button" class="stn-brand stm-brand" title="回到角色书架" onClick={() => { goHome(); if (phone) setNavOpen(false); }}>
+          <button type="button" class="stn-brand stm-brand" data-stn-hub="port" title="回到角色书架" onClick={() => { goHome(); if (phone) setNavOpen(false); }}>
             <StarNavNeedle />
             <span>{APP_NAME}</span>
           </button>
@@ -701,56 +719,59 @@ function LeftColumn() {
         </div>
       </div>
 
-      <div class="stm-left-search-wrap">
-        <label class="stn-search stm-left-search">
-          <i class="fa-solid fa-magnifying-glass" />
-          <DrawerInput query={q} commit={setQ} />
-        </label>
-      </div>
+      <LeftBody>
+        <div class="stm-left-search-wrap">
+          <label class="stn-search stm-left-search">
+            <i class="fa-solid fa-magnifying-glass" />
+            <DrawerInput query={q} commit={setQ} />
+          </label>
+        </div>
 
-      {searching ? (Results
-        ? <Results query={query} onDone={() => { setQ(''); if (phone) setNavOpen(false); }} />
-        : <div class="stn-recent">{error ? <button type="button" onClick={retry}>重新载入搜索</button> : '正在加载搜索…'}</div>
-      ) : <>
-      {/* 书架主入口 + 随机抽卡 */}
-      <nav class="stm-left-nav stm-master-nav" aria-label="角色书架">
-        <div class={`stm-master-shelf-row ${homeActive.value && !sheetOpen.value ? 'active' : ''}`}>
-          <button
-            type="button"
-            class="stm-left-nav-item stm-master-shelf-main"
-            onClick={() => { goHome(); if (phone) setNavOpen(false); }}
-          >
-            <i class="fa-solid fa-book-open fa-fw stm-left-nav-icon" aria-hidden="true" />
-            <span class="stm-left-nav-label">角色书架</span>
-            {charTotal > 0 && <small class="stm-left-nav-count">{charTotal}</small>}
-          </button>
-          {charTotal > 1 && (
+        {searching ? (Results
+          ? <Results query={query} onDone={() => { setQ(''); if (phone) setNavOpen(false); }} />
+          : <div class="stn-recent">{error ? <button type="button" onClick={retry}>重新载入搜索</button> : '正在加载搜索…'}</div>
+        ) : <>
+        {/* 书架主入口 + 随机抽卡 */}
+        <nav class="stm-left-nav stm-master-nav" aria-label="角色书架">
+          <div class={`stm-master-shelf-row ${homeActive.value && !sheetOpen.value ? 'active' : ''}`}>
             <button
               type="button"
-              class="stm-gacha-chip"
-              title="随机抽一张角色卡"
-              onClick={(e) => { e.stopPropagation(); openGacha(); if (phone) setNavOpen(false); }}
+              class="stm-left-nav-item stm-master-shelf-main"
+              onClick={() => { goHome(); if (phone) setNavOpen(false); }}
             >
-              <i class="fa-solid fa-dice-five" aria-hidden="true" />
-              <span>抽卡</span>
+              <i class="fa-solid fa-book-open fa-fw stm-left-nav-icon" aria-hidden="true" />
+              <span class="stm-left-nav-label">角色书架</span>
+              {charTotal > 0 && <small class="stm-left-nav-count">{charTotal}</small>}
             </button>
-          )}
+            <span class="ff-pen-slot" />
+            {charTotal > 1 && (
+              <button
+                type="button"
+                class="stm-gacha-chip"
+                title="随机抽一张角色卡"
+                onClick={(e) => { e.stopPropagation(); openGacha(); if (phone) setNavOpen(false); }}
+              >
+                <i class="fa-solid fa-dice-five" aria-hidden="true" />
+                <span>抽卡</span>
+              </button>
+            )}
+          </div>
+        </nav>
+
+        {/* 第一层级精选 2×4 无框总控（5 个核心顶栏面板 + 美化、正则和星航台） */}
+        <TavernTopBarDock onAction={() => { if (phone) setNavOpen(false); }} />
+
+        <div class="stm-left-sec-head" role="tablist" aria-label="列表切换">
+          <span class="stm-left-sec-title">{leftMode.value === 'chats' ? '最近对话' : '新导入角色'}</span>
+          <div class="stm-left-mode-pills">
+            <button type="button" role="tab" class={leftMode.value === 'chats' ? 'active' : ''} aria-selected={leftMode.value === 'chats'} onClick={() => setLeftMode('chats')}>对话</button>
+            <button type="button" role="tab" class={leftMode.value === 'added' ? 'active' : ''} aria-selected={leftMode.value === 'added'} onClick={() => setLeftMode('added')}>新卡</button>
+          </div>
         </div>
-      </nav>
 
-      {/* 第一层级精选 2×4 无框总控（5 个核心顶栏面板 + 美化、正则和星航台） */}
-      <TavernTopBarDock onAction={() => { if (phone) setNavOpen(false); }} />
-
-      <div class="stm-left-sec-head" role="tablist" aria-label="列表切换">
-        <span class="stm-left-sec-title">{leftMode.value === 'chats' ? '最近对话' : '新导入角色'}</span>
-        <div class="stm-left-mode-pills">
-          <button type="button" role="tab" class={leftMode.value === 'chats' ? 'active' : ''} aria-selected={leftMode.value === 'chats'} onClick={() => setLeftMode('chats')}>对话</button>
-          <button type="button" role="tab" class={leftMode.value === 'added' ? 'active' : ''} aria-selected={leftMode.value === 'added'} onClick={() => setLeftMode('added')}>新卡</button>
-        </div>
-      </div>
-
-      {leftMode.value === 'chats' ? <ChatList q="" /> : <AddedList q="" />}
-      </>}
+        {leftMode.value === 'chats' ? <ChatList q="" /> : <AddedList q="" />}
+        </>}
+      </LeftBody>
 
       <div class="stn-left-foot">
         <button type="button" class="stn-foot-btn" title="和酒馆助手临时聊几句，不会保存" onClick={openTemporaryChat}>
@@ -799,7 +820,7 @@ function NavBar() {
         </button>
         <div class="stn-nav-title">
           {home ? (
-            <span class="stn-nav-name stm-mobile-home-brand">
+            <span class="stn-nav-name stm-mobile-home-brand" data-stn-hub={inTempChat ? 'chat' : 'port'}>
               <StarNavNeedle /> {inTempChat ? '临时对话' : APP_NAME}
               {!inTempChat && newVersion.value && <Version />}
             </span>
@@ -821,7 +842,7 @@ function NavBar() {
         </div>
         <div class="stn-nav-actions">
           {home ? (
-            <button type="button" class="stm-nav-pill-btn" title="导入角色卡、预设、世界书或 NAI 原图" onClick={() => { void openImport(); }}>
+            <button type="button" class="stm-nav-pill-btn" data-stn-action="secondary" title="导入角色卡、预设、世界书或 NAI 原图" onClick={() => { void openImport(); }}>
               <i class="fa-solid fa-plus" aria-hidden="true" />
               <span>导入</span>
             </button>
@@ -951,15 +972,16 @@ export function initShellState(): void {
   applyBodyClasses();
   // Watch the breakpoint, and cover old WebViews with the shared width
   // observer. Don't query media/layout on every keyboard resize.
-  compactQuery?.addEventListener?.('change', applyBodyClasses);
-  observeViewportWidth((width) => {
-    const next = compactQuery?.matches ?? width <= COMPACT_MAX;
+  watchCompactViewport(applyBodyClasses);
+  observeViewportWidth(() => {
+    const next = compactViewport();
     if (next !== compact.value) applyBodyClasses();
   });
   // Enable layout transitions only after the first layout, so the page doesn't slide around on load.
   setTimeout(() => document.body.classList.add('stn-shell-ready'), 800);
   const c = ctx();
   const bump = () => {
+    pet?.cancel();
     inTempChat = false;
     chatTick.value++;
     applyBodyClasses();

@@ -11,6 +11,7 @@ import {
   generateHarmonyPalette,
   INSTANT_SLICED_FONTS,
   normalizeBigAvatarConfig,
+  parseReadingValue,
   resolveHighResAvatarUrl,
   scanCssDecorTexts,
   scanCssImages,
@@ -89,6 +90,43 @@ describe('themeCssScan utilities', () => {
     expect(INSTANT_SLICED_FONTS.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('accepts decimal reading values beyond the old sliders and clears each setting independently', () => {
+    expect(parseReadingValue('fontSize','３２．２５')).toBe(32.25);
+    expect(parseReadingValue('lineHeight','2,75')).toBe(2.75);
+    expect(parseReadingValue('letterSpacing','−.25')).toBe(-0.25);
+    expect(parseReadingValue('paraGap','0')).toBe(0);
+    expect(parseReadingValue('paraGap',' ')).toBe(-1);
+    expect(parseReadingValue('letterSpacing','')).toBe(-99);
+    for(const bad of ['abc','Infinity','1e3','30px','-1','100','1.2.3'])expect(parseReadingValue('fontSize',bad)).toBeUndefined();
+    expect(buildTypographyCss({...DEFAULT_TYPOGRAPHY,lineHeight:1.05})).toContain('line-height: 1.05 !important');
+  });
+
+  it('shares the reading size with folds but allows an independent paper menu size', () => {
+    const body=buildTypographyCss({...DEFAULT_TYPOGRAPHY,fontSize:16.5});
+    expect(body).toContain('--stn-reading-size: 16.5px;');
+    expect(body).not.toContain('--stn-menu-size');
+    expect(body).toContain('.mes_reasoning_details, .custom-stn-think');
+    const menu=buildTypographyCss({...DEFAULT_TYPOGRAPHY,menuFontSize:20});
+    expect(menu).toContain('html[data-stm-fufu] { --stn-menu-size: 20px; }');
+    expect(menu).not.toContain('#chat');
+    expect(parseReadingValue('menuFontSize','')).toBe(0);
+    expect(parseReadingValue('menuFontSize','24.1')).toBeUndefined();
+  });
+
+  it('shares only explicit reading settings with the paper theme and streaming copy', () => {
+    const css = buildTypographyCss({ ...DEFAULT_TYPOGRAPHY, fontSize: 21.5, lineHeight: 1.9 });
+    expect(css).toContain('--stn-chat-font-size: 21.5px !important;');
+    expect(css).toContain('--stn-chat-line-height: 1.9 !important;');
+    expect(css).toContain('.TH-streaming > div');
+    expect(css).not.toContain('--stn-chat-letter-spacing');
+    expect(css).not.toContain('font-weight');
+    const bold = buildTypographyCss({ ...DEFAULT_TYPOGRAPHY, boldBody: true });
+    expect(bold).toContain('--stn-chat-font-weight: 700 !important;');
+    expect(bold).toContain('.TH-streaming');
+    expect(bold).not.toContain('font-size');
+    expect(buildTypographyCss(DEFAULT_TYPOGRAPHY)).not.toContain('--stn-chat-');
+  });
+
   it('upgrades SillyTavern compressed avatar and persona thumbnails to original high-res URLs', () => {
     expect(resolveHighResAvatarUrl('/thumbnail?type=avatar&file=%E8%8B%8F%E6%99%9A.png')).toBe('/characters/%E8%8B%8F%E6%99%9A.png');
     expect(resolveHighResAvatarUrl('/thumbnail?type=persona&file=user-1.png&t=12345')).toBe('/User Avatars/user-1.png?t=12345');
@@ -154,6 +192,12 @@ describe('themeCssScan utilities', () => {
     expect(clamped.size).toBe(180);
     expect(clamped.focusY).toBe(0);
     expect(clamped.bannerHeight).toBe(620);
+  });
+
+  it('keeps full-resolution avatars when an old profile disabled them, even in follow-theme mode', () => {
+    for (const mode of ['off','banner','poster'] as const) {
+      expect(normalizeBigAvatarConfig({ mode, hiResExternal: false })).toMatchObject({ mode, hiResExternal: true });
+    }
   });
 
   it('auto-detects external third-party big-avatar frames (e.g. Snow color Polaroid with 50px avatar inside) without breaking normal small avatars', () => {

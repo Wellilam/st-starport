@@ -1,3 +1,5 @@
+import { watchCompactViewport } from '../../core/paperViewport';
+import { CardMessageCount, useCardRanking, type RankCell } from './CardChatStats';
 import { SearchField } from '../SearchField';
 import { createPortal, memo } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -51,6 +53,8 @@ interface Row {
   /** 上次聊天的时间（排序「最近聊过」用） */
   lastChat: number;
   addedAt: number;
+  chatSize?: number;
+  stats?: RankCell;
 }
 
 function buildPersonasByCardMap(): Map<string, { id: string; name: string }[]> {
@@ -107,6 +111,7 @@ function buildRows(): Row[] {
       personas,
       has: !!p || personas.length > 0,
       lastChat: Number(ch.date_last_chat) || 0,
+      chatSize: typeof ch.chat_size === 'number' ? ch.chat_size : undefined,
       addedAt: cardAddedAt(ch),
     };
   });
@@ -295,7 +300,7 @@ function useRows(): Row[] {
   return useMemo(buildRows, [personaTick.value, archiveVersion.value, envReport.value, stThemes.value, cardLookTick.value, charsTick.value]);
 }
 
-const SORT_TEXT: Record<Sort, string> = { custom: '有专用设置的在前', recent: '最近聊过', newest: '最新添加', oldest: '最早添加', name: '名称' };
+const SORT_TEXT: Record<Sort, string> = { custom: '有专用设置的在前', recent: '最近聊过', most: '聊得最多', newest: '最新添加', oldest: '最早添加', name: '名称' };
 const SORT_KEY = 'stn-ct-sort';
 
 function Toolbar({ q, setQ, sort, setSort, count }: { q: string; setQ: (v: string) => void; sort: Sort; setSort: (v: Sort) => void; count: number }) {
@@ -320,10 +325,7 @@ export function CardsTablePage() {
   const folderInfo = useMemo(listCharFolders, [charFoldersTick.value, archiveVersion.value, charsTick.value]);
   const [phone, setPhone] = useState(isPhone);
   useEffect(() => {
-    const mq = window.matchMedia?.('(max-width: 1000px)');
-    const change = () => setPhone(mq?.matches ?? false);
-    mq?.addEventListener?.('change', change);
-    return () => mq?.removeEventListener?.('change', change);
+    return watchCompactViewport(() => setPhone(isPhone()));
   }, []);
   // 手机列表与桌面表格切换时重建各自的分页、弹层，但保留用户正在查找的角色与分类。
   const [q, setQ] = useState('');
@@ -346,7 +348,12 @@ function CardsTableBody({ rows, folderInfo, defaults, q, setQ, selectedFolder, s
   const sentinel = useRef<HTMLDivElement>(null);
   const currentFolder = folderInfo.folders.find((f) => f.name === selectedFolder);
   const folderFilter = currentFolder?.name ?? (selectedFolder === '' ? '' : null);
-  const sorted = useMemo(() => orderCardRows(rows, sort, zhCompare), [rows, sort]);
+  const { stats, notice } = useCardRanking(sort === 'most', rows);
+  const sorted = useMemo(() => {
+    if (!stats) return orderCardRows(rows, sort, zhCompare);
+    const ranked = rows.map(row => ({ ...row, stats: stats.get(row.avatar) }));
+    return orderCardRows(ranked, sort, zhCompare);
+  }, [rows, sort, stats]);
   const shown = useMemo(() => {
     const key = searchKey(q);
     if (!key && folderFilter === null) return sorted;
@@ -413,7 +420,7 @@ function CardsTableBody({ rows, folderInfo, defaults, q, setQ, selectedFolder, s
       <div class="stn-page stn-ct stn-ct-mobile">
         <div class="stn-ct-mobile-content" inert={drawerOpen}>
           {popup && <div class="stn-ct-pop-scrim" onClick={() => setPopup(null)} />}
-          <div class="stn-ct-mobile-tools">
+          <div class="stn-ct-mobile-tools" data-stn-bookmark="current">
             <div class="stn-ct-mobile-toolbar">
               <button type="button" class="stn-ct-trigger stn-ct-folder-trigger" aria-expanded={popup === 'folders'} onClick={() => setPopup(popup === 'folders' ? null : 'folders')}>
                 <i class="fa-solid fa-folder" aria-hidden="true" />
@@ -445,6 +452,7 @@ function CardsTableBody({ rows, folderInfo, defaults, q, setQ, selectedFolder, s
             <small>{shown.length} 张卡</small>
             <span class="stn-ct-settings">设置 ›</span>
           </button>
+          {notice}
           <div class="stn-ct-list" ref={list}>
             {!visible.length && <Empty>没有符合的角色。</Empty>}
             {visible.map((r) => <MobileCard key={r.avatar} row={r} onOpen={openCard} />)}
@@ -489,8 +497,9 @@ function CardsTableBody({ rows, folderInfo, defaults, q, setQ, selectedFolder, s
         </div>
       </div>
       <Toolbar q={q} setQ={search} sort={sort} setSort={setSort} count={shown.length} />
+      {notice}
       {!shown.length && <Empty>没有符合的角色。</Empty>}
-      {visible.length > 0 && <Table rows={visible} />}
+      {visible.length > 0 && <Table key={sort} rows={visible} />}
       {remaining > 0 && (
         <button type="button" class="stn-btn stn-recent-showmore" onClick={() => setLimit((count) => count + TABLE_PAGE * 2)}>
           显示更多角色（还有 {remaining} 张）
@@ -500,7 +509,7 @@ function CardsTableBody({ rows, folderInfo, defaults, q, setQ, selectedFolder, s
   );
 }
 
-const SHORT_SORT: Record<Sort, string> = { custom: '专用在前', recent: '最近聊过', newest: '最新添加', oldest: '最早添加', name: '按名称' };
+const SHORT_SORT: Record<Sort, string> = { custom: '专用在前', recent: '最近聊过', most: '聊得最多', newest: '最新添加', oldest: '最早添加', name: '按名称' };
 
 function SearchBox({ label, value, onInput, placeholder, icon = true }: {
   label: string; value: string; onInput: (value: string) => void; placeholder?: string; icon?: boolean;
@@ -550,7 +559,7 @@ const MobileCard = memo(function MobileCard({ row: r, onOpen }: { row: Row; onOp
     r.worldCount > 0 && { label: '世界书', value: `${r.worldCount}项` },
     r.regexCount > 0 && { label: '正则', value: `${r.regexCount}项` },
   ].filter((chip) => !!chip);
-  return <button type="button" class={`stn-ct-card-row ${r.isCurrent ? 'current' : ''}`} aria-haspopup="dialog" onClick={() => onOpen(r.avatar)}>
+  const card = <button type="button" class={`stn-ct-card-row ${r.isCurrent ? 'current' : ''}`} aria-haspopup="dialog" onClick={() => onOpen(r.avatar)}>
     <CardAvatar row={r} />
     <span class="stn-ct-card-text">
       <span class="stn-ct-card-title">
@@ -562,8 +571,12 @@ const MobileCard = memo(function MobileCard({ row: r, onOpen }: { row: Row; onOp
         {chips.map(({ label, value }) => <span key={label} class="stn-ct-card-chip" title={`${label} ${value}`}><b>{label}</b> {value}</span>)}
       </span> : <span class="stn-ct-card-fallback">跟随全局默认</span>}
     </span>
-    <span class={chips.length ? 'stn-ct-settings' : 'stn-ct-card-fallback'}>{chips.length ? `${chips.length}项 ›` : '配置 ›'}</span>
+    {r.stats === undefined && <span class={chips.length ? 'stn-ct-settings' : 'stn-ct-card-fallback'}>{chips.length ? `${chips.length}项 ›` : '配置 ›'}</span>}
   </button>;
+  return r.stats === undefined ? card : <div class="stn-ct-ranked">
+    {card}
+    <CardMessageCount name={r.name} stats={r.stats} />
+  </div>;
 });
 
 /** 头像和名字：点了打开这一行的菜单。名字最多两行；「正在聊」放不下时换到名字下面一行。 */
@@ -641,7 +654,10 @@ const CardTableRow = memo(function CardTableRow({ r }: { r: Row }) {
       <td><ThemeCell r={r} /></td>
       <td><ListCell r={r} k="worlds" /></td>
       <td><ListCell r={r} k="regex" /></td>
-      <td><RowMenu r={r} /></td>
+      <td>{r.stats === undefined ? <RowMenu r={r} /> : <div class="stn-ct-message-cell">
+        <CardMessageCount name={r.name} stats={r.stats} />
+        <RowMenu r={r} />
+      </div>}</td>
     </tr>
   );
 });
@@ -653,7 +669,8 @@ function Table({ rows }: { rows: Row[] }) {
     <div ref={ref} class={`stn-ct-scroll${edge}`} onScroll={measure}>
       <table class="stn-ct-table">
         <thead>
-          <tr><th>角色</th><Head k="preset" g={g.preset} /><Head k="model" g={g.model} /><Head k="persona" g={g.persona} /><Head k="theme" g={g.theme} /><th>{COL.worlds}</th><th>{COL.regex}</th><th /></tr>
+          <tr><th>角色</th><Head k="preset" g={g.preset} /><Head k="model" g={g.model} /><Head k="persona" g={g.persona} /><Head k="theme" g={g.theme} /><th>{COL.worlds}</th><th>{COL.regex}</th>
+            {rows[0]?.stats !== undefined ? <th class="stn-ct-message-title">总楼数</th> : <th />}</tr>
         </thead>
         <tbody>{rows.map((r) => <CardTableRow key={r.avatar} r={r} />)}</tbody>
       </table>

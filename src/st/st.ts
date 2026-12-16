@@ -234,7 +234,7 @@ export async function confirmBox(title: string, text: string, note: string, ok: 
 
 /** 按钮写会发生什么（「删除」「更新」），不用酒馆默认的「是 / 否」。 */
 export async function confirmText(title: string, text: string, ok: string, cancel = '取消'): Promise<boolean> {
-  return !!(await ctx().Popup?.show?.confirm?.(escHtml(title), escHtml(text), { okButton: ok, cancelButton: cancel }));
+  return !!(await ctx().Popup?.show?.confirm?.(escHtml(title), `<span class="stm-confirm-message">${escHtml(text)}</span>`, { okButton: ok, cancelButton: cancel }));
 }
 
 /** 让玩家填一行字（用酒馆自己的输入框弹窗）。取消返回 null，填的字去掉首尾空格。 */
@@ -355,6 +355,7 @@ export interface IllustPresetProfile {
   cfgScale: number;
   sampler: string;
   seed: number;
+  naiApiRef?: string;
   naiMode?: 'st-proxy' | 'direct';
   naiApiUrl?: string;
   naiModel?: string;
@@ -451,6 +452,10 @@ export interface IllustConfig {
   cfgScale: number;
   sampler: string;
   seed: number;
+  /** 全局发送偏好，切换接入点或角色方案时保持不变。naiMode 仅保留旧版接入点信息。 */
+  naiTransport: 'auto' | 'server' | 'direct';
+  /** 只存连接引用，连接库的密钥不写入星绘。 */
+  naiApiRef?: string;
   naiMode: 'st-proxy' | 'direct';
   naiApiUrl: string;
   naiApiKey: string;
@@ -584,6 +589,11 @@ export interface StnSettings {
   toastOnCardSwitch: boolean;
   /** 三栏外壳（左栏 + 导航条）是否开启。只在宽于 1000px 的屏幕上生效。 */
   shellEnabled: boolean;
+  shopBackup?: boolean;
+  shopReceipts?: Record<string,{hash:string;version?:string}>;
+  themeExtras?: Record<string,{css:string;enabled:boolean}>;
+  pauseExternalAvatar?: boolean;
+  pauseExternalThought?: boolean;
   compass?: import('../core/compass').CompassPrefs;
   /** 手机上重排消息（头像到名字旁边、按钮到正文下面）。没设过 = 开。 */
   phoneMesLayout?: boolean;
@@ -640,6 +650,8 @@ export interface StnSettings {
   showCost?: boolean;
   /** 自带美化：每楼名字下的生成用时与回复 Token，默认显示。 */
   showFloorDuration?: boolean;
+  /** 独立于酒馆原生开关，仅在手账实际显示时使用。 */
+  paperFloorDisplay?: Partial<Record<'number' | 'timestamp' | 'timer' | 'tokens', boolean>>;
   floorDisplay?: Partial<Record<'number' | 'timestamp' | 'timer' | 'tokens', boolean>>;
   thoughtDesign?: string;
   thoughtOptions?: import('../look/thoughtDesign').ThoughtOptions;

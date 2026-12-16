@@ -14,7 +14,7 @@ export interface FloatMenuItem {
 
 let closeOpen: (() => void) | null = null;
 
-export function openFloatMenu(anchor: HTMLElement, title: string, items: FloatMenuItem[]): void {
+export function openFloatMenu(anchor: HTMLElement, title: string, items: FloatMenuItem[], rootClass?: string): void {
   closeOpen?.();
   const menu = document.createElement('div');
   menu.setAttribute('role', 'menu');
@@ -52,12 +52,14 @@ export function openFloatMenu(anchor: HTMLElement, title: string, items: FloatMe
     cancel.addEventListener('click', (e) => { e.stopPropagation(); close(); });
     menu.append(head, list, cancel);
     root.append(menu);
+    if (rootClass) root.classList.add(rootClass);
     document.body.append(root);
   } else {
     root = menu;
     menu.className = 'stn-float-menu';
     menu.append(list);
-    document.body.append(menu);
+    if (rootClass) root.classList.add(rootClass);
+    document.body.append(root);
     const r = anchor.getBoundingClientRect();
     const h = menu.offsetHeight;
     // 下面放不下就往上弹

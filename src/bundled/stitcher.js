@@ -2950,6 +2950,20 @@ function normalizeExplicitGroupName(raw) {
   return s;
 }
 
+function getLukerPresetGroups(presetData) {
+  return Array.isArray(presetData?.extensions?.luker?.prompt_groups)
+    ? presetData.extensions.luker.prompt_groups
+    : Array.isArray(presetData?.extensions?.prompt_groups)
+      ? presetData.extensions.prompt_groups
+      : Array.isArray(presetData?.prompt_groups)
+        ? presetData.prompt_groups
+        : [];
+}
+
+function getLukerPresetGroupMemberKey(group) {
+  return ['identifiers', 'promptIds', 'memberIdentifiers'].find(key => Array.isArray(group?.[key]));
+}
+
 function extractExplicitPresetGroupingState(presetData, list) {
   if (!presetData || typeof presetData !== 'object' || !Array.isArray(list) || !list.length) {
     return null;
@@ -3059,13 +3073,7 @@ function extractExplicitPresetGroupingState(presetData, list) {
   }
 
   // 2) Luker / 酒馆原生提示词分组：extensions.luker.prompt_groups / extensions.prompt_groups / prompt_groups
-  const lukerGroupsRaw = Array.isArray(presetData?.extensions?.luker?.prompt_groups)
-    ? presetData.extensions.luker.prompt_groups
-    : Array.isArray(presetData?.extensions?.prompt_groups)
-      ? presetData.extensions.prompt_groups
-      : Array.isArray(presetData?.prompt_groups)
-        ? presetData.prompt_groups
-        : [];
+  const lukerGroupsRaw = getLukerPresetGroups(presetData);
   if (lukerGroupsRaw.length > 0) {
     const rawMap = new Map();
     lukerGroupsRaw.forEach((g, idx) => {
@@ -3105,13 +3113,7 @@ function extractExplicitPresetGroupingState(presetData, list) {
 
     const usedGroupIds = new Set();
     for (const g of sortedByDepthDesc) {
-      const ids = Array.isArray(g.identifiers)
-        ? g.identifiers
-        : Array.isArray(g.promptIds)
-          ? g.promptIds
-          : Array.isArray(g.memberIdentifiers)
-            ? g.memberIdentifiers
-            : [];
+      const ids = g[getLukerPresetGroupMemberKey(g)] || [];
       const claimed = [];
       for (const rawPid of ids) {
         const pid = String(rawPid || '').trim();
@@ -3711,6 +3713,11 @@ function dissolveBaibaiGroupOnDraft(draftData, groupId) {
 }
 
 function pruneOrphanBaibaiPromptGroups(presetData, removedIdsSet) {
+  for (const group of getLukerPresetGroups(presetData)) {
+    const key = getLukerPresetGroupMemberKey(group);
+    if (key) group[key] = group[key].filter(id => !removedIdsSet.has(String(id || '').trim()));
+  }
+
   const ppg = presetData?.extensions?.baibaiToolkit?.presetPromptGroups;
   if (!ppg || typeof ppg !== 'object') return;
   if (ppg.prompts && typeof ppg.prompts === 'object') {
@@ -4384,17 +4391,58 @@ function togglePresetDraftEntryEnabled(itemId) {
   state.presetDraft.dirty = true;
 }
 
+function createPresetDraftPromptId(draftData) {
+  const existingIds = new Set((draftData.prompts || []).map((p) => String(p?.identifier || '')));
+  for (const bucket of draftData.prompt_order || []) {
+    if (Array.isArray(bucket?.order)) {
+      for (const row of bucket.order) existingIds.add(String(row?.identifier || ''));
+    }
+  }
+  const grouping = draftData.extensions?.baibaiToolkit?.presetPromptGroups;
+  for (const id of Object.keys(grouping?.prompts || {})) existingIds.add(id);
+  const stem = `custom_prompt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  let id = stem;
+  for (let suffix = 1; existingIds.has(id); suffix++) id = `${stem}_${suffix}`;
+  return id;
+}
+
+function duplicatePresetDraftPrompt(draftData, sourceId) {
+  const prompts = draftData?.prompts;
+  if (!Array.isArray(prompts) || !sourceId) return null;
+  const index = prompts.findIndex((prompt) => prompt?.identifier === sourceId);
+  const source = prompts[index];
+  if (!source || isBuiltinSystemPrompt(source)) return null;
+
+  const id = createPresetDraftPromptId(draftData);
+  const grouping = getCanonicalPresetGrouping(draftData);
+  const metadata = Object.hasOwn(grouping.prompts || {}, sourceId) ? grouping.prompts[sourceId] : null;
+  // Resolve membership before copying; this also preserves inferred separator groups.
+  if (metadata) {
+    const writable = ensureWritableBaibaiGroupContainer(draftData);
+    writable.prompts[id] = deepClone(metadata);
+  }
+  for (const group of getLukerPresetGroups(draftData)) {
+    const key = getLukerPresetGroupMemberKey(group);
+    const members = key && group[key];
+    const at = members ? members.findIndex(member => String(member || '').trim() === sourceId) : -1;
+    if (at >= 0) members.splice(at + 1, 0, id);
+  }
+  prompts.splice(index + 1, 0, { ...deepClone(source), identifier: id });
+  for (const bucket of draftData.prompt_order || []) {
+    if (!Array.isArray(bucket?.order)) continue;
+    const at = bucket.order.findIndex((row) => row?.identifier === sourceId);
+    if (at >= 0) bucket.order.splice(at + 1, 0, { ...deepClone(bucket.order[at]), identifier: id });
+  }
+  return id;
+}
+
 function addNewPresetDraftEntry() {
   if (!state.presetDraft) resetPresetDraftFromHost(true);
   if (!state.presetDraft) return null;
   const draftData = state.presetDraft.data;
   if (!Array.isArray(draftData.prompts)) draftData.prompts = [];
 
-  const existingIds = new Set(draftData.prompts.map((p) => String(p?.identifier || '')));
-  let newId = `custom_prompt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  while (existingIds.has(newId)) {
-    newId = `custom_prompt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  }
+  const newId = createPresetDraftPromptId(draftData);
 
   draftData.prompts.push({
     identifier: newId,
@@ -7414,7 +7462,7 @@ function renderResourcePickerPopoverHtml() {
             </button>
           </div>
 
-          <input type="search"
+          <input type="search" autocomplete="off"
                  class="text_pole st-ps-picker-search"
                  placeholder="输入名称搜索哪个预设、哪个世界书…"
                  value="${escapeAttr(state.pickerSearch)}"
@@ -8007,7 +8055,7 @@ function renderInsertPositionPickerPopoverHtml(rowsOnly = false) {
 
           ${macroGuardHtml}
 
-          <input type="search"
+          <input type="search" autocomplete="off"
                  class="text_pole st-ps-picker-search"
                  placeholder="搜索 B 里的条目名称，点右侧「插在它前面 / 后面」…"
                  value="${escapeAttr(state.insertPickerSearch)}"
@@ -8595,7 +8643,7 @@ function renderPresetSourcePaneHtml() {
       <div class="st-ps-flat-controls">
         <div class="st-ps-search-zone">
           <div class="st-ps-search-row">
-            <input type="search" class="st-ps-search-in" placeholder="搜索 A 的提示词或正则…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
+            <input type="search" autocomplete="off" class="st-ps-search-in" placeholder="搜索 A 的提示词或正则…" value="${escapeAttr(state.presetSourceSearch)}" data-input="preset-source-search" />
             <select class="st-ps-filter-sel" data-change="preset-filter-select" title="筛选提示词、正则与脚本">
               <option value="custom" ${state.presetSourceFilter === 'custom' ? 'selected' : ''}>全部组件</option>
               ${
@@ -8759,7 +8807,7 @@ function renderWorldbookSourcePaneHtml() {
       <div class="st-ps-flat-controls">
         <div class="st-ps-search-zone">
           <div class="st-ps-search-row">
-            <input type="search" class="st-ps-search-in" placeholder="搜索 A 的标题、触发词或内容…" value="${escapeAttr(state.wbSourceSearch)}" data-input="wb-source-search" />
+            <input type="search" autocomplete="off" class="st-ps-search-in" placeholder="搜索 A 的标题、触发词或内容…" value="${escapeAttr(state.wbSourceSearch)}" data-input="wb-source-search" />
             <select class="st-ps-filter-sel" data-change="wb-filter-select" title="筛选条目">
               <option value="all" ${state.wbSourceFilter === 'all' ? 'selected' : ''}>全部条目</option>
               <option value="constant" ${state.wbSourceFilter === 'constant' ? 'selected' : ''}>常驻蓝灯</option>
@@ -9099,6 +9147,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
                       <button type="button" class="st-ps-ed-link" data-action="toggle-target-preset-enable" data-item-id="${escapeAttr(item.identifier)}">${item.enabled ? '停用此条' : '启用此条'}</button>
                     </div>
                     <div class="st-ps-ed-foot-group">
+                      ${item.isBuiltin ? '' : `<button type="button" class="st-ps-ed-link" data-action="duplicate-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}">复制</button>`}
                       ${
                         item.isBuiltin || isStaged || savedBatch
                           ? ''
@@ -10330,6 +10379,7 @@ function renderDesktopManagePresetRightPane({
           ${renderManageAction('move-draft-preset-item', 'arrow-up', '上移', `data-dir="up" data-item-id="${idAttr}" ${idx === 0 ? 'disabled' : ''}`)}
           ${renderManageAction('move-draft-preset-item', 'arrow-down', '下移', `data-dir="down" data-item-id="${idAttr}" ${idx === orderedItems.length - 1 ? 'disabled' : ''}`)}
           <span class="st-ps-subbar-spacer"></span>
+          ${item.isBuiltin ? '' : renderManageAction('duplicate-draft-preset-item', 'copy', '复制', `data-item-id="${idAttr}"`)}
           ${item.isBuiltin || isStaged || savedBatch ? '' : renderManageAction('delete-draft-preset-item', 'trash-can', '删除', `data-item-id="${idAttr}"`, 'is-danger')}
         </div>
       </div>
@@ -10668,6 +10718,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
                     ${renderManageAction('move-draft-preset-item', 'arrow-down', '下移', `data-dir="down" data-item-id="${escapeAttr(item.identifier)}" ${idx === orderedItems.length - 1 ? 'disabled' : ''}`)}
                     ${renderPresetContentExpandButton(item.identifier, '扩大')}
                     <span class="st-ps-subbar-spacer"></span>
+                    ${item.isBuiltin ? '' : renderManageAction('duplicate-draft-preset-item', 'copy', '复制', `data-item-id="${escapeAttr(item.identifier)}"`)}
                     ${item.isBuiltin || isStaged || savedBatch ? '' : renderManageAction('delete-draft-preset-item', 'trash-can', '删除', `data-item-id="${escapeAttr(item.identifier)}"`, 'is-danger')}
                     <button type="button" class="st-ps-flat-btn" data-action="toggle-target-preset-expand" data-item-id="${escapeAttr(item.identifier)}">收起</button>
                   </div>
@@ -10914,7 +10965,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
           ${historyDrawerHtml}
 
           <div class="st-ps-flat-search">
-            <input type="search" class="text_pole st-ps-search" placeholder="搜索条目、内容或 #行号" value="${escapeAttr(state.manageSearch)}" data-input="manage-search" />
+            <input type="search" autocomplete="off" data-stn-part="search" class="text_pole st-ps-search" placeholder="搜索条目、内容或 #行号" value="${escapeAttr(state.manageSearch)}" data-input="manage-search" />
             <select class="text_pole st-ps-ed-select" data-change="manage-preset-filter">
               <option value="all_ordered" ${state.managePresetFilter === 'all_ordered' ? 'selected' : ''}>全部条目</option>
               <option value="custom_only" ${state.managePresetFilter === 'custom_only' ? 'selected' : ''}>只看自定义条目</option>
@@ -11153,7 +11204,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
         ${historyDrawerHtml}
 
         <div class="st-ps-flat-search">
-          <input type="search" class="text_pole st-ps-search" placeholder="搜索标题、触发词、内容或 #行号" value="${escapeAttr(state.manageSearch)}" data-input="manage-search" />
+          <input type="search" autocomplete="off" data-stn-part="search" class="text_pole st-ps-search" placeholder="搜索标题、触发词、内容或 #行号" value="${escapeAttr(state.manageSearch)}" data-input="manage-search" />
           <select class="text_pole st-ps-ed-select" data-change="manage-wb-filter">
             <option value="all" ${state.manageWbFilter === 'all' ? 'selected' : ''}>全部条目 (${orderedItems.length})</option>
             <option value="constant" ${state.manageWbFilter === 'constant' ? 'selected' : ''}>常驻蓝灯</option>
@@ -15564,6 +15615,20 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+    if (action === 'duplicate-draft-preset-item') {
+      ev.stopPropagation();
+      const draft = state.presetDraft;
+      const id = duplicatePresetDraftPrompt(draft?.data, actionEl.getAttribute('data-item-id'));
+      if (!id) return;
+      draft.dirty = true;
+      state.expandedTargetPresetIds.add(id);
+      state.justInsertedPresetIds = new Set([id]);
+      ensureTargetGroupsExpandedForIds([id]);
+      if (state.workspaceView === 'manage') state.managePresetSelected = { type: 'entry', id };
+      state.pendingScrollToInserted = true;
+      renderWorkbenchModal();
+      return;
+    }
     if (action === 'delete-draft-preset-item') {
       ev.stopPropagation();
       const id = actionEl.getAttribute('data-item-id');
@@ -17117,4 +17182,4 @@ export async function openStandaloneStitcherModal(initialMode = 'preset', target
   await openWorkbenchModal(initialMode);
 }
 
-export { ensureValidWorldbookObject, attachPromptIdsToTargetBaibaiGroup, buildPresetGroupingModel, detachPromptIdsFromTargetBaibaiGroup, dropPresetItemsIntoGroup, extractPresetInspectItems, extractWorldbookInspectItems, getWbViewUids, movePresetGroupBlock, stepPresetItemInGroupedOrder };
+export { duplicatePresetDraftPrompt, ensureValidWorldbookObject, attachPromptIdsToTargetBaibaiGroup, buildPresetGroupingModel, detachPromptIdsFromTargetBaibaiGroup, dropPresetItemsIntoGroup, extractPresetInspectItems, extractWorldbookInspectItems, getWbViewUids, movePresetGroupBlock, stepPresetItemInGroupedOrder };

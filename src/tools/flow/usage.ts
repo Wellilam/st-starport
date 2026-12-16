@@ -1,3 +1,6 @@
+import { fufuReady } from '../../look/fufuPalette';
+import { renderPaperFloor } from './paperFloor';
+import { installFufuPet, pet } from '../../look/fufuPet';
 import { floorVisible, setFloorVisible, restoreFloorDisplay, installFloorDisplay, type FloorField } from './floorDisplay';
 /**
  * 信息流 › 用量：记下每条回复的用量和用时，生成时显示星航状态栏和计时，写完在聊天里显示一行。
@@ -7,7 +10,7 @@ import { floorVisible, setFloorVisible, restoreFloorDisplay, installFloorDisplay
  * - 写进消息是在 MESSAGE_RECEIVED 里（酒馆等它跑完才存档），所以不用为它多存一次聊天。
  * - 收到每一段字时只比一下长度；页面每秒改一次字，只在生成时。星航状态栏不动，只有那一行字上扫一道光（CSS）。
  */
-import { effect, signal } from '@preact/signals';
+import { effect, signal, untracked } from '@preact/signals';
 import { lookShown } from '../../look/look';
 import { getCompatStorage, readCompatUsage } from '../../core/legacyCompat';
 import { estimateTokens } from '../../core/text';
@@ -38,7 +41,7 @@ export const costOn = (): boolean => settings().showCost !== false;
 
 function setDisplay(key: FloorField, value: boolean) {
   setFloorVisible(key, value);
-  if (key === 'timer' || key === 'tokens') renderAll();
+  if (fufuReady.peek() || key === 'timer' || key === 'tokens') renderAll();
   usageTick.value++;
 }
 
@@ -56,6 +59,7 @@ interface Gen {
   clock: GenClock;
   /** 这一轮的正文请求已经认领了（后面的请求算插件在后台发的） */
   claimed: boolean;
+  requestFailed?: boolean;
   usage: Promise<ReplyUsage | null> | null;
   textLen: number;
   thinkLen: number;
@@ -191,7 +195,10 @@ function wrapFetch(): void {
     if (!GEN_URL.test(url)) return p;
     // 这一轮的提示词拼好后的第一个请求算正文；之前和之后的（总结、配图标签、回复建议…）算插件在后台发的
     const main = cur && !cur.claimed && mainPromptAt >= cur.clock.start ? cur : null;
-    if (main) main.claimed = true;
+    if (main) {
+      main.claimed = true;
+      if (pet) void p.then(r=>{main.requestFailed=!r.ok},()=>{main.requestFailed=true});
+    }
     const plugin = main ? '' : callerPlugin();
     const t0 = Date.now();
     const usage = p.then(readFrom, () => null);
@@ -205,6 +212,7 @@ function onStart(type: string, params: Any, dryRun: boolean): void {
   if (dryRun || params?.quiet_prompt || type === 'quiet' || type === 'impersonate') return;
   const now = Date.now();
   cur = { clock: { start: now, thinkAt: null, writeAt: null, lastAt: now }, claimed: false, usage: null, textLen: 0, thinkLen: 0, endAt: null, type, startLen: ctx().chat?.length ?? 0, stopped: false, expired: false, hiddenAt: null, send: undefined, ...lastReply() };
+  pet?.start(cur);
   if (ticker) clearInterval(ticker);
   ticker = setInterval(paintRow, 1000);
   paintRow();
@@ -248,6 +256,7 @@ function stopTicker(): void {
 
 /** 酒馆点停止时先发「生成结束」再发「停止」：所以这里不看是不是已经结束了 */
 function onStop(): void {
+  pet?.cancel();
   if (cur) cur.stopped = true;
   onEnd();
 }
@@ -256,6 +265,7 @@ function onEnd(): void {
   if (!cur || cur.endAt) return;
   const g = cur;
   g.endAt = Date.now();
+  if (!g.stopped) pet?.end(g,!!g.requestFailed);
   stopTicker();
   const i = genIndex(g);
   if (i >= 0) renderOne(i);
@@ -272,6 +282,7 @@ async function onReceived(id: unknown, type: unknown): Promise<void> {
   const m = ctx().chat?.[i];
   // 只认这一轮写的那一楼（新加的，或者重新生成 / 继续的那一楼）
   if (!m || m.is_user || !(i >= g.startLen || ['swipe', 'regenerate', 'continue'].includes(g.type))) return;
+  if(!g.stopped)pet?.received(g,!m.is_system && !!String(m.mes??'').trim() && !g.requestFailed);
   cur = null;
   stopTicker();
   const end = g.endAt ?? Date.now();
@@ -564,6 +575,17 @@ function renderFloor(id: number, el = document.querySelector(`#chat > .mes[mesid
   // The last reply may have a bottom status bar instead of a usage button.
   // Publish the value before that branch, also when the native counter is disabled.
   const builtIn = lookShown();
+  if (fufuReady.peek() && !system) {
+    el.removeAttribute('data-stm-count');
+    if (old && !old.hasAttribute('data-paper-field')) old.remove();
+    renderPaperFloor(el, id, m, busy);
+    return;
+  }
+  const paper = el.querySelector('.ch_name .stn-mes-meta[data-paper-fields]');
+  if (paper) {
+    paper.querySelectorAll(':scope > [data-paper-field]').forEach(n => n.remove());
+    paper.removeAttribute('data-paper-fields');
+  }
   const stats = !busy && !system && builtIn ? completedStats(m, timerOn(), tokensOn()) : null;
   if (builtIn) {
     const count = stats?.count ?? '';
@@ -574,7 +596,7 @@ function renderFloor(id: number, el = document.querySelector(`#chat > .mes[mesid
   const header = block?.querySelector(':scope > .ch_name');
   const name = header?.querySelector('.alignItemsBaseline');
   if (!parts.length || !block) { old?.remove(); return; }
-  const line = old ?? document.createElement('button');
+  const line = old && !old.hasAttribute('data-paper-field') ? old : document.createElement('button');
   line.type = 'button';
   line.className = LINE;
   if (name) {
@@ -629,6 +651,7 @@ export async function openRouterBalance(): Promise<{ remaining: number; total: n
 // ---------------------------------------------------------------- 装上 ---
 
 export function installUsage(): void {
+  installFufuPet();
   wrapFetch();
   const c = ctx();
   const es = c.eventSource;
@@ -674,8 +697,17 @@ export function installUsage(): void {
   window.jQuery?.(document).on('input', '#mesIDDisplayEnabled, #messageTimestampsEnabled, #messageTimerEnabled, #messageTokensEnabled', () => setTimeout(() => { renderAll(); usageTick.value++; }, 0));
   setTimeout(renderAll, 500);
   // 换了美化（星航适配美化 ↔ 别人做的）：每楼那一行和星航状态栏换位置
-  let shownBefore = lookShown();
-  effect(() => { if (lookShown() !== shownBefore) { shownBefore = lookShown(); restoreFloorDisplay(); renderAll(); usageTick.value = usageTick.peek() + 1; } });
+  let previousLayout = '';
+  effect(() => {
+    const layout = fufuReady.value ? 'paper' : lookShown() ? 'builtin' : 'external';
+    if (layout === previousLayout) return;
+    previousLayout = layout;
+    untracked(() => {
+      restoreFloorDisplay();
+      renderAll();
+      usageTick.value = usageTick.peek() + 1;
+    });
+  });
   // 点每一楼的用量那一行、或者星航状态栏那一行：打开聊天工具箱的「花费明细」，看这一楼那一轮
   document.getElementById('chat')?.addEventListener('click', (e) => {
     const hit = (e.target as Element | null)?.closest?.(`.${LINE}, .${LIVE}`);

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.12.js",
-  "css": "dist/style-3.5.12.css",
+  "js": "dist/entry-3.5.13.js",
+  "css": "dist/style-3.5.13.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.12",
+  "version": "3.5.13",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复星绘副 API 调用、分镜模式和原图下载后缀，支持多人独立负面词与站位控制，导入预设时仅在勾选后切换。"
+  "stn_whats_new": "星绘接入 NAI 副 API 管理，支持自动选择酒馆代发或浏览器直连，保留 V5 与多张精准参考。修复查询额度时反复弹出酒馆登录框的问题，官方同账号优先由酒馆查询。新增主题商店，优化芙芙主题的手机与平板布局，默认正文字号调整为 17px。"
 }

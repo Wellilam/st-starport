@@ -1,3 +1,5 @@
+import { MenuHead, MenuOpt } from '../MenuOption';
+export { MenuHead, MenuOpt } from '../MenuOption';
 import { SearchField } from '../SearchField';
 import { ApiSearch } from './ApiV5Parts';
 /**
@@ -165,7 +167,7 @@ export function Popup({ title, placeholder, open, onClose, above, top, head, opt
       {children}
       {open && sheet(<>
         {!inline && <div class="stn-menu-scrim" onClick={onClose} />}
-        <div class="stn-menu" role="listbox" aria-label={title} ref={sheetRef}>
+        <div data-stn-part="menu" class="stn-menu" role="listbox" aria-label={title} ref={sheetRef}>
           {!inline && <div class="stn-menu-title">{title}<button type="button" class="stn-iconbtn" aria-label="关闭" onClick={onClose}><i class="fa-solid fa-xmark" /></button></div>}
           {above}
           {(options?.length ?? 0) > 8 && <ApiSearch placeholder={placeholder ?? `搜${title}名字`} value={q} onChange={setQ} />}
@@ -182,17 +184,6 @@ export function Popup({ title, placeholder, open, onClose, above, top, head, opt
   );
 }
 
-export function MenuOpt({ title, sub, lead, wideLead, trail, selected, disabled, onPick }: { title: ComponentChildren; sub?: string; lead?: string; wideLead?: boolean; trail?: ComponentChildren; selected?: boolean; disabled?: boolean; onPick: () => void }) {
-  return (
-    <button type="button" role="option" aria-selected={!!selected} aria-disabled={disabled || undefined} disabled={disabled} class={`stn-menu-opt ${selected ? 'cur' : ''}`} onClick={onPick}>
-      <span class="stn-menu-tick">{selected && <i class="fa-solid fa-check" aria-hidden="true" />}</span>
-      {lead && <img class={`stn-pick-lead ${wideLead ? 'wide' : ''}`} src={lead} alt="" />}
-      <span class="stn-menu-t">{title}{sub && <small>{sub}</small>}</span>
-      {trail}
-    </button>
-  );
-}
-export const MenuHead = ({ children }: { children: ComponentChildren }) => <div class="stn-menu-head">{children}</div>;
 const MenuLine = () => <div class="stn-menu-line" />;
 /** 菜单里的一个动作（不是选项）：左边灰色图标。 */
 export function MenuAct({ icon, title, sub, onPick }: { icon: string; title: string; sub?: string; onPick: () => void }) {
@@ -230,7 +221,7 @@ export function FoldSection({ title, summary, tone, action, defaultOpen = false,
   useEffect(() => { if (want) { setOpen(true); ref.current?.scrollIntoView({ block: 'start' }); } }, [want]);
   const can = !!children;
   return (
-    <section ref={ref} class="stn-card-section stn-setup stn-fold">
+    <section ref={ref} data-stn-part="card" class="stn-card-section stn-setup stn-fold">
       <div class={`stn-fold-head ${can ? 'can' : ''}`} role={can ? 'button' : undefined} tabIndex={can ? 0 : undefined} aria-expanded={can ? open : undefined}
         onClick={() => can && setOpen(!open)} onKeyDown={(e) => { if (can && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setOpen(!open); } }}>
         <h3 class="stn-card-section-title">{title}</h3>

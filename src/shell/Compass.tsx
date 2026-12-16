@@ -28,7 +28,7 @@ const paths = {
   edit: 'M3 21l1-6L17 2l5 5L9 20z M14 5l5 5',
 };
 function Icon({ id }: { id: CompassKey | 'edit' }) {
-  return <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none"
+  return <svg data-module={id} width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none"
     stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
     {id === 'hub' ? <>
       <circle cx="12" cy="12" r="10.5" stroke-width="1.4" />
@@ -173,6 +173,7 @@ export function Compass({ prefs, shell, onChange, onOpen }: Props) {
         if (!d || e.pointerId !== d.id) return;
         const x = e.clientX - d.x, y = e.clientY - d.y;
         if (!d.moved && Math.hypot(x, y) < (e.pointerType === 'touch' ? 12 : 7)) return;
+        if (!d.moved) e.currentTarget.dataset.dragging = 'true';
         d.moved = true;
         const dx = Math.max(d.area.left - d.pin.left, Math.min(x, d.area.right - d.pin.right));
         const dy = Math.max(d.area.top - d.pin.top, Math.min(y, d.area.bottom - d.pin.bottom));
@@ -181,12 +182,14 @@ export function Compass({ prefs, shell, onChange, onOpen }: Props) {
       onLostPointerCapture={e => {
         if (drag.current?.id !== e.pointerId) return;
         drag.current = undefined;
+        delete e.currentTarget.dataset.dragging;
         e.currentTarget.style.translate = '';
       }}
       onPointerUp={e => {
         const d = drag.current;
         if (!d || e.pointerId !== d.id) return;
         drag.current = undefined;
+        delete e.currentTarget.dataset.dragging;
         e.currentTarget.style.translate = '';
         if (d.moved) {
           ignoreClick.current = true;
@@ -203,7 +206,7 @@ export function Compass({ prefs, shell, onChange, onOpen }: Props) {
         if (ignoreClick.current && e.detail) { ignoreClick.current = false; return; }
         setMode('rail');
       }}><CompassDial floating={floating} /></button>}
-    {mode === 'rail' && <nav class="sp-rail" aria-label="快捷入口">
+    {mode === 'rail' && <nav class="sp-rail" data-stn-part="rail" aria-label="快捷入口">
       <div class="sp-shortcuts">
         {prefs.items.filter(id => available.includes(id)).map(id =>
           <button type="button" key={id} data-entry={id}
@@ -235,7 +238,7 @@ function Editor({ selected, available, done }: {
     return () => el.close();
   }, []);
 
-  return <dialog class="sp-editor" aria-label="编辑快捷入口" ref={dialog}
+  return <dialog class="sp-editor" data-stn-part="drawer" aria-label="编辑快捷入口" ref={dialog}
     onCancel={e => { e.preventDefault(); done(); }}
     onClick={e => { if (e.target === e.currentTarget) done(); }}>
     <div class="sp-edit-wrap">
@@ -288,7 +291,7 @@ function Editor({ selected, available, done }: {
           </button>
         </div>)}
         <div class="sp-section sp-compass-add-section"><b>可添加</b>不必填满所有位置</div>
-        <label class="sp-filter"><Icon id="search"/><SearchField type="search" aria-label="搜索其他入口" placeholder="搜索其他入口" value={q}
+        <label class="sp-filter" data-stn-part="search-box"><Icon id="search"/><SearchField type="search" aria-label="搜索其他入口" placeholder="搜索其他入口" value={q}
           onSearch={setQ}/></label>
         <div class="sp-options">
           {choices.map(id => <button key={id} type="button" aria-label={'添加' + compassItems[id]}

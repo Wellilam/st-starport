@@ -6678,6 +6678,14 @@ html.stn-look .stm-sel-pill-act > :is(.stm-sel-pill-star, .stm-sel-pill-pal, .st
   margin-top: 5px;
 }
 
+.stm-card-hero :is(.stm-card-hero-name, .stm-card-hero-meta, .stm-hero-tag) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.stm-card-hero-top .stm-card-more-wrap { flex: none; align-self: flex-start; }
+.stm-card-hero-acts > .stm-ghost-pill { flex: 1 0 auto; min-height: 32px; justify-content: center; }
+
 .stm-ghost-pill {
   display: inline-flex;
   align-items: center;
@@ -7398,6 +7406,37 @@ html.stm-slider-peeking .stn-panel {
 .stm-fate-dialog {
   width: min(500px, calc(100dvw - 24px)) !important;
   max-height: min(88dvh, 720px) !important;
+  box-sizing: border-box;
+}
+.stm-fate-dialog .stm-modal-title { white-space: nowrap; flex: 0 0 auto; }
+.stm-fate-dialog .stm-modal-title > i { color: var(--accent, #5b8def); }
+.stm-fate-dialog .stm-modal-head-right { flex: none; }
+.stm-fate-dialog .stm-mini-seg button { white-space: nowrap; }
+.stm-fate-dialog .stm-fate-body { overscroll-behavior: contain; min-height: 0; }
+.stm-fate-dialog .stm-fate-body > * { flex-shrink: 0; min-width: 0; }
+.stm-fate-dialog :is(.stm-fate-spot-name,.stm-fate-blurb,.stm-fate-trio-caption,.stm-greet-grp) {
+  max-width: 100%; overflow-wrap: anywhere;
+}
+@media (max-width: 450px) {
+  .stm-fate-dialog .stm-modal-head {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px 6px; padding: 10px 12px 8px;
+  }
+  .stm-fate-dialog .stm-modal-title { gap: 6px; }
+  .stm-fate-dialog .stm-modal-head-right { display: contents; }
+  .stm-fate-dialog .stm-mini-seg { grid-row: 2; grid-column: 1 / -1; }
+  .stm-fate-dialog .stm-mini-seg button { flex: 1; min-height: 31px; }
+  .stm-fate-dialog .stm-fate-body { padding: 10px 11px 13px; gap: 9px; }
+  .stm-fate-dialog .stm-fate-trio-grid { gap: 6px; }
+  .stm-fate-dialog .stm-fate-foot { gap: 5px; }
+  .stm-fate-dialog .stm-fate-btn { min-width: 0; padding-inline: 3px; gap: 4px; }
+  .stm-card-inspector .stm-card-hero-acts > .stm-ghost-pill { padding-inline: 5px; gap: 4px; }
+  .stm-insp-rules .stn-fold-head { gap: 6px; flex-wrap: wrap; }
+  .stm-insp-rules .stn-fold-head .stn-fold-sum { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 359px) {
+  .stm-fate-dialog .stm-fate-foot .stm-fate-btn > i,
+  .stm-card-inspector .stm-card-hero-acts > .stm-ghost-pill > i { display: none; }
 }
 
 .stm-modal-head {
@@ -7966,14 +8005,10 @@ html.stm-slider-peeking .stn-panel {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 
-.stm-greet-card.is-now {
-  border-color: color-mix(in srgb, var(--acc, #5b8def) 46%, transparent);
-  background: color-mix(in srgb, var(--acc, #5b8def) 5%, var(--g2));
-}
-
+.stm-greet-card.is-now,
 .stm-api-card.is-active {
-  border-color: color-mix(in srgb, #2fbf8f 52%, transparent);
-  background: color-mix(in srgb, #2fbf8f 7%, var(--g2));
+  border-color: color-mix(in srgb, var(--accent, var(--acc, currentColor)) 46%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--acc, currentColor)) 5%, var(--g2));
 }
 
 .stm-regex-card.is-off {
@@ -8066,8 +8101,8 @@ html.stm-slider-peeking .stn-panel {
 .stm-greet-now {
   padding: 1px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, #2fbf8f 18%, transparent);
-  color: #2fbf8f;
+  background: color-mix(in srgb, var(--accent, currentColor) 18%, transparent);
+  color: var(--accent, currentColor);
   font-size: 11px;
   font-weight: 600;
 }
@@ -8243,6 +8278,20 @@ html.stm-slider-peeking .stn-panel {
   font-variant-numeric: tabular-nums;
 }
 
+.stm-slider-grid.stm-reading-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+}
+.stm-reading-control { min-width: 0; }
+.stm-reading-control .stm-slider-head { gap: 6px; flex-wrap: wrap; }
+.stm-reading-control .stm-slider-head > span:first-child { flex: 1; white-space: nowrap; }
+.stm-reading-control .stm-slider-head > span:last-child { width: 1.6em; }
+.stm-reading-control .stm-slider-head input.stm-reading-number {
+  box-sizing: border-box; width: 6em !important; max-width: 52%; min-width: 0;
+  height: 34px; padding: 4px 6px !important; margin: 0; border-radius: 9px;
+  text-align: center; font-size: 16px; font-variant-numeric: tabular-nums;
+}
+.stm-reading-number::placeholder { font-size: 13px; color: var(--t2); }
+.stm-reading-control [role="alert"] { color: var(--stnd-danger, #bd4655); }
 .stm-slider-item input[type="range"] {
   -webkit-appearance: none !important;
   appearance: none !important;
@@ -13787,6 +13836,25 @@ html.stn-look .stn-theme-undo-bar {
   border-radius: 14px;
 }
 .stm-api-v5-card > header + * { margin-top: 10px; }
+.stm-api-v5 .stm-api-subtabs-row.stm-connection-modes { flex-wrap: wrap; row-gap: 5px; }
+.stm-nai-library { container-type: inline-size; }
+.stm-connection-modes .stm-chip-btn { white-space: nowrap; }
+.stm-nai-library .stm-api-v5-caption { line-height: 1.5; margin-block: 8px; }
+.stm-nai-library .stm-api-v5-info small { overflow-wrap: anywhere; }
+.stm-nai-library .stm-api-v5-actions { max-width:100%; }
+.stm-nai-library summary { cursor: pointer; padding: 9px 0; font-weight: 600; }
+.stm-nai-library .stm-api-v5-row { flex-wrap: wrap; }
+.stm-nai-library .stm-api-v5-info { flex: 1 1 145px; }
+.stm-nai-library .stm-api-v5-row > .stm-api-v5-actions { margin-inline-start:auto; }
+.stm-nai-binding { display: grid; gap: 5px; min-width: 0; margin-block: .5em; overflow-wrap: anywhere; }
+.stm-nai-binding > .stm-api-v5-between { flex-wrap: wrap; }
+.stm-nai-binding > small { line-height: 1.55; color: var(--t2, inherit); }
+.stm-nai-binding > .stm-nai-key-hint { color: inherit; padding: 7px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--warn, #e5a93c) 12%, transparent); }
+@container (max-width: 300px) {
+  .stm-nai-library .stm-api-v5-row > .stm-api-v5-info { flex-basis: 100%; }
+  .stm-nai-library .stm-api-v5-row { gap: 4px; }
+}
 .stm-api-v5-card > .stm-sub-tabs { --t2: var(--api-muted); --hair: var(--api-line); }
 .stm-api-v5-card :is(b, strong), .stm-api-v5-dialog :is(b, strong) { color: inherit; }
 .stm-api-v5-card small, .stm-api-v5-dialog small, .stm-api-v5-caption { color: var(--api-muted); }
@@ -13969,7 +14037,8 @@ html.stn-look .stn-theme-undo-bar {
   margin: auto;
   border: 1px solid var(--api-border);
   border-radius: 15px;
-  background: var(--api-panel);
+  /* A host's secondary tint can be translucent before its surface palette loads. */
+  background: linear-gradient(var(--api-panel),var(--api-panel)), var(--stm-surface-1, var(--stnd-bg1, #181f2c));
   color: var(--api-text);
   text-shadow: none;
 }

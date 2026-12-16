@@ -1,0 +1,28 @@
+.stm-shop{padding:8px 12px 20px;display:grid;gap:8px;min-width:0;overflow:auto;max-height:76dvh}
+.stm-shop .stm-shop-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;text-align:left;width:100%}
+.stm-shop small{display:block;font-size:12px;color:var(--stnd-text2);line-height:1.6;overflow-wrap:anywhere}
+.stm-shop .stm-shop-row .stn-btn{flex:none;min-width:70px}
+.stm-shop button:disabled{opacity:.48;cursor:not-allowed}
+.stm-shop .stm-shop-title,.stm-shop-images button{color:inherit;background:none;border:0;box-shadow:none;cursor:pointer}
+.stm-shop-title b{font-size:16px;overflow-wrap:anywhere}
+.stm-shop-images{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.stm-shop-images button{padding:0}
+.stm-shop-images img{width:100%;border-radius:8px;display:block}
+.stm-shop-zoom{position:absolute;inset:0;background:#15191de6;z-index:10;display:grid;place-items:center;border:0}
+.stm-shop-zoom img{max-width:100%;max-height:70dvh;height:100%;object-fit:contain}
+.stm-shop .stm-shop-preview{position:relative;display:grid;place-items:center;min-width:0;width:100%;aspect-ratio:3/7;border-radius:8px;background:var(--stnd-bg2,#8881);overflow:hidden}
+.stm-shop .stm-shop-preview:disabled{opacity:1}
+.stm-shop .stm-shop-preview small{padding:5px;text-align:center}
+.stm-shop .stm-shop-preview img{position:absolute;inset:0;height:100%;object-fit:contain}
+.stm-shop-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#c34242;margin:0 3px;vertical-align:super}
+.stm-shop-backup{display:flex;align-items:center;gap:6px;flex-wrap:wrap;cursor:pointer}
+.stm-shop-backup small{flex-basis:100%}
+.stm-shop-version{border-top:1px dashed var(--stnd-hairline);padding:6px 0;min-width:0}
+.stm-shop-version .stm-shop-row{flex-wrap:wrap;gap:6px}
+.stm-shop-version .stm-shop-row span{flex:1 1 105px}
+.stm-shop-version summary{cursor:pointer;font-size:13px;padding:6px 0}
+.stm-shop-version details small{white-space:pre-wrap}
+@media(max-width:360px){
+ .stm-shop-version .stm-shop-row span{flex-basis:100%}
+ .stm-shop-version .stm-shop-row .stn-btn{flex:1 1 auto}
+}
