@@ -3,13 +3,14 @@ import { useState } from 'preact/hooks';
 import { ctx, settings, saveSettings, toast } from '../st/st';
 import { collectReplies, defaultComposer, insertion, type KeyItem, type Reply } from '../core/composer';
 import { ApiDialog, ApiSearch } from '../ui/pages/ApiV5Parts';
+import { AppearanceFold, AppearanceFoldActions } from '../ui/pages/AppearanceFold';
 import { Section } from '../ui/pages/parts';
-import { CheckRow } from '../ui/common';
+import { CheckRow, SegmentChoices } from '../ui/common';
 import './composer.css';
 import { openImagePicker } from './chatVision';
 
-const actions = ['快捷回复', '输入助手', '发图片', '设置'] as const;
-type Tab = Exclude<typeof actions[number], '发图片'>;
+const tabs = [['快捷回复','快捷回复'],['输入助手','输入助手'],['设置','设置']] as const;
+type Tab = typeof tabs[number][0];
 const root = document.createElement('div');
 const narrow = matchMedia('(max-width: 1000px)');
 const prefs = () => settings().composer ??= defaultComposer();
@@ -117,6 +118,7 @@ function Composer({ initial }: { initial: Tab }) {
   const replies = tab === '输入助手' ? [] : collectReplies(window as Parameters<typeof collectReplies>[0],
     id => c.eventSource.emit(id), c.extensionSettings.LittleWhiteBox);
   const groups = [...new Set([...p.order, ...replies.map(r => r.group)])].filter(g => replies.some(r => r.group === g));
+  const filtering = onlyStars || !!query.trim();
   const shown = replies.filter(r => !p.hiddenGroups.includes(r.group) && (!onlyStars || p.favorites.includes(r.id))
     && (r.group + ' ' + r.label).toLowerCase().includes(query.trim().toLowerCase()));
   function toggle(list: string[], id: string) {
@@ -140,32 +142,34 @@ function Composer({ initial }: { initial: Tab }) {
   }
   const btn = 'stn-btn stn-btn-small';
   const showImage = settings().chatVisionQuickBtn !== false;
-  return <ApiDialog title="输入与快捷回复" onClose={close}>
-    <div class="stn-composer">
-      <div class="stn-composer-tabs">{actions.map(t => t === '发图片'
-        ? showImage && <button type="button" class={btn} onClick={() => { close(); openImagePicker(); }}>
-            <i class="fa-solid fa-image" aria-hidden="true" /> {t}
-          </button>
-        : <button type="button" class={btn + (tab === t ? ' stn-btn-primary' : '')} aria-pressed={tab === t} onClick={() => setTab(t)}>{t}</button>)}</div>
+  return <ApiDialog title="输入与快捷回复" onClose={close}
+    headerAction={showImage && <button type="button" class="link" data-stn-action="text"
+      onClick={() => { close(); openImagePicker(); }}>
+      <i class="fa-solid fa-image" aria-hidden="true" /> 发图片
+    </button>}>
+    <div class="stn-composer" data-fold-scope="replies">
+      <SegmentChoices label="输入与快捷回复分类" options={tabs} value={tab} onSelect={setTab}/>
       {tab === '快捷回复' && <>
         <div class="stn-composer-line">
           <ApiSearch value={query} onChange={search} placeholder="搜索回复或分组" />
-          <button class={btn + (onlyStars ? ' stn-btn-primary' : '')} aria-pressed={onlyStars} onClick={() => filterStars(!onlyStars)}>收藏</button>
+          <button class={'stm-pill' + (onlyStars ? ' active' : '')} data-stn-action="choice" aria-pressed={onlyStars} onClick={() => filterStars(!onlyStars)}>收藏</button>
         </div>
+        {shown.length > 0 && <AppearanceFoldActions/>}
         {!shown.length && <Section title={query ? '没有匹配的回复' : onlyStars ? '还没有收藏' : '暂无可用回复'}
           hint={onlyStars ? '点击回复旁的星标即可收藏。' : '检查分组显示设置，或在酒馆启用快捷回复集。'}>{null}</Section>}
         {groups.map(g => {
           const rows = shown.filter(r => r.group === g).sort((a,b) => Number(p.favorites.includes(b.id)) - Number(p.favorites.includes(a.id)));
-          return rows.length > 0 && <Section key={g} title={g} tag={<small> · {rows.length} 项</small>}>
+          return rows.length > 0 && <AppearanceFold key={g} id={'qr:' + g}
+            title={g} summary={rows.length + ' 项'} temporary={filtering}>
             <div class="stn-composer-grid">{rows.map(r => {
               const star = p.favorites.includes(r.id);
               return <div key={r.id}>
                 <button class={btn} onClick={() => void run(r)}>{r.label}</button>
-                <button class="stm-api-v5-icon-button" aria-label={(star ? '取消收藏' : '收藏') + r.label}
-                  aria-pressed={star} onClick={() => toggle(p.favorites, r.id)}>{star ? '★' : '☆'}</button>
+                <button class="stm-api-v5-icon-button" data-stn-part="icon" aria-label={(star ? '取消收藏' : '收藏') + r.label}
+                 aria-pressed={star} onClick={() => toggle(p.favorites, r.id)}>{star ? '★' : '☆'}</button>
               </div>;
             })}</div>
-          </Section>;
+          </AppearanceFold>;
         })}
       </>}
       {tab === '输入助手' && <>
@@ -186,10 +190,10 @@ function Composer({ initial }: { initial: Tab }) {
             <button class={btn} onClick={() => startEdit(i)}>编辑</button>
           </div>)}
         </Section> : <Section title={edit < 0 ? '新增短语' : '编辑按键'}>
-          <label>按钮名称<input class="stn-input" value={draft.label} onInput={e => setDraft({ ...draft, label: e.currentTarget.value })} /></label>
-          {draft.custom && (['before','after'] as const).map(field => <label>{field === 'before' ? '光标前' : '光标后（可留空）'}
-            <textarea class="stn-input" value={draft[field]} onInput={e => setDraft({ ...draft, [field]: e.currentTarget.value })} /></label>)}
-          <label>快捷键<input class="stn-input" readOnly placeholder="按 Ctrl、Alt 或 Meta 加其他键，退格清除" value={draft.shortcut || ''}
+          <label class="stn-field">按钮名称<input class="text_pole" data-stn-part="field" value={draft.label} onInput={e => setDraft({ ...draft, label: e.currentTarget.value })} /></label>
+          {draft.custom && (['before','after'] as const).map(field => <label class="stn-field">{field === 'before' ? '光标前' : '光标后（可留空）'}
+            <textarea class="text_pole" data-stn-part="field" value={draft[field]} onInput={e => setDraft({ ...draft, [field]: e.currentTarget.value })} /></label>)}
+          <label class="stn-field">快捷键<input class="text_pole" data-stn-part="field" readOnly placeholder="按 Ctrl、Alt 或 Meta 加其他键，退格清除" value={draft.shortcut || ''}
             onKeyDown={e => {
               if (['Tab','Escape'].includes(e.key)) return;
               e.preventDefault();
@@ -205,7 +209,7 @@ function Composer({ initial }: { initial: Tab }) {
               setEdit(null); save();
             }}>保存</button>
             <button class={btn} onClick={() => setEdit(null)}>取消</button>
-            {draft.custom && edit >= 0 && <button class={btn} onClick={() => { p.keys.splice(edit, 1); setEdit(null); save(); }}>删除</button>}
+            {draft.custom && edit >= 0 && <button class={btn + ' stn-btn-danger danger'} onClick={() => { p.keys.splice(edit, 1); setEdit(null); save(); }}>删除</button>}
           </div>
         </Section>}
       </>}
@@ -213,12 +217,8 @@ function Composer({ initial }: { initial: Tab }) {
         <Section title="发送栏" hint="关闭入口后，仍可从星港的快捷入口设置打开此面板。">
           <CheckRow label="启用输入与快捷回复" detail="在输入框旁固定显示键盘按钮。" checked={p.enabled}
             onChange={v => { p.enabled = v; save(); }} />
-          <div class="stn-composer-line">按钮位置
-            {(['left', 'right'] as const).map(side => <button type="button" class={btn + ((p.side ?? 'right') === side ? ' stn-btn-primary' : '')}
-              aria-pressed={(p.side ?? 'right') === side} onClick={() => { p.side = side; save(); }}>
-              {side === 'left' ? '输入框左侧' : '输入框右侧'}
-            </button>)}
-          </div>
+          <SegmentChoices label="按钮位置" options={[['left','输入框左侧'],['right','输入框右侧']] as const}
+            value={p.side ?? 'right'} onSelect={side => { p.side = side; save(); }}/>
           <CheckRow label="在弹窗中显示「发图片」" detail="关闭后仍可粘贴图片或使用酒馆附件。" checked={showImage}
             onChange={v => { settings().chatVisionQuickBtn = v; save(); }} />
           <CheckRow label="在输入框上方显示快捷回复" detail="关闭时，点键盘按钮查看快捷回复和脚本指令。符号栏可单独开启。"

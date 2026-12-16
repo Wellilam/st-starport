@@ -734,13 +734,13 @@ def check_fold(tab,busy):
 
 def check_reading_numbers(tab,preview):
     # Pointer events cover mouse and touch. Other controls must leave the
-    # panel opaque, including controls that open a native colour picker.
+    # panel opaque, including the inline color spectrum and hex fields.
     assert tab.evaluate("""()=>{
       const root=document.documentElement, peeking=()=>root.classList.contains('stm-slider-peeking');
-      const inputs=document.querySelectorAll('.stm-studio-stack input:is([type=range],[type=color])');
+      const inputs=document.querySelectorAll('.stm-studio-stack input:is([type=range],[type=color],.stm-color-code)');
       const size=document.querySelector('[aria-label=正文字号滑杆]');
       const fire=(el,type,id=1)=>el.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:id,isPrimary:true,pointerType:'touch'}));
-      if(!size||inputs.length<8)return false;
+      if(!size||inputs.length<10||document.querySelectorAll('.stm-studio-stack .stm-color-code').length!==3)return false;
       for(const input of inputs){
         fire(input,'pointerdown');
         const during=peeking();
@@ -915,3 +915,117 @@ def check_host_dialog(tab,touch,preview):
     assert not modal.count() and field.input_value()=='120' and field.evaluate('e=>e===document.activeElement')
     popup.get_by_role('button',name='取消').click()
     assert not popup.count() and not modal.count(),'取消后还留有选择器或父弹窗'
+
+
+def check_appearance_folds(tab, photo):
+    page = tab.locator('.stm-looks-subpage')
+    def switch(name):
+        page.get_by_role('tab', name=name, exact=True).click()
+    def opened():
+        return page.locator('details[data-studio-fold][open]').evaluate_all('els=>els.map(e=>e.dataset.studioFold)')
+    def toggle(key):
+        page.locator(f'[data-studio-fold="{key}"] > summary').click()
+    def all_folds(want):
+        action = page.get_by_role('button', name='全部展开' if want else '全部收起', exact=True)
+        if tab.evaluate("matchMedia('(pointer:coarse)').matches"):
+            action.tap()
+        else:
+            action.click()
+        assert action.evaluate('''button=>{
+            const s=getComputedStyle(button);
+            return s.backgroundColor==='rgba(0, 0, 0, 0)' && s.backgroundImage==='none' && s.boxShadow==='none';
+        }'''), '折叠操作不应留下色块'
+        assert len(opened()) == (page.locator('details[data-studio-fold]').count() if want else 0)
+    all_folds(False)
+    toggle('ink')
+    toggle('accent')
+    assert opened()==['ink','accent']
+    toggle('ink')
+    assert opened()==['accent']
+    switch('字体排版')
+    all_folds(False)
+    tab.screenshot(path=photo('-folds'))
+    toggle('type')
+    toggle('fonts')
+    page.get_by_role('button',name='网络字体',exact=True).click()
+    draft=page.locator('.stm-font-web input[type=url]')
+    draft.fill('https://example.invalid/draft')
+    toggle('fonts')
+    assert opened()==['type']
+    toggle('fonts')
+    assert draft.input_value()=='https://example.invalid/draft'
+    switch('调色')
+    assert opened()==['accent']
+    all_folds(True)
+    all_folds(False)
+    for name in ['材质效果','背景与换图']:
+        switch(name)
+        all_folds(True)
+        all_folds(False)
+    switch('字体排版')
+    assert opened()==['type','fonts']
+    all_folds(False)
+    switch('调色')
+
+
+def check_composer(tab, photo):
+    # Offline fixtures only. Do not execute a real reply or send a message.
+    tab.evaluate('''()=>{
+      const sets=[['日常对话','继续','换个话题','回到上一幕'],['场景','时间推进','查看状态']];
+      window.quickReplyApi={settings:{config:{setList:sets.map(([name,...labels])=>({
+        isVisible:true,set:{name,qrList:labels.map(label=>({label}))}
+      }))}},executeQuickReply:()=>{throw Error('不应执行回复')}};
+    }''')
+    entry=tab.locator('#stn-composer-entry')
+    entry.click()
+    dialog=tab.get_by_role('dialog',name='输入与快捷回复')
+    tabs=dialog.locator('[data-stn-part=segments]').first
+    assert tabs.get_by_role('button').count()==3
+    assert dialog.get_by_role('button',name='发图片').count()==1
+    if tab.evaluate('lab.paper()'):
+        assert tabs.locator('button.on').evaluate('e=>getComputedStyle(e).backgroundImage!=="none"')
+        assert tabs.locator('button:not(.on)').evaluate_all("es=>es.every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)')")
+    def action(label):
+        dialog.get_by_role('button', name=label, exact=True).click()
+    def opened():
+        return dialog.locator('details[open] > summary .stn-card-section-title').all_text_contents()
+    def group(label):
+        return dialog.locator('details > summary').filter(has_text=label)
+    action('全部收起')
+    assert opened()==[]
+    action('全部展开')
+    assert opened()==['日常对话','场景']
+    group('场景').click()
+    assert opened()==['日常对话']
+    action('收藏继续')
+    dialog.get_by_role('button',name='取消收藏继续',exact=True).wait_for()
+    tab.screenshot(path=photo('-qr'))
+    action('关闭')
+    entry.click()
+    dialog.locator('details').first.wait_for()
+    assert opened()==['日常对话'], '重新打开后分组开合状态改变'
+    field=dialog.get_by_placeholder('搜索回复或分组')
+    field.fill('时间推进')
+    dialog.get_by_role('button',name='时间推进',exact=True).wait_for()
+    assert opened()==['场景']
+    action('全部收起')
+    field.fill('')
+    assert opened()==['日常对话']
+    action('全部收起')
+    action('收藏')
+    assert dialog.locator('.stn-composer-grid>div').count()==1 and opened()==['日常对话']
+    action('收藏')
+    assert opened()==[], '退出收藏后应恢复原来的分组状态'
+    group('场景').press('Enter')
+    assert opened()==['场景']
+    dialog.get_by_role('button',name='输入助手',exact=True).click()
+    dialog.get_by_role('button',name='新增短语',exact=True).wait_for()
+    tab.screenshot(path=photo('-input'))
+    dialog.get_by_role('button',name='设置',exact=True).click()
+    dialog.get_by_role('button',name='输入框左侧',exact=True).click()
+    assert tab.locator('#leftSendForm #stn-composer-entry').count()==1
+    dialog.get_by_role('button',name='输入框右侧',exact=True).click()
+    assert tab.locator('#rightSendForm #stn-composer-entry').count()==1
+    tab.screenshot(path=photo('-qr-settings'))
+    dialog.get_by_role('button',name='关闭',exact=True).click()
+    tab.evaluate('delete window.quickReplyApi')

@@ -629,6 +629,8 @@ export interface StnSettings {
   /** StarMap 美化 (look.css) on/off, and its accent colour id. */
   look: boolean;
   accent?: string;
+  themeColors?: Record<string, { accent: string; quote: string | null }>;
+  colorSchemes?: import('../core/readingPalette').ColorScheme[];
   /** Which built-in look: dark / light / warm. */
   lookId?: string;
   /** 星航自带美化里对白（引号里的话）的颜色 id（core/quote.ts）。没有 = 不上色。 */
