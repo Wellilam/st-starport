@@ -12,7 +12,7 @@ import {
   encodeCssAssetUrl,
   generateHarmonyPalette,
   INSTANT_SLICED_FONTS,
-  DEFAULT_TYPOGRAPHY, parseReadingValue, readingFields, type ReadingField,
+  DEFAULT_TYPOGRAPHY, bodyInsets, bodyPresets, parseReadingValue, readingFields, type ReadingField,
   scanCssDecorTexts,
   scanCssImages,
   TEXT_STYLE_RECIPES,
@@ -47,7 +47,6 @@ import {
   setNativeStAvatarStyle,
   switchAvatarDraft,
   setThemeCoverFollowStBg,
-  startSliderPeek,
   studioBigAvatar,
   studioFonts,
   studioMaterialLab,
@@ -367,6 +366,29 @@ const TEXT_DECO_CHOICES: { id: TextDecoStyle; label: string }[] = [
   { id: 'mist', label: '柔雾底框' },
 ];
 
+// Only the body-size slider needs the chat behind the sheet. Use one pointer
+// lifecycle for mouse, pen and touch, even when the gesture ends off-screen.
+function previewBodySize(event: PointerEvent): () => void {
+  const pointerId = event.pointerId;
+  const listeners = new AbortController();
+  const options = { capture: true, signal: listeners.signal };
+  const root = document.documentElement;
+  const end = () => {
+    if (listeners.signal.aborted) return;
+    listeners.abort();
+    root.classList.remove('stm-slider-peeking');
+  };
+  const release = (e: PointerEvent) => { if (e.pointerId === pointerId) end(); };
+  root.classList.add('stm-slider-peeking');
+  window.addEventListener('pointerup', release, options);
+  window.addEventListener('pointercancel', release, options);
+  window.addEventListener('lostpointercapture', release, options);
+  window.addEventListener('blur', end, { signal: listeners.signal });
+  window.addEventListener('pagehide', end, options);
+  document.addEventListener('visibilitychange', end, options);
+  return end;
+}
+
 function ReadingControl({field}: {field: ReadingField}) {
   const {label, unit, min, max, rangeMin, rangeMax, step} = readingFields[field];
   const value = studioTypo.value[field] ?? 0;
@@ -375,6 +397,8 @@ function ReadingControl({field}: {field: ReadingField}) {
   const fallback = field === 'fontSize' && fufuReady.value ? '主题 17' : follow;
   const [draft, setDraft] = useState<string | null>(null);
   const original = useRef(value);
+  const stopPreview = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => stopPreview.current?.(), []);
   const invalid = draft !== null && parseReadingValue(field, draft) === undefined;
   function apply(next: number) {
     if (next !== studioTypo.peek()[field]) updateStudioTypo({[field]: next});
@@ -414,7 +438,11 @@ function ReadingControl({field}: {field: ReadingField}) {
         type="range" min={rangeMin} max={rangeMax} step={step}
         value={automatic ? rangeMin : Math.min(value,rangeMax)}
         aria-label={label+'滑杆'} aria-valuetext={automatic ? fallback : value+unit}
-        onPointerDown={startSliderPeek} onTouchStart={startSliderPeek}
+        onPointerDown={field === 'fontSize' ? e => {
+          if (!e.isPrimary || e.button !== 0) return;
+          stopPreview.current?.();
+          stopPreview.current = previewBodySize(e);
+        } : undefined}
         onInput={e=>{
           const next=Number(e.currentTarget.value);
           setDraft(null);
@@ -446,6 +474,63 @@ function FontRow({ name, source, active, onSelect, onRemove }: {
   );
 }
 
+function BodyLayout() {
+  const typo = studioTypo.value;
+  const insets = bodyInsets(typo);
+  const align = typo.justifyText ? 'justify' : typo.bodyAlign;
+  const left = insets?.left ?? 2;
+  const right = insets?.right ?? 2;
+  const lineChoices = [
+    ['left','左对齐'], ['center','居中'], ['right','右对齐'], ['justify','两端对齐'],
+  ] as const;
+  const reset = () => updateStudioTypo({bodyLeft:undefined,bodyRight:undefined});
+  return (
+    <Section title="正文位置" hint="调整整块正文在消息中的位置。满屏会用足可用宽度，保留主题外框。"
+      actions={<button type="button" class="stm-ghost-pill" disabled={!insets} onClick={reset}>跟随主题</button>}>
+      <div class="stm-body-layout">
+        <div class="stm-rsp-scope-seg stm-body-options" data-stn-part="segments" role="group" aria-label="正文位置">
+          {bodyPresets.map(p => {
+            const active = insets?.left === p.left && insets.right === p.right;
+            return <button key={p.label} type="button" class={active ? 'on' : ''} aria-pressed={active}
+              onClick={() => updateStudioTypo({bodyLeft:p.left, bodyRight:p.right})}>{p.label}</button>;
+          })}
+        </div>
+        <div class="stm-body-sample" aria-hidden="true">
+          <div style={{marginLeft:left+'%',marginRight:right+'%',textAlign:align ?? 'left'}}>
+            <i/><i/><i/>
+          </div>
+        </div>
+        <div class="stm-slider-item">
+          {(['left','right'] as const).map(side => {
+            const label = side === 'left' ? '左留白' : '右留白';
+            const value = side === 'left' ? left : right;
+            return <label key={side} class="stm-body-inset">
+              <span>{label}</span>
+              <input type="range" min="0" max="25" step="0.5" value={value} aria-label={label}
+                aria-valuetext={insets ? value+'%' : '跟随主题'}
+                onInput={e => {
+                  const n = Number(e.currentTarget.value);
+                  updateStudioTypo({bodyLeft:side === 'left' ? n : left,bodyRight:side === 'right' ? n : right});
+                }} />
+              <b>{insets ? value+'%' : '自动'}</b>
+            </label>;
+          })}
+        </div>
+        <div class="stm-slider-head">
+          <b data-stn-part="group-title">段落对齐</b>
+          <button type="button" class="stm-ghost-pill" disabled={!align} onClick={() => updateStudioTypo({bodyAlign:undefined,justifyText:false})}>默认对齐</button>
+        </div>
+        {typo.firstLineIndent && (align === 'center' || align === 'right') &&
+          <small class="stn-muted">居中或右对齐时暂不缩进，切回后恢复。</small>}
+        <div class="stm-rsp-scope-seg stm-body-options" data-stn-part="segments" role="group" aria-label="段落对齐">
+          {lineChoices.map(([id,label]) => <button key={id} type="button" class={align === id ? 'on' : ''} aria-pressed={align === id}
+            onClick={() => updateStudioTypo({bodyAlign:id === 'justify' ? undefined : id,justifyText:id === 'justify'})}>{label}</button>)}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
 export function FontsTypoPanel() {
   const fonts = studioFonts.value;
   const available = INSTANT_SLICED_FONTS.filter(p => !fonts.some(f => f.id === p.id || f.url === p.url));
@@ -465,7 +550,7 @@ export function FontsTypoPanel() {
     typo.letterSpacing > -10 ||
     typo.boldBody ||
     typo.firstLineIndent ||
-    typo.justifyText ||
+    bodyInsets(typo) || typo.bodyAlign || typo.justifyText ||
     typo.uprightItalics ||
     (typo.quoteDeco && typo.quoteDeco !== 'none') ||
     (typo.emDeco && typo.emDeco !== 'none') ||
@@ -479,8 +564,8 @@ export function FontsTypoPanel() {
       <Section
         title="字号与排版"
         hint={fufuReady.value
-          ? '点数值可输入小数。思维链跟随正文。菜单可单独调，清空后跟随正文（最高 24px）。'
-          : '点数值可输入小数，清空后跟随主题。拖动滑杆可预览正文。'}
+          ? '拖动正文字号可预览聊天。思维链跟随正文。菜单字号可单独调，清空后跟随正文（最高 24px）。'
+          : '点数值可输入小数，清空后跟随主题。拖动正文字号可预览聊天。'}
         actions={hasTypoMod ? (
           <button type="button" class="stm-ghost-pill" onClick={resetStudioTypo}>
             <i class="fa-solid fa-rotate-left" aria-hidden="true" /> 恢复默认排版
@@ -512,14 +597,6 @@ export function FontsTypoPanel() {
           </button>
           <button
             type="button"
-            class={`stm-pill ${typo.justifyText ? 'active' : ''}`}
-            onClick={() => updateStudioTypo({ justifyText: !typo.justifyText })}
-            title="消除右侧换行余白锯齿，呈现电子书般整齐版心"
-          >
-            <i class="fa-solid fa-align-justify" aria-hidden="true" /> 中文两端对齐：{typo.justifyText ? '开' : '关'}
-          </button>
-          <button
-            type="button"
             class={`stm-pill ${typo.uprightItalics ? 'active' : ''}`}
             onClick={() => updateStudioTypo({ uprightItalics: !typo.uprightItalics })}
             title="将 *内心独白/动作旁白* 的斜体汉字转为端正正体，避免手机屏倾斜发虚"
@@ -528,6 +605,8 @@ export function FontsTypoPanel() {
           </button>
         </div>
       </Section>
+
+      <BodyLayout />
 
       <Section
         title="对话与内心「重点字装饰配方」"
@@ -565,7 +644,6 @@ export function FontsTypoPanel() {
             <input
               type="color"
               value={typo.customBodyColor || '#ece8df'}
-              onPointerDown={startSliderPeek}
               onInput={(e) => updateStudioTypo({ customBodyColor: (e.currentTarget as HTMLInputElement).value })}
             />
             <div class="stm-palette-picker-meta">
@@ -577,7 +655,6 @@ export function FontsTypoPanel() {
             <input
               type="color"
               value={typo.customQuoteColor || '#d4b98c'}
-              onPointerDown={startSliderPeek}
               onInput={(e) => updateStudioTypo({ customQuoteColor: (e.currentTarget as HTMLInputElement).value })}
             />
             <div class="stm-palette-picker-meta">
@@ -589,7 +666,6 @@ export function FontsTypoPanel() {
             <input
               type="color"
               value={typo.customEmColor || '#a6a095'}
-              onPointerDown={startSliderPeek}
               onInput={(e) => updateStudioTypo({ customEmColor: (e.currentTarget as HTMLInputElement).value })}
             />
             <div class="stm-palette-picker-meta">
@@ -814,7 +890,6 @@ export function PaletteRemapPanel() {
                 <input
                   type="color"
                   value={toHex6(curVal)}
-                  onPointerDown={startSliderPeek}
                   onInput={(e) => updateThemePalette(tName, { [f.key]: (e.currentTarget as HTMLInputElement).value })}
                 />
                 <div class="stm-palette-picker-meta">
@@ -861,8 +936,6 @@ export function PaletteRemapPanel() {
               max="180"
               step="2"
               value={hueShift}
-              onPointerDown={startSliderPeek}
-              onTouchStart={startSliderPeek}
               onInput={(e) => updateThemePalette(tName, { hueShift: Number((e.currentTarget as HTMLInputElement).value) })}
             />
           </label>
@@ -880,7 +953,6 @@ export function PaletteRemapPanel() {
                   <input
                     type="color"
                     value={mapped}
-                    onPointerDown={startSliderPeek}
                     onInput={(e) => {
                       const nextHex = (e.currentTarget as HTMLInputElement).value;
                       updateThemePalette(tName, {
@@ -967,8 +1039,6 @@ export function MaterialLabPanel() {
               max="32"
               step="1"
               value={lab.blur}
-              onPointerDown={startSliderPeek}
-              onTouchStart={startSliderPeek}
               onInput={(e) => updateStudioMaterialLab({ enabled: true, blur: Number((e.currentTarget as HTMLInputElement).value) })}
             />
           </label>
@@ -984,8 +1054,6 @@ export function MaterialLabPanel() {
               max="92"
               step="2"
               value={lab.opacity}
-              onPointerDown={startSliderPeek}
-              onTouchStart={startSliderPeek}
               onInput={(e) => updateStudioMaterialLab({ enabled: true, opacity: Number((e.currentTarget as HTMLInputElement).value) })}
             />
           </label>
@@ -1001,8 +1069,6 @@ export function MaterialLabPanel() {
               max="100"
               step="2"
               value={lab.specular}
-              onPointerDown={startSliderPeek}
-              onTouchStart={startSliderPeek}
               onInput={(e) => updateStudioMaterialLab({ enabled: true, specular: Number((e.currentTarget as HTMLInputElement).value) })}
             />
           </label>
@@ -1018,8 +1084,6 @@ export function MaterialLabPanel() {
               max="28"
               step="1"
               value={lab.radius}
-              onPointerDown={startSliderPeek}
-              onTouchStart={startSliderPeek}
               onInput={(e) => updateStudioMaterialLab({ enabled: true, radius: Number((e.currentTarget as HTMLInputElement).value) })}
             />
           </label>

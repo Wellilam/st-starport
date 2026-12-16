@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.15.js",
-  "css": "dist/style-3.5.15.css",
+  "js": "dist/entry-3.5.16.js",
+  "css": "dist/style-3.5.16.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.15",
+  "version": "3.5.16",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复芙芙输入栏图标在部分设备上变成色块的问题，调整复选框、搜索、书架和工作台图标。思维链横线随字号和行距对齐。在「主题美化 → 样式调整 → 字体排版」可选择仅更换聊天正文或全局界面字体。更新星港后刷新酒馆即可，无需重新下载芙芙。"
+  "stn_whats_new": "修复调整菜单字号、留白、调色和材质时面板透出聊天的问题。仅拖动正文字号时预览聊天，松手或中断即恢复。「主题美化 → 样式调整 → 字体排版」新增正文位置。可一键偏左、居中、偏右或满屏，也能分别调节左右留白与段落对齐。芙芙默认正文更宽，自动补偿滚动条占位。"
 }
