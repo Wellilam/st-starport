@@ -146,6 +146,15 @@ def run(args):
                             continue
                         if page=='shop-native':
                             exercise_native_store(tab)
+                        elif page=='shop-buttons':
+                            install_store(tab,'buttons')
+                            show_scene(tab,'looks',args.host)
+                            tab.get_by_role('button',name='主题商店').first.click()
+                            tab.locator('.stm-shop-title').click()
+                            tab.locator('.stm-shop-actions button:disabled').wait_for()
+                            sizes=tab.locator('.stm-shop-actions button').evaluate_all('''els=>els.map(e=>[e.innerText,e.offsetWidth,e.offsetHeight,e.scrollWidth-e.clientWidth])''')
+                            assert [s[0] for s in sizes]==['下载','使用中'] and all(80<=w<=150 and h>=40 and x<=1 for _,w,h,x in sizes), sizes
+                            entry['shopButtons']=sizes
                         elif page=='shop-update':
                             install_store(tab, args.host)
                             show_scene(tab,'looks',args.host)
@@ -167,6 +176,18 @@ def run(args):
                         entry['edgeFields']=tab.evaluate(read(HERE/'field-edges.js'))
                         if page in ('world-entry','paint-connect','paint-director','illust','paint-model','voice-model') and paper:
                             assert not entry['edgeFields'], '控件贴边 '+repr(entry['edgeFields'])
+                        if compact:
+                            entry['longCommands']=tab.locator('.stn-sheet-body, .stm-drawer-sheet, .sp-im-sheet').locator('button:is(.stn-btn-primary,.mem-primary,.stm-solid-btn,.sp-im-btn.primary,[data-stn-action=primary]):visible').evaluate_all('''els=>els.filter(e=>e.offsetWidth>Math.min(240,13*parseFloat(getComputedStyle(e).fontSize))+2).map(e=>[e.className,e.offsetWidth])''')
+                            assert not entry['longCommands'], '触屏操作按钮过宽 '+repr(entry['longCommands'])
+                        if not compact and args.mouse:
+                            commands=tab.locator('.stn-sheet-body button:is(.stn-btn,.stn-linkbtn,.stm-solid-btn,[data-stn-action=primary]):visible')
+                            entry['longCommands']=commands.evaluate_all('''els=>els.filter(e=>e.offsetWidth>Math.min(400,18*parseFloat(getComputedStyle(e).fontSize))+2)
+                              .map(e=>[e.className,e.offsetWidth])''')
+                            assert not entry['longCommands'], '操作按钮过宽 '+repr(entry['longCommands'])
+                            if page=='voice-system':
+                                assert tab.locator('.stm-voice-audition button').evaluate('e=>e.offsetWidth<220 && e.innerText.trim()==="试听"')
+                            if page=='mem-empty':
+                                assert tab.locator('.mem-no-chat').evaluate('e=>e.offsetWidth<=682')
                         tab.screenshot(path=photo())
                         if not compact and args.mouse and (desk or label=='native') and (page in MODULES or page in ('shelf','desktop','regex-cards','regex-presets','scripts-list')):
                             entry['workspace']=check_workspace(tab,page,desk,args.transitions,photo)
@@ -247,6 +268,11 @@ def run(args):
                                 assert all(a=='off' and not l for _,a,l in entry['searchFields']), '原生搜索建议仍开启 '+repr(entry['searchFields'])
                             entry['discs']=tab.evaluate(read(HERE/'round-icons.js'))
                             entry['surfaceReview']=tab.evaluate(read(HERE/'paper-surfaces.js'))
+                            entry['solidBands']=tab.evaluate(read(HERE/'paper-surfaces.js'),True)
+                            unthemed=[r['surface'] for r in entry['solidBands'] if any(cls in r['surface'].split(' > ')[-1].split('.') for cls in (
+                                'stm-illust-top-bar','stm-fold','stm-field-box','stm-backend-segbar','stm-studio-segbar',
+                                'stm-nai-quota-card','stm-prompt-mod-seg','stm-wish-hist-row'))]
+                            assert not unthemed, '纸纹被实色背景覆盖 '+repr(unthemed)
                             if args.transitions and page!='thought-select':
                                 entry['checkedSelects'],entry['physicalSelects']=check_selects(tab,not args.mouse)
                             surface={'left':'.stn-left','recent':'.stn-left','right':'.stn-panel','shelf':'.stn-home-gallery'}.get(page)
