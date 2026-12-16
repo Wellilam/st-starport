@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.5.13.js",
-  "css": "dist/style-3.5.13.css",
+  "js": "dist/entry-3.5.14.js",
+  "css": "dist/style-3.5.14.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.5.13",
+  "version": "3.5.14",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘接入 NAI 副 API 管理，支持自动选择酒馆代发或浏览器直连，保留 V5 与多张精准参考。修复查询额度时反复弹出酒馆登录框的问题，官方同账号优先由酒馆查询。新增主题商店，优化芙芙主题的手机与平板布局，默认正文字号调整为 17px。"
+  "stn_whats_new": "角色总表和书架新增「角色世界书」，不用进入聊天就能绑定、换绑或解绑主世界书，也能将附加书设为主书。解绑保留卡内原稿和世界书文件，星港不会自动绑回。重排字体库，优化芙芙左栏、书架数量、长标题和列表分隔线。已安装芙芙的用户无需重新下载主题。"
 }
