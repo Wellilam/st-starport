@@ -1,8 +1,12 @@
 import { paperLayout } from '../../look/paperLayout';
+import { compact } from '../../shell/Shell';
+import { fufuPortraits } from '../../core/fufuPortrait';
+import { fufuActive } from '../../look/storePolicy';
 import { fufuReady } from '../../look/fufuPalette';
 import { isSeries, series, type Series } from '../../core/portraitSeries';
 import { PortraitPicker } from './PortraitPicker';
-import { DEFAULT_BIG_AVATAR, normalizeBigAvatarConfig, type BigAvatarConfig } from '../../core/themeCssScan';
+import { activeAvatarMode, avatarForTheme, DEFAULT_BIG_AVATAR, normalizeBigAvatarConfig, type BigAvatarConfig } from '../../core/themeCssScan';
+import { CheckRow } from '../common';
 import { SearchField } from '../SearchField';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
@@ -53,6 +57,7 @@ import {
   studioMaterialLab,
   studioTick,
   studioTypo,
+  currentTypography,
   themeModsMap,
   updateStudioBigAvatar,
   updateStudioMaterialLab,
@@ -88,14 +93,17 @@ const ST_AVATAR_STYLES: { code: number; label: string }[] = [
 export function BigAvatarStudioCard() {
   void studioTick.value;
   const applied = studioBigAvatar.value;
+  const fufu = fufuActive.value && fufuReady.value;
+  const {fufuPortrait:exclusive, alwaysSmall:small} = avatarForTheme(applied,fufu);
   const [cfg, setDraft] = useState(applied);
   useEffect(() => setDraft(applied), [applied]);
   const change = (patch: Partial<BigAvatarConfig>) => setDraft(old => normalizeBigAvatarConfig({...old,...patch}));
   const changed = JSON.stringify(applied) !== JSON.stringify(cfg);
-  const activeMeta = BIG_AVATAR_MODES.find((m) => m.id === cfg.mode) ?? BIG_AVATAR_MODES[0];
+  const previewSmall = small || (fufu && !!cfg.fufuPortrait);
+  const activeMeta = BIG_AVATAR_MODES.find((m) => m.id === activeAvatarMode(cfg)) ?? BIG_AVATAR_MODES[0];
   const isBanner = cfg.mode === 'banner';
   const isPoster = cfg.mode === 'poster';
-  const externalThemeOn = !lookOn.value;
+  const externalThemeOn = !lookOn.value && !fufuReady.value;
   const stAvStyle = readNativeStAvatarStyle();
 
   const focusHint = cfg.focusY <= 28 ? '偏上·防切头' : cfg.focusY >= 68 ? '偏下' : '居中';
@@ -103,15 +111,18 @@ export function BigAvatarStudioCard() {
 
   return (
     <Section
-      title="大头像"
-      hint="最新两楼显示大头像，更早的楼层自动收成小头像。跟随主题时沿用原布局。高清原图防糊始终开启，原图加载失败时保留缩略图。"
-      actions={<button type="button" class="stm-ghost-pill" onClick={() => setDraft(switchAvatarDraft(DEFAULT_BIG_AVATAR,cfg.mode))}>恢复默认</button>}
+      title="头像选择和设置"
+      hint="默认仅放大最新两楼。高清原图防糊始终开启，原图加载失败时保留缩略图。"
+      actions={!previewSmall && <button type="button" class="stm-ghost-pill" onClick={() => setDraft(switchAvatarDraft({...DEFAULT_BIG_AVATAR,smallMode:cfg.smallMode,fufuPortrait:cfg.fufuPortrait},cfg.mode))}>恢复默认</button>}
     >
-      <PortraitPicker cfg={cfg} change={change} modes={BIG_AVATAR_MODES}
+      <CheckRow label="始终使用小头像" checked={small}
+        detail={fufu ? '未选过小头像款式时默认用芙芙的拍立得。关闭后恢复原版式。' : '所有楼层都用下方选的小头像款式。关闭后恢复原版式。'}
+        onChange={alwaysSmall => updateStudioBigAvatar(exclusive ? {alwaysSmall,fufuPortrait:undefined} : {alwaysSmall})}/>
+      <PortraitPicker key={String(fufu)} fufu={fufu} cfg={cfg} change={change} modes={BIG_AVATAR_MODES}
         choose={mode => setDraft(switchAvatarDraft(cfg,mode))} description={activeMeta.desc}
-        applied={BIG_AVATAR_MODES.find(m => m.id===applied.mode)?.label ?? ''} changed={changed}
+        applied={exclusive ? fufuPortraits[exclusive] : BIG_AVATAR_MODES.find(m => m.id===activeAvatarMode(applied))?.label ?? ''} changed={changed}
         apply={()=>updateStudioBigAvatar(cfg)} cancel={()=>setDraft(applied)} />
-      {cfg.mode === 'off' && externalThemeOn && (
+      {!previewSmall && cfg.mode === 'off' && externalThemeOn && (
         <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div class="stm-folder-pills">
             <button
@@ -181,7 +192,7 @@ export function BigAvatarStudioCard() {
         </div>
       )}
 
-      {cfg.mode !== 'off' && !isSeries(cfg.mode) && (
+      {!previewSmall && cfg.mode !== 'off' && !isSeries(cfg.mode) && (
         <>
           <div class="stm-slider-grid" style={{ marginTop: '10px' }}>
             {isPoster ? (
@@ -392,17 +403,18 @@ function previewBodySize(event: PointerEvent): () => void {
 
 function ReadingControl({field}: {field: ReadingField}) {
   const {label, unit, min, max, rangeMin, rangeMax, step} = readingFields[field];
-  const value = studioTypo.value[field] ?? 0;
+  const layout = compact.value;
+  const value = currentTypography.value[field] ?? 0;
   const automatic = value < min;
   const follow = field === 'menuFontSize' ? '跟随正文' : '跟随主题';
-  const fallback = field === 'fontSize' && fufuReady.value ? '主题 17' : follow;
+  const fallback = field === 'fontSize' && fufuReady.value ? (layout ? '主题 17' : '主题 20') : follow;
   const [draft, setDraft] = useState<string | null>(null);
   const original = useRef(value);
   const stopPreview = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stopPreview.current?.(), []);
   const invalid = draft !== null && parseReadingValue(field, draft) === undefined;
   function apply(next: number) {
-    if (next !== studioTypo.peek()[field]) updateStudioTypo({[field]: next});
+    if (layout === compact.peek() && next !== currentTypography.peek()[field]) updateStudioTypo({[field]: next});
   }
   function edit(text: string) {
     setDraft(text);
@@ -536,7 +548,7 @@ export function FontsTypoPanel() {
   const fonts = studioFonts.value;
   const available = INSTANT_SLICED_FONTS.filter(p => !fonts.some(f => f.id === p.id || f.url === p.url));
   const curFont = activeFontId.value;
-  const typo = studioTypo.value;
+  const typo = currentTypography.value;
   const fileRef = useRef<HTMLInputElement>(null);
   const [addingWeb, setAddingWeb] = useState(false);
   const [webName, setWebName] = useState('');
@@ -564,9 +576,10 @@ export function FontsTypoPanel() {
     <div class="stm-studio-stack">
       <Section
         title="字号与排版"
-        hint={paperLayout.value
-          ? '点数值可输入小数，拖动正文字号可预览聊天。思维链跟随正文。菜单字号可单独调，清空后跟随正文（最高 24px）。'
-          : '点数值可输入小数，清空后跟随主题。拖动正文字号可预览聊天。'}
+        hint={`正在调整${compact.value ? '手机和平板' : '电脑'}字号，切换布局时自动切换字号。间距等排版设置共用。` +
+          (paperLayout.value
+            ? '思维链跟随正文。菜单字号也控制书架和侧栏，清空后跟随正文（最高 24px）。'
+            : '点数值可输入小数，清空后跟随主题。拖动正文字号可预览聊天。')}
         actions={hasTypoMod ? (
           <button type="button" class="stm-ghost-pill" onClick={resetStudioTypo}>
             <i class="fa-solid fa-rotate-left" aria-hidden="true" /> 恢复默认排版
@@ -575,7 +588,7 @@ export function FontsTypoPanel() {
       >
         <div class="stm-slider-grid stm-reading-grid">
           {(Object.keys(readingFields) as ReadingField[]).map(field =>
-            (field !== 'menuFontSize' || paperLayout.value) && <ReadingControl key={field} field={field}/>
+            (field !== 'menuFontSize' || paperLayout.value) && <ReadingControl key={field + compact.value} field={field}/>
           )}
         </div>
 

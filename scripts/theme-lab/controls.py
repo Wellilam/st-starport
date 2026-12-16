@@ -250,7 +250,8 @@ def check_marks(tab):
         tab.evaluate("document.querySelectorAll('[data-lab-probe]').forEach(e=>delete e.dataset.labProbe);delete window.markState")
 
 
-def check_layout_tabs(tab,touch,preview):
+def check_layout_tabs(tab,touch,photo):
+    preview=photo('-classic')
     def switch(button):
         button.evaluate("e=>e.scrollIntoView({block:'center'})")
         if touch:
@@ -279,7 +280,9 @@ def check_layout_tabs(tab,touch,preview):
     if not touch:
         tab.mouse.move(1,1)
     tab.wait_for_timeout(220)
-    assert group.evaluate_all("""es=>es.length===2 && es.every((e,i)=>
+    fufu=tab.evaluate('lab.ready()')
+    assert group.count()==2
+    assert group.evaluate_all("""es=>es.every((e,i)=>
       e.getAttribute('aria-pressed')===String(i===1) && (getComputedStyle(e).backgroundImage!=='none')===(i===1))"""),'切换完成后笔触丢失或残留'
     switch(group.first)
     switches=tab.locator('.stm-portrait-switch .stm-folder-pills')
@@ -287,7 +290,58 @@ def check_layout_tabs(tab,touch,preview):
     for group in switches.all():
         switch(group.locator('button').nth(1))
         switch(group.locator('button').first)
-    for title in ['思维链','大头像']:
+    assert tab.get_by_role('checkbox',name='暂停头像款式').count()==1
+    toggle=tab.get_by_role('checkbox',name='始终使用小头像')
+    toggle.check()
+    library=tab.locator('.stm-portrait-library')
+    tiles=library.locator('.stm-portrait-tiles button')
+    assert switches.count()==1 and tiles.count()==5
+    exclusive=library.get_by_role('button',name='芙芙的拍立得',exact=True)
+    if fufu:
+        assert exclusive.get_attribute('aria-pressed')=='true'
+        tab.locator('.stm-portrait-row small').filter(has_text='使用中 · 芙芙的拍立得').wait_for()
+        assert tab.locator('.stm-portraits .stn-btn-primary').is_disabled()
+    def choose(name,selector,slug):
+        choice=tiles.filter(has_text=name)
+        choice.click()
+        sample=tab.locator('.stm-portrait-sample '+selector)
+        sample.wait_for()
+        assert choice.get_attribute('aria-pressed')=='true'
+        assert tiles.locator('.stm-small-thumbnail').count()==tiles.count()
+        library.evaluate("e=>e.scrollIntoView({block:'center'})")
+        tab.screenshot(path=photo('-small-'+slug))
+        tab.locator('.stm-portraits').get_by_role('button',name='应用款式').click()
+        tab.locator('.stm-portrait-row small').filter(has_text='使用中 · '+name).wait_for()
+    choose('港口来信','main.short','series')
+    switch(library.locator('.stm-folder-pills button').nth(1))
+    assert tiles.count()==6
+    choose('拍立得手账贴','[data-stm-small-avatar]','classic')
+    toggle.uncheck()
+    assert switches.count()==2 and library.get_by_text('跟随当前主题').evaluate("e=>e.classList.contains('active')")
+    toggle.check()
+    assert tiles.filter(has_text='拍立得手账贴').get_attribute('aria-pressed')=='true'
+    if fufu:
+        assert exclusive.get_attribute('aria-pressed')=='false'
+    toggle.uncheck()
+    if fufu:
+        exclusive.click()
+        tab.locator('.stm-portrait-sample [data-stm-small-avatar]').wait_for()
+        assert exclusive.get_attribute('aria-pressed')=='true'
+        tab.locator('.stm-portraits').get_by_role('button',name='应用款式').click()
+        tab.locator('.stm-portrait-row small').filter(has_text='使用中 · 芙芙的拍立得').wait_for()
+        assert toggle.is_checked()
+        library.evaluate("e=>e.scrollIntoView({block:'center'})")
+        tab.screenshot(path=photo('-small-fufu'))
+        tab.evaluate('lab.toggleFufu(false)')
+        exclusive.wait_for(state='detached')
+        assert not toggle.is_checked()
+        tab.evaluate('lab.toggleFufu(true)')
+        exclusive.wait_for()
+        assert exclusive.get_attribute('aria-pressed')=='true'
+        toggle.uncheck()
+    else:
+        assert not exclusive.count()
+    for title in ['思维链','头像选择和设置']:
         switch(tab.locator('.stm-rsp-scope-seg button').filter(has_text=title).first)
 
 
@@ -582,9 +636,10 @@ def check_fold(tab,busy):
     if busy:
         icon=fold.locator('summary')
         assert icon.evaluate("""e=>{
-          const s=getComputedStyle(e,'::before');
-          return s.width==='50px' && s.transform==='none' && s.backgroundImage.includes('animateTransform')
-           && !s.backgroundImage.includes('scaleX') && s.clipPath==='none';
+          const yarn=e.querySelector('.stm-yarn'),disk=getComputedStyle(yarn,'::before');
+          return disk.animationName==='stmYarnRoll' && disk.width===disk.height &&
+            getComputedStyle(yarn,'::after').animationName==='stmYarnPull' &&
+            !getComputedStyle(e,'::before').backgroundImage.includes('animateTransform');
         }"""),'收线动画没有使用固定比例的线圈'
         icon.evaluate("e=>e.scrollIntoView({block:'center'})")
         tab.wait_for_timeout(160)
@@ -595,6 +650,24 @@ def check_fold(tab,busy):
             frames.add(tab.screenshot(clip=clip))
             tab.wait_for_timeout(330)
         assert len(frames)>1,'毛线球未滚动'
+        # Replace a live tagged fold repeatedly, as happens during streaming.
+        assert tab.evaluate('''async()=>{
+          const host=document.querySelector('#chat .mes_text');
+          const ticks=[];
+          for(let i=0;i<9;i++){
+            const node=document.createElement('details');
+            node.className='custom-stn-think';node.dataset.stnMesid='34';
+            node.innerHTML='<summary><span class="custom-stn-thought-head" data-stn-thought-state="thinking"></span></summary>';
+            host.replaceChildren(node);
+            await new Promise(requestAnimationFrame);
+            const y=node.querySelector('.stm-yarn');
+            if(!y||y.offsetWidth!==35)return false;
+            ticks.push(-parseFloat(y.style.getPropertyValue('--yarn-delay')));
+            await new Promise(ok=>setTimeout(ok,40));
+          }
+          host.replaceChildren();
+          return ticks.every((v,i)=>!i || (v-ticks[i-1]+2500)%2500>=30);
+        }'''),'流式重建时毛球相位丢失'
         try:
             tab.emulate_media(reduced_motion='reduce')
             assert icon.evaluate("""e=>{
@@ -610,14 +683,21 @@ def check_fold(tab,busy):
       document.querySelector('#chat .mes_text').prepend(t);
     }""")
     sizes=tab.locator('#chat .stm-fold-text,#chat .mes_reasoning>p,#chat .custom-stn-think-body>p,#chat .mes_text')
+    default_size=20 if tab.locator('body.stn-paper-desktop').count() else 17
     for body,menu in [(0,0),(16,21),(17.5,14),(24,16),(32,16),(0,0)]:
         tab.evaluate('([fontSize,menuFontSize])=>lab.updateStudioTypo({fontSize,menuFontSize})',[body,menu])
         tab.wait_for_timeout(90)
         actual=sizes.evaluate_all('els=>els.map(e=>parseFloat(getComputedStyle(e).fontSize))')
-        assert len(actual)>=5 and set(actual)=={body or 17},repr((body,menu,actual))
+        assert len(actual)>=5 and set(actual)=={body or default_size},repr((body,menu,actual))
         assert fold.evaluate('e=>e.scrollWidth<=e.clientWidth+2'),'思维链超出纸面 '+str(body)
     if busy:
         return
+    assert fold.locator('.mes_reasoning').is_visible()
+    toggle=fold.locator('.mes_reasoning_header')
+    toggle.click()
+    fold.locator('.mes_reasoning').wait_for(state='hidden')
+    toggle.click()
+    fold.locator('.mes_reasoning').wait_for()
     tab.evaluate("""()=>{
       const text='<p>'+('码头的灯塔亮了，海风吹来。'.repeat(8))+'</p><p>另一段</p><ul><li>列表</li><li>第二条</li></ul><blockquote><p>引文</p></blockquote><p>末行</p>';
       for(const e of document.querySelectorAll('#chat :is(.mes_reasoning,.custom-stn-think-body)'))e.innerHTML=text;
@@ -691,7 +771,7 @@ def check_reading_numbers(tab,preview):
           const req=db.transaction('kv').objectStore('kv').get('stm_studio_typo_v1');
           req.onsuccess=()=>resolve(req.result);req.onerror=reject;
         });
-        return saved?.fontSize===32.25&&saved.lineHeight===2.75&&saved.paraGap===2.35&&saved.letterSpacing===4.5;
+        return (document.body.classList.contains('stn-compact')?saved?.fontSize:saved?.desktopFontSize)===32.25&&saved.lineHeight===2.75&&saved.paraGap===2.35&&saved.letterSpacing===4.5;
       }finally{db.close()}
     }""")
     tab.locator('.stm-reading-grid').evaluate("e=>e.scrollIntoView({block:'center'})")
@@ -726,7 +806,7 @@ def check_reading_numbers(tab,preview):
     assert font.input_value()=='68.5'
     font.fill('')
     font.press('Enter')
-    assert tab.evaluate('lab.studioTypo.value.fontSize===0 && lab.studioTypo.value.paraGap===2.35')
+    assert tab.evaluate('lab.currentTypography.value.fontSize===0 && lab.studioTypo.value.paraGap===2.35')
     fields.last.fill('-0.75')
     fields.last.press('Enter')
     assert tab.evaluate('lab.studioTypo.value.letterSpacing===-0.75')

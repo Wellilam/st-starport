@@ -1,5 +1,6 @@
 import { isSeries } from '../../core/portraitSeries';
-import { effect, signal } from '@preact/signals';
+import { compact } from '../../shell/Shell';
+import { computed, effect, signal } from '@preact/signals';
 import {
   buildMaterialLabCss,
   DEFAULT_MATERIAL_LAB,
@@ -22,6 +23,9 @@ import {
   buildBigAvatarCss,
   buildExternalAvatarAssistCss,
   buildTypographyCss,
+  typographyForLayout,
+  updateLayoutTypography,
+  resetLayoutTypography,
   classifyAvatarFrameMismatch,
   DEFAULT_BIG_AVATAR,
   DEFAULT_TYPOGRAPHY,
@@ -29,6 +33,7 @@ import {
   encodeCssAssetUrl,
   escapeCssString,
   INSTANT_SLICED_FONTS,
+  avatarForTheme,
   normalizeBigAvatarConfig,
   resolveHighResAvatarUrl,
   type BigAvatarConfig,
@@ -40,7 +45,7 @@ import {
 import { bgTick, currentChatBg } from '../../look/chatBg';
 import { loadThemeDocument, themeDocument } from '../../look/themeCatalog';
 import { currentStTheme, lookOn, stThemes, refreshSurface, themeTick } from '../../look/look';
-import { bigAvatarLayoutMode, portraitDates } from '../../shell/mesActions';
+import { alwaysSmallAvatars, bigAvatarLayoutMode, portraitDates } from '../../shell/mesActions';
 import { ctx, flushSettingsNow, saveSettings, settings, toast } from '../../st/st';
 import { invalidatePerfFloorHeights } from '../perfEngine';
 import { idbGet, idbSet } from './idb';
@@ -91,10 +96,12 @@ export interface ThemeModRecord {
 export const studioFonts = signal<StoredFontRecord[]>([]);
 export const activeFontId = signal<string>('');
 export const studioTypo = signal<TypographyConfig>({ ...DEFAULT_TYPOGRAPHY });
-import { pauseAvatars } from '../../look/storePolicy';
+export const currentTypography = computed(() => typographyForLayout(studioTypo.value, compact.value));
+import { fufuActive, pauseAvatars } from '../../look/storePolicy';
 function runtimeAvatar(){
-  const cfg=normalizeBigAvatarConfig(studioBigAvatar.value);
-  return pauseAvatars.value ? {...cfg,mode:'off' as const,autoFitExternal:false,externalScale:100,focusY:50} : cfg;
+  const cfg=avatarForTheme(normalizeBigAvatarConfig(studioBigAvatar.value), fufuActive.value);
+  if (pauseAvatars.value) return {...cfg,mode:'off' as const,autoFitExternal:false,externalScale:100,focusY:50};
+  return cfg.alwaysSmall || fufuActive.value ? {...cfg,autoFitExternal:false,externalScale:100} : cfg;
 }
 export const studioBigAvatar = signal<BigAvatarConfig>({ ...DEFAULT_BIG_AVATAR });
 export const studioMaterialLab = signal<MaterialLabConfig>({ ...DEFAULT_MATERIAL_LAB });
@@ -241,7 +248,7 @@ function applyReadingStyle(): void {
   }
 
   const typoCss = buildTypographyCss({
-    ...studioTypo.value,
+    ...currentTypography.value,
     fontFamily: fontRec ? fontRec.family : '',
   });
   ensureStyleTag('stm-studio-font-style').textContent = `${faceCss}${typoCss}`;
@@ -548,11 +555,12 @@ function syncPortraits(cfg: BigAvatarConfig) {
 export function applyBigAvatarToDom(): void {
   const cfg = runtimeAvatar();
   portraitDates.value = cfg.showDate;
+  alwaysSmallAvatars.value = cfg.alwaysSmall;
   bigAvatarLayoutMode.value = cfg.mode;
   syncPortraits(cfg);
-  ensureStyleTag('stm-studio-big-avatar-style').textContent = buildBigAvatarCss(cfg);
+  ensureStyleTag('stm-studio-big-avatar-style').textContent = buildBigAvatarCss(cfg,false,cfg.fufuPortrait);
   ensureStyleTag('stm-studio-ext-avatar-style').textContent = buildExternalAvatarAssistCss(cfg, !lookOn.value);
-  const perfKey = `${cfg.mode}:${cfg.size}:${cfg.bannerHeight}:${cfg.posterHeight}`;
+  const perfKey = `${cfg.fufuPortrait ?? ""}:${cfg.alwaysSmall}:${cfg.mode}:${cfg.size}:${cfg.bannerHeight}:${cfg.posterHeight}`;
   if (perfKey !== lastBigAvatarPerfKey) {
     lastBigAvatarPerfKey = perfKey;
     invalidatePerfFloorHeights(estimateBigAvatarFloorHeight(cfg));
@@ -971,14 +979,14 @@ function previewNextFrame(apply: () => void): void {
 }
 
 export function updateStudioTypo(patch: Partial<TypographyConfig>): void {
-  studioTypo.value = { ...studioTypo.value, ...patch };
+  studioTypo.value = updateLayoutTypography(studioTypo.value, patch, compact.peek());
   previewNextFrame(applyReadingStyle);
   if (typoSaveTimer) window.clearTimeout(typoSaveTimer);
   typoSaveTimer = window.setTimeout(() => { void persistTypoState(); }, 260);
 }
 
 export function resetStudioTypo(): void {
-  studioTypo.value = { ...DEFAULT_TYPOGRAPHY, scope: studioTypo.value.scope };
+  studioTypo.value = resetLayoutTypography(studioTypo.value, compact.peek());
   applyFontsAndTypoToDom();
   void persistTypoState();
 }
@@ -1003,6 +1011,8 @@ export function setStudioBigAvatarMode(nextMode: BigAvatarMode): void {
 }
 
 export function switchAvatarDraft(cur: BigAvatarConfig, nextMode: BigAvatarMode): BigAvatarConfig {
+  if (fufuActive.peek() && cur.fufuPortrait) return {...cur, fufuPortrait:undefined, alwaysSmall:true, smallMode:nextMode};
+  if (cur.alwaysSmall) return {...cur, smallMode: nextMode};
   let nextRadius = cur.radius;
   const presetR = MODE_DEFAULT_RADIUS[nextMode];
   if (presetR !== undefined && (cur.mode === 'off' || cur.mode === 'banner' || NATURAL_PRESET_RADII.has(cur.radius))) {
@@ -1321,6 +1331,14 @@ export async function installThemeStudioRuntime(): Promise<void> {
     applyFontsAndTypoToDom();
   }
 
+  // The shell owns the breakpoint. Resizing only changes the rendered CSS,
+  // never the saved preference or the sync timestamp.
+  let previousLayout = compact.peek();
+  compact.subscribe(next => {
+    if (next === previousLayout) return;
+    previousLayout = next;
+    previewNextFrame(applyReadingStyle);
+  });
   studioBootReady = true;
   const latestServer = readServerStudioSync();
   if (latestServer && latestServer.updatedAt > lastSyncedStamp) {

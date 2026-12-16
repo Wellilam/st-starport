@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activeAvatarMode,
+  avatarForTheme,
   bodyInsets,
   bodyPresets,
   buildBigAvatarCss,
   buildExternalAvatarAssistCss,
   buildTypographyCss,
+  typographyForLayout,
+  updateLayoutTypography,
+  resetLayoutTypography,
   classifyAvatarFrameMismatch,
   DEFAULT_BIG_AVATAR,
   DEFAULT_TYPOGRAPHY,
@@ -19,6 +24,60 @@ import {
   scanCssImages,
   TEXT_STYLE_RECIPES,
 } from './themeCssScan';
+
+describe('small portrait selection', () => {
+  it('starts with the current style and remembers a separate small style', () => {
+    const first = normalizeBigAvatarConfig({ mode: 'letter', alwaysSmall: true });
+    expect(activeAvatarMode(first)).toBe('letter');
+    const saved = normalizeBigAvatarConfig({...first, smallMode:'polaroid'});
+    expect(activeAvatarMode(saved)).toBe('polaroid');
+    const normal = normalizeBigAvatarConfig({...saved, alwaysSmall:false});
+    expect(activeAvatarMode(normal)).toBe('letter');
+    expect(activeAvatarMode({...normal, mode:'poster', alwaysSmall:true})).toBe('polaroid');
+    expect(activeAvatarMode({...saved, smallMode:'off'})).toBe('off');
+  });
+
+  it('uses the Fufu photo only for an unchosen small style, without persisting the default', () => {
+    const cfg=normalizeBigAvatarConfig({mode:'letter',alwaysSmall:true});
+    expect(avatarForTheme(cfg,true)).toMatchObject({mode:'top-left',fufuPortrait:'photo'});
+    expect(avatarForTheme(cfg,false)).toMatchObject({mode:'letter',fufuPortrait:undefined});
+    expect(avatarForTheme({...cfg,alwaysSmall:false},true).mode).toBe('letter');
+    expect(normalizeBigAvatarConfig(JSON.parse(JSON.stringify(cfg))).smallMode).toBeUndefined();
+  });
+
+  it.each(['off','letter','top-left','polaroid'] as const)('respects a saved %s selection on returning to Fufu', smallMode => {
+    const saved=normalizeBigAvatarConfig({mode:'letter',alwaysSmall:false,smallMode});
+    const on=normalizeBigAvatarConfig({...saved,alwaysSmall:true});
+    expect(avatarForTheme(on,true)).toMatchObject({mode:smallMode,fufuPortrait:undefined});
+  });
+
+  it('keeps the Fufu override out of other themes and leaves the original style intact', () => {
+    const saved=normalizeBigAvatarConfig({mode:'letter',smallMode:'issue',fufuPortrait:'photo'});
+    expect(avatarForTheme(saved,true)).toMatchObject({mode:'top-left',alwaysSmall:true,fufuPortrait:'photo'});
+    expect(avatarForTheme(saved,false)).toMatchObject({mode:'letter',alwaysSmall:false,fufuPortrait:undefined});
+    expect(avatarForTheme({...saved,alwaysSmall:true},false).mode).toBe('issue');
+    expect(normalizeBigAvatarConfig(JSON.parse('{"fufuPortrait":"other"}')).fufuPortrait).toBeUndefined();
+  });
+
+  it('discards invalid small styles from imported settings', () => {
+    const cfg = normalizeBigAvatarConfig(JSON.parse('{"alwaysSmall":true,"mode":"vinyl","smallMode":"unknown"}'));
+    expect(activeAvatarMode(cfg)).toBe('vinyl');
+  });
+});
+
+describe('layout typography', () => {
+  const legacy = { ...DEFAULT_TYPOGRAPHY, fontSize: 16, menuFontSize: 17.5 };
+  it.each([true, false])('keeps both sizes from a legacy record on the other layout (compact=%s)', compact => {
+    const changed = updateLayoutTypography(legacy, { fontSize: 22, lineHeight: 2 }, compact);
+    expect(typographyForLayout(changed, !compact)).toMatchObject({fontSize: 16, menuFontSize: 17.5, lineHeight: 2});
+    const both = updateLayoutTypography(changed, { menuFontSize: 0 }, !compact);
+    expect(typographyForLayout(both, compact)).toMatchObject({fontSize: 22, menuFontSize: 17.5});
+    expect(typographyForLayout(both, !compact)).toMatchObject({fontSize: 16, menuFontSize: 0});
+    const reset = resetLayoutTypography(both, !compact);
+    expect(typographyForLayout(reset, !compact)).toMatchObject({fontSize: 0, menuFontSize: 0});
+    expect(typographyForLayout(reset, compact)).toMatchObject({fontSize: 22, menuFontSize: 17.5, lineHeight: 0});
+  });
+});
 
 describe('themeCssScan utilities', () => {
   it('scans theme background images while skipping @font-face urls and extracts :root CSS variable labels', () => {

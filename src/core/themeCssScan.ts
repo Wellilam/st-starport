@@ -1,3 +1,4 @@
+import { fufuPortraits, fufuPortraitCss, type FufuPortrait } from './fufuPortrait';
 import { series, isSeries, crop, normalizeLabels, type Series, type Crop, type Labels } from './portraitSeries';
 export interface ScannedCssImage {
   url: string;
@@ -16,7 +17,11 @@ export type TextDecoStyle = 'none' | 'marker' | 'dashed' | 'wavy' | 'mist';
 
 export interface TypographyConfig {
   fontSize: number;      // 0 = unset
-  menuFontSize?: number; // Compact paper themes, 0 = follow the reading size
+  menuFontSize?: number; // Paper themes, 0 = follow the reading size
+  // Legacy records supplied one pair to both layouts. Keep that pair for
+  // compact screens and snapshot it for desktop on the first size edit.
+  desktopFontSize?: number;
+  desktopMenuFontSize?: number;
   lineHeight: number;    // 0 = unset, unitless multiplier
   paraGap: number;       // -1 = unset, em
   letterSpacing: number; // -99 = unset, px
@@ -182,9 +187,47 @@ export const DEFAULT_TYPOGRAPHY: TypographyConfig = {
   customEmColor: '',
 };
 
+export function typographyForLayout(cfg: TypographyConfig, compact: boolean): TypographyConfig {
+  if (compact) return cfg;
+  return {
+    ...cfg,
+    fontSize: cfg.desktopFontSize ?? cfg.fontSize,
+    menuFontSize: cfg.desktopMenuFontSize ?? cfg.menuFontSize ?? 0,
+  };
+}
+
+export function updateLayoutTypography(cfg: TypographyConfig, patch: Partial<TypographyConfig>, compact: boolean): TypographyConfig {
+  const { fontSize, menuFontSize, ...shared } = patch;
+  if (fontSize === undefined && menuFontSize === undefined) return { ...cfg, ...shared };
+  const desktop = typographyForLayout(cfg, false);
+  const target = compact ? cfg : desktop;
+  const updated = {
+    fontSize: fontSize ?? target.fontSize,
+    menuFontSize: menuFontSize ?? target.menuFontSize ?? 0,
+  };
+  const wide = compact ? desktop : updated;
+  return {
+    ...cfg, ...shared,
+    ...(compact ? updated : {}),
+    desktopFontSize: wide.fontSize,
+    desktopMenuFontSize: wide.menuFontSize,
+  };
+}
+
+export function resetLayoutTypography(cfg: TypographyConfig, compact: boolean): TypographyConfig {
+  const other = typographyForLayout(cfg, !compact);
+  return updateLayoutTypography({ ...DEFAULT_TYPOGRAPHY, scope: cfg.scope },
+    { fontSize: other.fontSize, menuFontSize: other.menuFontSize }, !compact);
+}
+
 export type BigAvatarMode = Series | 'off' | 'poster' | 'polaroid' | 'side-portrait' | 'banner' | 'top-center' | 'top-left';
 
 export interface BigAvatarConfig {
+  alwaysSmall: boolean;
+  /** 仅存用户选过的小头像款式。未选择时由当前主题决定，off 是明确选择跟随主题。 */
+  smallMode?: BigAvatarMode;
+  /** Per-theme override. Never replace the regular portrait preferences. */
+  fufuPortrait?: FufuPortrait;
   mode: BigAvatarMode;
   labels: Labels;
   characterCrop: Crop;
@@ -222,6 +265,7 @@ export interface BigAvatarConfig {
 }
 
 export const DEFAULT_BIG_AVATAR: BigAvatarConfig = {
+  alwaysSmall: false,
   mode: 'off',
   labels: normalizeLabels(),
   characterCrop: crop(),
@@ -251,11 +295,29 @@ function clampNum(v: unknown, min: number, max: number, fallback: number): numbe
   return Math.max(min, Math.min(max, n));
 }
 
+export function activeAvatarMode(cfg: BigAvatarConfig): BigAvatarMode {
+  return cfg.alwaysSmall ? cfg.smallMode ?? cfg.mode : cfg.mode;
+}
+
+export function avatarForTheme(cfg: BigAvatarConfig, fufu: boolean): BigAvatarConfig {
+  // Resolve the default at display time only. A saved choice (including
+  // "off") takes precedence, even if it matches the previous default.
+  if (fufu && (cfg.fufuPortrait || (cfg.alwaysSmall && cfg.smallMode === undefined))) {
+    return {...cfg, mode:'top-left', smallMode:'top-left', alwaysSmall:true, fufuPortrait:'photo'};
+  }
+  return {...cfg, mode:activeAvatarMode(cfg), fufuPortrait:undefined};
+}
+
 export function normalizeBigAvatarConfig(raw?: Partial<BigAvatarConfig> | null): BigAvatarConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_BIG_AVATAR };
   const mode = VALID_BIG_AVATAR_MODES.has(raw.mode as BigAvatarMode) ? (raw.mode as BigAvatarMode) : 'off';
   return {
     mode,
+    alwaysSmall: raw.alwaysSmall === true,
+    ...(typeof raw.fufuPortrait==='string' && Object.hasOwn(fufuPortraits, raw.fufuPortrait)
+      ? {fufuPortrait:raw.fufuPortrait} : {}),
+    ...(raw.smallMode && VALID_BIG_AVATAR_MODES.has(raw.smallMode)
+      ? { smallMode: raw.smallMode } : {}),
     labels: normalizeLabels({ ...(!raw.labels && mode === 'polaroid' && raw.posterTitle ? { note: raw.posterTitle } : {}), ...raw.labels }),
     characterCrop: crop(raw.characterCrop),
     userCrop: crop(raw.userCrop),
@@ -742,7 +804,7 @@ export function buildTypographyCss(cfg: TypographyConfig): string {
   return rules.join('\n');
 }
 
-export function buildBigAvatarCss(rawCfg: BigAvatarConfig, compact = false): string {
+export function buildBigAvatarCss(rawCfg: BigAvatarConfig, compact = false, portrait?: FufuPortrait): string {
   const cfg = normalizeBigAvatarConfig(rawCfg);
   const design = cfg.mode;
   if (compact) { cfg.mode='top-left'; cfg.size=44; cfg.cardFrame=false; cfg.watermarkOpacity=0; }
@@ -757,7 +819,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig, compact = false): str
     const card = `${M}:has(> .stm-portrait)`;
     return `
       ${card} { display:flex!important;flex-direction:column!important;align-items:stretch!important;position:relative;flex-shrink:0!important;
-        background:var(--stm-portrait-paper,var(--stnd-bg2,var(--SmartThemeBlurTintColor)))!important;
+        background:var(--page-paper,var(--stm-portrait-paper,var(--stnd-bg2,var(--SmartThemeBlurTintColor))))!important;
         border-radius:14px!important;padding:0 0 12px!important;margin-bottom:14px!important; }
       ${card} > .mesAvatarWrapper, ${card} .ch_name .name_text, ${card} .ch_name :is(.timestamp,.mesIDDisplay,.tokenCounterDisplay) {display:none!important}
       ${card} > .mes_block {width:100%!important;min-width:0!important;padding:0 5%!important;box-sizing:border-box}
@@ -784,6 +846,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig, compact = false): str
       ${card} .ch_name:has(.extraMesButtons.visible) {flex-wrap:wrap!important}
       ${card} .stn-mes-actions:has(.extraMesButtons.visible) {flex-wrap:wrap!important}
       ${card} > .stm-portrait {border:0!important;box-shadow:none!important;display:block;width:100%;min-width:0;touch-action:pan-y;cursor:pointer;user-select:none}
+      ${card} > .stm-portrait[data-size="small"] {max-width:480px;margin-inline:auto}
     `;
   }
   const glowDecl = cfg.frameGlow
@@ -970,9 +1033,10 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig, compact = false): str
   }
 
   if (cfg.showDate) rules.push(`${M}:not(body.no-timestamps *) .stn-mes-meta[data-stm-day]::before {content:attr(data-stm-day);font:11px Georgia;opacity:.75}`);
-  if (!compact) rules.push(buildBigAvatarCss(cfg, true));
+  if (!compact) rules.push(buildBigAvatarCss(cfg, true, portrait));
   else {
     const H=`${M} > .mes_block > .ch_name`, W=`${H} > .mesAvatarWrapper`, A=`${W} > .avatar`;
+    if (portrait) return [...rules, fufuPortraitCss(M)].join('\n');
     const accent='var(--stnd-accent,var(--SmartThemeQuoteColor,#7892ad))';
     const [w,h]=design==='banner'?[78,48]:design==='poster'?[68,56]:design==='side-portrait'?[54,64]:design==='polaroid'?[42,44]:design==='top-center'?[40,40]:[44,44];
     rules.push(`${H}{gap:6px 10px!important;padding-block:7px!important}
@@ -1015,7 +1079,7 @@ export function buildBigAvatarCss(rawCfg: BigAvatarConfig, compact = false): str
     }
     if(design==='banner') rules.push(`
       ${H}{box-sizing:border-box!important;min-height:100px!important;isolation:isolate;padding:13px 12px 13px 41%!important;
-        border-radius:12px;background:#202939!important;color:#fff!important}
+        border-radius:12px;background:#202939!important;color:#fff!important;--page-ink:#fff;--page-sub:#e3eaf7}
       ${W}{position:absolute!important;inset:0!important;z-index:-1;overflow:hidden!important;border-radius:inherit;
         background:#1a2438}
       ${W}::before{content:"";position:absolute;inset:-16px;background:var(--stm-mes-avatar) center ${cfg.focusY}%/cover no-repeat;filter:blur(15px);opacity:.86}

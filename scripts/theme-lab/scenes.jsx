@@ -9,12 +9,13 @@ import {render} from 'preact';
 import {installStarSelect} from '../../src/ui/StarSelect';
 import {SheetHost} from '../../src/shell/Sheet';
 import GachaDialog from '../../src/ui/GachaDialog';
-import {gachaOpen} from '../../src/ui/views';
+import {pet} from '../../src/look/fufuPet';
+import {gachaOpen,openStarWriter} from '../../src/ui/views';
 import {installDrawers} from '../../src/shell/drawers';
 import {installChatSaves} from '../../src/shell/chatSaves';
 import {PureReadingHost} from '../../src/ui/FloorCatalogDialog';
 import {FontsTypoPanel} from '../../src/ui/pages/ThemeStudioView';
-import {activeFontId,studioFonts,resetStudioTypo,updateStudioTypo,installThemeStudioRuntime,updateStudioBigAvatar,studioTypo} from '../../src/tools/studio/themeStudio';
+import {activeFontId,studioFonts,resetStudioTypo,updateStudioTypo,installThemeStudioRuntime,updateStudioBigAvatar,studioTypo,currentTypography} from '../../src/tools/studio/themeStudio';
 import {allItems} from '../../src/core/compass';
 import SheetBody from '../../src/shell/SheetBody';
 import {sharpImage} from '../../src/shell/sharpImg';
@@ -65,9 +66,9 @@ window.lab = {
     fufuActive.value=on;
     renderAll();
   },
-  paper:()=>paperLayout.value, stats:()=>paperStats.value, shortcuts:()=>compact.value&&paperShortcuts.value,
+  pet:()=>pet, paper:()=>paperLayout.value, stats:()=>paperStats.value, shortcuts:()=>compact.value&&paperShortcuts.value,
   ready:()=>fufuReady.value, setPaper:id=>setPaper(document,id,false), refresh:renderAll, setFloorOn,setTimerOn,setTokensOn,setTimestampsOn,
-  sharpImage, openCurrent, openPanel, installPerfEngine, pauseAvatars, lookOn, allItems, resetStudioTypo, updateStudioTypo, installThoughtLook, installThemeStudioRuntime, updateStudioBigAvatar, studioTypo,
+  sharpImage, openCurrent, openPanel, installPerfEngine, pauseAvatars, lookOn, allItems, resetStudioTypo, updateStudioTypo, installThoughtLook, installThemeStudioRuntime, updateStudioBigAvatar, studioTypo, currentTypography,
   // Compare against this theme's rendered tokens. A solid paper is valid
   // when the author did not supply a texture or a nine-slice border.
   paperSurface(node){
@@ -126,7 +127,7 @@ window.lab = {
     layout();
     addEventListener('resize',layout);
     selectedPaperTheme.value=fufu?c.powerUserSettings.theme:'';
-    pauseAvatars.value=fufu;
+    pauseAvatars.value=false;
     fufuActive.value=fufu;
     installStarSelect();
     installThemeExtras();
@@ -244,7 +245,10 @@ window.lab = {
     document.body.classList.toggle('stn-home', homeActive.value);
     sheetOpen.value=!tools;
     panelOpen.value=key==='right';
-    if(tools){
+    if(detail==='writer-solo'){
+      openStarWriter();
+      render(<SheetHost/>,root);
+    } else if(tools){
       setNavOpen(key==='left');
       render(<><Shell/><PureReadingHost/>{detail==='paragraph-editor'&&<ParagraphEditorDialog/>}{draw&&<DrawHost/>}{key==='right'&&<Panel/>}{key==='rail'&&<LabCompass/>}</>,root);
       renderAll();

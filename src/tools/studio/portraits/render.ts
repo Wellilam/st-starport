@@ -8,6 +8,7 @@ import paper from './paper.css?raw';
 import album from './album.css?raw';
 
 export interface Floor {
+  fufuPortrait?: BigAvatarConfig['fufuPortrait'];
   user: boolean; small: boolean; src: string; name: string; no: string; clock: string; date?: string; count: string;
 }
 
@@ -32,8 +33,15 @@ const swatch = document.createElement('canvas');
 swatch.width=swatch.height=1;
 const rgb = swatch.getContext('2d',{willReadFrequently:true})!;
 export function palette() {
-  const css = getComputedStyle(document.documentElement);
+  const css = getComputedStyle(document.body);
   const prop = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  // Paper themes define the visible ink on the shell, above the host palette.
+  const paper = prop('--page-base', '');
+  if (paper) {
+    const text = prop('--page-ink', '#394559');
+    return {a:prop('--page-accent',text), text, dark:prop('--stn-scheme','light')==='dark',
+      panel:paper, canvas:paper, sub:prop('--page-sub',text)};
+  }
   rgb.fillStyle = '#6288cc';
   rgb.fillStyle = prop('--stnd-accent', prop('--SmartThemeQuoteColor','#6288cc'));
   rgb.fillRect(0,0,1,1);
@@ -73,6 +81,7 @@ function classic(root: ShadowRoot, cfg: BigAvatarConfig, f: Floor) {
   const block = document.createElement('div');
   block.id = 'chat';
   block.innerHTML = '<div class="mes"><div class="mesAvatarWrapper"><div class="avatar"><img alt=""></div></div><div class="mes_block"><div class="ch_name"><div class="alignItemsBaseline"><span class="name_text"></span><div class="stn-mes-meta"></div></div></div></div></div>';
+  block.firstElementChild!.setAttribute('is_user',String(f.user));
   if(f.small) block.firstElementChild!.setAttribute('data-stm-small-avatar','');
   if (header) block.querySelector('.ch_name')!.prepend(block.querySelector('.mesAvatarWrapper')!);
   block.querySelector('img')!.src = f.src;
@@ -85,7 +94,7 @@ function classic(root: ShadowRoot, cfg: BigAvatarConfig, f: Floor) {
   }
   const el=document.createElement('style');
   el.textContent = '*{box-sizing:border-box}.mes{display:flex;overflow:hidden;gap:8px}.ch_name{display:flex;gap:10px;align-items:center}.avatar img{width:50px;height:50px;border-radius:50%;object-fit:cover}.stn-mes-meta{font-size:12px}' +
-    buildBigAvatarCss(cfg).replace(/html body #chat/g,'#chat');
+    buildBigAvatarCss(cfg,false,f.fufuPortrait).replace(/html body #chat/g,'#chat');
   root.replaceChildren(el,block);
 }
 

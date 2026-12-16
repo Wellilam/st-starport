@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.1.js",
-  "css": "dist/style-3.6.1.css",
+  "js": "dist/entry-3.6.2.js",
+  "css": "dist/style-3.6.2.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.1",
+  "version": "3.6.2",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "芙芙适配电脑版三栏与宽屏书架，补齐星撰羽毛笔和星轨行星图标，优化纸带、角色总表和长列表排版。星绘新增 VPS 代发教程，自动切换不再弹窗，兼容更多生图返回格式。主题商店的旧版保留开关移入「更新选项」。"
+  "stn_whats_new": "手机和电脑可分别设置正文字号与菜单字号。头像支持始终使用小头像并独立选款，芙芙未选款时默认用拍立得。优化角色书架滚动、桌面书架排版和星撰控件，修复芙芙回复成功时误炸毛，改善思考时的毛球动画。"
 }

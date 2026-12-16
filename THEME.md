@@ -40,7 +40,7 @@
 
 ## 新增页面
 
-优先使用 TitleBar、Section、FoldSection 和 SearchField。自绘组件在实际绘制底板的元素上标记 `data-stn-part`，可选 panel、drawer、menu、rail、titlebar、card。独立搜索框在 input 上标记 search，有图标的外层容器标记 search-box，内部 input 仍标记 search。不要把含其他按钮的整行标成 search-box，也不要把遮罩和图片预览层标成 panel。
+优先使用 TitleBar、Section、FoldSection 和 SearchField。星撰等独立工作台也复用同一套标记。输入框、多行编辑框和单选下拉在控件上标记 `data-stn-part="field"`，搜索框继续用 SearchField。工作台特有的列宽和滚动在各自的布局中处理。自绘组件在实际绘制底板的元素上标记 `data-stn-part`，可选 panel、drawer、menu、rail、titlebar、card。独立搜索框在 input 上标记 search，有图标的外层容器标记 search-box，内部 input 仍标记 search。不要把含其他按钮的整行标成 search-box，也不要把遮罩和图片预览层标成 panel。
 
 共享规则在 src/look/paperTemplate.css。芙芙的配色、猫咪和纸张素材映射在 src/look/fufuSurfaces.css 与 src/look/fufuPalette.ts。聊天头像取景、贴纸动画和角色内容不属于通用模板。
 
@@ -104,6 +104,8 @@
 纸张主题的分段栏优先在按钮父级使用 `data-stn-part="segments"`，按钮用 `aria-selected` 或 `aria-pressed` 标出当前项。选中时使用 `--page-tab-mark`。触屏会在点按结束后保留悬停状态，悬停规则的优先级要低于选中规则。快速来回切换时，背景位置和字重应当立即更新。
 
 纸张模板从 `--stn-reading-size` 读取手动正文字号，思维链的收起提示和展开内容共用这项设置。菜单优先取 `--stn-menu-size`，清空后跟随正文。图标、说明文字和紧凑导航各自保留大小层级。
+
+正文和菜单字号按布局分别保存。手机和触屏平板使用紧凑布局，电脑使用桌面布局，具体断点以 `compactViewport()` 为准。芙芙默认分别为 17px、20px。旧设置先沿用原值，首次修改后两套字号独立。渲染时读取 `currentTypography`，保存和同步时保留完整的 `studioTypo`。桌面书架和列表的角色名用 `--page-menu`，日期、标签和备注用 `--page-caption`。验收时在 16px、24px 间切换，检查角色名、左栏纸带、底栏和世界书计数，再把窗口缩窄后拉宽，确认原字号和聊天草稿都保留。
 
 ## 换主题前复测
 

@@ -54,11 +54,25 @@ def check_desktop(tab, transitions, photo):
     tab.screenshot(path=photo('-collapsed'))
     tab.locator('button[title=展开侧栏]').click()
     tab.locator('.stn-left').wait_for()
+    tab.evaluate('lab.installThemeStudioRuntime()')
+    def check_sizes(body, menu):
+        tab.wait_for_function('''([body,menu])=>{
+          const px=s=>getComputedStyle(document.querySelector(s)).fontSize;
+          return px('#chat .mes_text')===body+'px' && px('.stm-current-label')===menu+'px';
+        }''',arg=[body,menu])
+    tab.evaluate('lab.updateStudioTypo({fontSize:21,menuFontSize:22})')
+    check_sizes(21,22)
     tab.set_viewport_size({'width':850,'height':820})
     tab.wait_for_function("document.body.matches('.stn-compact:not(.stn-paper-desktop)') && lab.ready()")
     assert tab.locator('.stn-nav-phone').count()==1
+    tab.wait_for_function("getComputedStyle(document.querySelector('#chat .mes_text')).fontSize==='17px'")
+    tab.evaluate('lab.updateStudioTypo({fontSize:16,menuFontSize:18})')
+    tab.wait_for_function("getComputedStyle(document.querySelector('#chat .mes_text')).fontSize==='16px'")
     tab.set_viewport_size(original)
     tab.wait_for_function("document.body.matches('.stn-paper-desktop:not(.stn-compact)')")
+    check_sizes(21,22)
+    tab.evaluate('lab.resetStudioTypo()')
+    check_sizes(20,20)
     tab.wait_for_timeout(200)
     measure()
     assert field.input_value()=='明天出发'
@@ -76,13 +90,38 @@ def check_desktop(tab, transitions, photo):
 def check_desktop_shelf(tab, photo):
     grid=tab.locator('.stn-home-grid').first
     count=grid.locator('.stn-hcard').count()
+    def name_size():
+        return grid.locator('.stn-hcard-name').first.evaluate('e=>parseFloat(getComputedStyle(e).fontSize)')
+    assert name_size()==20
     assert count and grid.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     tab.get_by_role('button', name='列表视图').click()
     tab.locator('.stn-home-grid.list').first.wait_for()
+    assert name_size()==20
     assert grid.locator('.stn-hcard').count()==count and grid.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     tab.screenshot(path=photo('-list'))
     tab.get_by_role('button', name='画廊视图').click()
     tab.locator('.stn-home-grid:not(.list)').first.wait_for()
+    def measure():
+        return tab.evaluate("""()=>{
+          const q=s=>document.querySelector(s), px=s=>parseFloat(getComputedStyle(q(s)).fontSize);
+          const clipped=[...document.querySelectorAll('.stm-ext-mini-pill span,.stn-left-foot .stn-foot-btn,.stm-topbar-tile-lbl,.stm-master-shelf-main .stm-left-nav-label')]
+            .filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent);
+          return {name:px('.stn-hcard-name'), date:px('.stn-hcard-meta.added'), ribbon:px('.stm-ext-mini-pill span'),
+            foot:px('.stn-left-foot .stn-foot-btn'), clipped, overflow:q('.stn-home-gallery').scrollWidth-q('.stn-home-gallery').clientWidth};
+        }""")
+    samples=[]
+    for n in [16,24]:
+        tab.evaluate('n=>lab.updateStudioTypo({fontSize:17,menuFontSize:n})',n)
+        tab.wait_for_timeout(250)
+        sizes=measure()
+        assert sizes['name']==n and not sizes['clipped'] and sizes['overflow']<=2, sizes
+        samples.append(sizes)
+    assert samples[1]['date']>samples[0]['date'], samples
+    if tab.viewport_size['width']>=1920:
+        assert all(samples[1][k]>samples[0][k] for k in ('ribbon','foot')), samples
+    tab.screenshot(path=photo('-large'))
+    tab.evaluate('lab.resetStudioTypo()')
+    tab.wait_for_timeout(160)
     toggle=tab.locator('.stn-home-manage')
     toggle.click()
     grid.locator('.stn-hcard-hit').first.click()
@@ -125,12 +164,11 @@ def check_workspace(tab, page, paper, transitions, photo):
         out.actions=gap('.stn-home-actions','.stm-home-quick-tabs');
         out.tools=gap('.stn-home-tools','.stm-home-search');
         out.header=box('.stn-home-gallery').top;
-        out.art=['.stm-home-head','.stm-home-title-row h1'].some(s=>{
-          const layers=getComputedStyle(q(s),'::after').backgroundImage;
-          const frame=getComputedStyle(q(s)).getPropertyValue('--draw-banner').trim();
-          return (layers.match(/url[(]/g)||[]).length===4 && frame.includes('base64,') &&
-            atob(frame.split('base64,')[1].split(')')[0].replaceAll('"','')).includes('ff-grid');
-        });
+        const edge=getComputedStyle(q('.stm-home-head'),'::before'),cat=getComputedStyle(q('.stm-home-title-row h1'),'::before');
+        out.art=edge.backgroundImage.includes('image/svg+xml') && cat.backgroundImage!=='none' && cat.pointerEvents==='none';
+        out.rows=box('.stm-home-quick-tabs').top>=box('.stm-home-title-row h1').bottom-1 &&
+          box('.stm-home-toolbar').top>=box('.stm-home-quick-tabs').bottom-1 &&
+          box('.stn-home-actions').left>=box('.stm-home-title-row h1').right-1;
         out.sticker=Math.max(0,...[...document.querySelectorAll('.stn-hcard-text')].slice(0,8)
           .map(e=>parseFloat(getComputedStyle(e,'::after').width)||0));
       }
@@ -151,8 +189,11 @@ def check_workspace(tab, page, paper, transitions, photo):
         if tab.viewport_size['width']>=2400:
             assert state['left']>=360, state
     if page=='shelf':
-        assert state['header']<1 and max(state['tools'],state['actions'])<40, state
+        assert state['header']<1 and state['tools']<50, state
+        if not paper:
+            assert state['actions']<40, state
         if paper:
+            assert state['rows'], state
             assert state['art'] and state['sticker']>=60, state
     if 'sheet' in state and tab.viewport_size['width']>=1920:
         assert state['sheet']>1400 and state['railFont']>=14, state
@@ -181,3 +222,132 @@ def check_workspace(tab, page, paper, transitions, photo):
             tab.screenshot(path=photo('-scroll'))
             table.evaluate('e=>e.scrollTo(0,0)')
     return state
+
+
+def check_writer(tab, photo, paper):
+    """Open an offline draft. Never generate or write a card to the host."""
+    root=tab.locator('.stm-xz-root')
+    def snap(key):
+        tab.wait_for_timeout(140)
+        tab.screenshot(path=photo('-'+key))
+        over=root.evaluate("""el=>[el,...el.querySelectorAll('.stm-xz-col,.stm-xz-card,.stm-xz-modal,.stm-xz-topbar,.stm-xz-entry-row')]
+            .filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+3).map(n=>[n.className,n.scrollWidth-n.clientWidth])""")
+        assert not over, (key,over)
+    if root.locator('.stm-xz-launch').count():
+        root.get_by_text('从酒馆角色库挑卡',exact=True).click()
+        popup=root.locator('.stm-xz-modal')
+        popup.locator('input').fill('林')
+        if paper:
+            assert popup.evaluate("e=>lab.paperSurface(e)")
+        snap('picker')
+        tab.keyboard.press('Escape')
+        popup.wait_for(state='hidden')
+        root.get_by_text('新手带飞 · 四步聊出新卡',exact=True).click()
+    stage=root.locator('.stm-xz-stage-head')
+    if root.locator('[aria-label=星撰工作区视图]').count():
+        root.locator('[aria-label=星撰工作区视图] [role=tab]').first.click()
+    stage.wait_for()
+    narrow=root.evaluate("e=>e.classList.contains('is-narrow')")
+    snap('chat')
+    if narrow:
+        stage.locator('.stm-xz-setup-row').first.click()
+    modes=stage.locator('[aria-label=星仔引导模式] button')
+    for i in [1,0]:
+        modes.nth(i).click()
+        if paper:
+            assert modes.nth(i).evaluate("e=>e.ariaPressed==='true' && getComputedStyle(e).backgroundImage!=='none'")
+    stage.get_by_text('写作条目',exact=False).first.click()
+    entries=root.locator('.stm-xz-entries-drawer')
+    entries.locator('[role=tab]').nth(1).click()
+    entries.locator('[role=tab]').first.click()
+    switch=entries.locator('[role=switch]').first
+    before=switch.get_attribute('aria-checked')
+    switch.click()
+    assert before!=switch.get_attribute('aria-checked')
+    switch.click()
+    snap('entries')
+    entries.locator('[role=tab]').last.click()
+    entries.get_by_text('新建自定义条目',exact=False).first.click()
+    field=entries.locator('select[aria-label=生效机制]')
+    field.scroll_into_view_if_needed()
+    snap('custom')
+    field.click()
+    menu=tab.locator('dialog.stn-choice-dialog[open]')
+    menu.get_by_role('option').last.click()
+    assert field.input_value()=='guardrail' and not menu.count()
+    if paper:
+        tab.evaluate('lab.updateStudioTypo({menuFontSize:24})')
+        snap('large')
+        tab.evaluate('lab.resetStudioTypo()')
+
+    entries.get_by_text('收起',exact=True).first.click()
+    tabs=tab.locator('[aria-label=星撰模块切换]' if narrow else '[aria-label=星撰工作区视图]')
+    if narrow:
+        tabs.get_by_text('目录',exact=True).click()
+        snap('directory')
+    else:
+        tabs.get_by_text('表单精修',exact=True).click()
+    root.get_by_text('人物设定',exact=True).first.click()
+    snap('editor')
+    tabs.get_by_text('体检',exact=False).first.click()
+    snap('inspect')
+
+
+def check_portraits(tab,photo):
+    tab.evaluate('lab.installThemeStudioRuntime()')
+    def dimensions(patch):
+        tab.evaluate('p=>lab.updateStudioBigAvatar(p)',patch)
+        tab.wait_for_function('''()=>[...document.querySelectorAll('#chat .mesAvatarWrapper .avatar')].every(e=>
+          e.getAnimations().every(a=>!(a instanceof CSSTransition) || a.playState==='finished'))''')
+        return tab.locator('#chat>.mes .mesAvatarWrapper .avatar').evaluate_all(
+            'es=>es.map(n=>[n.offsetWidth,n.offsetHeight])')
+    def snap(key):
+        tab.locator('#chat>.mes').last.evaluate("e=>e.scrollIntoView({block:'center'})")
+        tab.wait_for_timeout(120)
+        tab.screenshot(path=photo('-'+key))
+    orig=dimensions({'mode':'off','alwaysSmall':False})
+    assert orig and all(w>=110 for w,h in orig[-2:]) and all(w<100 for w,h in orig[:-2]), orig
+    selected=dimensions({'mode':'top-left','size':100})
+    snap('custom')
+    small=dimensions({'alwaysSmall':True,'smallMode':'off'})
+    snap('small')
+    for mode in ['top-left','top-center','polaroid','side-portrait','poster','banner']:
+        dims=dimensions({'smallMode':mode})
+        assert len(dims)==len(orig) and all(0<w and 0<h<=110 for w,h in dims), (mode,dims)
+        assert tab.locator('#chat>.mes[data-stm-small-avatar] .ch_name>.mesAvatarWrapper').count()==len(orig)
+        snap(mode)
+    for mode in ['celestial','letter','issue','premiere','vinyl']:
+        dimensions({'smallMode':mode})
+        tab.wait_for_function('''()=> {
+          const floors=[...document.querySelectorAll('#chat>.mes')].slice(-2);
+          return floors.every(m=>m.querySelector(':scope > .stm-portrait[data-size=small]')?.shadowRoot?.querySelector('main.short'));
+        }''',timeout=4000)
+        assert not tab.locator('#chat>.mes>.stm-portrait[data-size=large],#chat>.mes .mesAvatarWrapper:visible').count(),mode
+        snap(mode)
+    restored=dimensions({'alwaysSmall':False})
+    if tab.evaluate('lab.ready()'):
+        dims=dimensions({'fufuPortrait':'photo'})
+        assert dims==[[54,54]]*len(orig),dims
+        assert tab.locator('#chat>.mes .ch_name>.mesAvatarWrapper').evaluate_all('''els=>els.every(e=>
+          getComputedStyle(e,'::before').backgroundImage!=='none' && getComputedStyle(e,'::after').backgroundImage!=='none')''')
+        snap('fufu-photo')
+        tab.evaluate('lab.toggleFufu(false)')
+        assert dimensions({})==selected
+        tab.evaluate('lab.toggleFufu(true)')
+        tab.wait_for_function('lab.ready()')
+        assert dimensions({})==dims
+    default=dimensions({'mode':'off','fufuPortrait':None})
+    tab.evaluate('lab.refresh()')
+    assert all(w<=48 and h<=48 for w,h in small),small
+    assert selected==restored and selected[-1]==[100,100], (selected,restored)
+    assert default==orig, (default,orig)
+    tab.evaluate("""()=>{
+        const pet=lab.pet(),round={};
+        document.querySelector('#send_textarea').value='';
+        pet.enterChat();pet.start(round);pet.end(round,false);pet.received(round);
+    }""")
+    tab.wait_for_timeout(1750)
+    assert tab.locator('#send_form').get_attribute('data-pose')=='happy'
+    snap('happy')
+    tab.evaluate("lab.pet().enterChat()")
+    assert tab.locator('#send_form').get_attribute('data-pose') is None
