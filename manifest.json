@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.8.js",
-  "css": "dist/style-3.6.8.css",
+  "js": "dist/entry-3.6.9.js",
+  "css": "dist/style-3.6.9.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.8",
+  "version": "3.6.9",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "调整 12 套阅读配色，正文、对白与斜体可分别调色，支持输入色号和实时段落预览。配色方案可跨主题使用，也可绑定主题，每套主题独立记住上次用色。样式设置与快捷回复分组支持折叠并记住开合状态。统一芙芙主题下的按钮反馈和快捷回复控件。"
+  "stn_whats_new": "等回复时，试试戳一下输入框上方睡着的芙芙！戳一下会惊醒，连戳三下会炸毛，过一会儿她又会趴回去睡。手机和电脑开启「芙芙的手账」主题后都能玩。\n\n芙芙主题下，快捷回复和符号栏靠左向上换行，给猫咪留出位置。手机底部的罗盘统计与正文左对齐。改善柏宝书跟随酒馆时的摘要和原生控件配色。\n\n正文计数排除常用生图标签。聊天补全从正文请求发出时开始计时，前置召回期间显示「准备回复」。修复双击精修与轻触纯享阅读的手势冲突。"
 }

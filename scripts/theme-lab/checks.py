@@ -242,7 +242,32 @@ def check_chat(tab,page):
     if page=='typing':
         assert tab.locator('#send_form').get_attribute('data-pose')=='typing','没有进入打字状态'
     if page=='waiting':
+        assert tab.evaluate('''()=>{
+          const chat=document.querySelector('#chat'),mes=[...chat.querySelectorAll(':scope>.mes')].at(-1);
+          const row=document.createElement('div');
+          row.className='stn-gen';row.dataset.s='think';
+          row.innerHTML='<i class="stn-gen-bird fa-solid fa-compass"></i><span>正在思考 · 1 分 29 秒 · 3,327 字 · ~4,477 tokens</span>';
+          mes.after(row);
+          lab.alignUsageRow(row,mes);
+          const body=mes.querySelector('.mes_text');
+          const left=body.getBoundingClientRect().left+parseFloat(getComputedStyle(body).paddingLeft);
+          const ok=Math.abs(row.firstElementChild.getBoundingClientRect().left-left)<=1 && row.scrollWidth<=row.clientWidth+1;
+          row.remove();
+          return ok;
+        }'''),'罗盘统计未跟正文左边缘对齐或超出屏幕'
         assert tab.locator('.stm-fufu-zzz').is_visible(),'缺少等待动画'
+        form=tab.locator('#send_form')
+        poke=tab.get_by_role('button',name='戳醒芙芙')
+        assert poke.count()==1
+        poke.click()
+        assert form.get_attribute('data-pose')=='wait' and form.get_attribute('data-fufu-awake') is not None
+        assert not tab.locator('.stm-fufu-zzz').is_visible()
+        poke.click()
+        assert form.get_attribute('data-fufu-awake')=='curious'
+        poke.click()
+        assert form.get_attribute('data-fufu-awake')=='startled' and form.get_attribute('data-pose')=='wait'
+        tab.locator('.stm-fufu-zzz').wait_for(state='visible',timeout=2100)
+        assert form.get_attribute('data-fufu-awake') is None
     if page=='reading':
         assert tab.locator('#chat .mes_text').first.evaluate("e=>getComputedStyle(e).fontSize==='21.5px'"),'字号预览失败'
 
