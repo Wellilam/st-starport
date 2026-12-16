@@ -15,12 +15,18 @@ def check_transitions(tab,w,h):
         for width,height in [(600,850),(601,850),(768,1024),(1180,820),(1440,900),(1441,900),(390,844)]:
             tab.set_viewport_size({'width':width,'height':height})
             tab.wait_for_timeout(280)
-            ready=tab.evaluate('lab.ready()')
-            assert ready==(width<=1440), '切换宽度失败 '+str(width)
+            ready=tab.evaluate('lab.stats()')
+            fufu=tab.evaluate('document.documentElement.hasAttribute("data-stm-fufu")')
+            assert ready==(width<=1440 or fufu), '切换宽度失败 '+str(width)
+            assert tab.evaluate('document.body.classList.contains("stn-paper-desktop")')==(width>1440 and fufu)
             if ready:
                 tab.evaluate('lab.refresh()')
                 assert tab.locator('[data-paper-field=tokens]:visible').count()==1
                 assert tab.locator('#send_textarea').is_visible()
+            else:
+                assert not tab.locator('[data-paper-field]').count(), '离开紧凑布局仍保留纸张楼层'
+        if not tab.evaluate('lab.ready()'):
+            return
         for layout in ('stack','row','center'):
             tab.evaluate('v=>document.documentElement.dataset.fufuHeader=v',layout)
             assert tab.locator('.stm-save-pill span').first.evaluate("e=>getComputedStyle(e).fontFamily.includes('FufuCloudASoft')&&getComputedStyle(e).fontStyle==='normal'")
@@ -238,7 +244,7 @@ def check_chat(tab,page):
     if page=='reading':
         assert tab.locator('#chat .mes_text').first.evaluate("e=>getComputedStyle(e).fontSize==='21.5px'"),'字号预览失败'
 
-def check_left(tab,w,h,resize):
+def check_left(tab,w,h,resize,preview=None):
     assert tab.locator('.stm-master-shelf-main').evaluate("""button=>{
         const label=button.querySelector('.stm-left-nav-label');
         const count=button.querySelector('.stm-left-nav-count');
@@ -255,8 +261,9 @@ def check_left(tab,w,h,resize):
         assert tab.locator('.stn-left').evaluate("""e=>{
           const v=visualViewport,b=e.getBoundingClientRect(),f=e.querySelector('.stn-left-foot').getBoundingClientRect();
           return e.scrollTop===0&&Math.abs(b.y-v.offsetTop)<1.2&&Math.abs(f.bottom-v.offsetTop-v.height)<1.2
-            &&f.height>=53&&f.bottom<=b.bottom+1&&Math.abs(f.width-b.width*.97)<1.2
-            &&Array.from(e.querySelectorAll('.stn-left-foot .stn-foot-btn')).every(n=>n.getBoundingClientRect().height>=39)}"""),'左栏或底部操作脱离可见区域'
+            &&f.bottom<=b.bottom+1&&f.right<=b.right+1&&f.left>=b.left-1
+            &&(lab.ready()?f.height>=53&&Math.abs(f.width-b.width*.97)<1.2:f.height>=36&&f.width>=b.width*.92)
+            &&Array.from(e.querySelectorAll('.stn-left-foot .stn-foot-btn')).every(n=>n.getBoundingClientRect().height>=(lab.ready()?39:36))}"""),'左栏或底部操作脱离可见区域'
     verify()
     if resize:
         try:
@@ -265,6 +272,13 @@ def check_left(tab,w,h,resize):
                 visualViewport.dispatchEvent(new Event('resize'))}""")
             tab.wait_for_timeout(130)
             verify()
+            if preview:
+                tab.evaluate('lab.updateStudioTypo({menuFontSize:24})')
+                tab.wait_for_timeout(180)
+                assert tab.locator('.stm-left-nav-label').first.evaluate("e=>getComputedStyle(e).fontSize==='24px'")
+                verify()
+                tab.screenshot(path=preview,clip={'x':0,'y':31,'width':w,'height':min(h-31,395)})
+                tab.evaluate('lab.resetStudioTypo()')
             tab.evaluate("""()=>{delete visualViewport.height;delete visualViewport.offsetTop;
                 visualViewport.dispatchEvent(new Event('scroll'))}""")
             tab.wait_for_timeout(130)
@@ -328,6 +342,8 @@ def check_shelf(tab):
       return s.backgroundSize==='100% auto'&&s.display!=='none'&&parseFloat(s.left)>=0&&
         parseFloat(s.left)+parseFloat(s.width)<t.clientWidth-24
     })"""),'书架插画横向裁切或挡住菜单'
+
+def shelf_photos(tab):
     return tab.locator('.stn-hcard-img').evaluate_all("""es=>es.slice(0,4).map(e=>({
       natural:e.naturalWidth,width:e.clientWidth,pixels:Math.ceil(e.clientWidth*devicePixelRatio),sharp:e.src.startsWith('blob:')
     }))""")
@@ -448,7 +464,8 @@ def check_tavern_controls(tab,page):
     if page in ('chat-tools','delete-bar'):
         assert el.evaluate("""e=>{
           const form=document.querySelector('#nonQRFormItems');
-          const art=lab.ready()?parseFloat(getComputedStyle(form,'::after').top):0;
+          const desk=document.body.classList.contains('stn-paper-desktop');
+          const art=desk?-43:lab.ready()?parseFloat(getComputedStyle(form,'::after').top):0;
           return e.getBoundingClientRect().bottom<form.getBoundingClientRect().top+art+2
             && e.scrollWidth<=e.clientWidth+1}"""),'底部控件溢出或被芙芙挡住'
 
@@ -598,10 +615,10 @@ def check_pressed(tab,page,photo):
         'mem-people':'.stm-mem-chip.is-char:not(.is-active)','mem-thread':'.stm-mem-mseg button',
         'mem-focus':'.stm-mem-leaf-head','mem-knowing':'.stm-mem-form .stm-mem-mseg button',
         'mem-model':'.mem-model-row','mem-position':'.mem-window .mem-action',
-        'voice':'.sp-v-seg button','gacha':'.stm-mini-seg button','rail':'.sp-rail button[data-entry=regex]',
+        'voice':'.sp-v-seg button,[aria-label=星声配置步骤] button','gacha':'.stm-mini-seg button','rail':'.sp-rail button[data-entry=regex]',
         'drawer':'.stm-gtab-mod-chip:not(.active):not(:disabled)','left':'.stn-recent-row',
-        'options':'#options .options-content a','extensions':'#extensionsMenu .extension_container>div',
-        'scripts':'.stm-sheet-dock-host button','regex':'.stm-rsp-scope-seg button',
+        'export-format':'#export_format_popup .export_format','options':'#options .options-content a','extensions':'#extensionsMenu .extension_container>div',
+        'scripts':'.stm-sheet-dock-host button,.stm-scope-tabs button','regex':'.stm-rsp-scope-seg button',
     }.get(page)
     if not target:
         return None

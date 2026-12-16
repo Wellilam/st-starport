@@ -3,7 +3,7 @@ from pathlib import Path
 from checks import set_size
 
 HERE=Path(__file__).resolve().parent
-MODULES = 'looks regex models cards illust voice notebook wishes settings backup scripts plugins memory personas presets worlds'.split()
+MODULES = 'looks regex models cards writer illust voice notebook wishes settings backup scripts plugins memory personas presets worlds'.split()
 DRAW = ['gacha','solo','pairing','rules']
 SAVES = ['saves','save-menu','backups','merge']
 MEMORY = ('mem-start mem-people mem-find mem-knowing mem-tree mem-jump mem-focus mem-thread '
@@ -11,12 +11,12 @@ MEMORY = ('mem-start mem-people mem-find mem-knowing mem-tree mem-jump mem-focus
           'mem-position mem-preview mem-inject mem-recall mem-guide mem-wizard mem-placement mem-dock '
           'mem-save-as mem-budget mem-clock mem-algorithm mem-repair mem-search').split()
 STUDIO={'api-menu':'models','api-edit':'models','api-batch':'models','api-new':'models','api-mvu':'models','thought':'looks','thought-library':'looks','thought-select':'looks',
-        'voice-model':'voice','paint-model':'illust','voice-library':'voice','voice-options':'voice','paint-connect':'illust','paint-director':'illust',
+        'voice-model':'voice','paint-library':'illust','paint-model':'illust','voice-library':'voice','voice-options':'voice','paint-connect':'illust','paint-director':'illust',
         'font-library':'looks','typography':'looks','custom-css':'looks','theme-controls':'looks','theme-layout':'looks','scripts-list':'scripts','persona-filter':'personas','regex-filter':'regex','regex-presets':'regex','regex-cards':'regex'}
 WORKBENCH = {'preset-group':'presets','world-entry':'worlds','order-menu':'worlds','world-select':'worlds'}
 CHILD = ['find','dependencies','remarks','card-world','persona-menu','usage','rotation']
 NATIVE_CHAT = ['history','floor-edit','delete-bar','chat-tools','commands']
-CHAT = [*NATIVE_CHAT,'chat','chat-title','compass','rail','rail-edit','options','extensions','typing','waiting','reading','reasoning','thinking','host-dialog','catalog','native-preset','native-card',*SAVES]
+CHAT = [*NATIVE_CHAT,'desktop','paragraph-editor','export-format','chat','chat-title','compass','rail','rail-edit','options','extensions','typing','waiting','reading','reasoning','thinking','host-dialog','catalog','native-preset','native-card',*SAVES]
 EXTRA = ['shop-update','toast-stack','toast-deck','left-choices','right-choices','shelf','left','recent','right','toast','drawer',*CHAT,*DRAW,*CHILD,*WORKBENCH,*MEMORY,*STUDIO]
 
 
@@ -99,6 +99,15 @@ def studio_scene(tab,page):
             if not tab.locator('.stn-suggested-input').count():
                 tab.locator('.stm-voice-studio button').filter(has_text='OpenAI 兼容接口').first.click()
         tab.locator('.stn-suggested-input').first.evaluate("e=>e.scrollIntoView({block:'center'})")
+    elif page=='paint-library':
+        tab.get_by_role('tab').filter(has_text='画风').first.click()
+        if tab.locator('.ms-library').count():
+            tab.locator('.ms-library').first.click()
+            tab.get_by_role('button',name='画风库选项').click()
+            tab.locator('select[aria-label=来源与标签] option[value="tag:海边"]').wait_for(state='attached')
+        else:
+            tab.locator('.stm-folder-chip').filter(has_text='海边').click()
+        tab.locator('[aria-label=画风库显示样式]').first.wait_for()
     elif page=='font-library':
         tab.evaluate('lab.sampleFonts()')
         tab.get_by_role('tab',name='样式调整',exact=True).click()
@@ -109,6 +118,7 @@ def studio_scene(tab,page):
         tab.get_by_role('tab',name='字体排版',exact=True).click()
         tab.get_by_role('button',name='正文加粗：关').click()
         tab.get_by_role('button',name='正文加粗：开').wait_for()
+        tab.locator('.stm-reading-grid').evaluate("e=>e.scrollIntoView({block:'center',behavior:'instant'})")
     elif page=='custom-css':
         tab.get_by_role('tab',name='样式调整',exact=True).click()
         tab.locator('.stm-extra-css summary').click()
@@ -154,14 +164,14 @@ def studio_scene(tab,page):
     elif page in ('theme-controls','theme-layout'):
         tab.get_by_role('tab',name='布局设置' if page=='theme-layout' else '样式调整',exact=True).click()
     elif page=='scripts-list':
-        tab.locator('.stm-sheet-dock-host button:visible').nth(1).click()
+        tab.locator('.stm-scope-tabs button:visible').nth(1).click()
     else:
         i={'voice-library':1,'voice-options':3,'paint-connect':1,'paint-director':2}[page]
         tab.locator('.stm-sheet-dock-host button:visible').nth(i).click()
 
 
 def show_scene(tab,page,host):
-    scene={'recent':'left','toast-stack':'presets','toast-deck':'presets','drawer':'regex','compass':'rail','rail-edit':'rail','rail':'rail','toast':'presets'}.get(page,'chat' if page in CHAT else page)
+    scene={'desktop':'right','recent':'left','toast-stack':'presets','toast-deck':'presets','drawer':'regex','compass':'rail','rail-edit':'rail','rail':'rail','toast':'presets'}.get(page,'chat' if page in CHAT else page)
     if page in ('left-choices','right-choices'):
         scene=page.split('-')[0]
     if page in WORKBENCH:
@@ -186,7 +196,7 @@ def show_scene(tab,page,host):
         }""")
     tab.evaluate('([m,p])=>lab.show(m,p)',[scene,page])
     tab.wait_for_timeout(400)
-    if page in ('left-choices','right-choices') and tab.evaluate('lab.ready()'):
+    if page in ('left-choices','right-choices') and tab.evaluate('lab.shortcuts()'):
         tab.locator('.ff-personalize:visible').first.click()
         tab.locator('dialog.ff-choices[open]').wait_for()
     if page=='recent':
@@ -210,6 +220,15 @@ def show_scene(tab,page,host):
         memory_scene(tab,page)
     if page in STUDIO:
         studio_scene(tab,page)
+    if page=='export-format':
+        tab.evaluate("""()=>{
+          const pane=document.createElement('div');
+          pane.id='export_format_popup';
+          pane.className='list-group';
+          pane.innerHTML='<div class="export_format list-group-item" data-format="png">PNG</div><div class="export_format list-group-item" data-format="json">JSON</div>';
+          pane.style.cssText='display:block;position:fixed;inset:24% 12% auto auto;margin:0;width:148px;padding:6px;z-index:99999';
+          document.body.append(pane);
+        }""")
     if page=='host-dialog':
         tab.evaluate((HERE/'host-dialog.js').read_text('utf8'))
     if page in NATIVE_CHAT:

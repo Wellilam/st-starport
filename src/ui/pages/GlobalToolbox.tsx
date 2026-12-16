@@ -4,7 +4,8 @@ import { autoCheckShop,shopUpdates } from '../../look/shopUpdates';
 import { ThemeShop } from './ThemeShop';
 import { openCurrent, resetCurrent } from '../current/navigation';
 import { fufuReady, headerLayout, headerLayouts, setHeaderLayout, paperId,setPaper } from '../../look/fufuPalette';
-import { customPaperLayout, fufuActive, policyTick, pauseAvatars, pauseThoughts } from '../../look/storePolicy';
+import { paperLayout, paperStats } from '../../look/paperLayout';
+import { fufuActive, policyTick, pauseAvatars, pauseThoughts } from '../../look/storePolicy';
 import { ThoughtPicker } from './ThoughtPicker';
 import { floorOn, setFloorOn, timestampsOn, setTimestampsOn, timerOn, setTimerOn, tokensOn, setTokensOn, usageTick } from '../../tools/flow/usage';
 import { useVisibleTheme } from './useVisibleTheme';
@@ -1681,13 +1682,13 @@ function FloorMetaDisplayCard() {
       </div>
       <CheckRow
         label="显示楼层号 (#0, #1…)"
-        detail={fufuReady.value ? '显示在猫爪后面，使用酒馆的楼层编号。以下四项仅对芙芙生效。' : '在每条聊天消息头部显示当前楼层序号，便于对照目录与填表范围'}
+        detail={fufuReady.value ? '显示在猫爪后面，使用酒馆的楼层编号。以下四项由纸张主题共用。' : paperStats.value ? '显示在消息信息栏。以下四项由纸张主题共用，保留酒馆原有设置。' : '在每条聊天消息头部显示当前楼层序号，便于对照目录与填表范围'}
         checked={floorOn()}
         onChange={setFloorOn}
       />
       <CheckRow
         label="显示消息发送时间"
-        detail={fufuReady.value ? '在消息下方靠右显示发送时间' : '在角色名字旁显示发送日期与时间'}
+        detail={paperStats.value ? '在消息信息栏靠右显示发送时间' : '在角色名字旁显示发送日期与时间'}
         checked={timestampsOn()}
         onChange={setTimestampsOn}
       />
@@ -1847,7 +1848,7 @@ function LooksPage() {
   };
 
   const canOpenCurrent = !builtIn && !!cur && themeByName.has(cur);
-  const journal = fufuReady.value || customPaperLayout.value;
+  const journal = paperLayout.value;
   const profilesButton = (
     <button type="button" class={journal ? 'stm-paper-profiles' : 'stn-btn stn-btn-small'} onClick={() => setProfilesOpen(true)}>
       方案{savedProfiles.length > 0 ? ` (${savedProfiles.length})` : ''}{journal && <span aria-hidden="true"> ›</span>}
@@ -2166,7 +2167,7 @@ function LooksPage() {
               <CheckRow label="暂停大头像" detail={pauseAvatars.value?'当前已暂停':'使用第三方主题时生效'} checked={settings().pauseExternalAvatar??true} onChange={v=>{settings().pauseExternalAvatar=v;policyTick.value++;saveSettings()}}/>
               <CheckRow label="暂停思维链美化" detail={pauseThoughts.value?'当前已暂停':'不影响思考内容与折叠偏好'} checked={settings().pauseExternalThought??true} onChange={v=>{settings().pauseExternalThought=v;policyTick.value++;saveSettings()}}/>
             </section>
-            {fufuReady.value && <label class="stn-frow">
+            {fufuReady.value && compact.value && <label class="stn-frow">
               <span class="stn-frow-k">聊天顶栏排版</span>
               <select class="text_pole stn-select" aria-label="聊天顶栏排版" value={headerLayout.value}
                 onChange={e=>setHeaderLayout(document,e.currentTarget.value)}>
@@ -3069,7 +3070,7 @@ function GlobalTabsAllDrawer({
   onOpenManage: () => void;
   onClose: () => void;
 }) {
-  const journal = fufuReady.value || customPaperLayout.value;
+  const journal = paperLayout.value;
   function pickCurrent(id: 'card'|'flow'|'all'|'find') {
     if (!resetCurrent()) return;
     onClose();
@@ -3167,8 +3168,6 @@ function GlobalTabsAllDrawer({
                     {journal && <i class="stm-paper-module-art" aria-hidden="true" />}{GLOBAL_TAB_LABELS[t]}
                   </button>
                 ))}
-                {g.id==='create' && !Object.values(GLOBAL_TAB_LABELS).some(v=>String(v)==='星撰') &&
-                 <button type="button" class="stm-gtab-mod-chip" disabled title="暂未开放" data-side-art="星撰" data-module="write" style={{opacity:.56}}>{journal ? <i class="stm-paper-module-art" aria-hidden="true" /> : <i class="fa-solid fa-feather" />} 星撰 <small>暂未开放</small></button>}
               </div>
             </div>
           ))}
@@ -3326,7 +3325,7 @@ export function GlobalTabs({
                 <div class="stm-rail-group-title">{g.label}</div>
                 {shown.map((t) => (
                   <button
-                    key={t}
+                    key={t} data-module={t}
                     type="button"
                     role="tab"
                     aria-selected={cur === t}

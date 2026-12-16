@@ -1,7 +1,6 @@
 /* Luker computes --stm-surface-* from its previous UI theme. Keep Fufu's
    paper and ink paired even in sheets portalled directly into body. */
-@media(max-width:1440px){
- html[data-stm-fufu][data-fufu-paper] body.stn-shell.stn-compact{
+ html[data-stm-fufu][data-fufu-paper] body.stn-shell:is(.stn-compact,.stn-paper-desktop){
   --ff-ink:var(--ff-paper-ink)!important;
   --ink:var(--ff-ink)!important;
   --accent-pen:var(--ff-paper-accent)!important;
@@ -68,6 +67,9 @@
   --stn-icon-size:29px;
   --stn-port-icon:var(--fv-proposed) left center/300% 100% no-repeat;
   --stn-hub-icon:var(--fv-proposed) center/300% 100% no-repeat;
+  --stn-writer-icon:var(--fv-proposed) right center/300% 100% no-repeat;
+  --fv-orbit:url("./fufuOrbit.webp");
+  --stn-orbit-icon:var(--fv-orbit) center/contain no-repeat;
   --stn-paint-icon:var(--fv-i8) center/contain no-repeat;
   --stn-voice-icon:var(--fv-i9) center/contain no-repeat;
   --stn-memory-icon:var(--fv-i10) center/contain no-repeat;
@@ -109,7 +111,7 @@
   & .stn-look-orb-item{color:var(--ff-ink)!important}
   & .stn-look-orb-item.on .stn-look-orb-short{color:var(--accent-pen)!important;background:var(--draw-chalk) center bottom/100% 4px no-repeat}
  }
- html[data-stm-fufu][data-fufu-paper][data-fufu-ink="月夜蓝"] body.stn-shell.stn-compact{
+ html[data-stm-fufu][data-fufu-paper][data-fufu-ink="月夜蓝"] body.stn-shell:is(.stn-compact,.stn-paper-desktop){
   --ff-sheet-color:var(--ff-paper-tone);
   --ff-toggle:var(--accent-pen)!important;
   & .stn-panel.stm-current.is-root:has(.stm-current-home) .stm-current-home .stm-current-hero .stm-current-tags{
@@ -121,7 +123,6 @@
   & :is(.stn-scope,.stn-panel,.stn-asheet,.ff-choices) :is(.stn-btn-primary,button.primary){background-color:var(--ff-button);color:white}
   & .stm-api-v5-live .stm-api-v5-info small{color:var(--ff-muted)!important}
  }
-}
 @media(max-width:1440px){
  html[data-stm-fufu] body.stn-shell.stn-compact .stm-home-gallery .stm-home-title-row h1{font:18px/1.4 var(--ff-hand);color:var(--ff-ink)}
  html[data-stm-fufu] body.stn-shell.stn-compact .stm-home-gallery .stn-home-btn:not(.primary,.danger){font-family:var(--ff-hand);color:var(--ff-ink)}
@@ -132,10 +133,6 @@
   & .stn-look-orb-item.on .stn-look-orb{box-shadow:none!important}
   & .stm-shop .stm-shop-preview small{text-wrap:balance}
   & .stm-shop .stm-shop-preview img{background:var(--ff-field-paper)}
-  & .stm-left-sidebar .stm-master-shelf-main{
-   & .stm-left-nav-label{flex:0 1 auto}
-   & .stm-left-nav-count{flex:1 0 auto;text-align:center;white-space:nowrap}
-  }
   & .stn-sheet .stm-api-v5-live .stm-api-v5-info b{font-size:14px;font-weight:400}
  }
 }
@@ -299,17 +296,7 @@
    --ink:var(--ff-ink)!important;--paper:var(--ff-page)!important
   }
   & .stn-left.stm-left-sidebar{
-   /* Anchor header and footer outside the scroller, including after the
-      mobile address bar or keyboard changes only the visual viewport. */
-   top:var(--stn-picker-top,0px)!important;height:var(--stn-picker-height,100dvh)!important;
-   overflow:clip!important;overscroll-behavior:none;container:ff-sidebar / size;
-   & .stn-left-main{
-    flex:1 1 0;display:flex;flex-direction:column;min-height:0;
-    overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;
-   }
-   & .stn-left-main>.stn-recent{min-height:0;overscroll-behavior:contain}
    @container ff-sidebar (max-height:690px){
-    & .stn-left-main>.stn-recent{flex:none;overflow:visible}
     & .stm-left-search-wrap:before{max-height:80px}
     & .stn-left-main:has(.stm-dsearch) .stm-left-search-wrap::before{display:none!important}
    }
@@ -415,20 +402,9 @@
   }
   & .stn-left.stm-left-sidebar .stn-recent-row .stn-recent-time{font-size:14px!important;line-height:1.28;color:var(--ff-muted)!important}
   & #chat>.mes>.mes_block>.ch_name .stn-mes-meta[data-paper-fields]{
-   display:flex!important;align-items:center;flex-wrap:wrap;gap:4px 7px;min-width:0;
-   &[data-paper-fields=empty]{display:none!important}
-   &>:is(.timestamp,.mesIDDisplay,.mes_timer,.tokenCounterDisplay){display:none!important}
-   &>[data-paper-field]{display:inline-flex!important;align-items:center;font:14px/1.5 var(--ff-hand)!important;
-    color:var(--ff-muted)!important;background:none!important;border:0!important;
-    margin:0!important;padding:0!important;box-shadow:none!important;min-height:22px;white-space:nowrap;text-shadow:none!important}
-   &>[data-paper-field=number]{order:1;color:var(--ff-ink)!important}
-   &>[data-paper-field=tokens]{order:2}
-   &>[data-paper-field=timer]{order:3}
-   &>[data-paper-field=timestamp]{order:6;margin-left:auto!important}
    &::before{background:var(--ff-paper-paw) center/contain no-repeat!important}
    &::after{opacity:.72;mask-image:linear-gradient(90deg,transparent,#000 16% 84%,transparent)}
   }
-  & #chat>.mes>.mes_block:has(>.stn-edit-bar)>.ch_name .stn-mes-meta[data-paper-fields]{display:none!important}
  }
 }
 

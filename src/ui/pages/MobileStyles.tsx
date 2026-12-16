@@ -1,3 +1,4 @@
+import { paperLayout } from '../../look/paperLayout';
 import { SearchField } from '../SearchField';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -246,12 +247,12 @@ export function MobileStyles({presets, current, fields, natural, onInspect, cove
       <div class="sp-im-row" style={{gap:6}}>
         <SearchField class="sp-im-input" style={{background:'var(--im-card)'}} type="search" aria-label="搜索画风" placeholder="搜索画师串、标签、正面词…"
           value={query} onSearch={setQuery} />
-        <div class="sp-im-seg blue" style={{width:94,flexShrink:0}}>
+        <div class="sp-im-seg blue" data-stn-part="segments" role="group" aria-label="画风库显示样式" style={{width:94,flexShrink:0}}>
           <button type="button" aria-pressed={list} onClick={() => setList(true)}>列表</button>
           <button type="button" aria-pressed={!list} onClick={() => setList(false)}>画廊</button>
         </div>
       </div>
-      <div class="sp-im-seg blue" role="group" aria-label="筛选画风">
+      <div class="sp-im-seg blue" data-stn-part="segments" role="group" aria-label="筛选画风">
         {filterTabs.map(([id,label])=><button key={id} type="button" aria-pressed={filter===id} onClick={()=>setFilter(id)}>{label}</button>)}
       </div>
       {(libraryMenu || otherFilter) && <div class="sp-im-row">
@@ -277,6 +278,7 @@ export function MobileStyles({presets, current, fields, natural, onInspect, cove
               aria-label={(batch?'选择':'使用')+p.name} aria-pressed={batch?batch.has(p.id):active}>
               {batch && <span class="sp-im-style-check" aria-hidden="true">{batch.has(p.id)?'✓':''}</span>}
               <span class="sp-im-style-art" style={background(p)}>
+                {paperLayout.value && (!list || !active) && <IllustStudioIcon name="image" size={list ? 18 : 28} />}
                 {p.previewPath && <img loading="lazy" src={cover(p.previewPath)} alt="" onError={e=>{e.currentTarget.hidden=true;}}/>}
                 {list ? (active && <strong>✓</strong>) : <small>{active?'✓ 在用':builtin?'内置':'自建'}</small>}
               </span>

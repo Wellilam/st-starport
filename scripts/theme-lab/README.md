@@ -34,7 +34,7 @@ run_theme_lab --compare --mobile --sizes 361x800 --out "$OUT/first" --pages them
 
 每个输出目录有 `index.html`、PNG 和 `report.json`。可以筛选失败、跳过和有交互截图的页面，点状态切换画面，再点图看原尺寸。报告中 `mode` 区分普通布局、通用纸张、芙芙和桌面。`--require-paper` 让预期接入纸张却未生效的候选主题报错，防止只出图就算通过。测不使用纸张模板的主题时去掉它，并为该主题另写视觉断言。脚本失败或全跳过时会返回非零退出码。
 
-每页重新载入离线宿主，使用模拟数据与真实星港组件。原生对照保留酒馆样式和星港三栏，去掉候选 CSS。快照图标字体仅有子集，网络请求被本地拦截。菜单、弹窗和通知默认使用样例结构，可另接[本地 Luker 通知脚本](REGRESSIONS.md#luker)。不接入用户账号。
+每页重新载入离线宿主，使用模拟数据与真实星港组件。原生对照保留酒馆样式和星港三栏，去掉候选 CSS。快照图标字体仅有子集。可以传入 `--icons-public /path/to/SillyTavern/public`，从本机读取 Font Awesome 的两份 CSS 和实心图标字体，核对图标宽度和文字对齐。网络请求由本地拦截。菜单、弹窗和通知默认使用样例结构，可另接[本地 Luker 通知脚本](REGRESSIONS.md#luker)。不接入用户账号。
 
 ## 2. 做一套主题
 
@@ -46,7 +46,17 @@ run_theme_lab --compare --mobile --sizes 361x800 --out "$OUT/first" --pages them
 
 ## 3. 逐页验收
 
-默认检查 16 个星航台模块及其子窗口、星忆、左右栏、书架、聊天与宿主控件。当前有 118 条场景路径，见 [scenarios.py](scenarios.py)。TRT 缺少 Luker 的合并、当前聊天工具与堆叠通知。左右栏自选仅在芙芙紧凑布局出现。报告会注明跳过原因，交付时分开列出。
+先把 `THEME` 设为 `scripts/theme-lab/starter.css`。通过后把它改为实际候选包路径，另选输出目录，复查同一组操作。先核对两边的字号、键盘和楼层行为，再检查特有插画。没有画风标签数据时会漏掉第二组筛选，测试使用带「海边」标签的样本。
+
+```bash
+run_theme_lab --mobile --sizes 361x800 --out "$OUT/shared-phone" --pages left recent left-choices right right-choices chat floor-edit typography paragraph-editor export-format paint-library shelf
+run_theme_lab --sizes 768x1024 1180x820 --out "$OUT/shared-touch" --pages left right chat paint-library paragraph-editor
+run_theme_lab --mouse --sizes 960x800 --out "$OUT/shared-mouse" --pages paint-library export-format
+```
+
+留意 `left-keyboard` 截图。模拟可见高度 395px、顶部偏移 31px 时，底栏下沿应在 426px。菜单设为 24px 后再测一次。宽 960px 的鼠标窗口能在纸张模板下打开另一种画风库，宽 1180px 的鼠标窗口用于核对退出紧凑模式。用户选用 `--stn-shortcuts: native` 或 `--stn-floor: native` 时，在交接里注明哪些项目恢复原布局，并检查没有多出来的按钮或统计行。
+
+默认检查 16 个星航台模块及其子窗口、星忆、左右栏、书架、聊天与宿主控件。场景清单以 [scenarios.py](scenarios.py) 为准。TRT 缺少 Luker 的合并、当前聊天工具与堆叠通知。左右栏自选在已开启该功能的纸张紧凑布局出现。报告会注明跳过原因，交付时分开列出。
 
 将 `THEME` 改成候选 CSS 或保持 `catalog.json` 目录结构的 `.stheme`。后者使用生产解包与校验逻辑。主题提供多种规格时各跑一次。正式交付前用打包后的文件替换 CSS 再跑。`--portraits` 仅传有使用权限的样例 WebP 目录。
 
@@ -59,12 +69,14 @@ run_theme_lab --mobile --host trt --sizes 361x800 --out "$OUT/trt" --pages chat 
 run_theme_lab --mouse --sizes 920x810 1440x900 --out "$OUT/mouse" --pages host-dialog theme-layout thought-select chat right shelf
 ```
 
-检查桌面时看 `mode=desktop`，验证三栏和宿主交互可用、紧凑模板退出。触屏平板与宽屏鼠标使用不同断点。未显式指定 `--mouse` 时按触控测试，`--mobile` 还会启用移动视口。不要把桌面基础截图计成紧凑主题通过。
+普通桌面显示 `mode=desktop`，芙芙桌面显示 `mode=fufu-desktop`。两者都要保留桌面三栏与原生编辑工具栏。芙芙额外检查三栏纸色、头像与消息统计、底栏和输入框。触屏平板与宽屏鼠标使用不同断点。未显式指定 `--mouse` 时按触控测试，`--mobile` 还会启用移动视口。不要把桌面基础截图计成紧凑主题通过。
 
 以下命令复测芙芙专有机制。`--fufu` 仅用于未打包的芙芙 CSS。`--ink` 只切换芙芙预置配色，其他主题应装入各自的浅深色 CSS 或走其实际换色入口。
 
 ```bash
 THEME="../星港主题商店/starport-themes/fufu/fufu-mini.stheme"
+run_theme_lab --mouse --sizes 1520x920 --pages desktop shelf compass rail floor-edit host-dialog --out "$OUT/fufu-desk"
+run_theme_lab --mouse --sizes 1001x650 1180x760 1920x1080 3840x2160 --pages desktop --out "$OUT/fufu-desk-sizes"
 run_theme_lab --out "$OUT/fufu-dark" --mobile --ink twilight --sizes 320x566 430x932 --pages shelf left right chat options extensions rail toast toast-stack toast-deck looks personas drawer
 ```
 

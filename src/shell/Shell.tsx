@@ -1,5 +1,6 @@
 import { watchCompactViewport, compactViewport } from '../core/paperViewport';
 import { pet } from '../look/fufuPet';
+import { paperLayout } from '../look/paperLayout';
 import { fufuActive } from '../look/storePolicy';
 import { SideChoices } from '../ui/SideChoices';
 import { usePickerViewport } from '../ui/PickerSheet';
@@ -671,10 +672,10 @@ function DrawerInput({ query, commit }: { query: string; commit: (value: string)
     }} />;
 }
 
-// Preserve the original child structure for other themes. The illustrated
-// drawer needs a scrollable middle when its artwork is taller than the screen.
+// Paper drawers keep the header and footer outside the scrollable middle.
+// Other themes may target the original direct children.
 function LeftBody({ children }: { children: ComponentChildren }) {
-  return compact.value && fufuActive.value ? <div class="stn-left-main">{children}</div> : <>{children}</>;
+  return compact.value && paperLayout.value ? <div class="stn-left-main">{children}</div> : <>{children}</>;
 }
 
 function LeftColumn() {
@@ -685,7 +686,7 @@ function LeftColumn() {
   const query = q.trim();
   const visible = !phone || navOpen.value;
   const drawer = useRef<HTMLElement>(null);
-  usePickerViewport(drawer, phone && visible && fufuActive.value);
+  usePickerViewport(drawer, phone && visible && paperLayout.value);
   const searching = !!query && visible;
   const [warm, setWarm] = useState(false);
   useEffect(() => {
@@ -831,7 +832,7 @@ function NavBar() {
         </button>
         <div class="stn-nav-title">
           {home ? (
-            <span class="stn-nav-name stm-mobile-home-brand" data-stn-hub={inTempChat ? 'chat' : 'port'}>
+            <span class="stn-nav-name stm-mobile-home-brand" data-stn-hub={inTempChat ? 'chat' : undefined}>
               {inTempChat ? <><StarNavNeedle /> 临时对话</> : <HubMastheadSwitcher current="home" brandClass="stm-mobile-home-brand" />}
               {!inTempChat && newVersion.value && <Version />}
             </span>

@@ -1,3 +1,5 @@
+import {ParagraphEditorDialog} from '../../src/ui/ParagraphEditorDialog';
+import {paraEditorState} from '../../src/tools/paraEdit';
 import {syncQuickVisionButton} from '../../src/tools/chatVision';
 import {recentChats} from '../../src/shell/recent';
 import {installThoughtLook} from '../../src/look/thoughtLook';
@@ -27,7 +29,8 @@ import {Compass} from '../../src/shell/Compass';
 import {HubMastheadSwitcher} from '../../src/ui/HubSwitcher';
 import {shellActive,sheetOpen,setGlobalTab,configureViews} from '../../src/ui/views';
 import {setPaper,fufuReady} from '../../src/look/fufuPalette';
-import {fufuActive,customPaperLayout,selectedPaperTheme,pauseAvatars} from '../../src/look/storePolicy';
+import {syncCustomPaper,paperLayout,paperStats,paperShortcuts} from '../../src/look/paperLayout';
+import {fufuActive,selectedPaperTheme,pauseAvatars} from '../../src/look/storePolicy';
 import {loaded,ctx,settings} from '../../src/st/st';
 import {lookOn,stThemes} from '../../src/look/look';
 import {compactViewport} from '../../src/core/paperViewport';
@@ -41,7 +44,8 @@ const c=ctx(), root=document.querySelector('#stn-shell-root');
 loaded.openai={openai_setting_names:{'日常叙事':0},openai_settings:c.getPresetManager().getPresetList().presets,oai_settings:c.chatCompletionSettings};
 loaded.worldInfo={loadWorldInfo:c.loadWorldInfo,world_names:['海边小镇'],selected_world_info:['海边小镇']};
 loaded.personas={user_avatar:'example.png'};
-loaded.extensions={extension_settings:c.extensionSettings};
+loaded.extensions={extension_settings:c.extensionSettings,extensionNames:['third-party/st-starport'],
+  getExtensionManifest:()=>({version:'3.5.12-test.268',generate_interceptor:'stmThinkInterceptor'})};
 stThemes.value=c.themes.list();
 lookOn.value=false;
 settings().shellEnabled=shellOn.value=shellActive.value=true;
@@ -55,6 +59,13 @@ function DrawHost() {
   return <><SheetHost/>{gachaOpen.value&&<GachaDialog/>}</>;
 }
 window.lab = {
+  toggleFufu(on){
+    if(on)document.documentElement.dataset.stnTemplate='paper';
+    else delete document.documentElement.dataset.stnTemplate;
+    fufuActive.value=on;
+    renderAll();
+  },
+  paper:()=>paperLayout.value, stats:()=>paperStats.value, shortcuts:()=>compact.value&&paperShortcuts.value,
   ready:()=>fufuReady.value, setPaper:id=>setPaper(document,id,false), refresh:renderAll, setFloorOn,setTimerOn,setTokensOn,setTimestampsOn,
   sharpImage, openCurrent, openPanel, installPerfEngine, pauseAvatars, lookOn, allItems, resetStudioTypo, updateStudioTypo, installThoughtLook, installThemeStudioRuntime, updateStudioBigAvatar, studioTypo,
   // Compare against this theme's rendered tokens. A solid paper is valid
@@ -110,7 +121,7 @@ window.lab = {
       const mobile=compactViewport();
       document.body.classList.toggle('stn-compact',mobile);
       compact.value=mobile;
-      customPaperLayout.value=!fufu&&paper&&mobile;
+      syncCustomPaper(!fufu&&paper&&mobile,document.documentElement);
     }
     layout();
     addEventListener('resize',layout);
@@ -128,18 +139,42 @@ window.lab = {
   },
   show(key,detail) {
     if(detail==='chat-title')c.characters[0].name=c.characters[4].name;
-    if(key==='left'){
+    const choicesKey=(fufuReady.value?'st-starport':'st-starport.paper')+'.choices.v1.left';
+    if(detail==='paragraph-editor'){
+      paraEditorState.value={open:true,mesId:0,charName:'林彻',isUser:false,
+        renderedPreview:'晚风吹过灯塔。',located:{rawSlice:'晚风吹过灯塔。'}};
+    }
+    if(detail==='paint-library'){
+      settings().stylePresets={coast:{id:'coast',name:'晨光',source:'custom',tags:['海边'],prefixTags:'sunlight',suffixTags:''}};
+    }
+    if(detail==='desktop'){
+      const messages=['昨晚海风太大，渡船停在了码头。清晨我去取信，发现信箱里多了一张手绘的小岛地图。','是你说的那座有灯塔的小岛吗？','嗯。沿着海岸一直往北走，路过一片白色的风车，就能看见那座红顶灯塔。地图背面还写着一行小字。','写了什么？','“退潮之后，沿着礁石上的猫爪印走。” 他笑了一下，从口袋里摸出两张船票。“明天一起去看看？”'];
+      const first=document.querySelector('#chat>.mes');
+      c.chat=messages.map((mes,i)=>{
+        const el=i?first.cloneNode(true):first;
+        const name=i%2?c.name1:c.name2;
+        el.setAttribute('mesid',String(i));
+        el.setAttribute('is_user',String(!!(i%2)));
+        el.classList.toggle('last_mes',i===messages.length-1);
+        el.querySelector('.mes_text').textContent=mes;
+        el.querySelector('.name_text').textContent=name;
+        el.querySelector('.avatar img').src=c.getThumbnailUrl('avatar',c.characters[i%2].avatar);
+        if(i)first.parentElement.append(el);
+        return {...c.chat[0],mes,name,is_user:!!(i%2),send_date:'2026-12-09 @19h '+(35+i)+'m 00s',extra:{token_count:Math.ceil(mes.length*1.3)}};
+      });
+    }
+    if(key==='left'||!compact.value){
       recentChats.value=c.characters.map(({name,avatar,chat},i)=>({
         key:'sample'+i,avatar,group:'',fileName:chat+'.jsonl',chatId:chat,name,
         thumb:c.getThumbnailUrl('avatar',avatar),preview:['今天去海边走走吧。','明天见。','窗外的雨刚刚停了。'][i%3],
         time:Date.now()-(i+1)*86400000,pinned:false,messages:12+i,
       }));
-      localStorage.removeItem('st-starport.choices.v1.left');
-      localStorage.removeItem('st-starport.choices.v1.left.strip');
+      localStorage.removeItem(choicesKey);
+      localStorage.removeItem(choicesKey+'.strip');
     }
     if(detail==='left-choices'){
       // Exercise a pre-migration save with the same shortcut on both rows.
-      localStorage.setItem('st-starport.choices.v1.left.strip',JSON.stringify(['api','星航台']));
+      localStorage.setItem(choicesKey+'.strip',JSON.stringify(['api','星航台']));
     }
     if(detail.startsWith('thought'))settings().thoughtOptions={design:'cat',duration:true,titles:{}};
     if(detail==='api-mvu'){
@@ -148,6 +183,25 @@ window.lab = {
       }};
     }
     const draw=key==='gacha';
+    if(!compact.value && ['cards','shelf','regex-cards'].includes(detail)){
+      // Include a version badge, tags, folders and enough rows for sticky columns.
+      const seed=c.characters.slice();
+      const folders=['海边小镇','长篇故事','夏日来信','沿途风景'];
+      settings().charFolders=folders;
+      settings().cards={};
+      c.tags=[{id:'t1',name:'旅行'},{id:'t2',name:'日常'}];
+      c.characters=Array.from({length:204},(_,i)=>{
+        const item=seed[i%seed.length],avatar=i+'.png',name=item.name+(i>7?' '+i:'');
+        if(i%4===0)c.tagMap[avatar]=['t1','t2'];
+        if(i<4)settings().cards[avatar]={cardName:name,notes:'',links:[],extensions:[],folders:[folders[i]]};
+        return {...item,avatar,name,date_last_chat:i>=198?0:Date.now()-i*86400000,fav:i===0};
+      });
+    }
+    if(!compact.value && detail==='cards'){
+      const totals=c.characters.map((ch,i)=>[ch.avatar,{lastChat:ch.date_last_chat,total:Math.ceil(10598/(1+i*.6))}]);
+      c.accountStorage={getItem:key=>key==='stn-card-floors-v1'?JSON.stringify(totals):null,setItem:()=>{}};
+      localStorage.setItem('stn-ct-sort','most');
+    }
     if(draw) {
       localStorage.setItem('stm-fate-mode','trio');
       const originals=c.characters.slice();
@@ -192,7 +246,7 @@ window.lab = {
     panelOpen.value=key==='right';
     if(tools){
       setNavOpen(key==='left');
-      render(<><Shell/><PureReadingHost/>{draw&&<DrawHost/>}{key==='right'&&<Panel/>}{key==='rail'&&<LabCompass/>}</>,root);
+      render(<><Shell/><PureReadingHost/>{detail==='paragraph-editor'&&<ParagraphEditorDialog/>}{draw&&<DrawHost/>}{key==='right'&&<Panel/>}{key==='rail'&&<LabCompass/>}</>,root);
       renderAll();
     } else {
       setGlobalTab(key);

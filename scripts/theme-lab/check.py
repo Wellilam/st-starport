@@ -5,12 +5,13 @@ from playwright.sync_api import sync_playwright
 
 from notices import luker_files, show_deck, check_deck
 from gallery import write_gallery
+from desktop import check_desktop, check_desktop_shelf, check_workspace
 from shop_test import install_store,show_store,exercise_store
 from controls import check_host_dialog, check_picker_gestures, check_large_menu, check_marks, check_fold, check_suggestions, check_layout_tabs, check_single_picker, check_font_cards, check_paper_checkboxes, check_reading_numbers
 from controls import check_css_editor, check_toast_cats, check_selects, check_inks, check_header, check_mvu, check_picker, check_segment, check_shortcuts
 from checks import (check_body_layout, check_avatar_quality, check_chat, check_child, check_draw, check_host_window,
                     check_icons, check_image_cache, check_keyboard, check_left, check_memory,
-                    check_palette, check_pressed, check_reading_controls, check_shelf,
+                    check_palette, check_pressed, check_reading_controls, check_shelf, shelf_photos,
                     check_tavern_controls, check_transitions, check_workbench,
                     check_preset_copy, check_save_menu)
 from scenarios import (CHAT, CHILD, DRAW, EXTRA, MEMORY, MODULES, NATIVE_CHAT, SAVES, WORKBENCH, show_scene)
@@ -41,6 +42,11 @@ def run(args):
         portraits = ['data:image/webp;base64,'+base64.b64encode(p.read_bytes()).decode() for p in sorted(args.portraits.glob('*.webp'))[:8]] or portraits
     css = read((args.dist or ROOT/'dist')/'style.css')
     host_css = read(FIX/(args.host+'.css.txt')) + read(FIX/'extraSymbols.css.txt')
+    if args.icons_public:
+        # Supply only the missing host icon classes and solid face, entirely offline.
+        # Host visibility rules (e.g. hidden message actions) must still win.
+        icons = read(args.icons_public/'css/fontawesome.min.css') + read(args.icons_public/'css/solid.min.css')
+        host_css = icons + host_css + '.fa-solid,.fas{font-family:"Font Awesome 6 Free","StarPort Symbols"}'
     host_html = read(FIX/(args.host+'.html.txt'))
     luker = luker_files(args.luker_public)
     if luker and args.host!='luker':
@@ -60,6 +66,8 @@ def run(args):
         path=r.request.url
         if path=='https://preview.invalid/':
             return r.fulfill(body='<!doctype html><html data-stm-surface="dark" style="--SmartThemeBodyColor:white;--SmartThemeBlurTintColor:#171717;--SmartThemeBorderColor:#353535;--stnd-bg1:#171717;--stnd-text1:#eee;--stnd-accent:orange;--shadowWidth:2"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style id="custom-style"></style></head><body class="stn-shell stn-shell-ready stn-ink-light no-timestamps no-tokenCount no-mesIDDisplay"><div id="stn-shell-root"></div></body></html>',content_type='text/html;charset=utf-8')
+        if args.icons_public and path.partition('?')[0]=='https://preview.invalid/webfonts/fa-solid-900.woff2':
+            return r.fulfill(path=args.icons_public/'webfonts/fa-solid-900.woff2',content_type='font/woff2')
         if path=='https://preview.invalid/candidate':
             return r.fulfill(body=data)
         if path=='https://preview.invalid/dist/style.css':
@@ -114,26 +122,30 @@ def run(args):
                         tab.evaluate(read(HERE/'host.js'),dict(pics=portraits,world=world,flavor=args.host,name=name if label!='native' else '原生',host=host_html if page in CHAT else ''))
                         tab.add_script_tag(content=bundle)
                         tab.evaluate("a=>lab.start(a)",dict(variant=variant if label!='native' else None,theme=label,ink=args.ink))
-                        compact,paper=tab.evaluate('''()=>{
-                          const compact=document.body.classList.contains('stn-compact');
-                          return [compact,compact && document.documentElement.dataset.stnTemplate==='paper'];
-                        }''')
-                        fufu=label=='fufu' and paper
-                        entry['mode']='desktop' if not compact else 'fufu' if fufu else 'paper' if paper else 'base'
+                        compact=tab.evaluate("document.body.classList.contains('stn-compact')")
+                        if label=='fufu':
+                            tab.wait_for_function('lab.ready()')
+                        desk=tab.evaluate("document.body.classList.contains('stn-paper-desktop')")
+                        paper=tab.evaluate('lab.paper()')
+                        fufu=label=='fufu' and compact
+                        entry['mode']='fufu-desktop' if desk else 'desktop' if not compact else 'fufu' if fufu else 'paper' if paper else 'base'
                         if args.require_paper and label!='native':
                             expected=w<=1000 or (not args.mouse and w<=1440)
-                            assert paper==expected,'纸张模板未按指针和视口启用，请检查 --stn-template 和断点'
+                            assert compact==expected and desk==(label=='fufu' and not expected), '桌面 / 紧凑断点异常'
+                            assert paper==(expected or desk), '主题未按约定启用'
                         if paper:
                             assert tab.evaluate("!!getComputedStyle(document.body).getPropertyValue('--page-paper').trim()"),'未加载纸张模板样式'
-                        if fufu:
-                            tab.wait_for_function('lab.ready()')
-                        if page in ('left-choices','right-choices') and not fufu:
-                            entry['skipped']='左右栏自选仅在芙芙紧凑布局提供'
+                        if page in ('left-choices','right-choices') and not tab.evaluate('lab.shortcuts()'):
+                            entry['skipped']='当前布局未启用纸张自选'
                             results.append(entry)
                             print(title,'SKIP',entry['skipped'],flush=True)
                             continue
+                        if page=='desktop' and (compact or not args.mouse):
+                            entry['skipped']='仅检查宽屏鼠标三栏'
+                            results.append(entry)
+                            continue
                         if page=='shop-update':
-                            install_store(tab)
+                            install_store(tab, args.host)
                             show_scene(tab,'looks',args.host)
                             show_store(tab)
                         else:
@@ -141,7 +153,7 @@ def run(args):
                         tab.wait_for_timeout(240)
                         if page=='toast-deck':
                             entry['noticeHost']=show_deck(tab,luker,photo('-stacked') if luker else None)
-                        if page=='shelf' and fufu:
+                        if page=='shelf' and paper:
                             tab.wait_for_function('''()=>[...document.querySelectorAll('.stn-hcard-img')].filter(e=>{
                               const r=e.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight
                             }).every(e=>e.complete&&e.naturalWidth&&e.src.startsWith('blob:'))''')
@@ -150,6 +162,15 @@ def run(args):
                         if page in ('world-entry','paint-connect','paint-director','illust','paint-model','voice-model') and paper:
                             assert not entry['edgeFields'], '控件贴边 '+repr(entry['edgeFields'])
                         tab.screenshot(path=photo())
+                        if not compact and args.mouse and (desk or label=='native') and (page in MODULES or page in ('shelf','desktop','regex-cards','regex-presets','scripts-list')):
+                            entry['workspace']=check_workspace(tab,page,desk,args.transitions,photo)
+                        if desk and page=='desktop':
+                            entry['desktop']=check_desktop(tab,args.transitions,photo)
+                        if desk and page=='shelf' and args.transitions:
+                            check_desktop_shelf(tab,photo)
+                        if desk and page in MODULES:
+                            assert tab.locator('.stm-atlas-rail button[data-module]').evaluate_all('''buttons=>buttons.length>=12 &&
+                              buttons.every(b=>getComputedStyle(b.querySelector('i')).backgroundImage!=='none')'''), '桌面模块缺少图标'
                         if page in ('paint-model','voice-model') and args.transitions:
                             check_suggestions(tab,page,not args.mouse,photo('-choice'))
                         if page=='typography':
@@ -199,6 +220,7 @@ def run(args):
                         if page=='thought-select' and args.transitions:
                             check_picker(tab,paper,not args.mouse)
                         if page=='chat' and args.transitions:
+                            assert not tab.locator('#chat .mes:not([is_system=true]) .mes_ghost:visible').count(), '普通消息露出隐藏标记'
                             check_avatar_quality(tab)
                         if page in MODULES:
                             body=tab.locator('.stn-sheet-body')
@@ -218,6 +240,67 @@ def run(args):
                                 surface='.stn-home-gallery'
                             if surface:
                                 assert tab.locator(surface).first.evaluate('e=>lab.paperSurface(e)'), '底纸与当前主题不一致 '+surface
+                            if page=='shelf':
+                                assert tab.locator('.stn-hcard:visible').count()>0,'书架未加载'
+                                if fufu:
+                                    check_shelf(tab)
+                                entry['photos']=shelf_photos(tab)
+                                if args.transitions:
+                                    entry['imageCache']=check_image_cache(tab)
+                            if page=='paragraph-editor':
+                                pane=tab.locator('.stm-para-sheet')
+                                save=pane.get_by_role('button',name='保存修改')
+                                save.scroll_into_view_if_needed()
+                                save.click(trial=True)
+                                assert pane.locator('.stm-para-body').evaluate('e=>e.scrollWidth<=e.clientWidth+1'), '精修内容横向越界'
+                                assert pane.evaluate("e=>lab.paperSurface(e)") and pane.locator('.stm-para-toolbar').evaluate(
+                                  "e=>e.scrollWidth<=e.clientWidth+1"),'精修面板底纸缺失或工具栏越界'
+                            if page=='export-format' and args.transitions:
+                                popup=tab.locator('#export_format_popup')
+                                assert popup.evaluate('e=>lab.paperSurface(e)') and popup.locator('.export_format:visible').count()==2
+                                # Some integrations add a regular select to the host list.
+                                popup.evaluate("""e=>e.insertAdjacentHTML('beforeend','<label>格式 <select class="text_pole"><option>PNG</option><option>JSON</option></select></label>')""")
+                                check_single_picker(tab,popup.locator('select'),not args.mouse,photo('-native-list'))
+                            if page=='paint-library' and args.transitions:
+                                def check_covers():
+                                    covers=tab.locator('.sp-im-style-art:not(:has(img)),.stm-style-card-art.no-img,.stm-style-thumb-empty')
+                                    assert covers.count()>0 and covers.evaluate_all("els=>els.every(e=>lab.paperSurface(e))"), '无封面画风仍有独立底色'
+                                check_covers()
+                                tag=tab.locator('select[aria-label=来源与标签]')
+                                if tag.count():
+                                    tag.click()
+                                    dialog=tab.locator('dialog.stn-choice-dialog[open]')
+                                    assert dialog.count()==1 and tag.evaluate("e=>!CSS.supports('selector(:open)') || !e.matches(':open')")
+                                    dialog.get_by_role('option',name='#海边',exact=True).click()
+                                    assert not dialog.count()
+                                    assert tag.input_value()=='tag:海边'
+                                    assert tab.locator('.sp-im-style-pick').count()==1
+                                else:
+                                    assert tab.locator('.stm-folder-chip[aria-pressed=true]').count()==1
+                                group=tab.locator('[aria-label=画风库显示样式]')
+                                for mode in ['画廊','列表']:
+                                    button=group.get_by_role('button',name=mode)
+                                    button.click()
+                                    assert button.get_attribute('aria-pressed')=='true'
+                                    assert group.locator('[aria-pressed=true]').count()==1
+                                    check_covers()
+                                    check_marks(tab)
+                                    if mode=='画廊':
+                                        tab.screenshot(path=photo('-grid'))
+                            if page in ('left-choices','right-choices') and args.transitions:
+                                check_shortcuts(tab,page=='left-choices')
+                            if compact and page in ('left','recent'):
+                                check_left(tab,w,h,args.transitions,photo('-keyboard') if args.transitions and page=='left' else None)
+                            if compact and page=='right' and args.transitions:
+                                check_large_menu(tab)
+                            if page=='chat':
+                                fields=tab.locator('.stn-mes-meta [data-paper-field]:visible')
+                                if tab.evaluate('lab.stats()'):
+                                    assert fields.count()==3, '楼层、Token 或时间缺失'
+                                    if compact and args.transitions and not args.mouse:
+                                        check_transitions(tab,w,h)
+                                else:
+                                    assert not fields.count(), '未启用纸张统计却出现额外信息'
                             if page=='thought':
                                 check_segment(tab)
                             if page=='host-dialog':
@@ -264,68 +347,55 @@ def run(args):
                                 }'''),'长标题与卷线相互挤压'
                             if page=='api-mvu':
                                 check_mvu(tab)
-                            if page=='compass':
-                                pin=tab.locator('.sp-pin')
-                                assert pin.evaluate('''e=>getComputedStyle(e,'::before').backgroundImage.includes('image/webp') &&
-                                  getComputedStyle(e.querySelector('.sp-dial')).display==='none' && e.offsetHeight>=44''')
-                                if args.transitions:
-                                    box=pin.bounding_box()
-                                    tab.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2)
-                                    tab.mouse.down()
-                                    art="e=>getComputedStyle(e,'::before').backgroundImage"
-                                    docked=pin.evaluate(art)
-                                    tab.mouse.move(w/2,box['y'],steps=4)
-                                    assert pin.evaluate(art)!=docked,'拖出时没有换图'
-                                    tab.mouse.up()
-                                    assert tab.evaluate('lab.drop.x>0 && lab.drop.x<1') and pin.evaluate(art)!=docked
-                                    tab.screenshot(path=photo('-free'))
-                                    box=pin.bounding_box()
-                                    tab.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2)
-                                    tab.mouse.down()
-                                    tab.mouse.move(2,box['y']-30,steps=4)
-                                    tab.mouse.up()
-                                    assert tab.evaluate('lab.drop?.left===true && lab.drop.x===undefined') and pin.is_visible(),'拖动未吸附或误开菜单'
-                                    assert pin.evaluate(art)==docked
-                                    tab.screenshot(path=photo('-left'))
-                                pin.click()
-                                tab.locator('.sp-rail').wait_for()
+                        if (fufu or desk) and page=='compass':
+                            pin=tab.locator('.sp-pin')
+                            assert pin.evaluate('''e=>getComputedStyle(e,'::before').backgroundImage.includes('image/webp') &&
+                              getComputedStyle(e.querySelector('.sp-dial')).display==='none' && e.offsetHeight>=44''')
+                            if args.transitions:
+                                box=pin.bounding_box()
+                                tab.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2)
+                                tab.mouse.down()
+                                art="e=>getComputedStyle(e,'::before').backgroundImage"
+                                docked=pin.evaluate(art)
+                                tab.mouse.move(w/2,box['y'],steps=4)
+                                assert pin.evaluate(art)!=docked,'拖出时没有换图'
+                                tab.mouse.up()
+                                assert tab.evaluate('lab.drop.x>0 && lab.drop.x<1') and pin.evaluate(art)!=docked
+                                tab.screenshot(path=photo('-free'))
+                                box=pin.bounding_box()
+                                tab.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2)
+                                tab.mouse.down()
+                                tab.mouse.move(2,box['y']-30,steps=4)
+                                tab.mouse.up()
+                                assert tab.evaluate('lab.drop?.left===true && lab.drop.x===undefined') and pin.is_visible(),'拖动未吸附或误开菜单'
+                                assert pin.evaluate(art)==docked
+                                tab.screenshot(path=photo('-left'))
+                            pin.click()
+                            tab.locator('.sp-rail').wait_for()
+                        if fufu:
                             if page=='find':
                                 assert tab.locator('.stm-current-lane>button i:first-child').evaluate_all('''es=>es.length===5 &&
                                   es.every(e=>getComputedStyle(e).backgroundImage!=='none' && getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)')''')
                             if page=='right':
                                 check_header(tab)
-                            if page in ('left-choices','right-choices') and args.transitions:
-                                check_shortcuts(tab,page=='left-choices')
                             if page in ('chat','left','recent'):
                                 selector='.stm-save-pill>span' if page=='chat' else '.stn-recent-time,.stn-recent-preview'
                                 assert tab.locator(selector).evaluate_all("els=>els.length>0&&els.every(e=>getComputedStyle(e).fontFamily.includes('FufuCloudASoft'))"),'数字字体不统一'
                             if page in ('rail','rail-edit'):
                                 check_icons(tab,page)
-                            if page in ('left','recent'):
-                                check_left(tab,w,h,args.transitions)
                             if page in ('chat','typing','waiting','reading'):
                                 check_chat(tab,page)
                             if page=='rail':
                                 assert tab.locator('.sp-rail button[data-entry=hub]').evaluate("e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'"),'快捷栏有实底'
                             if page=='chat':
-                                row=tab.locator('.stn-mes-meta').first
-                                assert row.locator('[data-paper-field]:visible').count()==3, '猫爪后的楼数、Token 或时间缺失'
                                 if args.transitions and not args.mouse:
-                                    check_transitions(tab,w,h)
                                     check_reading_controls(tab,photo('-bold'))
                                     check_keyboard(tab,w,h)
                             if page=='drawer':
                                 assert tab.locator('.stm-paper-module-art:visible').count()>15,'目录图标缺失'
-                            if page=='shelf':
-                                assert tab.locator('.stn-hcard:visible').count()>0,'书架未加载'
-                                entry['photos']=check_shelf(tab)
-                                if args.transitions:
-                                    entry['imageCache']=check_image_cache(tab)
                             if page=='personas':
                                 assert tab.locator('.st-pw-view-seg:visible,.st-pw-view-seg-btn.active:visible').evaluate_all('''es=>es.every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'&&getComputedStyle(e).backgroundImage==='none')'''),'衣柜按钮仍有实底'
                             if page=='right':
-                                if args.transitions:
-                                    check_large_menu(tab)
                                 assert tab.locator('[data-pick-key="对话模型"]').count(),'本卡模型未加载'
                             if args.transitions and page=='memory':
                                 entry['palette']=check_palette(tab)
@@ -362,6 +432,7 @@ if __name__=='__main__':
     ap.add_argument('--out',type=Path,required=True)
     ap.add_argument('--dist',type=Path)
     ap.add_argument('--portraits',type=Path)
+    ap.add_argument('--icons-public',type=Path,help='可选，本机酒馆 public 目录，用于补全离线快照的 Font Awesome 图标')
     ap.add_argument('--luker-public',type=Path,help='在 toast-deck 中使用指定本地 Luker public 的通知脚本和样式')
     ap.add_argument('--host',choices=['luker','trt'],default='luker')
     ap.add_argument('--ink',choices='seasalt sage sakura twilight dark warm peach light pomegranate frost moonmist lilac'.split(),default='sakura')

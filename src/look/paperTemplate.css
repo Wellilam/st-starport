@@ -1,7 +1,6 @@
-/* Mobile paper template. Existing packages opt in with --stn-template:paper.
+/* Shared paper template. Existing packages opt in with --stn-template:paper.
    The component hooks stay stable when a module changes its surrounding layout. */
-@media(max-width:1440px){
- html[data-stn-template="paper"] body.stn-shell.stn-compact{
+ html[data-stn-template="paper"] body.stn-shell:is(.stn-compact,.stn-paper-desktop){
   --page-paper:var(--stn-paper,var(--stn-paper-color,#fffaf5));
   --page-ink:var(--stn-paper-ink,#253f5c);
   --page-accent:var(--stn-tint,var(--page-ink));
@@ -9,7 +8,7 @@
   --page-sub:var(--stn-pencil,var(--page-ink));
   --page-field:color-mix(in srgb,var(--page-accent) 2.5%,transparent);
   --page-wash:linear-gradient(var(--page-field),var(--page-field)),var(--page-paper);
-  --page-type:var(--stn-hand,system-ui,sans-serif);
+  --page-type:var(--stn-ui-family,var(--stn-hand,system-ui,sans-serif));
   --page-base:var(--stn-paper-color,#fffaf5);
   --page-soft:var(--stn-control-color,color-mix(in srgb,var(--page-base) 97.5%,var(--page-accent)));
   --page-hover:var(--stn-hover,color-mix(in srgb,var(--page-base) 96%,var(--page-accent)));
@@ -126,6 +125,19 @@
   & :is(.stn-menu-portal,.stm-hub-switch-popover,.stm-current-sheet,.stm-current.is-child) :is(.stn-menu-t small,.stn-menu-head,small,.stn-card-section-hint,.stn-fold-sum:not(.warn,.ok)){
    color:var(--page-sub)!important;opacity:1
   }
+  /* Sticky cells need opaque paper so a scrolled value cannot show through.
+     Keep the base colour available separately for edge gradients. */
+  & .stn-ct-table :is(th,td:first-child,td:last-child),
+  & :is(.stn-ct-ranked,.stn-ct-scan,.stn-selbar,.stn-manage-bar,.stm-org-topbar,.stm-org-bottombar,.stm-api-v5-selection,.stm-rsp-batch-dock){
+   background:var(--page-paper);color:var(--page-ink)
+  }
+  & .stn-hcard-tag.stm-hcard-folder{background:none!important;color:var(--page-accent)!important}
+  & .stn-ct-table tr.current td,& .stn-ct-ranked:has(.current){background:var(--page-wash)}
+  & .stn-ct-table :is(th,td){border-color:var(--page-rule)}
+  & .stn-ct-table :is(.stn-more-trigger,.stn-ct-messages):is(:hover,[aria-expanded=true]){
+   background:none;color:var(--page-accent)
+  }
+  & .stn-ct-table .stn-more-trigger:is(:hover,[aria-expanded=true]) .stn-ct-name{background:var(--page-highlight)}
   & .stn-menu-opt:not(:disabled){color:var(--page-ink)}
   /* Small pickers and nested sheets use the same selection cue as the
      current-theme card. Keep the paper continuous under the list. */
@@ -199,10 +211,8 @@
   & .stm-current.is-child .stn-fold-body{border-top:1px dashed var(--page-rule)}
   & .stm-current.is-child .stn-fold-head .stn-setup-acts{margin-inline-start:auto}
  }
-}
 
-@media(max-width:1440px){
- html[data-stn-template="paper"] body.stn-shell.stn-compact{
+ html[data-stn-template="paper"] body.stn-shell:is(.stn-compact,.stn-paper-desktop){
   /* Select the part that owns the outline. A mixed toolbar keeps its actions outside. */
   & :is(.stn-scope,.stn-panel,.sp-compass,.stm-rsp-modal,#stm_pw_wardrobe_modal) :is([data-stn-part="search-box"],.stm-current-search,.stm-pquick-search,.stn-ct-quick-search,.stm-studio-search,.mem-find,.stm-catmgr-search,.sp-filter){
    border:none!important;border-radius:24px!important;box-shadow:none!important;
@@ -234,6 +244,8 @@
   /* Switcher labels and icon artwork use the same hub id in every host. */
   & [data-stn-hub=port],& [data-stn-hub=home]{--hub-art:var(--stn-port-icon)}
   & [data-stn-hub=hub],& .sp-rail [data-entry=hub]{--hub-art:var(--stn-hub-icon)}
+  & [data-stn-hub=writer]{--hub-art:var(--stn-writer-icon)}
+  & [data-stn-hub=orbit]{--hub-art:var(--stn-orbit-icon)}
   & [data-stn-hub=paint],& .sp-rail [data-entry=paint]{--hub-art:var(--stn-paint-icon)}
   & [data-stn-hub=voice],& .sp-rail [data-entry=voice]{--hub-art:var(--stn-voice-icon)}
   & [data-stn-hub=memory],& .sp-rail [data-entry=memory]{--hub-art:var(--stn-memory-icon)}
@@ -270,12 +282,10 @@
    & .sp-compass-add-section{border-top:1px dashed var(--page-rule)}
   }
  }
-}
 
 /* The embedded wardrobe has a split toolbar and list. Visually join them
    without moving either element or changing their independent scroll model. */
-@media(max-width:1440px){
- html[data-stn-template=paper]:is(html,#stn-shell-root) body.stn-shell.stn-compact #stm_pw_wardrobe_modal.stm-embedded-wardrobe{
+ html[data-stn-template=paper]:is(html,#stn-shell-root) body.stn-shell:is(.stn-compact,.stn-paper-desktop) #stm_pw_wardrobe_modal.stm-embedded-wardrobe{
   --pw-mob-border:var(--page-rule);--st-pw-em:var(--page-sub);
   --st-pw-text:var(--page-ink);--st-pw-accent:var(--page-accent);
   --st-pw-dialog-bg:var(--page-base);--pw-quiet-divider:var(--page-rule);
@@ -340,12 +350,10 @@
    & .st-pw-folder-count{background:none!important;border:0!important;color:var(--page-sub)!important}
   }
  }
-}
 
 /* The embedded sorter, stitcher and detached dialogs each own a palette.
    Keep the host's semantic title, secondary and disabled states distinct. */
-@media(max-width:1440px){
- html[data-stn-template=paper]:is(html,#stn-shell-root) body.stn-shell.stn-compact{
+ html[data-stn-template=paper]:is(html,#stn-shell-root) body.stn-shell:is(.stn-compact,.stn-paper-desktop){
   & :is(.st-ps-window,.st-ps-async-dialog,.st-ps-flat-popover){
    --ps-bg-canvas:var(--page-base)!important;
    --ps-bg-card:var(--page-base)!important;
@@ -470,4 +478,3 @@
   & .st-ps-flat-manage .st-ps-mobile-save-btn:enabled .st-ps-save-svg{display:inline-block}
   & :is(.stm-rsp-row-title,.stm-lib-card-title,.st-pw-item-name,.stm-look-hero-name,.stm-api-v5-info b){color:var(--page-ink)!important}
  }
-}

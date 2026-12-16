@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.0.js",
-  "css": "dist/style-3.6.0.css",
+  "js": "dist/entry-3.6.1.js",
+  "css": "dist/style-3.6.1.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增星轨离场推演与世界时钟、星撰写卡台与 MVU 前端预览，星忆支持 Horae 时间线，修复星绘长文截断、误重试和误用示例绘图词。"
+  "stn_whats_new": "芙芙适配电脑版三栏与宽屏书架，补齐星撰羽毛笔和星轨行星图标，优化纸带、角色总表和长列表排版。星绘新增 VPS 代发教程，自动切换不再弹窗，兼容更多生图返回格式。主题商店的旧版保留开关移入「更新选项」。"
 }

@@ -15,7 +15,7 @@ const owned = [
   '.st-ps-window', '#stm_ps_workbench_modal', '#stm_pw_wardrobe_modal',
   'select[class*="st-pw-"]', 'select[class*="st-ps-"]', 'select[data-change^="edit-draft-"]',
 ].join(',');
-const tavern = '#top-settings-holder .drawer-content,#character_popup,#select_chat_popup,#completion_prompt_manager_popup,#current_chat_tools_panel,#dialogue_popup,.popup:not(.transparent_dialogue_popup)';
+const tavern = '#top-settings-holder .drawer-content,#character_popup,#select_chat_popup,#completion_prompt_manager_popup,#current_chat_tools_panel,#export_format_popup,#dialogue_popup,.popup:not(.transparent_dialogue_popup)';
 
 function eligible(target: EventTarget | null): target is HTMLSelectElement {
   if (!(target instanceof HTMLSelectElement) || target.multiple || target.size > 1 ||
@@ -23,7 +23,7 @@ function eligible(target: EventTarget | null): target is HTMLSelectElement {
       !target.options.length || !target.isConnected) return false;
   if (target.closest(owned)) return true;
   return document.documentElement.dataset.stnTemplate === 'paper' &&
-    document.body.matches('.stn-shell.stn-compact') && !!target.closest(tavern);
+    document.body.matches('.stn-shell:is(.stn-compact,.stn-paper-desktop)') && !!target.closest(tavern);
 }
 
 // A label can activate its control even if the original click did not

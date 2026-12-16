@@ -339,7 +339,7 @@ export async function encodeVibeViaNovelAI(
         image: stripDataUrlPrefix(imageBase64),
         information_extracted: clampInfoExtracted(infoExtracted, 1),
         model,
-      }), signal, reason => toast('info', reason + '，本次 Vibe 编码改用浏览器直连。'));
+      }), signal);
       if (route === 'astra') {
         const encoding = (await res.json()).b64_vibe;
         if (!encoding || atob(encoding).length < 100) throw new Error('Astra 未返回有效的 Vibe 编码');
@@ -347,7 +347,7 @@ export async function encodeVibeViaNovelAI(
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
       if (bytes.length < 100 || /text\/html|application\/json/.test(res.headers.get('content-type') ?? '')) {
-        throw new Error(`${route === 'direct' ? '浏览器直连' : '酒馆代发'} Vibe 编码返回异常（仅 ${bytes.length} 字节），请检查接入点是否支持 /ai/encode-vibe`);
+        throw new Error('未收到有效的氛围参考，请确认站点支持 Vibe。');
       }
       return uint8ToBase64(bytes);
     },
