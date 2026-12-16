@@ -1,0 +1,26 @@
+.stn-composer { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+.stn-scope .stn-composer .stn-card-section { margin: 0; min-width: 0; overflow-wrap: anywhere; border: 0 !important; background: color-mix(in srgb, currentColor 4%, transparent) !important; }
+.stn-composer .stn-card-section-title small { font-weight: 400; color: var(--t2, var(--stnd-text2)); }
+.stn-composer .stn-card-section .stn-btn { overflow-wrap: anywhere; white-space: normal; height: auto; min-height: 34px; }
+.stn-composer .stn-btn[aria-pressed=true] { background: var(--accent, var(--stnd-accent, #4578f6)); color: var(--stnd-on-accent, #fff); }
+.stn-composer-tabs, .stn-composer-line, .stn-composer-row, #stn-composer-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.stn-composer .stn-composer-tabs .stn-btn { flex: 1 1 max-content; padding-inline: 6px; }
+@container (max-width: 300px) {
+  .stn-composer .stn-composer-tabs:has(> :nth-child(4)) .stn-btn { flex-basis: calc(50% - 3px); }
+}
+.stn-composer .stm-api-v5-search { flex: 1; min-width: 0; }
+.stn-composer-row .stn-check-row { flex: 1; min-width: 80px; overflow-wrap: anywhere; }
+.stn-composer-row + .stn-composer-row { border-top: 1px solid var(--hair, var(--stnd-hairline)); }
+.stn-composer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(152px,100%),1fr)); gap: 8px; }
+.stn-composer-grid > div { display: flex; align-items: center; gap: 3px; }
+.stn-composer-grid .stn-btn { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; min-height: 36px; height: auto; }
+.stn-composer-grid .stm-api-v5-icon-button[aria-pressed=true] { color: var(--stnd-accent-ink, var(--accent, #729df8)); }
+.stn-composer .stn-input { display: block; width: 100%; margin: 4px 0 12px; }
+#stn-composer-bar { flex: 0 0 100%; width: 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding: 4px; order: -1; }
+#stn-composer-bar .stn-btn { flex: none; }
+#send_form #stn-composer-entry { display: inline-flex; align-items: center; justify-content: center; flex: none; width: clamp(32px, 9vw, 40px); height: 38px; padding: 0; cursor: pointer; }
+#send_form:has(#stn-composer-entry.stn-collapse-replies) #qr--bar { display: none !important; }
+#stn-composer-bar:empty { display: none; }
+@media (max-width: 560px) {
+  dialog.stm-api-v5-dialog:has(.stn-composer) { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 22px 22px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+}

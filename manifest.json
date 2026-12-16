@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.6.js",
-  "css": "dist/style-3.6.6.css",
+  "js": "dist/entry-3.6.7.js",
+  "css": "dist/style-3.6.7.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.6",
+  "version": "3.6.7",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复手机从后台切回酒馆时长聊天向上跳的问题。离开时在底部，回来后仍停在底部，手动翻阅时不打断。电脑版「芙芙的手账」正式适配！优化桌面书架和侧栏菜单，修复分类分隔线遮挡数量的问题。已启用芙芙的用户更新星港后刷新即可，无需重新下载 CSS。"
+  "stn_whats_new": "新增输入与快捷回复面板，可搜索收藏快捷回复、自定义符号与短语，并在面板中选图。"
 }
