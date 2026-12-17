@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.11.js",
-  "css": "dist/style-3.6.11.css",
+  "js": "dist/entry-3.6.12.js",
+  "css": "dist/style-3.6.12.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.11",
+  "version": "3.6.12",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "管理预设工具栏新增「开关方案」，可保存和应用多套条目开关。预设刷新移至「⋯」菜单。"
+  "stn_whats_new": "支持批量管理、JSON 与 ZIP 导出、压缩包导入、分组与人设迁移。星港键盘可收纳悬浮球和菜单，支持改名和自定义图片。修复原生界面美化残留及透明背景，优化 Luker 生图、Vibe 代发和 NAI 额度查询。"
 }

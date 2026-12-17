@@ -497,7 +497,7 @@ function FolderAssignMenu({
 function ManageBar({ picked, total, onAll, onDone }: { picked: CharItem[]; total: number; onAll: () => void; onDone: () => void }) {
   const n = picked.length;
   const allFav = n > 0 && picked.every((x) => x.fav);
-  const exportAll = () => exportCharacters(picked, 'png');
+  const exportAll = () => exportCharacters(picked, 'png', true);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [foldersOpen, setFoldersOpen] = useState(false);
   const folderButton = useRef<HTMLButtonElement>(null);

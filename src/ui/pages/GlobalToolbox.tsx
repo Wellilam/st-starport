@@ -1,3 +1,5 @@
+import { chooseExport } from '../exportFormat';
+import { exportLibrary } from '../../tools/batchArchive';
 import { AppearanceFoldActions } from './AppearanceFold';
 import { isIosTrt } from '../browserFullscreen';
 import { extraKey } from '../../look/themeExtras';
@@ -513,6 +515,7 @@ function PresetsPage() {
   const presetFolderList = (
     <LazyFolderList
       kind="preset"
+      onExportSelected={names => exportLibrary('preset', names, n=>sourceFor('preset',n).series)}
       names={names}
       title="预设库"
       unit="套"
@@ -1113,6 +1116,7 @@ function WorldsPage() {
   const worldFolderList = (
     <LazyFolderList
       kind="world"
+      onExportSelected={names => exportLibrary('world', names, n=>sourceFor('world',n).series)}
       names={names}
       title="世界书库"
       unit="本"
@@ -1948,7 +1952,8 @@ function LooksPage() {
           toast('warning', '主题列表有变化，请重新选择。');
           return;
         }
-        await exportThemes(themes);
+        const choice=await chooseExport('主题',themes.length);
+        if(choice)await exportThemes(themes,choice,n=>sourceFor('theme',n).series);
       }}
       sub={(n) => {
         const t = themeByName.get(n);
@@ -2440,7 +2445,7 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
             onClick={async () => {
               if (busy) return;
               setBusy(true);
-              try { await exportThemes([t]); } finally { setBusy(false); }
+              try { const choice=await chooseExport('主题',1); if(choice)await exportThemes([t],choice,n=>sourceFor('theme',n).series); } finally { setBusy(false); }
             }}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg>
             导出
@@ -3406,7 +3411,7 @@ export function GlobalToolbox() {
   if (t === 'regex') return <RegexPage />;
   if (t === 'scripts') return <ScriptsPage />;
   if (t === 'plugins') return <PluginsPage />;
-  if (t === 'looks') return <LooksPage />;
+  if (t === 'looks') return shellOn.value ? <LooksPage /> : <Empty>开启三栏界面后可使用星港美化和大头像，已保存的设置会自动恢复。</Empty>;
   if (t === 'settings') {
     return (
       <GeneralSettingsPage

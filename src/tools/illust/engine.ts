@@ -1,6 +1,7 @@
+import { canImportCachedVibes, lukerStyles, lukerVibeMode, type VibeBundle } from './lukerVibe';
 import { fetchDirectApi, proxyLoginConflict } from '../../core/tavernProxyAuth';
-import { naiKeyHint, projectNaiConnection, resolveNaiAccess, resolveNaiQuotaAccess } from '../studio/naiConnection';
-import { usesAstraNai, NaiImageUnconfirmed, NativeNaiUnavailable, naiGenerationBody, naiNativeGeneration, canQueryNaiQuota, requestNai, requestNaiImage, requestNativeNai } from '../../core/naiTransport';
+import { canUseLukerImageKey, naiKeyHint, projectNaiConnection, resolveNaiAccess, resolveNaiQuotaAccess } from '../studio/naiConnection';
+import { lukerNaiV5, usesAstraNai, NaiImageUnconfirmed, NativeNaiUnavailable, naiGenerationBody, naiNativeGeneration, canQueryNaiQuota, requestNai, requestNaiImage, requestNativeNai } from '../../core/naiTransport';
 import { resolveScene } from '../../core/sceneRules';
 import { BonusBatch, captureIllustrationTarget, stillOnIllustrationTarget, type BonusResult, type IllustrationTarget } from './bonusRun';
 import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
@@ -273,7 +274,7 @@ import {
   readChatu8ConfigImageDataUrl,
   resolveRefImageToDataUrl,
   removeVibePayloadFile,
-  showVibeSkippedNoticeIfAny,
+  loadVibePayload,
   syncBaiBaiVibesToStore,
   syncChatu8VibesToStore,
 } from './vibeRuntime';
@@ -4197,7 +4198,12 @@ function sameNaiAccount(a: IllustConfig, b: IllustConfig) {
     && a.naiMode === b.naiMode && a.naiTransport === b.naiTransport;
 }
 
-export const naiQuotaSnap = signal<NaiQuotaSnapshot | null>(null);
+const quotaStages = {
+  credentials:'连接与密钥检查', login:'酒馆登录检查', native:'酒馆原生代发',
+  proxy:'酒馆通用代理', direct:'浏览器直连', astra:'Astra 代发',
+} as const;
+type QuotaResult = NaiQuotaSnapshot & { routeLabel?: string };
+export const naiQuotaSnap = signal<QuotaResult | null>(null);
 let naiQuotaVersion = '';
 export const naiQuotaLoading = signal(false);
 export const naiQuotaError = signal('');
@@ -4212,7 +4218,7 @@ export function clearStaleNaiQuota(cfg: IllustConfig) {
 export async function fetchNaiSubscriptionQuota(
   cfg: IllustConfig = getIllustConfig(),
   opts?: { force?: boolean; timeoutMs?: number; reportError?: boolean },
-): Promise<NaiQuotaSnapshot | null> {
+): Promise<QuotaResult | null> {
   if (cfg.backend !== 'novelai') return null;
   const version = naiCredentialVersion(cfg.naiApiRef);
   const cached = sameNaiAccount(cfg,getIllustConfig()) && naiQuotaVersion === version ? naiQuotaSnap.value : null;
@@ -4224,20 +4230,33 @@ export async function fetchNaiSubscriptionQuota(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? 4500);
   if (sameNaiAccount(cfg,getIllustConfig())) naiQuotaLoading.value = true;
+  let stage: keyof typeof quotaStages = 'credentials';
+  const trace: string[] = [];
+  const record = (next: keyof typeof quotaStages) => {
+    stage = next;
+    if (next !== 'login') trace.push(quotaStages[next]);
+  };
   try {
     const { cfg: connection, assertCurrent } = await resolveNaiQuotaAccess(cfg, ctrl.signal);
-    const res = usesAstraNai(connection) || connection.naiApiKey.trim()
-      ? (await requestNai(connection, '额度查询', baseHost + '/user/subscription', () => undefined, ctrl.signal)).response
-      : await requestNativeNai('额度查询', '/api/novelai/status', {
-          method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ novel_url: baseHost }),
-        }, ctrl.signal);
-    const snap = parseNaiSubscriptionResponse(await res.json());
-    assertCurrent();
-    if (!snap && opts?.reportError) {
-      throw new Error(connection.naiApiKey.trim()
-        ? '站点未返回额度，请确认密钥和查询权限。'
-        : '酒馆原生额度查询失败，请检查酒馆当前的 NovelAI 密钥及服务器网络。');
+    let res: Response;
+    if (usesAstraNai(connection) || connection.naiApiKey.trim()) {
+      res = (await requestNai(connection, '额度查询', baseHost + '/user/subscription', () => undefined, ctrl.signal, record)).response;
+    } else {
+      record('native');
+      res = await requestNativeNai('额度查询', '/api/novelai/status', {
+        method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ novel_url: baseHost }),
+      }, ctrl.signal);
     }
+    const data = await res.json();
+    assertCurrent();
+    const snap: QuotaResult | null = parseNaiSubscriptionResponse(data);
+    if (!snap && opts?.reportError) {
+      if (data?.error === true && trace[0] === quotaStages.native) {
+        throw new Error('酒馆只返回了失败标记，请检查当前 NovelAI 密钥和酒馆服务器网络。');
+      }
+      throw new Error('站点未返回额度，请确认当前连接支持订阅查询。');
+    }
+    if (snap) snap.routeLabel = quotaStages[stage];
     if (snap && sameNaiAccount(cfg,getIllustConfig())) {
       naiQuotaError.value = '';
       naiQuotaVersion = version;
@@ -4245,7 +4264,16 @@ export async function fetchNaiSubscriptionQuota(
     }
     return snap;
   } catch (err) {
-    if (opts?.reportError) throw err;
+    if (opts?.reportError) {
+      const path = trace.length ? trace.join(' → ') : quotaStages[stage];
+      const status = err instanceof IllustHttpError && err.status ? ' · HTTP ' + err.status : '';
+      const reason = ctrl.signal.aborted || isAbortError(err) ? '查询超时，请检查网络后重试。'
+        : trace[0] === quotaStages.native && err instanceof IllustHttpError && err.status === 400
+          ? '请确认酒馆中已保存并选用 NovelAI 密钥。'
+        : err instanceof SyntaxError ? '返回内容不是有效的订阅数据，请核对站点地址。'
+        : err instanceof Error ? err.message : '查询失败，请检查连接设置。';
+      throw new Error(path + status + ' · ' + reason);
+    }
     return null;
   } finally {
     clearTimeout(timer);
@@ -4253,16 +4281,16 @@ export async function fetchNaiSubscriptionQuota(
   }
 }
 
-export async function refreshNaiSubscriptionQuota(opts?: { quiet?: boolean }): Promise<NaiQuotaSnapshot | null> {
-  let snap: NaiQuotaSnapshot | null;
+export async function refreshNaiSubscriptionQuota(opts?: { quiet?: boolean }): Promise<QuotaResult | null> {
+  let snap: QuotaResult | null;
   const cfg = getIllustConfig();
   naiQuotaError.value = '';
   try {
-    snap = await fetchNaiSubscriptionQuota(cfg, { force: true, timeoutMs: 6000, reportError: !opts?.quiet });
+    snap = await fetchNaiSubscriptionQuota(cfg, { force: true, timeoutMs: opts?.quiet ? 6000 : 12000, reportError: !opts?.quiet });
   } catch (err) {
     if (!sameNaiAccount(cfg,getIllustConfig())) return null;
-    naiQuotaError.value = isAbortError(err) ? 'NAI 额度查询超时，请检查站点和网络。' : err instanceof SyntaxError
-      ? '站点未返回额度，请确认该站点支持查询。' : (err as Error).message;
+    naiQuotaSnap.value = null;
+    naiQuotaError.value = err instanceof Error ? err.message : '额度查询失败，请检查连接设置。';
     toast('warning', naiQuotaError.value);
     return null;
   }
@@ -4299,6 +4327,71 @@ function usesCharacterPositions({ characterPrompts }: AssembledPrompt): boolean 
   return characterPrompts.length > 1 && characterPrompts.some(({ center }) => center.x !== 0.5 || center.y !== 0.5);
 }
 
+function preferPrecise(cfg:IllustConfig, assembled:AssembledPrompt) {
+  return Boolean(cfg.naiPreciseRefEnabled && assembled.refImages?.length && naiSupportsPreciseRef(cfg.naiModel)
+    && !(cfg.naiPreciseRefType === 'costume' && !isNaiV5(cfg.naiModel)));
+}
+
+async function prepareVibes(cfg:IllustConfig, assembled:AssembledPrompt, signal?:AbortSignal):Promise<VibeBundle|undefined> {
+  if (cfg.backend !== 'novelai' || !naiSupportsVibes(cfg.naiModel) || preferPrecise(cfg,assembled)) return;
+  const vibes = activeVibeItems(cfg);
+  if (!vibes.length) return;
+  const dataById = new Map<string,NaiVibeData>();
+  let cachedOnly = false;
+  if (!lukerVibeMode(cfg) && lukerVibeMode(cfg,true)) {
+    for (const v of vibes) {
+      signal?.throwIfAborted();
+      dataById.set(v.id,await loadVibePayload(v));
+    }
+    cachedOnly = canImportCachedVibes(cfg,vibes,dataById);
+  }
+  const native = (cachedOnly || lukerVibeMode(cfg)) && (!cfg.naiApiRef || !!(await resolveNaiAccess(cfg,true,signal)).secretId);
+  for (const v of vibes) {
+    signal?.throwIfAborted();
+    if (native && dataById.has(v.id)) continue;
+    const data = native ? await loadVibePayload(v) : await ensureVibeEncodedForActiveModel(v,cfg,()=>{illustTick.value++;},{signal});
+    dataById.set(v.id,data);
+  }
+  if (!native && applyVibesToNaiParameters({}, {model:cfg.naiModel,vibes,dataById}).skipped.length)
+    throw Error('Vibe 缺少当前模型所需的编码或原图，请检查参考图。');
+  return {vibes,dataById,native,cachedOnly:native && cachedOnly};
+}
+
+async function prepareNaiReferences(parameters:Record<string,unknown>, cfg:IllustConfig, assembled:AssembledPrompt, model:string, signal?:AbortSignal) {
+  // 1) 精准参考（Precise Reference · V4.5 / V5 Full & Curated）：自动读取本幕出镜角色的参考图并按官方几何桶裁切打包
+  const prCaps = naiPreciseRefCaps(model);
+  const preparedPreciseRefs: Array<{ name: string; pngBase64: string }> = [];
+  if (cfg.naiPreciseRefEnabled && prCaps.supported && prCaps.imageMode && assembled.refImages?.length) {
+    for (const ref of assembled.refImages) {
+      if (signal?.aborted) throw makeUserAbortError();
+      try {
+        const pngBase64 = await preparePreciseRefPngBase64FromSource(ref.imageUrl, prCaps.imageMode, signal, cfg.naiTransport);
+        if (!pngBase64) throw new Error('参考图为空');
+        preparedPreciseRefs.push({ name: ref.name, pngBase64 });
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) throw err;
+        throw new Error('NAI 第 ' + (preparedPreciseRefs.length + 1) + ' 张精准参考图读取失败，已停止生图。请检查图片地址、酒馆代理或改用本地图片。');
+      }
+    }
+  }
+  const prResult = preparedPreciseRefs.length > 0
+    ? applyPreciseRefsToNaiParameters(parameters, {
+        model,
+        refType: cfg.naiPreciseRefType,
+        preferSameOutfit: cfg.naiPreciseRefPreferOutfit,
+        strength: cfg.naiPreciseRefStrength,
+        fidelity: cfg.naiPreciseRefFidelity,
+        preparedRefs: preparedPreciseRefs,
+      })
+    : { applied: [], pngBase64s: [] };
+
+  if (prResult.skippedReason === 'unsupported_outfit') {
+    toast('warning', '「仅锁定同款服装」仅 NAI V5 支持，V4.5 请切换为「仅锁定人物五官」，本次已跳过垫图。');
+  }
+
+  return prResult;
+}
+
 async function generateViaNovelAIStProxy(
   cfg: IllustConfig,
   assembled: AssembledPrompt,
@@ -4307,6 +4400,7 @@ async function generateViaNovelAIStProxy(
   signal?: AbortSignal,
   secretId?: string,
   assertCurrent?: () => void,
+  bundle?: VibeBundle,
 ): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> {
   const proxySupportsCharPartitions =
     assembled.characterPrompts.length > 0 ? await detectStProxySupportsCharacterPrompts() : true;
@@ -4335,12 +4429,24 @@ async function generateViaNovelAIStProxy(
       ...(positioned ? { center: cp.center } : {}),
     })),
   };
-  const naiHistory = snapshotNaiRequest('proxy', model, request);
+  const parameters:Record<string,unknown> = {
+    cfg_rescale:isNaiV5Medium(model) ? 0 : cfg.naiCfgRescale ?? 0,
+    noise_schedule:cfg.naiNoiseSchedule || 'karras',
+  };
+  const refs = await prepareNaiReferences(parameters,cfg,assembled,model,signal);
+  if (refs.pngBase64s.length) {
+    delete parameters.director_reference_images_cached;
+    parameters.director_reference_images = refs.pngBase64s;
+  }
+  const styles = bundle && !refs.applied.length ? await lukerStyles(bundle, model, cfg.naiNormalizeVibeStrength !== false, signal) : undefined;
+  const naiHistory = snapshotNaiRequest('proxy', model, {...request,...parameters,
+    ...(styles && {reference_information_extracted_multiple:styles.references.map(r=>r.informationExtracted),
+      normalize_reference_strength_multiple:cfg.naiNormalizeVibeStrength !== false})}, styles?.applied, bundle?.dataById, refs.applied);
   assertCurrent?.();
   const res = await requestNativeNai('生图', '/api/novelai/generate-image', {
     method: 'POST',
     headers: ctx().getRequestHeaders(),
-    body: JSON.stringify(request),
+    body: JSON.stringify(styles ? {...request,references:styles.references} : isNaiV5(model) || refs.applied.length ? {...request,parameters} : request),
   }, signal);
   const rawB64 = (await res.text().catch(err => {
     if (signal?.aborted || isAbortError(err)) throw err;
@@ -4427,37 +4533,7 @@ async function generateViaNovelAIFull(
     parameters.prefer_brownian = true;
   }
 
-  // 1) 精准参考（Precise Reference · V4.5 / V5 Full & Curated）：自动读取本幕出镜角色的参考图并按官方几何桶裁切打包
-  const prCaps = naiPreciseRefCaps(model);
-  const preparedPreciseRefs: Array<{ name: string; pngBase64: string }> = [];
-  if (cfg.naiPreciseRefEnabled && prCaps.supported && prCaps.imageMode && assembled.refImages?.length) {
-    for (const ref of assembled.refImages) {
-      if (signal?.aborted) throw makeUserAbortError();
-      try {
-        const pngBase64 = await preparePreciseRefPngBase64FromSource(ref.imageUrl, prCaps.imageMode, signal, cfg.naiTransport);
-        if (!pngBase64) throw new Error('参考图为空');
-        preparedPreciseRefs.push({ name: ref.name, pngBase64 });
-      } catch (err) {
-        if (signal?.aborted || isAbortError(err)) throw err;
-        throw new Error('NAI 第 ' + (preparedPreciseRefs.length + 1) + ' 张精准参考图读取失败，已停止生图。请检查图片地址、酒馆代理或改用本地图片。');
-      }
-    }
-  }
-  const prResult = preparedPreciseRefs.length > 0
-    ? applyPreciseRefsToNaiParameters(parameters, {
-        model,
-        refType: cfg.naiPreciseRefType,
-        preferSameOutfit: cfg.naiPreciseRefPreferOutfit,
-        strength: cfg.naiPreciseRefStrength,
-        fidelity: cfg.naiPreciseRefFidelity,
-        preparedRefs: preparedPreciseRefs,
-      })
-    : { applied: [], pngBase64s: [] };
-
-  if (prResult.skippedReason === 'unsupported_outfit') {
-    toast('warning', '「仅锁定同款服装」仅 NAI V5 支持，V4.5 请切换为「仅锁定人物五官」，本次已跳过垫图。');
-  }
-
+  const prResult = await prepareNaiReferences(parameters,cfg,assembled,model,signal);
   // 2) Vibe 氛围参考：NovelAI 官方协议规定 V4.5 下精准参考与 Vibe 互斥（本图已挂精准参考时跳过 Vibe）
   const hasActivePreciseRefs = prResult.applied.length > 0;
   if (hasActivePreciseRefs && vibeBundle && vibeBundle.vibes.length > 0 && naiSupportsVibes(model)) {
@@ -4489,7 +4565,7 @@ async function generateViaNovelAI(
   cfg: IllustConfig,
   assembled: AssembledPrompt,
   seed: number,
-  vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
+  vibeBundle?: VibeBundle,
   signal?: AbortSignal,
 ): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }> {
   const model = cfg.naiModel || 'nai-diffusion-4-5-full';
@@ -4504,21 +4580,39 @@ async function generateViaNovelAI(
         : '当前所选 NovelAI 模型不支持精准参考垫图（需 V4.5 或 V5 Full / Curated），本次已按文字锁脸出图。',
     );
   }
-  const full = canUsePreciseRef || hasActiveVibes || isNaiV5(model);
+  const full = (hasActiveVibes && !vibeBundle?.native) || (!lukerNaiV5.peek() && (canUsePreciseRef || isNaiV5(model)));
   const version = naiCredentialVersion(cfg.naiApiRef);
-  const { cfg: connection, secretId, assertCurrent } = await resolveNaiAccess(cfg, !full, signal);
+  const cachedVibe = !!vibeBundle?.cachedOnly && !full;
+  const { cfg: connection, secretId, assertCurrent } = await resolveNaiAccess(cfg, cachedVibe ? 'cachedVibe' : !full, signal, () => {
+    const current = getIllustConfig();
+    if (current.naiApiRef || current.naiApiKey !== cfg.naiApiKey || current.naiApiUrl !== cfg.naiApiUrl ||
+        current.naiTransport !== cfg.naiTransport) throw Error('NAI 连接或密钥已变更，请重新选择后再试。');
+  });
   const hasKey = Boolean(connection.naiApiKey.trim());
-  const native = naiNativeGeneration(cfg, full);
+  const native = naiNativeGeneration(cfg, full)
+    && !(canUseLukerImageKey(cfg,cachedVibe) && cfg.naiApiKey.trim())
+    && (!(canUsePreciseRef || isNaiV5(model)) || !cfg.naiApiKey.trim());
   if (!usesAstraNai(cfg) && !native && !hasKey && !secretId) throw new Error(naiKeyHint);
   const quotaBefore = await fetchNaiSubscriptionQuota(cfg, { timeoutMs: 2500 });
   assertCurrent();
   const generate = async () => {
     if (secretId || (native && await syncOfficialNaiSecret(cfg.naiApiKey, signal))) {
       try {
-        return await generateViaNovelAIStProxy(connection, assembled, seed, model, signal, secretId, assertCurrent);
+        return await generateViaNovelAIStProxy(connection, assembled, seed, model, signal, secretId, assertCurrent, vibeBundle);
       } catch (err) {
         if (!(err instanceof NativeNaiUnavailable) || !hasKey || signal?.aborted) throw err;
       }
+    }
+    if (vibeBundle?.native) {
+      // A rejected native request can fall back only with a readable key.
+      // Encode missing images inside the existing image gate, never queue behind ourselves.
+      const dataById = new Map<string,NaiVibeData>();
+      for (const v of vibeBundle.vibes) {
+        assertCurrent();
+        dataById.set(v.id,await ensureVibeEncodedForActiveModel(v,cfg,undefined,{signal,insideGate:true}));
+      }
+      assertCurrent();
+      vibeBundle = {...vibeBundle,dataById,native:false};
     }
     return generateViaNovelAIFull(connection, assembled, seed, model, vibeBundle, signal, assertCurrent);
   };
@@ -6840,45 +6934,8 @@ export async function generateIllustrationForMessage(
       return result;
     });
     const concurrency = normalizeConcurrency(cfg.concurrency);
-    // 同批可混用不同后端和 NAI 版本，每个实际使用的模型只预读一次。
-    const bundles = new Map<string, { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> }>();
-    const prepared = new Set<string>();
-    for (const { cfg } of scenes) {
-      if (cfg.backend !== 'novelai' || prepared.has(cfg.naiModel)) continue;
-      prepared.add(cfg.naiModel);
-      const selectedVibes = activeVibeItems(cfg);
-      if (selectedVibes.length > 0) {
-        const model = cfg.naiModel || 'nai-diffusion-4-5-full';
-        if (!naiSupportsVibes(model)) {
-          showVibeSkippedNoticeIfAny(selectedVibes.map((v) => ({ name: v.name, reason: '当前 NAI V5 暂未开放 Vibe 协议' })));
-        } else if (!usesAstraNai(cfg) && !cfg.naiApiRef && !cfg.naiApiKey.trim()) {
-          toast('info', '当前已勾选 Vibe 氛围参考，但尚未在 NovelAI 设置中填写 API Key，本次暂不叠加 Vibe。');
-        } else {
-          setStatus('正在加载 Vibe 氛围参考编码…');
-          const dataMap = new Map<string, NaiVibeData>();
-          const loadSkipped: { name: string; reason: string }[] = [];
-          for (const v of selectedVibes) {
-            checkLive();
-            try {
-              const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; }, { signal });
-              dataMap.set(v.id, d);
-            } catch (err) {
-              if (signal.aborted || isAbortError(err)) throw err;
-              loadSkipped.push({ name: v.name, reason: (err as Error).message || '读取失败' });
-            }
-          }
-          const dryCheck = applyVibesToNaiParameters({}, {
-            model,
-            vibes: selectedVibes,
-            dataById: dataMap,
-            normalizeStrength: cfg.naiNormalizeVibeStrength !== false,
-          });
-          showVibeSkippedNoticeIfAny([...loadSkipped, ...dryCheck.skipped]);
-          bundles.set(cfg.naiModel, { vibes: selectedVibes, dataById: dataMap });
-        }
-      }
-    }
-
+    // Resolve references after assembling each scene, before entering the rate gate.
+    const bundles = new Map<string,Promise<VibeBundle | undefined>>();
     checkLive();
     let lastRecord: MessageIllustration | null = null;
     let completedCount = 0;
@@ -6900,7 +6957,7 @@ export async function generateIllustrationForMessage(
     const runSceneIndex = async (i: number): Promise<void> => {
       checkLive();
       const { cfg, style, scene, sdOverride } = scenes[i];
-      const naiVibeBundle = bundles.get(cfg.naiModel);
+
       const minIntervalMs = cfg.backend === 'comfyui' ? 250 : 1500;
       const backendLabel = cfg.backend === 'novelai'
         ? 'NovelAI'
@@ -7001,6 +7058,9 @@ export async function generateIllustrationForMessage(
         actualSeed = Math.floor(Math.random() * 2147483647);
       }
 
+      const bundleKey = JSON.stringify([cfg.backend,cfg.naiModel,cfg.naiApiRef,cfg.naiApiUrl,cfg.naiTransport,cfg.activeVibeIds,preferPrecise(cfg,assembled)]);
+      if (!bundles.has(bundleKey)) bundles.set(bundleKey,prepareVibes(cfg,assembled,signal));
+      const naiVibeBundle = await bundles.get(bundleKey);
       const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }>(
         gateKey,
         async () => {
@@ -7311,20 +7371,7 @@ export async function generateSampleTestImage(customTags?: string): Promise<Mess
   const runCfg: IllustConfig = { ...cfg, width: genSize.width, height: genSize.height };
   const seed = Math.floor(Math.random() * 2147483647);
 
-  let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
-  if (cfg.backend === 'novelai') {
-    const selectedVibes = activeVibeItems(cfg);
-    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && (usesAstraNai(cfg) || cfg.naiApiRef || cfg.naiApiKey.trim())) {
-      const dataMap = new Map<string, NaiVibeData>();
-      for (const v of selectedVibes) {
-        try {
-          const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; });
-          dataMap.set(v.id, d);
-        } catch { /* skip broken vibe in sample */ }
-      }
-      naiVibeBundle = { vibes: selectedVibes, dataById: dataMap };
-    }
-  }
+  const naiVibeBundle = await prepareVibes(cfg,assembled);
 
   const res: { base64?: string; remoteUrl?: string; mime: string; model: string; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend } = cfg.backend === 'novelai'
     ? await generateViaNovelAI(runCfg, assembled, seed, naiVibeBundle)
@@ -7442,20 +7489,7 @@ export async function generateRawIllustration(opts: RawIllustGenerateOptions): P
     ? Math.floor(opts.seed)
     : Math.floor(Math.random() * 2147483647);
 
-  let naiVibeBundle: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> } | undefined = undefined;
-  if (cfg.backend === 'novelai' && useStyle) {
-    const selectedVibes = activeVibeItems(cfg);
-    if (selectedVibes.length > 0 && naiSupportsVibes(cfg.naiModel || 'nai-diffusion-4-5-full') && (usesAstraNai(cfg) || cfg.naiApiRef || cfg.naiApiKey.trim())) {
-      const dataMap = new Map<string, NaiVibeData>();
-      for (const v of selectedVibes) {
-        try {
-          const d = await ensureVibeEncodedForActiveModel(v, cfg, () => { illustTick.value++; });
-          dataMap.set(v.id, d);
-        } catch { /* ignore broken vibe */ }
-      }
-      naiVibeBundle = { vibes: selectedVibes, dataById: dataMap };
-    }
-  }
+  const naiVibeBundle = useStyle ? await prepareVibes(cfg,assembled) : undefined;
 
   const gateKey = cfg.backend === 'novelai'
     ? `novelai::${trimSlash(cfg.naiApiUrl) || 'https://image.novelai.net'}`

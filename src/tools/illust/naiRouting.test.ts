@@ -46,7 +46,7 @@ it.each(['auto','server','direct'] as const)('uses the selected route for actual
 
 it('rebuilds direct headers silently after an explicit disabled-proxy response', async () => {
   const info = vi.fn();
-  window.toastr = {info};
+  window.toastr = {info,warning:info,error:info};
   const f = vi.fn(async (url: string, init: RequestInit) => {
     if (url.startsWith('/proxy/')) return new Response('CORS proxy is disabled.', {status: 404});
     if (init.method === 'GET') return Response.json({});
@@ -213,6 +213,7 @@ it('checks HTTP auth without credentials before proxying and queries via the pub
   vi.stubGlobal('fetch', f);
   const result=await engine.refreshNaiSubscriptionQuota();
   expect(result?.totalAnlas).toBe(57);
+  expect(engine.naiQuotaSnap.value?.routeLabel).toBe('浏览器直连');
   expect(f.mock.calls.map(c=>c[0])).toEqual(['/',api+'/user/subscription']);
   expect(f.mock.calls[0][1]).toMatchObject({method:'HEAD', credentials:'omit'});
   expect(f.mock.calls[0][1].headers).toBeUndefined();
@@ -221,6 +222,7 @@ it('checks HTTP auth without credentials before proxying and queries via the pub
   settings().illust!.naiTransport='server';
   expect(await engine.refreshNaiSubscriptionQuota()).toBeNull();
   expect(engine.naiQuotaError.value).toContain('NAI 发送方式');
+  expect(engine.naiQuotaError.value).toContain('酒馆登录检查');
   await expect(engine.generateRawIllustration(sample)).rejects.toThrow('未发送');
   expect(f).toHaveBeenCalledTimes(2);
 });
@@ -263,6 +265,7 @@ it('checks the pinned official account against the active ID and uses native sta
   });
   vi.stubGlobal('fetch',f);
   expect((await engine.refreshNaiSubscriptionQuota())?.totalAnlas).toBe(73);
+  expect(engine.naiQuotaSnap.value?.routeLabel).toBe('酒馆原生代发');
   expect(f.mock.calls.map(c=>c[0])).toEqual(['/api/secrets/settings','/api/secrets/read','/api/novelai/status']);
   expect(new Headers(f.mock.calls[2][1].headers).has('Authorization')).toBe(false);
   expect(engine.naiQuotaError.value).toBe('');
@@ -328,6 +331,7 @@ it('runs V5, quota and Vibe through Astra, retaining explicit direct mode', asyn
   expect((await engine.generateRawIllustration(sample)).imageUrl).toMatch(/^data:image\/png;base64,iVBOR/);
   const { encodeVibeViaNovelAI } = await import('./vibeRuntime');
   expect(await encodeVibeViaNovelAI(engine.getIllustConfig(),'abcd','nai-diffusion-4-5-full')).toBe(btoa('x'.repeat(105)));
+  expect(engine.naiQuotaSnap.value?.routeLabel).toBe('Astra 代发');
   expect(f.mock.calls.map(c=>JSON.parse(String(c[1].body)).action)).toEqual(['subscription',undefined,'subscription','encode-vibe']);
   settings().illust!.naiTransport = 'direct';
   const direct = vi.fn(async (_url:string, init:RequestInit)=>init.method === 'GET'? Response.json({}) : new Response(new Uint8Array(zip)));
@@ -384,4 +388,164 @@ it('packs a deduplicated NovelAI reference form for the host', async () => {
   expect(wire.files[0]).toEqual({name:'director_ref_0',type:'image/png',data:'YWJj'});
   expect(JSON.parse(atob(wire.files[1].data)).parameters.director_reference_images_cached)
     .toEqual([{data:'director_ref_0'},{data:'director_ref_0'}]);
+});
+
+it('routes V5 through the patched Luker host with its selected secret',async()=>{
+  const {lukerNaiV5,supportsLukerV5}=await import('../../core/naiTransport');
+  expect(supportsLukerV5({lukerVersion:'2.11.0-beta.1'})).toBe(false);
+  expect(supportsLukerV5({lukerVersion:'2.11.0-beta.1',gitRevision:'42533a0'})).toBe(true);
+  expect(supportsLukerV5({lukerVersion:'2.11.0'})).toBe(true);
+  const {fetcher}=libraryAccount();
+  lukerNaiV5.value=true;
+  try {
+    await engine.generateRawIllustration(sample);
+    const requests=fetcher.mock.calls.filter(([url])=>!url.startsWith('/api/secrets/'));
+    expect(requests.map(([url])=>url)).toEqual(['/api/novelai/generate-image']);
+    expect(JSON.parse(String(requests[0][1].body))).toMatchObject({model:'nai-diffusion-5-full',secret_id:'dedicated'});
+  } finally { lukerNaiV5.value=false; }
+});
+
+it('sends raw and previously encoded V4.5 styles through Luker with normalized strengths and no browser key', async()=>{
+  const {lukerNaiV5}=await import('../../core/naiTransport');
+  const {fetcher}=libraryAccount();
+  const previous=fetcher.getMockImplementation()!;
+  const model='nai-diffusion-4-5-full';
+  const path='/user/images/_style_references/starport_123456789abc.png';
+  fetcher.mockImplementation(async(url,init)=>{
+    if(url==='/raw.json')return Response.json({image:png,encodings:{}});
+    if(url==='/cached.json')return Response.json({image:'',encodings:{'v4-5full':{encoding:'cached',infoExtracted:1}}});
+    if(url==='/api/novelai/import-vibe'){
+      expect(JSON.parse(String(init.body)).content).toEqual({model,encoding:'cached'});
+      return Response.json({models:[model],imagePath:path});
+    }
+    return previous(url,init);
+  });
+  const ids=['raw','cached'];
+  settings().vibes=Object.fromEntries(ids.map(id=>[id,{id,name:id,dataPath:'/'+id+'.json',strength:0.8,hasImage:id==='raw',modelKeys:[],infoExtracted:id==='raw'?0.35:1,fingerprint:id,updatedAt:'2026-12-17'}]));
+  Object.assign(settings().illust!,{naiModel:model,activeVibeIds:ids,naiNormalizeVibeStrength:true});
+  lukerNaiV5.value=true;
+  try {
+    await engine.generateRawIllustration({...sample,useActiveStyle:true});
+    const calls=fetcher.mock.calls.filter(([url])=>url==='/api/novelai/generate-image');
+    expect(calls).toHaveLength(1);
+    const body=JSON.parse(String(calls[0][1].body));
+    expect(body.secret_id).toBe('dedicated');
+    expect(body.references).toEqual([
+      {role:'style',image:expect.stringMatching(/^iVBOR/),strength:0.5,informationExtracted:0.35},
+      {role:'style',imagePath:path,strength:0.5,informationExtracted:1},
+    ]);
+    expect(atob(body.references[0].image)).toContain('StarportVibe\x000.35');
+    expect(fetcher.mock.calls.some(([url])=>url.startsWith('/proxy/')||url.includes('encode-vibe'))).toBe(false);
+  } finally {lukerNaiV5.value=false;}
+});
+
+it.each(['nai-diffusion-5-full','nai-diffusion-4-5-full'])('binds a legacy independent key for Luker %s without activating it',async model=>{
+  const {lukerNaiV5}=await import('../../core/naiTransport');
+  lukerNaiV5.value=true;
+  const slots=[{id:'original',active:true}];
+  Object.assign(settings().illust!,{naiModel:model,naiMode:'direct',naiTransport:'server'});
+  const f=vi.fn(async(url:string,init:RequestInit)=>{
+    if(url==='/api/secrets/read')return Response.json({api_key_novel:slots});
+    if(url==='/api/secrets/write'){
+      expect(JSON.parse(String(init.body))).toMatchObject({key:'api_key_novel',activate:false,value:token});
+      slots.push({id:'independent',active:false});
+      return Response.json({id:'independent'});
+    }
+    if(url==='/api/novelai/generate-image')return new Response(png);
+    return Response.json({});
+  });
+  vi.stubGlobal('fetch',f);
+  try{
+    await engine.generateRawIllustration(sample);
+    const imageCalls=f.mock.calls.filter(([path])=>path==='/api/novelai/generate-image');
+    expect(imageCalls).toHaveLength(1);
+    expect(JSON.parse(String(imageCalls[0][1].body))).toMatchObject({secret_id:'independent',model,novel_url:api});
+    expect(f.mock.calls.filter(([path])=>path.endsWith('/write'))).toHaveLength(1);
+    expect(slots[0].active).toBe(true);
+  } finally {lukerNaiV5.value=false;}
+});
+
+it('uses an independent saved key for native Vibe and does not issue a browser encoding request',async()=>{
+  const {lukerNaiV5}=await import('../../core/naiTransport');
+  lukerNaiV5.value=true;
+  const slots:{id:string;active:boolean}[]=[];
+  Object.assign(settings().illust!,{naiModel:'nai-diffusion-4-5-full',naiMode:'direct',naiTransport:'auto',activeVibeIds:['independent']});
+  settings().vibes={independent:{id:'independent',name:'test',dataPath:'/independent.json',strength:0.7,hasImage:true,modelKeys:[],fingerprint:'test',updatedAt:'2026-12-17'}};
+  const f=vi.fn(async(url:string,init:RequestInit)=>{
+    if(url==='/independent.json')return Response.json({image:png,encodings:{}});
+    if(url==='/api/secrets/read')return Response.json({api_key_novel:slots});
+    if(url==='/api/secrets/write'){
+      slots.push({id:'slot',active:false});
+      return Response.json({id:'slot'});
+    }
+    if(url==='/api/novelai/generate-image')return new Response(png);
+    return Response.json({});
+  });
+  vi.stubGlobal('fetch',f);
+  try{
+    await engine.generateRawIllustration({...sample,useActiveStyle:true});
+    const calls=f.mock.calls.filter(([url])=>url==='/api/novelai/generate-image');
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1].body))).toMatchObject({secret_id:'slot',references:[{role:'style',strength:0.7}]});
+    expect(f.mock.calls.some(([url])=>url.includes('encode-vibe'))).toBe(false);
+  } finally {lukerNaiV5.value=false;}
+});
+
+it('labels the successful quota route and reports both routes only if the fallback fails', async()=>{
+  const ok=()=>Response.json({trainingStepsLeft:{fixedTrainingStepsLeft:5}});
+  const disabled=()=>new Response('CORS proxy is disabled.',{status:404});
+  const f=vi.fn().mockResolvedValueOnce(ok()).mockResolvedValueOnce(disabled()).mockResolvedValueOnce(ok())
+    .mockResolvedValueOnce(disabled()).mockResolvedValueOnce(new Response('private response',{status:403}));
+  vi.stubGlobal('fetch',f);
+  settings().illust!.naiTransport='auto';
+  expect((await engine.refreshNaiSubscriptionQuota())?.routeLabel).toBe('酒馆通用代理');
+  expect((await engine.refreshNaiSubscriptionQuota())?.routeLabel).toBe('浏览器直连');
+  expect(engine.naiQuotaError.value).toBe('');
+  expect(await engine.refreshNaiSubscriptionQuota()).toBeNull();
+  expect(engine.naiQuotaError.value).toContain('酒馆通用代理 → 浏览器直连 · HTTP 403');
+  expect(engine.naiQuotaError.value).not.toMatch(/private response|test-only|relay.example/);
+});
+
+it('explains opaque native failures without claiming an invalid key or retrying with an unknown key',async()=>{
+  settings().illust={...defaultIllustConfig(),naiTransport:'auto',naiApiKey:''};
+  const f=vi.fn().mockResolvedValue(Response.json({error:true}));
+  vi.stubGlobal('fetch',f);
+  expect(await engine.refreshNaiSubscriptionQuota()).toBeNull();
+  expect(engine.naiQuotaError.value).toContain('酒馆原生代发 · 酒馆只返回了失败标记');
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
+it('uses the old Luker V4.5 import path for a compatible cached Vibe without claiming V5 support',async()=>{
+  const {naiHostCheck,lukerNaiV5}=await import('../../core/naiTransport');
+  const {canImportCachedVibes}=await import('./lukerVibe');
+  const old=naiHostCheck.peek();
+  const {fetcher}=libraryAccount();
+  const previous=fetcher.getMockImplementation()!;
+  const model='nai-diffusion-4-5-full';
+  const imagePath='/user/images/_style_references/starport_123456789abc.png';
+  const data={image:'',encodings:{'v4-5full':{encoding:'cached',infoExtracted:1}}};
+  fetcher.mockImplementation(async(url,init)=>{
+    if(url==='/beta-cached.json')return Response.json(data);
+    if(url==='/api/novelai/import-vibe')return Response.json({models:[model],imagePath});
+    return previous(url,init);
+  });
+  settings().vibes={beta:{id:'beta',name:'test',dataPath:'/beta-cached.json',strength:0.7,hasImage:false,modelKeys:['v4-5full'],infoExtracted:1,fingerprint:'beta',updatedAt:'2026-12-18'}};
+  Object.assign(settings().illust!,{naiModel:model,naiTransport:'server',activeVibeIds:['beta']});
+  naiHostCheck.value={state:'luker',version:'2.11.0-beta.1',revision:'25f208909'};
+  try {
+    expect(lukerNaiV5.peek()).toBe(false);
+    await engine.generateRawIllustration({...sample,useActiveStyle:true});
+    expect(fetcher.mock.calls.filter(([u])=>u.startsWith('/api/novelai/')).map(([u])=>u))
+      .toEqual(['/api/novelai/import-vibe','/api/novelai/generate-image']);
+    const call=fetcher.mock.calls.find(([u])=>u.endsWith('/generate-image'))!;
+    expect(JSON.parse(String(call[1].body))).toMatchObject({secret_id:'dedicated',references:[{role:'style',imagePath}]});
+    expect(fetcher.mock.calls.some(([url])=>url.startsWith('/proxy/')||url.startsWith('https:'))).toBe(false);
+    const v=settings().vibes!.beta;
+    const cfg=engine.getIllustConfig();
+    const payloads=new Map([['beta',{...data,thumbnail:''}]]);
+    expect(canImportCachedVibes(cfg,[{...v,infoExtracted:0.5}],payloads)).toBe(false);
+    expect(canImportCachedVibes(cfg,[v,v,v,v,v],payloads)).toBe(false);
+    expect(canImportCachedVibes({...cfg,naiTransport:'direct'},[v],payloads)).toBe(false);
+    expect(canImportCachedVibes(cfg,[v],new Map())).toBe(false);
+  } finally {naiHostCheck.value=old;}
 });

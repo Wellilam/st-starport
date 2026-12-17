@@ -1,3 +1,4 @@
+import { exportBatch } from '../../tools/batchArchive';
 import { RuleImportButton } from './RuleImportButton';
 import { requestedDrawerRow } from '../views';
 import { drawerRowRef } from '../drawerRowRef';
@@ -15,7 +16,7 @@ import { signal } from '@preact/signals';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ensurePresetReady } from '../../st/presetSlots';
 import { searchKey } from '../../core/text';
-import { confirmText, toast } from '../../st/st';
+import { askText, confirmText, toast } from '../../st/st';
 import { archiveVersion } from '../../tools/cards/cards';
 import { charsTick } from '../../shell/characters';
 import { frontendTick, guessFrontend } from '../../tools/scripts/frontend';
@@ -28,7 +29,7 @@ import {
   countScripts,
   createScriptInGroup,
   currentGroups,
-  deleteScriptInGroup,
+  deleteScriptInGroup, deleteScriptsInGroup, moveScriptsToFolder, readScriptTree,
   moveScriptInGroup,
   oaiPresets,
   presetGroup,
@@ -232,9 +233,14 @@ export function NodeRows({ g }: { g: ThGroup }) {
   );
 }
 
-function ScriptImport({ g, disabled, done }: { g: ThGroup; disabled?: boolean; done?: () => void }) {
+function ScriptImport({ g, disabled, done,folder }: { g: ThGroup;folder?:string; disabled?: boolean; done?: () => void }) {
   if (!g.editable) return null;
-  return <RuleImportButton kind="脚本" disabled={disabled} targets={[{
+  return <RuleImportButton kind="脚本" disabled={disabled} targets={[
+    ...(folder ? [{key:JSON.stringify([g.kind,g.key,folder]),label:'加入文件夹 · '+folder,save:async(rows:Record<string,any>[])=>{
+      const ok=await appendGroupScripts(g,rows,folder);
+      if(ok)done?.();
+      return ok;
+    }}] : []),{
     key: g.kind + g.key,
     label: g.kind === 'global' ? '全局脚本' : (g.kind === 'preset' ? '预设 · ' : '角色卡 · ') + g.label,
     save: async rows => {
@@ -651,7 +657,7 @@ export function ScriptsMainCard({ g }: { g: ThGroup }) {
           else setSearchOpen((v) => !v);
         }}
       />
-      <ScriptImport g={g} disabled={busy || feedback.rows.size > 0} done={() => {
+      <ScriptImport g={g} folder={folderFilter==='ALL'?undefined:folderFilter} disabled={busy || feedback.rows.size > 0} done={() => {
         setQ(''); setFolderFilter('ALL'); setInactiveOpen(true);
       }} />
       {g.editable && total > 0 && (
@@ -728,6 +734,9 @@ export function ScriptsMainCard({ g }: { g: ThGroup }) {
         {batchMode && (
           <div class="stm-rsp-batch-top">
             <span>已选 {pickedIds.length} 个脚本</span>
+            <button type="button" class="stm-rsp-link-btn" disabled={busy || !filtered.length} onClick={()=>toggleSectionPick(filtered)}>
+              {isAllPicked(filtered)?'取消全选':folderFilter==='ALL'?'全选当前':'全选本组'}
+            </button>
             {pickedIds.length > 0 && (
               <button type="button" class="stm-rsp-link-btn muted" onClick={() => setPickedIds([])}>
                 清空
@@ -830,6 +839,33 @@ export function ScriptsMainCard({ g }: { g: ThGroup }) {
 
         {batchMode && (
           <div class="stm-rsp-batch-dock" role="toolbar" aria-label="批量操作脚本">
+            <button type="button" class="stm-rsp-btn soft" disabled={busy || !pickedIds.length} onClick={async()=>{
+              const folder=await askText('输入已有或新建文件夹名，留空移至根目录',folderFilter==='ALL'?'':folderFilter,'移动');
+              if(folder===null)return;
+              setBusy(true);
+              try {
+                if(await moveScriptsToFolder(g,pickedIds,folder)){
+                  setPickedIds([]);setFolderFilter('ALL');toast('success','已移动所选脚本');
+                }
+              } finally {setBusy(false);}
+            }}>移入文件夹</button>
+            <button type="button" class="stm-rsp-btn soft" disabled={busy || !pickedIds.length} onClick={async () => {
+              const nodes = readScriptTree(g).flatMap(n => {
+                if(n.type!=='folder') return pickedSet.has(String(n.id)) ? [n] : [];
+                const scripts=n.scripts.filter((s:ThScript)=>pickedSet.has(String(s.id)));
+                return scripts.length ? [{...n,scripts}] : [];
+              });
+              setBusy(true);
+              try { await exportBatch('脚本', nodes.map(n => ({name:n.name || '脚本', read:()=>n}))); }
+              finally { setBusy(false); }
+            }}>导出</button>
+            <button type="button" class="stm-rsp-btn danger" disabled={busy || !pickedIds.length} onClick={async () => {
+              setBusy(true);
+              try {
+                if (!await confirmText('删除所选的 '+pickedIds.length+' 个脚本？','删除无法撤销，建议先导出 ZIP 备份。','确认删除')) return;
+                if (await deleteScriptsInGroup(g,pickedIds)) { setPickedIds([]); toast('success','已删除所选脚本'); }
+              } finally { setBusy(false); }
+            }}>删除</button>
             <button type="button" class="stm-rsp-btn soft" disabled={busy} onClick={() => void batchToggle(true)}>
               批量开启
             </button>

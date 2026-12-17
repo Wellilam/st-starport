@@ -1,3 +1,45 @@
+import { signal } from '@preact/signals';
+import { compareVersion } from './version';
+
+export const lukerNaiV5 = signal(false);
+export function supportsLukerV5(info:{lukerVersion?:string; gitRevision?:string}) {
+  const version = String(info?.lukerVersion || '').replace(/^v/,'');
+  if (!/^\d+\.\d+\.\d+/.test(version)) return false;
+  const revision = String(info.gitRevision || /\.dev\.\d+\.\d+\.g([a-f0-9]{7,40})$/i.exec(version)?.[1] || '');
+  // The first two fixed release commits still advertised the unfixed beta.1 version.
+  if (/^[a-f0-9]{7,40}$/i.test(revision) && [
+    '42533a0c093c5f8ad8e6c528789d0b2e1eeafaf6','f75d9d38b67ae3105f02b1bba518f951b02c1020',
+  ].some(hash=>hash.startsWith(revision.toLowerCase()))) return true;
+  return compareVersion(version.split(/[+-]/)[0],'2.11.0') > 0 || /^2\.11\.0(?:$|\+|-rc\.|-beta\.(?:[2-9]|\d{2,})\b)/.test(version);
+}
+
+type HostCheck = {state:'checking'|'failed'|'other'} | {state:'luker';version:string;revision:string};
+export const naiHostCheck = signal<HostCheck>({state:'checking'});
+// These builds have import-vibe + secret_id, but only support imagePath references.
+export function lukerCachedVibeOnly() {
+  const info=naiHostCheck.value;
+  return !lukerNaiV5.value && info.state==='luker' && /^[a-f0-9]{7,40}$/i.test(info.revision) &&
+    ['25f2089092a4d516f1defbe6787b7c562ef77cf2','0ff428e231ce0e11388c441f1d91ab7800215c42']
+      .some(hash=>hash.startsWith(info.revision.toLowerCase()));
+}
+let checkId = 0;
+export async function detectLukerNai() {
+  const id = ++checkId;
+  naiHostCheck.value = {state:'checking'};
+  try {
+    const res = await fetch('/version',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+    if (!res.ok) throw Error();
+    const info = await res.json();
+    if (id !== checkId) return;
+    const version = typeof info?.lukerVersion === 'string' ? info.lukerVersion.trim().slice(0,64) : '';
+    const revision = typeof info?.gitRevision === 'string' && /^[a-f0-9]{7,40}$/i.test(info.gitRevision) ? info.gitRevision : '';
+    lukerNaiV5.value = supportsLukerV5({lukerVersion:version,gitRevision:revision});
+    naiHostCheck.value = version ? {state:'luker',version,revision:revision.slice(0,9)} : {state:'other'};
+  } catch {
+    if (id === checkId) naiHostCheck.value = {state:'failed'};
+    // A transient retry failure must not change an already verified route.
+  }
+}
 import { astraRelay, hasAstraRelay } from '../tools/studio/astraRelay';
 import { proxyLoginConflict } from './tavernProxyAuth';
 import { extractFirstImageFromZip, extractGeneratedImageFromApiPayload, isNaiV5, uint8ToBase64 } from './illust';
@@ -21,7 +63,7 @@ export function naiOfficial(cfg: Pick<Connection, 'naiApiUrl'>): boolean {
 
 export function naiReady(cfg: Connection & {naiModel?:string}): boolean {
   if (cfg.naiApiRef) return Boolean(cfg.naiApiUrl.trim());
-  return Boolean(cfg.naiApiKey.trim()) || (cfg.naiTransport !== 'direct' && (usesAstraNai(cfg) || !isNaiV5(cfg.naiModel || '')) && naiOfficial(cfg));
+  return Boolean(cfg.naiApiKey.trim()) || (cfg.naiTransport !== 'direct' && (usesAstraNai(cfg) || lukerNaiV5.value || !isNaiV5(cfg.naiModel || '')) && naiOfficial(cfg));
 }
 
 export function canQueryNaiQuota(cfg: Connection): boolean {
@@ -37,6 +79,7 @@ export function naiNativeGeneration(cfg: Connection & Pick<IllustConfig, 'naiMod
 export class NativeNaiUnavailable extends Error {}
 
 type Route = 'native' | 'proxy' | 'direct';
+type RouteObserver = (stage: Route | 'astra' | 'login') => void;
 type Operation = '生图' | 'Vibe 编码' | '额度查询';
 // Never treat an interrupted, potentially billable request as a confirmed failure.
 export const naiUnconfirmedHint = '暂未收到图片，请先查看生图记录。';
@@ -45,6 +88,11 @@ export class NaiImageUnconfirmed extends IllustHttpError {
     super(naiUnconfirmedHint, status);
     this.name = 'NaiImageUnconfirmed';
   }
+}
+
+function proxyAdvice() {
+  if (lukerCachedVibeOnly()) return '当前 Luker 仅支持部分预编码 Vibe。请更新开发版并重建容器，或将 NAI 发送方式切换为自动。';
+  return '本次使用酒馆通用代理。请核对 Luker 版本和已保存的连接，或将 NAI 发送方式切换为自动。';
 }
 
 function rejection(res: Response, text: string): string {
@@ -75,19 +123,22 @@ type Send = (route: Route) => RequestInit;
 
 async function request(
   operation: Operation, route: Route, endpoint: string, init: Send, signal?: AbortSignal,
-  allowDirect = false,
+  allowDirect = false, onRoute?: RouteObserver,
 ): Promise<{ response: Response; route: Route }> {
   signal?.throwIfAborted();
   const maySwitch = allowDirect && !isServerInternalEndpointUrl(endpoint);
   const url = route === 'proxy' ? '/proxy/' + encodeURIComponent(endpoint) : endpoint;
   if (route === 'proxy') {
+    onRoute?.('login');
     const conflict = await proxyLoginConflict();
     signal?.throwIfAborted();
     if (conflict) {
-      if (maySwitch) return request(operation, 'direct', endpoint, init, signal);
-      throw new Error(operation + '未发送。请查看「NAI 发送方式」旁的问号，检查酒馆设置。');
+      if (maySwitch) return request(operation, 'direct', endpoint, init, signal, false, onRoute);
+      if (operation === '额度查询') throw new Error(conflict + '。请查看「NAI 发送方式」旁的问号。');
+      throw new Error(operation + '未发送。' + conflict + '。' + proxyAdvice());
     }
   }
+  onRoute?.(route);
   const options = init(route);
   // With the proxy disabled, Luker still checks CSRF before returning its 404.
   // Never copy tavern headers into the fallback request to the external site.
@@ -112,12 +163,12 @@ async function request(
   }
   const reason = route === 'proxy' ? rejection(response, text) : '';
   // Only explicit rejection is safe to reroute. A generic 404/5xx may be from upstream.
-  if (reason && maySwitch) return request(operation, 'direct', endpoint, init, signal);
+  if (reason && maySwitch) return request(operation, 'direct', endpoint, init, signal, false, onRoute);
   if (operation === '生图' && (response.status === 408 || response.status >= 500)) {
     throw new NaiImageUnconfirmed(response.status);
   }
   const hint = reason && response.status !== 413
-    ? reason + '，请查看「NAI 发送方式」旁的问号。'
+    ? reason + '。' + (operation === '额度查询' ? '请查看「NAI 发送方式」旁的问号。' : proxyAdvice())
     : httpHint(response.status, text, operation);
   throw new IllustHttpError(operation + '未完成。' + hint, response.status,
     parseRetryHintMs(response.headers.get('retry-after'), text));
@@ -129,10 +180,11 @@ export async function requestNativeNai(operation: Operation, endpoint: string, i
 
 export async function requestNai(
   cfg: Pick<Connection, 'naiTransport' | 'naiApiKey'> & { naiRelayAuth?: { provider: string; secretId: string } }, operation: Operation, endpoint: string,
-  makeBody: (direct: boolean) => string | FormData | undefined, signal?: AbortSignal,
+  makeBody: (direct: boolean) => string | FormData | undefined, signal?: AbortSignal, onRoute?: RouteObserver,
 ) {
   const token = cfg.naiApiKey.trim();
   if (usesAstraNai(cfg)) {
+    onRoute?.('astra');
     const body = makeBody(true);
     const response = await astraRelay('novelai', {
       apiUrl: endpoint, ...cfg.naiRelayAuth, apiKey: token || undefined,
@@ -165,7 +217,7 @@ export async function requestNai(
       },
       body,
     };
-  }, signal, cfg.naiTransport === 'auto');
+  }, signal, cfg.naiTransport === 'auto', onRoute);
 }
 
 // Remember only a fingerprint in this account's page, never its key or URL.

@@ -1,3 +1,5 @@
+import { groupsOf } from '../../core/archiveGroups';
+import { expandArchives } from '../../tools/batchArchive';
 import { useRef, useState } from 'preact/hooks';
 import { readRuleFiles } from '../../core/ruleImport';
 import { escHtml, toast, type Any } from '../../st/st';
@@ -24,7 +26,7 @@ export function RuleImportButton({ kind, targets, disabled }: {
     setBusy(true);
     try {
       setKey(targets[0].key);
-      setRows(await readRuleFiles(files, kind));
+      setRows(await readRuleFiles(await expandArchives(files), kind));
     } catch (err) {
       toast('warning', escHtml((err as Error).message));
     } finally { setBusy(false); }
@@ -42,14 +44,14 @@ export function RuleImportButton({ kind, targets, disabled }: {
   };
 
   return <>
-    <input hidden style={{ display: 'none' }} type="file" accept=".json,application/json" multiple ref={input}
+    <input hidden style={{ display: 'none' }} type="file" accept=".zip,.rar,.json,application/json" multiple ref={input}
       onChange={e => {
         const files = Array.from(e.currentTarget.files ?? []);
         e.currentTarget.value = '';
         void read(files);
       }} />
     <button type="button" class="stm-rsp-btn soft" disabled={disabled || busy || !targets.length}
-      title={'导入' + kind + ' JSON，可多选'} onClick={() => input.current?.click()}>导入</button>
+      title={'导入' + kind + ' JSON、ZIP 或 RAR，可多选'} onClick={() => input.current?.click()}>导入</button>
     {rows.length > 0 && <RspModal title={'导入' + kind} onClose={() => !busy && setRows([])}
       footer={<div class="stm-rsp-import-actions">
         <button type="button" class="stm-rsp-btn soft" disabled={busy} onClick={() => setRows([])}>取消</button>
@@ -63,6 +65,7 @@ export function RuleImportButton({ kind, targets, disabled }: {
         {!target && <small>目标已切换，请重新选择。</small>}
         <p class="stm-rsp-modal-tip">追加到列表末尾，保留原有内容。新{kind}默认关闭，确认来源可信后再开启。</p>
         {rows.map((row, i) => <span key={i}>{String(kind === '正则' ? row.scriptName : row.name || '未命名脚本')}
+          {kind === '正则' && target?.key.startsWith('global') && groupsOf(row).length>0 && ' · 分组 '+groupsOf(row)[0]}
           {kind === '脚本' && row.type === 'folder' && ' · 文件夹内 ' + row.scripts.length + ' 个脚本'}</span>)}
       </div>
     </RspModal>}
