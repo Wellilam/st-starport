@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.9.js",
-  "css": "dist/style-3.6.9.css",
+  "js": "dist/entry-3.6.10.js",
+  "css": "dist/style-3.6.10.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.9",
+  "version": "3.6.10",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "等回复时，试试戳一下输入框上方睡着的芙芙！戳一下会惊醒，连戳三下会炸毛，过一会儿她又会趴回去睡。手机和电脑开启「芙芙的手账」主题后都能玩。\n\n芙芙主题下，快捷回复和符号栏靠左向上换行，给猫咪留出位置。手机底部的罗盘统计与正文左对齐。改善柏宝书跟随酒馆时的摘要和原生控件配色。\n\n正文计数排除常用生图标签。聊天补全从正文请求发出时开始计时，前置召回期间显示「准备回复」。修复双击精修与轻触纯享阅读的手势冲突。"
+  "stn_whats_new": "改善全屏下载原图的体验，支持在 Google Vertex AI 的密钥框直接粘贴服务账号 JSON，优化星航台首次打开速度，修复 TRT 轻触纯享阅读无响应的问题。"
 }
