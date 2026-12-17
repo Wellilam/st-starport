@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.14.js",
-  "css": "dist/style-3.6.14.css",
+  "js": "dist/entry-3.6.15.js",
+  "css": "dist/style-3.6.15.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.14",
+  "version": "3.6.15",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "优化当前预设的保存速度，世界书管理新增注入顺序预览。修复脚本、正则导入确认框和人设衣柜等页面按钮过宽的问题。"
+  "stn_whats_new": "优化双击精修、API 连接和星绘设置的保存响应，减少重复写入和无关页面刷新。"
 }
