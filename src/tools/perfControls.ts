@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals';
+import { hostSave as managed, virtualChat } from './hostPerf';
 import { ctx, saveSettings, settings, toast, type Any } from '../st/st';
 import { configureGuard, type GuardLevel } from './domGuard';
 
@@ -10,7 +11,6 @@ export const options = signal<PerfOptions>({
   cool: false, gpu: false, drawers: false, frames: false, cards: false,
   keep: 1, wake: false, save: false, guard: 0,
 });
-export const managed = () => !!(globalThis as Any).__ASTRA_HOST__?.isAstraHost;
 let enabled = false;
 let refreshCards: (() => void) | undefined;
 let generating = false;
@@ -75,7 +75,7 @@ export function syncCooling(floors: HTMLElement[]) {
   }
   if (!folded.size && (!enabled || !(o.frames || o.cards))) return;
   const targets = new Set<HTMLElement>();
-  if (enabled && (o.frames || o.cards)) {
+  if (enabled && !virtualChat() && (o.frames || o.cards)) {
     const replies = floors.filter(f => f.matches('[is_user="false"]:not([is_system="true"])'));
     for (const f of replies.slice(0, -o.keep)) {
       if (f.matches('.last_mes,.selected,:focus-within') || f.querySelector('.edit_textarea')) continue;
@@ -140,7 +140,7 @@ export function installControls(on: boolean, identity: () => string, sync: () =>
   });
   function watchCards() {
     additions.disconnect();
-    if (enabled && (options.value.frames || options.value.cards))
+    if (enabled && !virtualChat() && (options.value.frames || options.value.cards))
       additions.observe(document.getElementById('chat')!, { subtree: true, childList: true });
   }
   refreshCards = watchCards;

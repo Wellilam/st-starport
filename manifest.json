@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.16.js",
-  "css": "dist/style-3.6.16.css",
+  "js": "dist/entry-3.6.17.js",
+  "css": "dist/style-3.6.17.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.16",
+  "version": "3.6.17",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "常规设置新增屏外降耗、防插件空转、动画管理、正则测速和备用回复清理。"
+  "stn_whats_new": "优化宿主兼容与世界书导入，新增分组选段、穿搭跟踪、单轮诊断导出和全屏 CSS 取色。"
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ctx, toast, type Any } from '../../st/st';
 import { skippedWrites, type GuardLevel } from '../../tools/domGuard';
-import { options, changeOptions, managed, paused, resumeAnimations, wakeStatus } from '../../tools/perfControls';
+import { options, changeOptions, paused, resumeAnimations, wakeStatus } from '../../tools/perfControls';
+import { hostSave, virtualChat } from '../../tools/hostPerf';
 import { findMotion, previewCleanup } from '../../tools/perfAudit';
 import { loadAllScopedRegexes, type RegexScope } from '../../tools/studio/regexHub';
 import { CheckRow } from '../common';
@@ -164,10 +165,10 @@ export function PerformanceTools() {
       {toggle('gpu', '减轻图形负担', '减少聊天、输入栏和抽屉的阴影与毛玻璃。')}
       {toggle('drawers', '顶栏抽屉快速滚动', '减少打开时的过渡，阻止滚动传到外层。')}
       {navigator.wakeLock ? toggle('wake', '生成时保持亮屏', wakeStatus.value || '只在前台生成时申请，系统可能拒绝。') : <p>当前环境不支持保持亮屏。</p>}
-      {managed() ? <p>Astra 负责聊天保存，切到后台时星港不重复写入。</p> :
+      {hostSave() ? <p>聊天保存由宿主管理，切到后台时星港不重复写入。</p> :
         toggle('save', '切到后台时保存', '本档有变动且没有生成时请求保存。系统关闭页面时可能来不及完成。')}
     </details>
-    <details>
+    {!virtualChat() && <details>
       <summary>历史楼层收起</summary>
       {toggle('frames', '收起嵌入页面', '只隐藏历史角色回复中的嵌入页面，内部脚本仍可运行。')}
       {toggle('cards', '收起复杂卡片', '收起历史角色回复中的表格、折叠块和带样式的卡片，点按即可展开。')}
@@ -177,7 +178,7 @@ export function PerformanceTools() {
           if (Number.isSafeInteger(n) && n > 0) changeOptions({ keep: n });
           else e.currentTarget.value = String(o.keep);
         }} /> 楼</label>
-    </details>
+    </details>}
     <details>
       <summary>防插件空转<small>{['关闭','基础','增强','激进'][o.guard]}</small></summary>
       <p>作用于整个页面。增强和激进可能影响插件监听、控件重建。已使用同类扩展时请保持关闭。</p>

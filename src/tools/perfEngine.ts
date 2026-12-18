@@ -7,6 +7,7 @@
 import { installChatResume } from './chatResume';
 import { applyOptions, installControls, syncCooling } from './perfControls';
 import './perf.css';
+import { hostWindow, virtualChat } from './hostPerf';
 import { installChatReading, readingChat, readingRevision } from './chatReading';
 import { signal } from '@preact/signals';
 import { extractSafeStyleCss, partitionChatFloors } from '../core/readingTools';
@@ -139,7 +140,7 @@ function syncHostPerfParams(): void {
     const pu = ctx()?.powerUserSettings;
     if (!pu || typeof pu !== 'object') return;
     const mobile = isMobileScreen();
-    const wantWindow = perfEngineOn.value && perfFloorWindowOn.value;
+    const wantWindow = !hostWindow() && perfEngineOn.value && perfFloorWindowOn.value;
     const targetKeep = mobile ? MOBILE_KEEP_FLOORS : DESKTOP_KEEP_FLOORS;
 
     if (wantWindow) {
@@ -154,7 +155,7 @@ function syncHostPerfParams(): void {
       savedHostTruncation = null;
     }
 
-    if (perfEngineOn.value && mobile) {
+    if (perfEngineOn.value && mobile && !hostWindow()) {
       const curFps = Number(pu.streaming_fps);
       if (Number.isFinite(curFps) && curFps > MOBILE_STREAMING_FPS) {
         if (savedHostStreamingFps === null) savedHostStreamingFps = curFps;
@@ -212,7 +213,7 @@ function runPerfSync(): void {
   syncCooling(floors);
   // A hidden viewport can report zero or temporary heights. Sample when visible.
   deferredSync = document.hidden;
-  if (!deferredSync) syncOffscreenHibernation(chat, floors);
+  if (!deferredSync && !virtualChat()) syncOffscreenHibernation(chat, floors);
 }
 
 function schedulePerfSync(): void {
@@ -247,6 +248,7 @@ export function setPerfFloorWindowEnabled(on: boolean): void {
  * 调用此函数可在保持底部阅读锚点不跳的前提下作废旧高度缓存，并在下一帧按新几何重新采样。
  */
 export function invalidatePerfFloorHeights(defaultFloorHeight = 260): void {
+  if (virtualChat()) return;
   const chat = document.getElementById('chat');
   if (!chat) return;
   const clamped = Math.max(160, Math.min(1200, Math.round(defaultFloorHeight || 260)));
@@ -324,7 +326,7 @@ export function installPerfEngine(): void {
   perfFloorWindowOn.value = s.perfFloorWindowEnabled !== false;
 
   installChatReading(chat);
-  installChatResume(chat, currentChatIdentity, isMobileScreen);
+  if (!virtualChat()) installChatResume(chat, currentChatIdentity, isMobileScreen);
   ensureHibernateCss();
   installControls(perfEngineOn.value, currentChatIdentity, schedulePerfSync);
   runPerfSync();
