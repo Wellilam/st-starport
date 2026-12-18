@@ -708,6 +708,7 @@ export interface StnSettings {
   themeStudioSync?: ThemeStudioSyncSnapshot;
   /** 百楼防卡防烫与第 0 楼美化 <style> 驻留守护（默认开启） */
   perfEngineEnabled?: boolean;
+  performanceTools?: import('../tools/perfControls').PerfOptions;
   /** 动态楼层渲染窗口（默认开启：手机保留 28 楼 / 电脑保留 64 楼，上翻按需展开） */
   perfFloorWindowEnabled?: boolean;
   /** 轻触聊天正文空白处进入纯享阅读（默认关闭，按需开启） */

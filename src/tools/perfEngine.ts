@@ -5,6 +5,8 @@
  * 3. 离屏楼层休眠与手机温和限帧：最新 8 楼保持全活跃，上方历史楼层启用 content-visibility:auto 渲染隔离与图片异步解码；手机端流式重排限帧 15fps 防发烫。
  */
 import { installChatResume } from './chatResume';
+import { applyOptions, installControls, syncCooling } from './perfControls';
+import './perf.css';
 import { installChatReading, readingChat, readingRevision } from './chatReading';
 import { signal } from '@preact/signals';
 import { extractSafeStyleCss, partitionChatFloors } from '../core/readingTools';
@@ -207,6 +209,7 @@ function runPerfSync(): void {
   if (!chat) return;
   const floors = Array.from(chat.querySelectorAll<HTMLElement>(':scope > .mes'));
   syncFloorZeroStyleGuard(floors);
+  syncCooling(floors);
   // A hidden viewport can report zero or temporary heights. Sample when visible.
   deferredSync = document.hidden;
   if (!deferredSync) syncOffscreenHibernation(chat, floors);
@@ -223,6 +226,7 @@ function schedulePerfSync(): void {
 
 export function setPerfEngineEnabled(on: boolean): void {
   perfEngineOn.value = on;
+  applyOptions(on);
   const s = settings();
   s.perfEngineEnabled = on;
   saveSettings();
@@ -322,6 +326,7 @@ export function installPerfEngine(): void {
   installChatReading(chat);
   installChatResume(chat, currentChatIdentity, isMobileScreen);
   ensureHibernateCss();
+  installControls(perfEngineOn.value, currentChatIdentity, schedulePerfSync);
   runPerfSync();
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && deferredSync) schedulePerfSync();

@@ -1,4 +1,5 @@
 import { FloatingQrSettings } from '../../tools/floatingQr';
+import { PerformanceTools } from './PerformanceTools';
 /**
  * 星航台 › 常规设置：
  * 收纳酒馆日常高频的对话发送、楼层显示、响应文本清理与星港入口接管开关。
@@ -243,6 +244,7 @@ export function GeneralSettingsPage({
                 onChange={setPerfFloorWindowEnabled}
               />
             )}
+            {perfEngineOn.value && <PerformanceTools />}
             <CheckRow
               label="删楼防跳回顶部（锁定最新楼层）"
               detail="删除单条或多条消息后自动稳在最新楼层底部，修复移动端 WebView 删楼意外跳回第 1 楼"
