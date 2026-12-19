@@ -121,6 +121,7 @@ export function SheetHost() {
 
   useEffect(() => {
     document.body.classList.toggle('stn-sheet-open', open);
+    document.documentElement.toggleAttribute('data-stn-sheet-open', open);
     if (!open) return;
     const trt = Boolean((window as { __TAURITAVERN__?: unknown }).__TAURITAVERN__);
     if (trt) document.documentElement.classList.add('stn-trt-sheet-open');
@@ -135,6 +136,7 @@ export function SheetHost() {
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.classList.remove('stn-sheet-open');
+      document.documentElement.removeAttribute('data-stn-sheet-open');
       if (trt) document.documentElement.classList.remove('stn-trt-sheet-open');
     };
   }, [open]);
@@ -174,8 +176,8 @@ export function SheetHost() {
 
   return (
     <>
-      <div class="stn-sheet-backdrop" onMouseDown={() => closeSheet()} />
-      <section ref={sheetRef} data-stn-part="panel" class={`stn-sheet stn-scope ${standalone ? 'stm-sheet-standalone' : ''} ${wardrobeResize ? 'stn-wardrobe-resizable' : ''} ${cardsSurface ? 'stn-ct-stable' : ''}`} role="dialog" aria-label={ariaTitle}>
+      <div data-stn-part="overlay" class="stn-sheet-backdrop" onMouseDown={() => closeSheet()} />
+      <section ref={sheetRef} data-stn-part="panel" data-stn-frame="viewport" class={`stn-sheet stn-scope ${standalone ? 'stm-sheet-standalone' : ''} ${wardrobeResize ? 'stn-wardrobe-resizable' : ''} ${cardsSurface ? 'stn-ct-stable' : ''}`} role="dialog" aria-label={ariaTitle}>
         {wardrobeResize && <>
           <WardrobeResizeEdge axis="width" sheet={sheetRef} />
           <WardrobeResizeEdge axis="height" sheet={sheetRef} />

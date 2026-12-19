@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.6.17.js",
-  "css": "dist/style-3.6.17.css",
+  "js": "dist/entry-3.7.0.js",
+  "css": "dist/style-3.7.0.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.6.17",
+  "version": "3.7.0",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "优化宿主兼容与世界书导入，新增分组选段、穿搭跟踪、单轮诊断导出和全屏 CSS 取色。"
+  "stn_whats_new": "新增手机、电脑三栏主题「星海来信」，优化主题商店和长聊天流畅度。星绘支持画师串分组、排序，新增主备生图线路，主线忙时新图自动分流（PR #27）。右栏预设、模型及 API 默认切换全局，可手动绑定本卡。旧版「芙芙的手账」用户请按提示更新主题。"
 }

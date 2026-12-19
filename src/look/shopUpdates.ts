@@ -1,50 +1,61 @@
 import {signal} from '@preact/signals';
 import {ctx,saveSettings,settings} from '../st/st';
 import {loadThemeDocument,stThemes,syncThemeCatalogue} from './themeCatalog';
-import {expandFufu} from './fufuAssets';
-import {digest,getShop,type Listing,type Pack} from './themePackages';
+import {expandLegacyPaper} from './legacyPaper';
+import {recoverShopStyle} from './shopLive';
+import {digest,getShop,shopListings,type Listing,type Pack} from './themePackages';
 
 export const label=(t:Listing,v:Pack)=>t.name+' · '+v.variant;
 export const shopUpdates=signal(new Map<string,Status>());
-type Status={hash:string;state:'current'|'update'|'different'|'newer';version?:string};
-export const cssHash=(id:string,css:string)=>digest(new TextEncoder().encode(id==='fufu'?expandFufu(css):css));
+export type Status={hash:string;state:'current'|'update'|'different'|'newer';version?:string};
+export const cssHash=(_id:string,css:string)=>digest(new TextEncoder().encode(expandLegacyPaper(css)));
 
-// These two releases predate receipts and the catalogue's version field.
-const firstFufu:Record<string,string>={
- '轻量版':'1d92685c3d2077f9c3b27e83a6788ae2fa7bebe65e0ae2906c630948c79ff3a3',
- '清晰版':'ea288d4add14fd0b49dafcf149d12812ee539b2d425abe985bd6f6a8e9abce69',
-};
-export function versionOf(id:string,v:Pack){
- return v.version??(id==='fufu'&&firstFufu[v.variant]===v.cssSha256?'1.0':undefined);
-}
+// Each catalogue entry lists its own older CSS hashes, including versions
+// published before receipts. Unknown local edits always require confirmation.
+export function versionOf(_id:string,v:Pack){ return v.version; }
 export function status(id:string,v:Pack,hash:string,receipt?:{hash:string;version?:string}):Status{
- const first=id==='fufu'&&firstFufu[v.variant]===hash;
  const known=receipt?.hash===hash;
- const version=(known?receipt.version:undefined)??(first?'1.0':undefined);
+ const version=known?receipt.version:undefined;
  const published=versionOf(id,v);
  if(hash===v.cssSha256)return {hash,state:'current',version:published??version};
  if(version&&published&&version.localeCompare(published,'en',{numeric:true})>0)return {hash,state:'newer',version};
- return {hash,version,state:first||v.previous?.includes(hash)||known?'update':'different'};
+ return {hash,version,state:v.previous?.includes(hash)||known?'update':'different'};
 }
 export function remember(t:Listing,v:Pack){
  (settings().shopReceipts??={})[label(t,v)]={hash:v.cssSha256,version:versionOf(t.id,v)};
  saveSettings();
 }
 let ticket=0,checked=0,owner:unknown;
-export async function inspectShop(items:Listing[]){
+export async function inspectShop(items:Listing[],open?:()=>boolean,progress?:(name:string,state:Status)=>void){
  const turn=++ticket,account=ctx().accountStorage;
+ const current=()=>account===ctx().accountStorage&&(open?open():turn===ticket);
  const results=new Map<string,Status>();
- for(const t of items)for(const v of t.variants){
+ // loadThemeDocument limits simultaneous reads. A slow second theme must
+ // not hold the active theme's button or prevent a retry of a failed read.
+ await Promise.all(items.flatMap(t=>t.variants.map(async v=>{
   const name=label(t,v);
-  const row=stThemes.peek().find(r=>r.name===name&&r.source!=='builtin'&&!r.builtin);
-  if(!row)continue;
-  const doc=await loadThemeDocument(row);
-  if(turn!==ticket||account!==ctx().accountStorage)return;
-  if(typeof doc?.custom_css!=='string')continue;
+  const find=()=>stThemes.peek().find(r=>r.name===name&&r.source!=='builtin'&&!r.builtin);
+  let row=find();
+  if(!row)return;
+  let doc=await loadThemeDocument(row);
+  if(!current())return;
+  if(open&&(!doc||row!==find())){
+   row=find();
+   if(!row)return;
+   doc=await loadThemeDocument(row);
+  }
+  if(typeof doc?.custom_css!=='string'||!current())return;
   const hash=await cssHash(t.id,doc.custom_css);
-  results.set(name,status(t.id,v,hash,settings().shopReceipts?.[name]));
- }
- if(turn===ticket&&account===ctx().accountStorage){
+  if(!current()||row!==find())return;
+  if(open && v.previous?.length && hash===v.cssSha256){
+   await recoverShopStyle(name,doc.custom_css,v.previous,()=>current()&&row===find());
+  }
+  if(!current()||row!==find())return;
+  const info=status(t.id,v,hash,settings().shopReceipts?.[name]);
+  results.set(name,info);
+  progress?.(name,info);
+ })));
+ if(current()&&turn===ticket){
   owner=account;checked=Date.now();shopUpdates.value=results;
  }
 }
@@ -55,5 +66,5 @@ export async function autoCheckShop(){
  await syncThemeCatalogue();
  if(!stThemes.peek().some(r=>/ · (轻量版|清晰版)$/.test(r.name)))return;
  const start=ticket,items=await getShop();
- if(start===ticket&&account===ctx().accountStorage)await inspectShop(items);
+ if(start===ticket&&account===ctx().accountStorage)await inspectShop(shopListings(items));
 }

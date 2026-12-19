@@ -1,6 +1,7 @@
 import { shellActive } from '../ui/views';
-import { thoughtClock } from './fufuMotion';
-import { pauseThoughts, fufuActive } from './storePolicy';
+import { thoughtClock } from './paperMotion';
+import { paperProfile } from './paperLayout';
+import { pauseThoughts } from './storePolicy';
 import { decorateFold, normalizeThought } from './thoughtDesign';
 import { ctx, settings, saveSettings } from '../st/st';
 import { completedThoughtTime } from './thoughtTiming';
@@ -24,9 +25,34 @@ export function installThoughtLook(): void {
   }
   const clock=thoughtClock();
   const nativeHeads = new Set<Element>();
+  // The formatter replaces tagged details as tokens arrive. Retain the reader's
+  // position only for this floor and this swipe, never across chat changes.
+  const positions = new WeakMap<Element, { message: unknown; swipe: unknown; top: number }>();
+  const onScroll = ({ target }: Event) => {
+    if (!(target instanceof HTMLElement) || !target.matches('.custom-stn-think-body')) return;
+    const floor = target.closest('.mes');
+    if (!floor) return;
+    const message = ctx().chat?.[Number(floor.getAttribute('mesid'))];
+    if (message && target.scrollTop > 0)
+      positions.set(floor, { message, swipe: message.swipe_id, top: target.scrollTop });
+    else positions.delete(floor);
+  };
+  const restored = new WeakSet<Element>();
   const render = (fold: Element) => {
     if (!chat.contains(fold) || !fold.closest('.mes')) return;
     const tagged = fold.matches(TAGGED);
+    if (tagged && fold.hasAttribute('open') && !restored.has(fold)) {
+      restored.add(fold);
+      const floor = fold.closest('.mes')!;
+      const saved = positions.get(floor);
+      if (saved) {
+        const message = ctx().chat?.[Number(floor.getAttribute('mesid'))];
+        if (saved.message === message && saved.swipe === message?.swipe_id) {
+          const body = fold.querySelector<HTMLElement>(':scope > .custom-stn-think-body');
+          if (body) body.scrollTop = saved.top;
+        } else positions.delete(floor);
+      }
+    }
     const header = tagged
       ? fold.querySelector(':scope > summary')
       : fold.querySelector(':scope > summary .mes_reasoning_header');
@@ -54,25 +80,25 @@ export function installThoughtLook(): void {
       text = completedThoughtTime(tagged ? 'tagged' : 'native', host, id >= 0 ? c.chat?.[id]?.extra : undefined, generating);
     }
     const state=thinking?'thinking':tagged?head.dataset.stnThoughtState:fold.dataset.state;
-    if(fufuActive.peek()){
+    if(paperProfile.peek().clock){
       const id=fold.dataset.stnMesid??fold.closest('.mes')?.getAttribute('mesid')??'live';
-      if(head.dataset.art!=='fufu'){
-        head.dataset.art='fufu';
+      if(head.dataset.art!=='paper'){
+        head.dataset.art='paper';
         head.classList.add('stm-fold-bar');
         head.innerHTML='<span class="stm-fold-text"></span><time><i class="chev"></i></time>';
         head.removeAttribute('aria-label');
       }
-      if(fold.dataset.stmFold!=='fufu')fold.dataset.stmFold='fufu';
+      if(fold.dataset.stmFold!=='paper')fold.dataset.stmFold='paper';
       // The host can replace the summary on every token. Start the new
       // layers at the same phase and never touch them on ordinary ticks.
       const summary=header.closest('summary');
-      if (thinking && summary && !summary.querySelector(':scope > .stm-yarn')) {
-        const yarn=document.createElement('span');
-        yarn.className='stm-yarn';
-        yarn.setAttribute('aria-hidden','true');
-        yarn.style.setProperty('--yarn-delay',-(performance.now()%2500)+'ms');
-        summary.append(yarn);
-      } else if (!thinking) summary?.querySelector(':scope > .stm-yarn')?.remove();
+      if (thinking && summary && !summary.querySelector(':scope > .stn-thought-art')) {
+        const art=document.createElement('span');
+        art.className='stn-thought-art';
+        art.setAttribute('aria-hidden','true');
+        art.style.setProperty('--stn-thought-delay',-(performance.now()%paperProfile.peek().cycle)+'ms');
+        summary.append(art);
+      } else if (!thinking) summary?.querySelector(':scope > .stn-thought-art')?.remove();
       fold.toggleAttribute('data-busy',thinking);
       clock.update((tagged?'tag:':'native:')+id,head.querySelector<HTMLElement>('.stm-fold-text')!,state||'',text);
       return;
@@ -142,17 +168,30 @@ export function installThoughtLook(): void {
     header.click();
   });
   const sync = () => {
-    if(!fufuActive.peek()){
+    const themed = paperProfile.peek().clock && shellActive.peek() && !pauseThoughts.peek();
+    if(!themed){
       clock.clear();
-      chat.querySelectorAll('summary > .stm-yarn').forEach(el=>el.remove());
+      chat.querySelectorAll('summary > .stn-thought-art').forEach(el=>el.remove());
+      chat.querySelectorAll<HTMLElement>('details[data-stm-fold=paper]').forEach(fold=>{
+        fold.removeAttribute('data-busy');
+        fold.removeAttribute('data-stm-fold');
+        const head=fold.querySelector<HTMLElement>(HEAD+'[data-art=paper]');
+        if(head){
+          delete head.dataset.art;
+          head.classList.remove('stm-fold-bar');
+          head.replaceChildren();
+        }
+      });
     }
-    const next = shellActive.peek() && !pauseThoughts.value && (fufuActive.peek() || root.classList.contains('stn-look') || !!settings().thoughtOptions);
+    const next = shellActive.peek() && !pauseThoughts.value && (paperProfile.peek().clock || root.classList.contains('stn-look') || !!settings().thoughtOptions);
     if (next === on) return; // Switching between built-in styles is CSS-only.
     on = next;
     if (on) {
+      chat.addEventListener('scroll', onScroll, { capture: true, passive: true });
       refresh();
       watch.observe(chat, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-duration', 'data-state','data-stn-thought-state'] });
     } else {
+      chat.removeEventListener('scroll', onScroll, true);
       watch.disconnect();
       nativeHeads.forEach((head) => head.remove());
       nativeHeads.clear();

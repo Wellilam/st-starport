@@ -1,3 +1,4 @@
+import {matchesHostCopy,publishShopStyle} from '../look/shopLive';
 import {ctx,saveSettings} from '../st/st';
 import {currentAccount,directory,snapshot} from './lukerThemeBatch';
 import {begin,builtins,fileKey,isTrtHost,normalName} from './trtThemeBatch';
@@ -11,10 +12,12 @@ export async function replaceShopCss(name:string,expected:string,css:string,guar
  backup?:{key:string;target:string}){
  const host=ctx(),store=host.accountStorage,active=host.powerUserSettings?.theme;
  const changed=()=>Error('主题或账号已变化，请刷新目录后再试。');
+ let reloadRequired=false;
  const locked=await withThemeDeleteLock(async()=>{
   const trt=isTrtHost()?begin():null;
   const classic=isClassicThemeHost();
   if(!normalName(name)||(!classic&&(!store||!active)))throw changed();
+  const draftSetter=!classic&&!trt&&!!Object.getOwnPropertyDescriptor(host.powerUserSettings,'custom_css')?.set;
   const account=trt||classic?'':await currentAccount();
   const key=fileKey(name);
   const check=()=>{
@@ -25,7 +28,10 @@ export async function replaceShopCss(name:string,expected:string,css:string,guar
     const live=c.themes?.getActive?.();
     if(live&&(live.name!==name||live.source==='builtin'))throw changed();
     const raw=c.powerUserSettings?.custom_css;
-    if(raw&&raw!==expected&&raw!==css)throw Error('酒馆编辑器里还有其他 CSS，请先保存并重新载入主题。');
+    const editor=document.querySelector<HTMLTextAreaElement>('#custom_css, #customCSS');
+    const known=(value:string)=>value===expected||value===css||(draftSetter&&matchesHostCopy(store,name,expected,value));
+    if ((raw && !known(raw)) || (editor && !known(editor.value) && (editor.value || editor.matches(':focus'))))
+      throw Error('酒馆编辑器里还有其他 CSS，请先保存并重新载入主题。');
    }
   };
   async function read(){
@@ -50,11 +56,18 @@ export async function replaceShopCss(name:string,expected:string,css:string,guar
    return data;
   }
   let old=await read();
-  if(old.custom_css!==expected)throw changed();
+  // A previous request may have committed before its client-side sync failed.
+  // Do not overwrite the rollback copy or repeat the POST in that case.
+  if(old.custom_css===css && expected!==css){
+   reloadRequired=draftSetter ? !publishShopStyle(store,name,expected,css) : active===name;
+   return;
+  }
+  if(old.custom_css!==expected)throw Error('服务器上的主题已变化，请刷新目录后核对版本。');
   if(backup){
    if(!backup.key||backup.key!==await backupKey(name))throw changed();
-   const saved=await shopSnapshot(backup.key,{css:expected,at:Date.now(),target:backup.target});
-   if(saved?.css!==expected)throw Error('未能保留上一版，更新已暂停');
+   const saved=await shopSnapshot(backup.key,{css:expected,at:Date.now(),target:backup.target})
+    .catch(()=>{throw Error('备份失败，未更新主题。请检查本机存储空间和浏览器权限。')});
+   if(saved?.css!==expected||saved.target!==backup.target)throw Error('未能保留上一版，更新已暂停');
    old=await read();
    if(old.custom_css!==expected)throw changed();
   }
@@ -68,7 +81,9 @@ export async function replaceShopCss(name:string,expected:string,css:string,guar
    if(response.status!==200||response.redirected||(trt&&!(await response.json())?.ok))throw changed();
    if(canonical(await read())!==canonical(next))throw changed();
   }catch{throw Error('无法核实保存结果，请刷新目录核对后再试。')}
-  if(active===name){
+  if(draftSetter){
+   reloadRequired=!publishShopStyle(store,name,expected,css);
+  }else if(active===name){
    const power=ctx().powerUserSettings!;
    power.custom_css=css;
    const sheet=document.getElementById('custom-style');
@@ -79,4 +94,5 @@ export async function replaceShopCss(name:string,expected:string,css:string,guar
   }
  });
  if(!locked)throw Error('正在整理主题，请稍后重试。');
+ return reloadRequired;
 }

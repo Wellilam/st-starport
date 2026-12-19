@@ -5,7 +5,7 @@ import { matchSearch } from '../../core/text';
 import { useVisibleTheme } from './useVisibleTheme';
 import type { StTheme } from '../../look/look';
 import { syncThemeCatalogue } from '../../look/themeCatalog';
-import { LOOKS, stThemes, themesLoading, useBuiltInLook, useStTheme } from '../../look/look';
+import { builtInLooks, stThemes, themesLoading, useBuiltInLook, useStTheme } from '../../look/look';
 import { cardThemeOf, globalLookLabel, lookLabel, STN_LOOK } from '../../look/cardLook';
 import { currentCharacter } from '../../st/st';
 import { personaIds, personaName, personaThumb, personaTitle } from '../../st/personas';
@@ -37,7 +37,7 @@ function LocalScripts({ info }: { info?: CardInfo }) {
   const group = scope === 'character' ? info && cardGroup(info.avatar)
     : scope === 'preset' ? preset && presetGroup(preset) : currentGroups('global')[0];
   return <div class="stn-page">
-    <div class="stm-cl-script-scopes" role="tablist" aria-label="脚本范围">
+    <div data-stn-part="segments" class="stm-cl-script-scopes" role="tablist" aria-label="脚本范围">
       {([['character', '角色卡'], ['preset', '预设'], ['global', '全局']] as const).map(([key, label]) =>
         <button type="button" key={key} role="tab" class={scope === key ? 'active' : ''} aria-selected={scope === key}
           disabled={key === 'character' && !info || key === 'preset' && !preset} onClick={() => setScope(key)}>{label}</button>)}
@@ -63,7 +63,7 @@ function LocalThemes({ info, selected, onOpen }: { info?: CardInfo; selected?: s
   useEffect(() => { void syncThemeCatalogue(); }, []);
   const own = info && cardThemeOf(info.avatar);
   const items = [
-    ...LOOKS.map(l => ({ name: STN_LOOK + l.id, desc: l.desc, colors: [l.preview.canvas, l.preview.panel, l.preview.text, l.preview.sub] })),
+    ...builtInLooks().map(l => ({ name: STN_LOOK + l.id, desc: l.desc, colors: [l.preview.canvas, l.preview.panel, l.preview.text, l.preview.sub] })),
     ...stThemes.value.map(row => ({ name: row.name, row })),
   ];
   const list = items.filter(item => selected ? selected === item.name : matchSearch(q, lookLabel(item.name)));

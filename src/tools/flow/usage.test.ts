@@ -9,12 +9,12 @@ const host = vi.hoisted(() => ({
 }));
 vi.mock('../../st/st', () => ({ctx:()=>host, settings:()=>({showBird:false}), loaded:{}}));
 vi.mock('../../st/perf', () => ({slow:vi.fn()}));
-vi.mock('../../look/fufuPet', () => ({installFufuPet:vi.fn(),pet:null}));
+vi.mock('../../look/paperCompanion', () => ({installPaperCompanion:vi.fn(),pet:null}));
 vi.mock('../../look/paperLayout', () => ({paperStats:{value:false}}));
 vi.mock('../../look/look', () => ({lookShown:()=>false}));
 vi.mock('../chatReading', () => ({readingChat:()=>false}));
 vi.mock('./floorDisplay', () => ({installFloorDisplay:vi.fn(),restoreFloorDisplay:vi.fn()}));
-vi.mock('../../ui/views', () => ({}));
+vi.mock('../../ui/views', () => ({compactLayout:{value:false}}));
 
 const url='/api/backends/chat-completions/generate';
 const send=(type:string, internal=false)=>window.fetch(url,{

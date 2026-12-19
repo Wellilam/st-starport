@@ -1,6 +1,8 @@
-import { shellActive } from '../ui/views';
-import { fufuActive } from './storePolicy';
-import { paperId } from './fufuPalette';
+import { shellActive, compactLayout } from '../ui/views';
+import { warmBlackInk } from '../core/readingPalette';
+import { paperProfile, paperTone } from './paperLayout';
+import { blockOldPaper,canSelectPaper } from './paperActivation';
+import { legacyPaperName,paperColorKey } from './legacyPaper';
 /**
  * StarMap 美化的开关和强调色（样式在 look.css）。
  * 开着时 <html> 上有 stn-look 这个 class；强调色写在 <html> 的 --stnd-accent 上，
@@ -38,6 +40,7 @@ export const LOOKS: {
   short: string;
   desc: string;
   dark: boolean;
+  ink?: import('../core/readingPalette').ReadingInk;
   accent: string;
   preview: { canvas: string; panel: string; text: string; sub: string; accent: string };
 }[] = [
@@ -54,6 +57,17 @@ export const LOOKS: {
   { id: 'dark',        label: '午夜深海', short: '深海', desc: '冷调午夜深色，干净克制', dark: true,  accent: '#5b8def', preview: { canvas: '#111722', panel: '#161d2b', text: '#d6e3f7', sub: '#a9bbd7', accent: '#5b8def' } },
   { id: 'twilight',    label: '星海暮紫', short: '暮紫', desc: '深空靛紫配星芒薰衣草紫', dark: true,  accent: '#9b87f5', preview: { canvas: '#131422', panel: '#1a1c2e', text: '#e2dbf7', sub: '#bab0d7', accent: '#9b87f5' } },
 ];
+// Installed papers keep their own original tone IDs, including twilight.
+const mobileLooks: typeof LOOKS = [...LOOKS];
+mobileLooks.push({id:'warmblack',label:'暖黑夜',short:'暖黑',desc:'暖黑底纸，象牙白字与淡金对白',dark:true,accent:'#e5c28b',
+  preview:{canvas:'#181716',panel:'#211f1e',text:'#f2e9db',sub:'#cbbdaa',accent:'#e5c28b'},
+  ink:warmBlackInk});
+export function paperLooks() {
+  return paperProfile.value.colors.warmblack ? mobileLooks : LOOKS;
+}
+export function builtInLooks() {
+  return compactLayout.value ? mobileLooks : LOOKS;
+}
 export const lookId = signal('dark');
 
 export const lookOn = signal(false);
@@ -78,16 +92,16 @@ export const quoteId = signal<string | null>(null);
 
 export function effectiveLookId(): string {
   const ov = lookOverride.value;
-  return ov && LOOKS.some((l) => l.id === ov) ? ov : lookId.value;
+  return ov && builtInLooks().some((l) => l.id === ov) ? ov : lookId.value;
 }
 
 export function quoteLookKind(id = effectiveLookId()): LookKind {
   if (id === 'warm') return 'warm';
-  return LOOKS.find(l => l.id === id)?.dark === false ? 'light' : 'dark';
+  return builtInLooks().find(l => l.id === id)?.dark === false ? 'light' : 'dark';
 }
 
 export function builtInAutoAccent(look: string): string {
-  return LOOKS.find(l => l.id === look)?.accent ?? ACCENTS[0].color;
+  return builtInLooks().find(l => l.id === look)?.accent ?? ACCENTS[0].color;
 }
 
 // 燕麦拿铁的原色保留给图标和色块；较深的分栏背景上，小字另用深一档的墨色。
@@ -111,7 +125,7 @@ export function onAccent(accent: string): string {
 export function applyLook(): void {
   const s = settings();
   lookOn.value = !!s.look;
-  lookId.value = LOOKS.some((l) => l.id === s.lookId) ? s.lookId! : 'dark';
+  lookId.value = builtInLooks().some((l) => l.id === s.lookId) ? s.lookId! : 'dark';
   // 这张卡专用星航自带美化的某一套：页面上用它，设置里的 lookId 不动
   const eff = effectiveLookId();
   const root = document.documentElement;
@@ -119,7 +133,7 @@ export function applyLook(): void {
   root.classList.toggle('stn-look', shown);
   const kind = quoteLookKind(eff);
   // Keep shared light-mode selectors while letting each palette override the base tokens.
-  for (const l of LOOKS) {
+  for (const l of mobileLooks) {
     const enabled = l.id === 'light' ? kind === 'light' : l.id === eff && l.id !== 'dark';
     root.classList.toggle(`stn-look-${l.id}`, shown && enabled);
   }
@@ -308,7 +322,7 @@ function solidSurface(): void {
   // 开着自带美化时，底色是自带美化的实色（写在 CSS 里；行内样式会压过它，所以要拿掉）
   if (lookShown() || !document.body) {
     derivedAccent.value = null;
-    const eff = lookOverride.value && LOOKS.some((l) => l.id === lookOverride.value) ? lookOverride.value : lookId.value;
+    const eff = lookOverride.value && builtInLooks().some((l) => l.id === lookOverride.value) ? lookOverride.value : lookId.value;
     setVars(clearKeys, quoteLookKind(eff) === 'dark' ? 'dark' : 'light');
     ink('');
     return;
@@ -446,7 +460,7 @@ export function setLook(on: boolean): void {
 
 export function activePaletteKey(): string {
   if (lookShown()) return 'look:' + effectiveLookId() + (hasWallpaper.value ? ':photo' : '');
-  if (fufuActive.value) return 'paper:' + paperId.value;
+  if (paperProfile.value.reading) return paperColorKey(paperProfile.value.id || paperProfile.value.name, paperTone.value);
   return 'theme:' + currentStTheme();
 }
 
@@ -505,17 +519,24 @@ function rememberShellTheme(picker:HTMLSelectElement | null, next:string) {
 }
 
 export function syncShellTheme(enabled:boolean) {
-  ++themeSelection;
+  const selection=++themeSelection;
   const pair = settings().shellThemePair;
   const picker = document.querySelector<HTMLSelectElement>('#themes');
   if (!pair || !picker || picker.value !== (enabled ? pair.native : pair.shell)) return;
   const target = enabled ? pair.shell : pair.native;
-  if (!Array.from(picker.options).some(o=>!o.disabled && o.value===target)) return;
-  switching = true;
-  try {
-    picker.value = target;
-    picker.dispatchEvent(new Event('change',{bubbles:true}));
-  } finally { switching = false; themeTick.value++; }
+  const option=Array.from(picker.options).find(o=>!o.disabled && o.value===target);
+  if(!option)return;
+  const name=option.dataset.themeName||target;
+  const apply=()=>{
+    switching=true;
+    try {
+      picker.value=target;
+      picker.dispatchEvent(new Event('change',{bubbles:true}));
+    } finally { switching=false;themeTick.value++; }
+  };
+  if(legacyPaperName(name)){
+    void canSelectPaper(name,()=>selection===themeSelection&&picker.isConnected).then(ok=>{if(ok)apply()});
+  }else apply();
 }
 
 /** Shop activation also handles a fresh server save missing from the native picker. */
@@ -530,7 +551,7 @@ export async function activateShopTheme(name:string,guard:(started:boolean)=>voi
   const doc=await loadThemeDocument(row);
   check();
   if(!doc||doc.name!==name||doc.builtin)throw Error('无法读取已保存的主题，请刷新酒馆后重试。');
-  if(!await warnThirdParty(name))return false;
+  if(blockOldPaper(doc)||!await warnThirdParty(name))return false;
   check();
   const picker=document.querySelector<HTMLSelectElement>('#themes');
   if(!picker)throw Error('找不到酒馆主题选择器，请刷新酒馆页面后重试。');
@@ -567,6 +588,7 @@ export async function useStTheme(name: string): Promise<void> {
   const $ = window.jQuery;
   if (!$) return;
   const selection = ++themeSelection;
+  if (!await canSelectPaper(name,()=>selection===themeSelection)) return;
   if (!(await warnThirdParty(name)) || selection !== themeSelection) return;
   switching = true;
   try {
@@ -656,6 +678,25 @@ export async function useBuiltInLook(id?: string): Promise<void> {
  */
 export function watchStThemeSwitch(): void {
   watchThemeCatalogue();
+  const approved=new WeakSet<HTMLSelectElement>();
+  // Intercept the native user picker before its handler commits an old sheet.
+  document.addEventListener('change',event=>{
+    const picker=event.target;
+    if(switching||!(picker instanceof HTMLSelectElement)||picker.id!=='themes'||approved.has(picker))return;
+    const option=picker.selectedOptions[0];
+    const name=option?.dataset.themeName||picker.value;
+    if(!option||option.dataset.themeSource==='builtin'||!legacyPaperName(name))return;
+    event.stopImmediatePropagation();
+    const active=currentStTheme(),selection=++themeSelection;
+    const previous=Array.from(picker.options).find(o=>(o.dataset.themeName||o.value)===active);
+    picker.selectedIndex=previous?.index??-1;
+    void canSelectPaper(name,()=>selection===themeSelection&&picker.isConnected&&option.isConnected&&currentStTheme()===active).then(ok=>{
+      if(!ok)return;
+      picker.selectedIndex=option.index;
+      approved.add(picker);
+      try{picker.dispatchEvent(new Event('change',{bubbles:true}))}finally{approved.delete(picker)}
+    });
+  },true);
   const $ = window.jQuery;
   if (!$) return;
   $(document).on('change', '#themes', () => {

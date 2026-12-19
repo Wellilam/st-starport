@@ -826,3 +826,13 @@ body.stn-ink-light :is(.stn-left, .stn-nav, .stn-home-gallery, .stn-panel, .stn-
 /* 阅读宽度的另外两档（默认「适中」见上面的 --stnd-read-w） */
 html.stn-read-wide { --stnd-read-w: calc(60em + 96px); }
 html.stn-read-full { --stnd-read-w: 100%; }
+
+html.stn-look.stn-look-warmblack {
+  color-scheme:dark;
+  --stnd-canvas:#181716; --stnd-bg1:#141312; --stnd-bg2:#211f1e;
+  --stnd-bg2-hover:#302c29; --stnd-bg3:#e5c28b18;
+  --stnd-text1:#f2e9db; --stnd-text2:#cbbdaa; --stnd-text3:#b5a692;
+  --stnd-hairline:#e5c28b1c; --stnd-line:#e5c28b36; --stnd-user-tint:#e5c28b0b;
+  --stm-gold:#e5c28b; --stnd-em:#cbbdaa; --stnd-quote:#e5c28b;
+  --stm-night-ui-primary:#f2e9db; --stm-night-ui-secondary:#d8cbb8; --stm-night-ui-hint:#b5a692;
+}

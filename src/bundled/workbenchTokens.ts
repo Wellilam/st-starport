@@ -1,5 +1,5 @@
 import { estimateTokens } from '../core/text';
-import { ctx, type Any } from '../st/st';
+import { ctx, stModule, type Any } from '../st/st';
 import { captures, previewNextPrompt } from '../tools/flow/capture';
 
 type Row = {
@@ -95,16 +95,18 @@ async function preview(world: boolean, name: string): Promise<Preview> {
 }
 
 export const tokenPanel = `
-  <div class="st-ps-tokens">
-    <button type="button" data-tk-list><small>已启用正文</small><strong></strong><small data-tk-note></small></button>
-    <button type="button" data-tk-next title="按当前聊天和已保存设置预览，不发送给模型"><small>下轮预计 ↻</small><strong>点此预览</strong><small>按当前聊天计算</small></button>
-    <div class="st-ps-tk-foot"><span></span><button type="button" data-tk-rank>Token 明细 ↓</button></div>
+  <div data-stn-part="stats" class="st-ps-tokens">
+    <button type="button" data-stn-action="text" data-tk-list><small>已启用正文</small><strong></strong><small data-tk-note></small></button>
+    <button type="button" data-stn-action="text" data-tk-next title="按当前聊天和已保存设置预览，不发送给模型"><small>下轮预计 ↻</small><strong>点此预览</strong><small>按当前聊天计算</small></button>
+    <div data-stn-part="stats-footer" class="st-ps-tk-foot"><span></span><button type="button" data-stn-action="text" data-tk-rank>Token 明细 ↓</button></div>
   </div>`;
 
 function showRank(panel: HTMLElement, rows: Row[], values: Map<string, Count>, next?: Preview) {
   const dialog = document.createElement('dialog');
+  dialog.setAttribute('data-stn-part', 'dialog');
+  dialog.dataset.stnDialog = 'prompt';
   dialog.className = 'st-ps-tk-dialog';
-  dialog.innerHTML = '<form method="dialog"><b>正文 Token 明细</b><button aria-label="关闭">×</button></form><p></p><button type="button" data-sort></button><div></div>';
+  dialog.innerHTML = '<form method="dialog"><b>正文 Token 明细</b><button data-stn-part="icon" aria-label="关闭">×</button></form><p></p><button type="button" data-stn-part="filter" data-sort></button><div></div>';
   dialog.querySelector('p')!.textContent = '只统计启用的正文，停用条目保留原数。≈ 表示本地估算。排序仅用于查看。' +
     (next?.scanned ? ' 下轮按本书扫描命中的正文估算，最终插入还会受正则和位置影响。' : ' 预设正文不含系统占位槽。下轮按拼装后的来源估算，含宏展开和辅助提示。');
   const sort = dialog.querySelector('button[data-sort]')!;
@@ -136,7 +138,12 @@ function showRank(panel: HTMLElement, rows: Row[], values: Map<string, Count>, n
   dialog.showModal();
 }
 
-const active = new WeakMap<HTMLElement, { cancel: () => void; refresh: () => void }>();
+const active = new WeakMap<HTMLElement, { cancel: () => void; refresh: () => void; stopCount: () => void }>();
+export function cancelTokenCount(modal: HTMLElement) {
+  const panel = modal.querySelector<HTMLElement>('.st-ps-tokens');
+  if (panel) active.get(panel)?.stopCount();
+}
+
 export function refreshTokenRows(modal: HTMLElement) {
   const panel = modal.querySelector<HTMLElement>('.st-ps-tokens');
   if (panel) active.get(panel)?.refresh();
@@ -188,8 +195,8 @@ export function mountTokenPanel(modal: HTMLElement, draft: Draft, rows: Row[], w
       const hit = next?.items.get(id(r));
       const main = (value.approx ? '≈' : '') + fmt(value.n);
       const sub = next && r.enabled && hit != null ? '预 ' + fmt(hit) : next?.scanned && r.enabled ? '未命中' : 'Token';
-      el.textContent = main;
-      el.dataset.sub = sub;
+      if (el.textContent !== main) el.textContent = main;
+      if (el.dataset.sub !== sub) el.dataset.sub = sub;
       el.style.setProperty('--tk-fill', (100 * value.n / max) + '%');
       el.title = '正文 ' + main + ' Token' + (!r.enabled ? '（停用，不计入合计）' : '');
     }
@@ -206,7 +213,8 @@ export function mountTokenPanel(modal: HTMLElement, draft: Draft, rows: Row[], w
       el.textContent = r.content.length + ' 字 · ' + (count.approx ? '约 ' : '') + fmt(count.n) + ' Token';
     }
   };
-  active.set(panel, { cancel: () => { cancelled = true; }, refresh: paint });
+  let counting = true;
+  active.set(panel, { cancel: () => { cancelled = true; counting = false; }, refresh: paint, stopCount: () => { counting = false; } });
   const rank = () => showRank(panel, rows, values, next);
   panel.querySelector<HTMLButtonElement>('[data-tk-rank]')!.onclick = rank;
   panel.querySelector<HTMLButtonElement>('[data-tk-list]')!.onclick = rank;
@@ -241,15 +249,46 @@ export function mountTokenPanel(modal: HTMLElement, draft: Draft, rows: Row[], w
   // Native counting can involve HTTP. Debounce editing and throttle both requests and DOM updates.
   if (!c.getTokenCountAsync) return;
   const pending = [...texts].filter(t => values.get(t)?.approx);
+  if (!pending.length) return;
   setTimeout(async () => {
+    if (!counting || !live()) return;
+    const tokenizer = c.mainApi === 'openai' && pending.length > 2
+      ? await stModule('/scripts/tokenizers.js') : null;
+    let batch = tokenizer?.getTokenCountsAsync;
     let lastPaint = performance.now();
-    for (let i = 0; i < pending.length && live(); i += 2) {
-      await Promise.all(pending.slice(i, i + 2).map(async text => {
-        const result = await measure(text);
-        if (live()) values.set(text, result);
-      }));
-      if (performance.now() - lastPaint > 150) { paint(); lastPaint = performance.now(); }
+    let sliceStart = lastPaint;
+    for (let i = 0; i < pending.length && counting && live();) {
+      // Luker 可批量计数。旧宿主保留双路计数，缓存命中时也要让出主线程。
+      const chunk = pending.slice(i, i + (batch ? 8 : 2));
+      if (batch) {
+        try {
+          const counts = await batch(chunk);
+          if (!counting || !live()) return;
+          if (!Array.isArray(counts) || counts.length !== chunk.length) throw Error();
+          chunk.forEach((text, n) => {
+            if (Number.isFinite(counts[n]) && counts[n] > 0) values.set(text, { n: counts[n], approx: false });
+          });
+        } catch {
+          batch = undefined;
+          continue;
+        }
+      } else {
+        await Promise.all(chunk.map(async text => {
+          const result = await measure(text);
+          if (counting && live()) values.set(text, result);
+        }));
+      }
+      if (!counting || !live()) return;
+      i += chunk.length;
+      if (performance.now() - lastPaint > 250 && i < pending.length) {
+        paint();
+        lastPaint = performance.now();
+      }
+      if (performance.now() - sliceStart >= 8 && i < pending.length) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        sliceStart = performance.now();
+      }
     }
-    if (pending.length) paint();
+    if (counting && live()) paint();
   }, 350);
 }

@@ -100,12 +100,14 @@ export const currentTypography = computed(() => {
   const ink = readingOverrides(cfg, readingContext.value.key);
   return { ...cfg, customBodyColor: ink.body, customEmColor: ink.em, customQuoteColor: ink.quote };
 });
-import { fufuActive, pauseAvatars } from '../../look/storePolicy';
+import { paperProfile } from '../../look/paperLayout';
+import { appliedCardTheme } from '../../look/cardLook';
+import { pauseAvatars } from '../../look/storePolicy';
 function runtimeAvatar(){
-  const cfg=avatarForTheme(normalizeBigAvatarConfig(studioBigAvatar.value), fufuActive.value);
+  const cfg=avatarForTheme(normalizeBigAvatarConfig(studioBigAvatar.value), paperProfile.value.portrait);
   if (!shellActive.peek()) return {...DEFAULT_BIG_AVATAR, mode:'off' as const, showDate:false, alwaysSmall:false, autoFitExternal:false};
   if (pauseAvatars.value) return {...cfg,mode:'off' as const,autoFitExternal:false,externalScale:100,focusY:50};
-  return cfg.alwaysSmall || fufuActive.value ? {...cfg,autoFitExternal:false,externalScale:100} : cfg;
+  return cfg.alwaysSmall || paperProfile.value.portrait ? {...cfg,autoFitExternal:false,externalScale:100} : cfg;
 }
 export const studioBigAvatar = signal<BigAvatarConfig>({ ...DEFAULT_BIG_AVATAR });
 export const studioMaterialLab = signal<MaterialLabConfig>({ ...DEFAULT_MATERIAL_LAB });
@@ -182,30 +184,53 @@ export async function compressImageToWebp(file: File | Blob, maxDim = 2048, qual
   return { blob: file, compressed: false };
 }
 
-let brIndentMo: MutationObserver | null = null;
-let brIndentTimer: number | null = null;
+let stopIndentObserver: (() => void) | undefined;
+let indentChat: HTMLElement | null = null;
 
 function syncChatSoftBreakIndents(enabled: boolean): void {
   const chat = document.getElementById('chat');
+  if (enabled && chat && chat === indentChat) return;
+  stopIndentObserver?.();
+  stopIndentObserver = undefined;
+  indentChat = null;
   if (!chat) return;
   syncSoftBreakIndentsInRoot(chat, enabled, document);
-  if (enabled) {
-    if (!brIndentMo) {
-      brIndentMo = new MutationObserver(() => {
-        if (!studioTypo.value.firstLineIndent) return;
-        if (brIndentTimer) window.clearTimeout(brIndentTimer);
-        brIndentTimer = window.setTimeout(() => {
-          brIndentTimer = null;
-          const c = document.getElementById('chat');
-          if (c) syncSoftBreakIndentsInRoot(c, Boolean(studioTypo.value.firstLineIndent), document);
-        }, 120);
-      });
-      brIndentMo.observe(chat, { childList: true, subtree: true });
+  if (!enabled) return;
+
+  indentChat = chat;
+  const pending = new Set<Element>();
+  let timer: number | undefined;
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.target === chat) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && node.matches('.mes')) pending.add(node);
+        }
+      } else if (record.target instanceof Element) {
+        const floor = record.target.closest('#chat > .mes');
+        if (!floor) continue;
+        const changes = [...record.addedNodes, ...record.removedNodes];
+        if (changes.every(n => n instanceof Element && n.classList.contains('stm-br-indent'))) continue;
+        if (record.target.closest('.mes_text') || changes.some(n => n instanceof Element &&
+            (n.matches('.mes_text') || n.querySelector('.mes_text')))) pending.add(floor);
+      }
     }
-  } else if (brIndentMo) {
-    brIndentMo.disconnect();
-    brIndentMo = null;
-  }
+    if (!pending.size) return;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      for (const floor of pending) {
+        if (floor.parentElement === chat && !floor.classList.contains('smallSysMes'))
+          syncSoftBreakIndentsInRoot(floor, true, document);
+      }
+      pending.clear();
+    }, 120);
+  });
+  observer.observe(chat, { childList: true, subtree: true });
+  stopIndentObserver = () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    pending.clear();
+  };
 }
 
 export function applyFontsAndTypoToDom(): void {
@@ -220,7 +245,7 @@ function applyReadingStyle(): void {
     document.getElementById('stm-studio-font-link')?.remove();
     ensureStyleTag('stm-studio-font-style').textContent = '';
     setWallpaperColors({});
-    if (brIndentMo) syncChatSoftBreakIndents(false);
+    if (indentChat) syncChatSoftBreakIndents(false);
     return;
   }
   const fontRec = studioFonts.value.find((f) => f.id === activeFontId.value) ?? null;
@@ -267,7 +292,7 @@ function applyReadingStyle(): void {
   });
   ensureStyleTag('stm-studio-font-style').textContent = `${faceCss}${typoCss}`;
   const indent = Boolean(studioTypo.value.firstLineIndent);
-  if (indent !== !!brIndentMo) syncChatSoftBreakIndents(indent);
+  if (indent || indentChat) syncChatSoftBreakIndents(indent);
 }
 
 function syncMesWatermarkVar(img: HTMLImageElement, url: string): void {
@@ -581,10 +606,11 @@ export function applyBigAvatarToDom(): void {
   portraitDates.value = cfg.showDate;
   alwaysSmallAvatars.value = cfg.alwaysSmall;
   bigAvatarLayoutMode.value = cfg.mode;
+  document.documentElement.toggleAttribute('data-stn-theme-portrait',shellActive.peek() && !!cfg.paperPortrait && cfg.mode !== 'off');
   syncPortraits(cfg);
-  ensureStyleTag('stm-studio-big-avatar-style').textContent = shellActive.peek() ? buildBigAvatarCss(cfg,false,cfg.fufuPortrait) : '';
+  ensureStyleTag('stm-studio-big-avatar-style').textContent = shellActive.peek() ? buildBigAvatarCss(cfg,false,cfg.paperPortrait) : '';
   ensureStyleTag('stm-studio-ext-avatar-style').textContent = shellActive.peek() ? buildExternalAvatarAssistCss(cfg, !lookOn.value) : '';
-  const perfKey = `${cfg.fufuPortrait ?? ""}:${cfg.alwaysSmall}:${cfg.mode}:${cfg.size}:${cfg.bannerHeight}:${cfg.posterHeight}`;
+  const perfKey = `${cfg.paperPortrait ?? ""}:${cfg.alwaysSmall}:${cfg.mode}:${cfg.size}:${cfg.bannerHeight}:${cfg.posterHeight}`;
   if (perfKey !== lastBigAvatarPerfKey) {
     lastBigAvatarPerfKey = perfKey;
     invalidatePerfFloorHeights(estimateBigAvatarFloorHeight(cfg));
@@ -630,7 +656,12 @@ export function getThemeCoverPreviewUrl(themeName: string, origUrl: string, slot
 }
 
 export function applyActiveThemeModsToDom(): void {
-  const tName = shellActive.peek() && !lookOn.value ? currentStTheme() : '';
+  // A recoloured copy is an overlay on the live global stylesheet. Do not
+  // leave a second theme mounted when a character or the native editor takes over.
+  const source = document.getElementById('custom-style') as HTMLStyleElement | null;
+  const tName = shellActive.peek() && !lookOn.value && !appliedCardTheme.peek() &&
+    !document.getElementById('stn-card-look') && !source?.sheet?.disabled && source?.media !== 'not all'
+    ? currentStTheme() : '';
   const mod = tName ? themeModsMap.value[tName] : undefined;
 
   // 1. 调色重映射
@@ -660,10 +691,11 @@ export function applyActiveThemeModsToDom(): void {
   const hueShift = Number(pal?.hueShift || 0);
   const colorMap = pal?.colorMap ?? {};
   const hasHardcodedColorMod = hueShift !== 0 || Object.keys(colorMap).length > 0;
-  const themeObj = themeDocument(stThemes.value.find((x) => x.name === tName));
-  const rawCss = themeObj?.custom_css ?? '';
-  if ((Object.keys(covers).length > 0 || hasHardcodedColorMod) && rawCss) {
-    let patched = rawCss;
+  const overlay = ensureStyleTag('stm-studio-covers-style');
+  const needsPatch = Object.keys(covers).length > 0 || hasHardcodedColorMod;
+  const rawCss = needsPatch ? source?.textContent || '' : '';
+  let patched = rawCss;
+  if (rawCss) {
     if (hasHardcodedColorMod) {
       patched = rewriteCssHardcodedColors(patched, { hueShift, colorMap });
     }
@@ -672,10 +704,8 @@ export function applyActiveThemeModsToDom(): void {
       if (!replacementUrl) continue;
       patched = patched.split(origUrl).join(replacementUrl);
     }
-    ensureStyleTag('stm-studio-covers-style').textContent = patched;
-  } else {
-    ensureStyleTag('stm-studio-covers-style').textContent = '';
   }
+  if (overlay.textContent !== patched) overlay.textContent = patched;
 
   // 3. 装饰文案替换
   const texts = mod?.texts ?? {};
@@ -1038,7 +1068,7 @@ export function setStudioBigAvatarMode(nextMode: BigAvatarMode): void {
 }
 
 export function switchAvatarDraft(cur: BigAvatarConfig, nextMode: BigAvatarMode): BigAvatarConfig {
-  if (fufuActive.peek() && cur.fufuPortrait) return {...cur, fufuPortrait:undefined, alwaysSmall:true, smallMode:nextMode};
+  if (cur.paperPortrait && cur.paperPortrait === paperProfile.peek().portrait) return {...cur, paperPortrait:undefined, alwaysSmall:true, smallMode:nextMode};
   if (cur.alwaysSmall) return {...cur, smallMode: nextMode};
   let nextRadius = cur.radius;
   const presetR = MODE_DEFAULT_RADIUS[nextMode];
@@ -1079,11 +1109,39 @@ export function resetStudioMaterialLab(): void {
 }
 
 let paletteSaveTimer: number | null = null;
+// A paper owns a different reading palette for each tone. Both editors
+// must read and write the same keys, including when an override is cleared.
+function usesToneInk(name: string) {
+  const c = readingContext.value;
+  return c.paper && c.theme === name && paperProfile.value.followDayInks;
+}
+export function currentPaperSwatches(name: string): PaletteChanges {
+  if (!usesToneInk(name)) return {};
+  const ink = resolvedReading(studioTypo.value);
+  return { mainText: ink.body, italicsText: ink.em, quoteText: ink.quote };
+}
+
 export function updateThemePalette(
   themeName: string,
   patch: PaletteChanges | null,
   replace = false,
 ): void {
+  if (patch && !replace && usesToneInk(themeName)) {
+    const colors: Partial<TypographyConfig> = {};
+    const rest = { ...patch };
+    for (const [field, key] of [
+      ['mainText','customBodyColor'], ['italicsText','customEmColor'], ['quoteText','customQuoteColor'],
+    ] as const) {
+      if (!(field in patch)) continue;
+      colors[key] = patch[field] ?? '';
+      delete rest[field];
+    }
+    if (Object.keys(colors).length) {
+      updateStudioTypo(colors);
+      if (!Object.keys(rest).length) return;
+      patch = rest;
+    }
+  }
   const map = { ...themeModsMap.value };
   const cur = { ...(map[themeName] ?? {}) };
   if (patch === null) {
@@ -1401,13 +1459,13 @@ export async function installThemeStudioRuntime(): Promise<void> {
     }
   }
 
-  // Reapply CSS replacements once the active theme's saved CSS is available.
+  // Clear global modifications immediately during a card or theme change.
+  // The stylesheet observer handles edits that keep the same theme name.
   effect(() => {
-    const name = !lookOn.value ? currentStTheme() : '';
-    if (!name || !themeModsMap.value[name]) return;
-    const row = stThemes.value.find(t => t.name === name);
-    if (row?._summary && !themeDocument(row)) void loadThemeDocument(row);
-    else if (row) applyActiveThemeModsToDom();
+    void appliedCardTheme.value;
+    void themeTick.value;
+    void shellActive.value;
+    applyActiveThemeModsToDom();
   });
 
   let prevTheme = '';

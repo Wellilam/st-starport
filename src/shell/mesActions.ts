@@ -1,5 +1,5 @@
 import { metaLine } from './metaLine';
-import { paperLayout, paperStats } from '../look/paperLayout';
+import { paperLayout, paperStats, paperProfile } from '../look/paperLayout';
 import { portraitDay } from '../core/portraitDate';
 import { installAvatarZoom } from './avatarZoom';
 import { isSeries, latestTwo, portraitSelector } from '../core/portraitSeries';
@@ -9,7 +9,7 @@ import { isSeries, latestTwo, portraitSelector } from '../core/portraitSeries';
  * 1. 头像、名字、时间排成一行，放在正文上面：正文能用满整个宽度（同层 HTML 也是）。
  *    楼层、计时、token 数（酒馆放在头像下面）挪到名字下面，和时间一行。
  * 2. 最后一条消息：切换回复、编辑、⋯ 放在正文下面一行「‹ 2/5 › ✎ ⋯」，数字在两个箭头中间。
- * 3. 其他消息：只在右上角放一个「⋯」，编辑收进「⋯」里，不多占一行。
+ * 3. 主题可选择将角色操作放到每楼末尾。其余历史消息只在右上角放一个「⋯」，编辑收进「⋯」里，不多占一行。
  * 4. 编辑中：酒馆那排图标（✓ 复制 💡 删除 ↑ ↓ ✕）看不出哪个是保存、哪个是取消。换成一条
  *    「取消 ……… ⋯ 保存」，贴在这条消息顶上（编辑长消息时往下滚也一直看得到）；其他几个收进「⋯」，带文字。
  *    按钮都是去点酒馆自己的那个，酒馆的逻辑不变。
@@ -46,6 +46,10 @@ const phoneOn = computed(() => shellOn.value && compact.value && mesLayoutActive
 export const bigAvatarLayoutMode = signal<BigAvatarMode>('off');
 export const portraitDates = signal(false);
 export const alwaysSmallAvatars = signal(false);
+// A paper may opt into illustrated turns on desktop without taking over
+// the native desktop editor or user-selected portrait modes.
+const desktopTurns = computed(() => shellOn.value && !compact.value && paperStats.value &&
+  paperProfile.value.desktopTurns && !alwaysSmallAvatars.value && bigAvatarLayoutMode.value === 'off');
 const needMesLayout = computed(() => phoneOn.value || paperStats.value || alwaysSmallAvatars.value || bigAvatarLayoutMode.value !== 'off');
 
 const ROW = 'stn-mes-actions';
@@ -70,33 +74,43 @@ function avatarToHeader(mes: Element, on: boolean): void {
 
 // ---------------------------------------------- 最后一条：正文下面一行 ---
 
-function lastRow(mes: Element, on: boolean): void {
+function messageActions(mes: Element, last: boolean, footer: boolean): void {
   const block = mes.querySelector<HTMLElement>(':scope > .mes_block');
   if (!block) return;
-  const row = block.querySelector(`:scope > .${ROW}`);
-  if (on && !row) {
-    const r = document.createElement('div');
-    r.className = ROW;
+  const name = block.querySelector(':scope > .ch_name');
+  let row = block.querySelector(':scope > .stn-mes-actions');
+  if ((last || footer) && !row) {
+    row = document.createElement('div');
+    row.className = ROW;
+    block.append(row);
+  }
+  if (!row) return;
+  row.toggleAttribute('data-reply-tools', footer);
+  const current = row.querySelector(':scope > .stn-mes-swipes');
+  if (last && !current) {
     const swipes = document.createElement('div');
     swipes.className = 'stn-mes-swipes';
     const left = mes.querySelector(':scope > .swipe_left');
     const right = mes.querySelector(':scope > .swipeRightBlock');
     if (left) swipes.append(left);
     if (right) swipes.append(right);
-    r.append(swipes);
-    const buttons = block.querySelector(':scope > .ch_name > .mes_buttons');
-    if (buttons) r.append(buttons);
-    block.append(r);
-  } else if (!on && row) {
-    const left = row.querySelector('.swipe_left');
-    const right = row.querySelector('.swipeRightBlock');
-    const buttons = row.querySelector('.mes_buttons');
+    row.prepend(swipes);
+  } else if (!last && current) {
+    const left = current.querySelector('.swipe_left');
+    const right = current.querySelector('.swipeRightBlock');
     if (left) mes.insertBefore(left, block);
     if (right) block.after(right);
-    const name = block.querySelector(':scope > .ch_name');
-    if (buttons && name) name.insertBefore(buttons, name.querySelector(':scope > .mes_edit_buttons'));
-    row.remove();
+    current.remove();
   }
+  // Move the original container so native and extension click handlers survive.
+  const tools = row.querySelector(':scope > .mes_buttons') ?? name?.querySelector(':scope > .mes_buttons');
+  if (tools && name) {
+    const below = footer || (last && !(paperStats.peek() && paperProfile.peek().replyFooter));
+    if (below && tools.parentElement !== row) row.append(tools);
+    if (!below && tools.parentElement !== name)
+      name.insertBefore(tools, name.querySelector(':scope > .mes_edit_buttons'));
+  }
+  if (!last && !footer && !row.childElementCount) row.remove();
 }
 
 // ------------------------------------------ 其他消息：编辑收进「⋯」 ---
@@ -200,8 +214,10 @@ function layout(mes: Element, compactAvatar: boolean, messages?: any[]): void {
   const bigMode = isSys ? 'off' : bigAvatarLayoutMode.value;
   const last = mes.classList.contains('last_mes');
   // 关的时候先放回按钮，再放回头像（头像原来在左箭头前面）
-  editInMenu(mes, phone && !last);
-  lastRow(mes, phone && last);
+  const illustrated = phone || (desktopTurns.value && !isSys);
+  const footer = illustrated && !isSys && paperStats.peek() && paperProfile.peek().replyTools && mes.getAttribute('is_user') === 'false';
+  editInMenu(mes, phone && !last && !footer);
+  messageActions(mes, illustrated && last, footer);
   metaLine(mes, phone || bigMode !== 'off' || (paperStats.peek() && !isSys));
   if (messages && bigMode !== 'off' && mes.hasAttribute('mesid')) {
     const m = messages[Number(mes.getAttribute('mesid'))];
@@ -217,7 +233,75 @@ function layout(mes: Element, compactAvatar: boolean, messages?: any[]): void {
     else delete meta.dataset.stmDay;
   }
   mes.toggleAttribute('data-stm-small-avatar', compactAvatar);
-  avatarToHeader(mes, bigMode === 'off' ? phone : compactAvatar || bigMode === 'top-left');
+  avatarToHeader(mes, bigMode === 'off' ? illustrated : compactAvatar || bigMode === 'top-left');
+}
+
+// The header joins a turn only when that turn's decoration reaches the
+// top of the chat. No scroll listener or per-frame geometry reads.
+let skyObserver: IntersectionObserver | undefined;
+let skyResize: ResizeObserver | undefined;
+const skyNodes = new Set<Element>();
+const topSkies = new Set<Element>();
+
+// A phone header can follow the visible turn without a body-wide :has()
+// scan on every streamed paragraph. A new observer may report several hits.
+function updateSkyHeader() {
+  if (!phoneOn.peek() || !paperProfile.peek().turnSky) {
+    document.body.removeAttribute('data-stn-turn-sky');
+    return;
+  }
+  const state = skyObserver && topSkies.size ? 'top' : 'away';
+  if (document.body.dataset.stnTurnSky !== state) document.body.dataset.stnTurnSky = state;
+}
+function syncTurnSky(chat: HTMLElement | null) {
+  if (!chat || !(phoneOn.peek() || desktopTurns.peek()) || !paperStats.peek() || !paperProfile.peek().turnSky || chat.hasAttribute('data-stn-portrait')) {
+    skyObserver?.disconnect();
+    skyResize?.disconnect();
+    skyObserver = skyResize = undefined;
+    for (const node of skyNodes) node.remove();
+    skyNodes.clear();
+    topSkies.clear();
+    updateSkyHeader();
+    return;
+  }
+  if (!skyResize && typeof ResizeObserver !== 'undefined' && typeof IntersectionObserver !== 'undefined') {
+    skyResize = new ResizeObserver(([entry]) => {
+      skyObserver?.disconnect();
+      skyObserver = new IntersectionObserver((entries, observer) => {
+        if (observer !== skyObserver) return;
+        for (const hit of entries) {
+          if (!skyNodes.has(hit.target)) continue;
+          hit.target.toggleAttribute('data-at-top', hit.isIntersecting);
+          if (hit.isIntersecting) topSkies.add(hit.target);
+          else topSkies.delete(hit.target);
+        }
+        updateSkyHeader();
+      }, { root: chat, rootMargin: '0px 0px -' + Math.max(0, entry.contentRect.height - 4) + 'px 0px' });
+      for (const node of skyNodes) skyObserver.observe(node);
+    });
+    skyResize.observe(chat);
+  }
+  for (const node of skyNodes) {
+    if (!chat.contains(node) || !node.closest('.mes[is_user=true]:not(.smallSysMes,[is_system=true])')) {
+      skyObserver?.unobserve(node);
+      skyNodes.delete(node);
+      topSkies.delete(node);
+      node.remove();
+    }
+  }
+  for (const block of chat.querySelectorAll(':scope > .mes[is_user=true]:not(.smallSysMes,[is_system=true]) > .mes_block')) {
+    let node = block.querySelector(':scope > .stn-turn-sky');
+    if (!node) {
+      node = document.createElement('div');
+      node.className = 'stn-turn-sky';
+      node.setAttribute('aria-hidden', 'true');
+      block.prepend(node);
+    }
+    if (skyNodes.has(node)) continue;
+    skyNodes.add(node);
+    skyObserver?.observe(node);
+  }
+  updateSkyHeader();
 }
 
 function layoutAll(): void {
@@ -237,6 +321,7 @@ function layoutAll(): void {
   for (const mes of document.querySelectorAll('#chat > .mes')) {
     layout(mes, !series && (small || (!!recent && !recent.has(mes))) && mes.matches(portraitSelector), messages);
   }
+  syncTurnSky(chat);
   syncEditBars();
   slow('排消息', t0);
 }
@@ -285,11 +370,20 @@ export function installMesActions(): void {
   setTimeout(themeTip, 3000);
   window.jQuery?.(document).on('change', '#themes', () => setTimeout(themeTip, 800));
   // CSS 只在打开时生效（body.stn-mes-layout）
-  mesLayoutActive.subscribe((v) => document.body.classList.toggle('stn-mes-layout', v));
+  mesLayoutActive.subscribe((v) => {
+    // Set the state before the header rule first matches. Even a single
+    // match of the legacy :has() fallback can keep the whole tree dirty.
+    updateSkyHeader();
+    document.body.classList.toggle('stn-mes-layout', v);
+  });
   // 开、关（三栏、手机布局、沉浸阅读、换美化、大头模式）：整段排一遍或放回去
-  // Desktop keeps the host avatar and toolbar. Restore native metadata
-  // nodes on theme exit even when phoneOn stays false.
-  computed(() => phoneOn.value ? 'compact' : paperStats.value ? 'desk' : 'native').subscribe(layoutAll);
+  // A breakpoint change also switches the editor, even for the same paper.
+  computed(() => {
+    const mode = phoneOn.value ? 'compact' : desktopTurns.value ? 'illustrated' : 'desk';
+    if (!paperStats.value) return mode === 'compact' ? mode : 'native';
+    const p = paperProfile.value;
+    return [mode,p.replyFooter,p.replyTools,p.turnSky].join(':');
+  }).subscribe(layoutAll);
   bigAvatarLayoutMode.subscribe(layoutAll);
   alwaysSmallAvatars.subscribe(layoutAll);
   portraitDates.subscribe(layoutAll);

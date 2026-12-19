@@ -17,7 +17,7 @@ import { APP_NAME, confirmBox, ctx, loaded, settings, toast, type Any } from '..
 import { confirmedWorldImport } from '../../tools/worldImport';
 import { apiLabel, archiveVersion, setPrimaryWorld, currentPresetName, formatWorldBookCountText, getWorldBookCounts, presetApi, presetNames, thumbnailUrl, worldNames, type CardInfo } from '../../tools/cards/cards';
 import { currentModel, modelLabel, modelsApply, sameModel, SOURCE_LABEL, stModelList, type ModelChoice } from '../../tools/model';
-import { attachBook, attachedBooks, bookOwners, cardUses, detachBook, globalRegex, globalValue, makeGlobal, ownBooks, presetModel, profileOf, setCardItem, setCardUse, worldFacts } from '../../tools/env/setup';
+import { attachBook, attachedBooks, bookOwners, cardUses, detachBook, globalRegex, globalValue, makeGlobal, ownBooks, presetModel, profileOf, setCardItem, setCardUse, setGlobal, setGlobalModel, worldFacts } from '../../tools/env/setup';
 import { decodeWardrobeSnapKey, encodeWardrobeSnapKey } from '../../core/ecosystem';
 import { unnamedRegex } from '../../core/setup';
 import {
@@ -48,7 +48,7 @@ export function Pill({ kind, img }: { kind: PillKind; img?: string }) {
   const icon = kind === 'chat' ? <i class="fa-solid fa-message" aria-hidden="true" />
     : kind === 'preset' ? <i class="fa-solid fa-sliders" aria-hidden="true" />
       : (kind === 'card' || kind === 'persona') && img ? <img class="stn-pill-av" src={img} alt="" /> : null;
-  return <span class={`stn-pill ${kind === 'global' ? 'stn-pill-g' : 'stn-pill-c'}`}>{icon}{PILL_TEXT[kind]}</span>;
+  return <span data-stn-part="badge" class={`stn-pill ${kind === 'global' ? 'stn-pill-g' : 'stn-pill-c'}`}>{icon}{PILL_TEXT[kind]}</span>;
 }
 
 
@@ -167,9 +167,9 @@ export function Popup({ title, placeholder, open, onClose, above, top, head, opt
     <div class={`stn-pick ${inline ? 'stm-picker-inline' : ''} ${open ? 'open' : ''} ${wide ? 'wide' : ''} ${cls ?? ''}`} ref={ref}>
       {children}
       {open && sheet(<>
-        {!inline && <div class="stn-menu-scrim" onClick={onClose} />}
-        <div data-stn-part="menu" class="stn-menu" role="listbox" aria-label={title} ref={sheetRef}>
-          {!inline && <div class="stn-menu-title">{title}<button type="button" class="stn-iconbtn" aria-label="关闭" onClick={onClose}><i class="fa-solid fa-xmark" /></button></div>}
+        {!inline && <div data-stn-part="overlay" class="stn-menu-scrim" onClick={onClose} />}
+        <div data-stn-part="menu" data-stn-dialog={inline ? undefined : 'choice'} class="stn-menu" role="listbox" aria-label={title} ref={sheetRef}>
+          {!inline && <div class="stn-menu-title">{title}<button data-stn-part="icon" type="button" class="stn-iconbtn" aria-label="关闭" onClick={onClose}><i class="fa-solid fa-xmark" /></button></div>}
           {above}
           {(options?.length ?? 0) > 8 && <ApiSearch placeholder={placeholder ?? `搜${title}名字`} value={q} onChange={setQ} />}
           <div class="stn-menu-scroll">
@@ -223,7 +223,7 @@ export function FoldSection({ title, summary, tone, action, defaultOpen = false,
   const can = !!children;
   return (
     <section ref={ref} data-stn-part="card" class="stn-card-section stn-setup stn-fold">
-      <div class={`stn-fold-head ${can ? 'can' : ''}`} role={can ? 'button' : undefined} tabIndex={can ? 0 : undefined} aria-expanded={can ? open : undefined}
+      <div data-stn-part="fold-trigger" class={`stn-fold-head ${can ? 'can' : ''}`} role={can ? 'button' : undefined} tabIndex={can ? 0 : undefined} aria-expanded={can ? open : undefined}
         onClick={() => can && setOpen(!open)} onKeyDown={(e) => { if (can && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setOpen(!open); } }}>
         <h3 class="stn-card-section-title">{title}</h3>
         <span class={`stn-fold-sum ${tone ?? ''}`}>{open && can ? '' : summary}</span>
@@ -252,7 +252,7 @@ export function UseRow({ name, on, sub, action, onToggle, onEdit }: {
       <span class="stn-use-n">{name}{sub && <small>{sub}</small>}</span>
       {action && <button type="button" class="stn-btn stn-btn-small stn-use-act" onClick={action.onClick}>{action.label}</button>}
       {onToggle && <Toggle checked={on} onChange={onToggle} title={`${on ? '停用' : '启用'}「${name}」`} />}
-      {onEdit && <button type="button" class="stn-iconbtn stn-use-edit" title={`编辑「${name}」`} aria-label={`编辑「${name}」`} onClick={onEdit}><i class="fa-solid fa-pen" /></button>}
+      {onEdit && <button data-stn-part="icon" type="button" class="stn-iconbtn stn-use-edit" title={`编辑「${name}」`} aria-label={`编辑「${name}」`} onClick={onEdit}><i class="fa-solid fa-pen" /></button>}
     </div>
   );
 }
@@ -300,7 +300,21 @@ export function PresetModelSection({ info, bare, primaryOnly }: { info: CardInfo
   const preset = live ? currentPresetName() : own ?? String(globalValue('preset') ?? '');
   const globalPreset = String(globalValue('preset') ?? '');
   const run = async (next: NonNullable<typeof pending>, f: () => Promise<void>) => { close(); setPending(next); try { await f(); } finally { setPending(null); } };
-  const pickModel = (m: ModelChoice) => run({ k: 'model', value: m.model, sub: SOURCE_LABEL[m.source] ?? m.source }, () => setCardItem(info.avatar, info.name, 'model', m));
+  // 每次打开都回到全局快切。编辑未打开的角色档案时仍只改那张卡。
+  const [binding, setBinding] = useState(false);
+  const cardOnly = !live || binding;
+  const openChoice = (key: 'preset' | 'model' | 'apiStation') => { setBinding(false); toggle(key); };
+  const scopeTabs = (bound?: string, presetOnly = false) => live && <div class="stn-menu-scope">
+    <div data-stn-part="segments" class="stn-tabs" role="tablist" aria-label="切换范围">
+      <button type="button" role="tab" aria-selected={!binding} class={!binding ? 'active' : ''} onClick={() => setBinding(false)}>切换全局</button>
+      <button type="button" role="tab" aria-selected={binding} class={binding ? 'active' : ''} onClick={() => setBinding(true)}>绑定本卡</button>
+    </div>
+    <small>{binding ? '选中后只绑定「' + info.name + '」，不改全局。'
+      : presetOnly ? '当前预设有专用模型，切换全局会保留预设绑定。'
+      : bound ? '本卡仍优先使用「' + bound + '」。可在「绑定本卡」中解绑。'
+      : '选中后切换所有跟随全局的角色卡。'}</small>
+  </div>;
+  const pickModel = (m: ModelChoice) => run({ k: 'model', value: m.model, sub: SOURCE_LABEL[m.source] ?? m.source }, () => cardOnly ? setCardItem(info.avatar, info.name, 'model', m) : setGlobalModel(m));
 
   // API 快切站点列表（装了 st-api-switcher 且存了站点时显示）
   const openPreset = () => nav ? nav.onOpen({ kind: 'preset', name: preset }) : openStarPortPreset(preset, { asSheet: true });
@@ -318,17 +332,19 @@ export function PresetModelSection({ info, bare, primaryOnly }: { info: CardInfo
   const model: ModelChoice | null = live ? currentModel() : p?.model ?? fromPreset ?? (globalValue('model') as ModelChoice | null);
   const modelKind: PillKind = p?.model ? 'card' : fromPreset && sameModel(fromPreset, model) ? 'preset' : 'global';
   const globalModel = globalValue('model') as ModelChoice | null;
+  const choice = cardOnly ? p?.model ?? model : globalModel ?? model;
   const cardImg = thumbnailUrl(info.avatar);
 
   const inner = (
     <>
-      <PickRow k="对话预设" value={pending?.k === 'preset' ? pending.value : preset || '没有预设'} pill={<Pill kind={own ? 'card' : 'global'} img={cardImg} />} disabled={busy} busy={presetBusy} open={open === 'preset'} onToggle={() => toggle('preset')} onClose={close}
-        top={<>
-          <MenuOpt title="全局" sub={`和其他卡一样：${globalPreset || '—'}`} selected={!own} onPick={() => run({ k: 'preset', value: globalPreset }, () => setCardItem(info.avatar, info.name, 'preset', null))} />
+      <PickRow k="对话预设" value={pending?.k === 'preset' ? pending.value : preset || '没有预设'} pill={<Pill kind={own ? 'card' : 'global'} img={cardImg} />} disabled={busy} busy={presetBusy} open={open === 'preset'} onToggle={() => openChoice('preset')} onClose={close}
+        above={scopeTabs(own && names.includes(own) ? own : undefined)}
+        top={cardOnly && <>
+          <MenuOpt title={p?.preset ? '解除本卡绑定，跟随全局' : '跟随全局'} sub={`和其他卡一样：${globalPreset || '—'}`} selected={!own} onPick={() => run({ k: 'preset', value: globalPreset }, () => setCardItem(info.avatar, info.name, 'preset', null))} />
           {live && own && own === currentPresetName() && <MenuAll name={own} onPick={() => { close(); allCards(info, 'preset', own); }} />}
         </>}
-        head={`${info.name}专用`}
-        options={names.map((n) => ({ key: n, title: n, selected: own === n, onPick: () => run({ k: 'preset', value: n }, () => setCardItem(info.avatar, info.name, 'preset', n)) }))}
+        head={cardOnly ? info.name + '专用预设' : '全局预设'}
+        options={names.map((n) => ({ key: n, title: n, selected: (cardOnly ? own : globalPreset) === n, onPick: () => run({ k: 'preset', value: n }, () => cardOnly ? setCardItem(info.avatar, info.name, 'preset', n) : setGlobal('preset', n)) }))}
         bottom={<>
           {preset && names.includes(preset) && <MenuFoot inside label={nav ? '生成参数' : `「${preset}」的详情`} onClick={() => { close(); if (nav) nav.onOpen({ kind: 'preset', name: preset, tab: 'params' }); else { openGlobal('presets', { asSheet: true }); openDetail({ kind: 'preset', name: preset }, GLOBAL_TAB_LABELS.presets); } }} />}
           <MenuFoot inside label="预设工作台" onClick={() => { close(); openPreset(); }} />
@@ -345,17 +361,18 @@ export function PresetModelSection({ info, bare, primaryOnly }: { info: CardInfo
           disabled={busy}
           busy={stationBusy}
           open={open === 'apiStation'}
-          onToggle={() => toggle('apiStation')}
+          onToggle={() => openChoice('apiStation')}
+          above={scopeTabs(stations.find(s => s.id === ownStationId)?.name ?? ownStationId)}
           onClose={close}
-          top={<MenuOpt title="全局" sub={globalStation ? `和其他卡一样：${globalStation.name}` : '不随换卡自动切换 API 站点'} selected={!ownStationId} onPick={() => run({ k: 'apiStation', value: globalStation?.name ?? '全局连接' }, () => setCardItem(info.avatar, info.name, 'apiStation', null))} />}
-          head={`${info.name}专用 API 快切站点`}
+          top={cardOnly && <MenuOpt title={ownStationId ? "解除本卡绑定，跟随全局" : "跟随全局"} sub={globalStation ? `和其他卡一样：${globalStation.name}` : '不随换卡自动切换 API 站点'} selected={!ownStationId} onPick={() => run({ k: 'apiStation', value: globalStation?.name ?? '全局连接' }, () => setCardItem(info.avatar, info.name, 'apiStation', null))} />}
+          head={cardOnly ? info.name + '专用 API 站点' : '全局 API 站点'}
           options={stations.map((st) => ({
             key: st.id,
             title: `${st.favorite ? '★ ' : ''}${st.name}`,
             sub: [st.model, st.url].filter(Boolean).join(' · '),
             group: st.group || undefined,
-            selected: ownStationId === st.id,
-            onPick: () => run({ k: 'apiStation', value: st.name, sub: st.model }, () => setCardItem(info.avatar, info.name, 'apiStation', st.id)),
+            selected: (cardOnly ? ownStationId : globalStationId) === st.id,
+            onPick: () => run({ k: 'apiStation', value: st.name, sub: st.model }, () => cardOnly ? setCardItem(info.avatar, info.name, 'apiStation', st.id) : setGlobal('apiStation', st.id)),
           }))}
           bottom={<MenuFoot inside label="API 连接设置" onClick={() => { close(); openApi(); }} />}
         />
@@ -364,17 +381,18 @@ export function PresetModelSection({ info, bare, primaryOnly }: { info: CardInfo
       {modelsApply() && (
         <PickRow k="对话模型" value={pending?.k === 'model' ? pending.value : model ? model.model : 'API 未连接'}
           sub={pending?.k === 'model' ? pending.sub : model ? (SOURCE_LABEL[model.source] ?? model.source) : undefined}
-          pill={model ? <Pill kind={modelKind} img={cardImg} /> : undefined} disabled={busy || (live && !model)} busy={modelBusy} open={open === 'model'} onToggle={() => toggle('model')} onClose={close}
-          top={<>
-            <MenuOpt title="全局" sub={`和其他卡一样：${globalModel ? modelLabel(globalModel) : '—'}`} selected={!p?.model} onPick={() => run({ k: 'model', value: globalModel?.model ?? '', sub: globalModel ? SOURCE_LABEL[globalModel.source] ?? globalModel.source : undefined }, () => setCardItem(info.avatar, info.name, 'model', null))} />
+          pill={model ? <Pill kind={modelKind} img={cardImg} /> : undefined} disabled={busy || (live && !model)} busy={modelBusy} open={open === 'model'} onToggle={() => openChoice('model')} onClose={close}
+          above={scopeTabs(p?.model?.model, modelKind === 'preset')}
+          top={cardOnly && <>
+            <MenuOpt title={p?.model ? "解除本卡绑定" : "不绑定本卡"} sub={fromPreset ? "跟随预设：" + modelLabel(fromPreset) : `跟随全局：${globalModel ? modelLabel(globalModel) : '—'}`} selected={!p?.model} onPick={() => run({ k: 'model', value: globalModel?.model ?? '', sub: globalModel ? SOURCE_LABEL[globalModel.source] ?? globalModel.source : undefined }, () => setCardItem(info.avatar, info.name, 'model', null))} />
             {live && p?.model && sameModel(p.model, currentModel()) && <MenuAll name={modelLabel(p.model)} onPick={() => { close(); allCards(info, 'model', modelLabel(p.model!)); }} />}
           </>}
-          head={`${info.name}专用`}
-          options={stModelList(model?.source ?? '').map((o) => ({ key: o.id, title: o.label, selected: !!p?.model && p.model.source === model?.source && p.model.model === o.id,
-            onPick: () => pickModel({ source: model!.source, model: o.id }) }))}
+          head={cardOnly ? info.name + '专用模型' : '全局模型'}
+          options={stModelList(choice?.source ?? '').map((o) => ({ key: o.id, title: o.label, selected: (cardOnly ? p?.model : globalModel)?.model === o.id,
+            onPick: () => pickModel({ source: choice!.source, model: o.id }) }))}
           bottom={<>
             <MenuHead>列表里没有，手动填写</MenuHead>
-            <ModelForm initial={p?.model ?? model ?? undefined} onUse={pickModel} />
+            <ModelForm key={cardOnly ? 'card' : 'global'} initial={choice ?? undefined} onUse={pickModel} />
             <MenuFoot inside label="API 连接设置" onClick={() => { close(); openApi(); }} />
           </>} />
       )}
@@ -528,7 +546,7 @@ export function PersonaSetupSection({ info, bare, primaryOnly }: { info: CardInf
       <PickRow k="用户人设" value={cur ? personaName(cur) : '没有人设'} sub={cur ? personaTitle(cur) || undefined : undefined} lead={cur ? personaThumb(cur) : undefined}
         pill={<Pill kind={kind} img={thumbnailUrl(info.avatar)} />} open={open === 'p'} onToggle={openMenu} onClose={close}
         above={live && <div class="stn-menu-scope">
-          <div class="stn-tabs" role="tablist">
+          <div data-stn-part="segments" class="stn-tabs" role="tablist">
             <button type="button" role="tab" aria-selected={!chatScope} class={chatScope ? '' : 'active'} onClick={() => setScope('card')}>本卡</button>
             <button type="button" role="tab" aria-selected={chatScope} class={chatScope ? 'active' : ''} onClick={() => setScope('chat')}>本存档</button>
           </div>

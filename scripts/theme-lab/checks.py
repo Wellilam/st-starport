@@ -1,4 +1,6 @@
 """Assertions over the live components in the disposable theme lab."""
+from controls import fufu_default
+
 def check_transitions(tab,w,h):
     """Test the existing chat, including a real resize rather than a clean reload."""
     row=tab.locator('.stn-mes-meta').first
@@ -7,29 +9,31 @@ def check_transitions(tab,w,h):
     tab.evaluate("""()=>{lab.setTokensOn(true);lab.setFloorOn(true);lab.setTimestampsOn(true);
       const m=SillyTavern.getContext().chat[0]; m.extra={};m.mes='换一条示例消息';
       lab.refresh();lab.refresh()}""")
-    assert '约' in row.inner_text() and row.locator('[data-paper-field=tokens]').count()==1
+    footer=tab.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--stn-reply-footer').trim()==='on'")
+    token=tab.locator('.stn-reply-stats' if footer else '.stn-mes-meta [data-paper-field=tokens]')
+    assert token.count()==1 and '约' in token.inner_text()
     tab.evaluate("""()=>{const m=SillyTavern.getContext().chat[0];
       m.extra={stn_usage:{output:1583}};m.send_date='2026-12-10 @12h 07m 00s';lab.refresh()}""")
-    assert '1,583 Token' in row.inner_text() and '12:07' in row.inner_text()
+    assert '1,583 Token' in token.inner_text() and '12:07' in row.inner_text()
     try:
         for width,height in [(600,850),(601,850),(768,1024),(1180,820),(1440,900),(1441,900),(390,844)]:
             tab.set_viewport_size({'width':width,'height':height})
             tab.wait_for_timeout(280)
             ready=tab.evaluate('lab.stats()')
-            fufu=tab.evaluate('document.documentElement.hasAttribute("data-stm-fufu")')
+            fufu=tab.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--stn-paper-desktop').trim()==='on'")
             assert ready==(width<=1440 or fufu), '切换宽度失败 '+str(width)
             assert tab.evaluate('document.body.classList.contains("stn-paper-desktop")')==(width>1440 and fufu)
             if ready:
                 tab.evaluate('lab.refresh()')
-                assert tab.locator('[data-paper-field=tokens]:visible').count()==1
+                assert token.count()==1 and token.is_visible()
                 assert tab.locator('#send_textarea').is_visible()
             else:
                 assert not tab.locator('[data-paper-field]').count(), '离开紧凑布局仍保留纸张楼层'
         if not tab.evaluate('lab.ready()'):
             return
         for layout in ('stack','row','center'):
-            tab.evaluate('v=>document.documentElement.dataset.fufuHeader=v',layout)
-            assert tab.locator('.stm-save-pill span').first.evaluate("e=>getComputedStyle(e).fontFamily.includes('FufuCloudASoft')&&getComputedStyle(e).fontStyle==='normal'")
+            tab.evaluate('v=>document.documentElement.dataset.stnHeader=v',layout)
+            assert tab.locator('.stm-save-pill span').first.evaluate("(e,f)=>getComputedStyle(e).fontFamily.split(',')[0]===f&&getComputedStyle(e).fontStyle==='normal'",fufu_default(tab))
     finally:
         tab.set_viewport_size({'width':w,'height':h})
 
@@ -53,6 +57,9 @@ def check_reading_controls(tab, preview):
       text.innerHTML='<p>正文 <q>引文</q> <em>强调</em></p><pre><code>example</code></pre>';
       const copy=document.createElement('div');copy.className='TH-streaming';
       copy.innerHTML='<div><p>正在回复</p></div>';text.after(copy)}""")
+    # Unset menu size follows the body. Test independence with an explicit menu size.
+    tab.evaluate('lab.updateStudioTypo({menuFontSize:17})')
+    tab.wait_for_timeout(130)
     controls=tab.locator('.stn-mes-meta [data-paper-field=number],#send_textarea')
     sizes="es=>es.map(e=>getComputedStyle(e).fontSize)"
     fixed=controls.evaluate_all(sizes)
@@ -105,9 +112,10 @@ def check_body_layout(tab):
         panel.locator('[aria-label="'+group+'"] button').filter(has_text=name).evaluate('e=>e.click()')
         tab.wait_for_timeout(100)
     def measure(left,right):
+        tab.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
         result=tab.evaluate("""()=>[...document.querySelectorAll('#chat>.mes .mes_block>:is(.mes_text,.TH-streaming)')].slice(0,2).map(n=>{
           const b=n.getBoundingClientRect(),p=n.querySelector('p').getBoundingClientRect();
-          const shift=parseFloat(getComputedStyle(n).getPropertyValue('--ff-scroll-shift'))||0;
+          const shift=parseFloat(getComputedStyle(n).getPropertyValue('--stn-scroll-shift'))||0;
           return [b.width,p.left-b.left,b.right-p.right,shift,n.scrollWidth-n.clientWidth];
         })""")
         assert len(result)==2 and all(w>0 and overflow<2 and
@@ -189,21 +197,77 @@ def check_avatar_quality(tab):
     tab.evaluate("document.querySelector('#lab-earlier').remove()")
 
 
-def check_keyboard(tab,w,h):
+def check_keyboard(tab,w,h,companion=False):
+    """Exercise both layout resize and a visual-only IME over a scrollable chat."""
     field=tab.locator('#send_textarea')
-    field.focus()
+    draft='明天见，先不发送。\n'*18
+    def visible():
+        tab.wait_for_function("""()=>{
+            const q=s=>document.querySelector(s),c=q('#chat'),v=visualViewport;
+            const end=v.offsetTop+v.height;
+            return q('#send_textarea')===document.activeElement && c.clientHeight>65 &&
+              ['#send_textarea','#send_but','#send_form'].every(s=>!q(s)||q(s).getBoundingClientRect().bottom<=end+1) &&
+              Math.abs(c.scrollHeight-c.scrollTop-c.clientHeight)<3 && !window.scrollY;
+        }""")
+    def visual(height,top):
+        tab.evaluate("""([height,top])=>{
+            const v=visualViewport;
+            Object.defineProperties(v,{height:{value:height,configurable:true},offsetTop:{value:top,configurable:true}});
+            v.dispatchEvent(new Event('resize'));
+            v.dispatchEvent(new Event('scroll'));
+        }""",[height,top])
+        tab.wait_for_timeout(120)
+    def reset():
+        tab.evaluate("""()=>{delete visualViewport.height;delete visualViewport.offsetTop;
+            visualViewport.dispatchEvent(new Event('resize'))}""")
+    old=field.input_value()
+    height=field.evaluate("e=>e.style.height")
+    top=tab.evaluate("""()=>{
+        const c=document.querySelector('#chat'),t=c.scrollTop,s=document.createElement('div');
+        s.id='lab-scroll-space';s.style.cssText='height:3000px;flex:none;pointer-events:none';
+        c.prepend(s);c.scrollTop=c.scrollHeight;return t;
+    }""")
     try:
-        tab.set_viewport_size({'width':w,'height':390})
+        field.focus()
+        tab.set_viewport_size({'width':w,'height':min(390,h)})
         field.fill('明天见')
         tab.wait_for_timeout(180)
-        check_chat(tab,'typing')
-        field.fill('明天见！ '*90)
-        tab.wait_for_timeout(150)
-        assert field.evaluate('e=>e.getBoundingClientRect().bottom<=innerHeight+1'), '多行输入越过窗口底部'
-        field.fill('')
-        field.blur()
-    finally:
+        if companion:check_chat(tab,'typing')
+        visible()
+        field.evaluate("e=>e.style.height='auto'")
+        field.fill(draft)
+        tab.wait_for_timeout(170)
+        visible()
         tab.set_viewport_size({'width':w,'height':h})
+        tab.wait_for_timeout(240)
+        visible()
+        if h>=550:
+            visual(360,31)
+            visible()
+            visual(330,0)
+            visible()
+            reset()
+            tab.wait_for_timeout(200)
+            visible()
+        field.blur()
+        tab.wait_for_timeout(400)
+        assert field.input_value()==draft, '收起键盘后草稿丢失'
+        pos=tab.evaluate("()=>{const c=document.querySelector('#chat');c.scrollTop=700;return c.scrollTop}")
+        field.focus()
+        visual(340,15)
+        assert tab.evaluate("document.querySelector('#chat').scrollTop")==pos, '阅读中被拉到底部'
+        field.blur()
+        reset()
+        tab.wait_for_timeout(400)
+        assert tab.evaluate("document.querySelector('#chat').scrollTop")==pos, '收起键盘后阅读位置改变'
+        assert not tab.evaluate("document.querySelector('#sheld').style.getPropertyValue('--stn-ime-bottom')")
+    finally:
+        reset()
+        tab.set_viewport_size({'width':w,'height':h})
+        field.fill(old)
+        field.evaluate('(el,height)=>el.style.height=height',height)
+        field.blur()
+        tab.evaluate("t=>{document.querySelector('#lab-scroll-space')?.remove();document.querySelector('#chat').scrollTop=t}",top)
 
 def check_composer_icons(tab):
     # Model a WebView that accepts the mask but leaves the entire ink layer visible.
@@ -255,19 +319,19 @@ def check_chat(tab,page):
           row.remove();
           return ok;
         }'''),'罗盘统计未跟正文左边缘对齐或超出屏幕'
-        assert tab.locator('.stm-fufu-zzz').is_visible(),'缺少等待动画'
+        assert tab.locator('.stn-companion-motion').is_visible(),'缺少等待动画'
         form=tab.locator('#send_form')
         poke=tab.get_by_role('button',name='戳醒芙芙')
         assert poke.count()==1
         poke.click()
-        assert form.get_attribute('data-pose')=='wait' and form.get_attribute('data-fufu-awake') is not None
-        assert not tab.locator('.stm-fufu-zzz').is_visible()
+        assert form.get_attribute('data-pose')=='wait' and form.get_attribute('data-stn-reaction') is not None
+        assert not tab.locator('.stn-companion-motion').is_visible()
         poke.click()
-        assert form.get_attribute('data-fufu-awake')=='curious'
+        assert form.get_attribute('data-stn-reaction')=='curious'
         poke.click()
-        assert form.get_attribute('data-fufu-awake')=='startled' and form.get_attribute('data-pose')=='wait'
-        tab.locator('.stm-fufu-zzz').wait_for(state='visible',timeout=2100)
-        assert form.get_attribute('data-fufu-awake') is None
+        assert form.get_attribute('data-stn-reaction')=='startled' and form.get_attribute('data-pose')=='wait'
+        tab.locator('.stn-companion-motion').wait_for(state='visible',timeout=2100)
+        assert form.get_attribute('data-stn-reaction') is None
     if page=='reading':
         assert tab.locator('#chat .mes_text').first.evaluate("e=>getComputedStyle(e).fontSize==='21.5px'"),'字号预览失败'
 
@@ -372,7 +436,7 @@ def check_shelf(tab):
 
 def shelf_photos(tab):
     return tab.locator('.stn-hcard-img').evaluate_all("""es=>es.slice(0,4).map(e=>({
-      natural:e.naturalWidth,width:e.clientWidth,pixels:Math.ceil(e.clientWidth*devicePixelRatio),sharp:e.src.startsWith('blob:')
+      natural:e.naturalWidth,width:e.clientWidth,pixels:Math.ceil(e.clientWidth*devicePixelRatio),sharp:e.currentSrc.startsWith('blob:')
     }))""")
 
 def check_host_window(tab,page):
@@ -535,8 +599,16 @@ def check_draw(tab,page,transitions):
           const b=el.getBoundingClientRect();
           return b.x>=0&&b.right<=innerWidth+1&&b.y>=-1&&b.bottom<=innerHeight+1&&el.scrollWidth<=el.clientWidth+1&&
             [...controls].every(e=>{const r=e.getBoundingClientRect();
-              return r.width>0&&e.scrollWidth<=e.clientWidth+1&&r.x>=b.x&&r.right<=b.right&&
-              (!e.matches('b,.stm-count-pill')||r.height<31)})}"""),'选卡标题换行、按钮或卡池越界'
+              if(!r.width||r.x<b.x||r.right>b.right)return false;
+              if(!e.matches('b,.stm-count-pill'))return e.scrollWidth<=e.clientWidth+1;
+              if(r.height>=31)return false;
+              if(e.scrollWidth<=e.clientWidth+1)return true;
+              // For an overhanging underline, check the actual glyph bounds.
+              if(!e.matches('b')||getComputedStyle(e,'::after').backgroundImage==='none')return false;
+              const range=new Range();range.selectNodeContents(e);
+              const text=range.getBoundingClientRect();
+              return text.left>=r.left-1&&text.right<=r.right+1&&text.height<=r.height+1;
+            })}"""),'选卡标题换行、按钮或卡池越界'
         images=dialog.locator('.stm-fate-trio-card')
         if page=='solo':
             assert dialog.locator('.stm-fate-solo-card').is_visible()
@@ -576,7 +648,22 @@ def check_workbench(tab,page,w):
     assert managed.is_visible(),'工作台未加载'
     if page!='world-select':
         assert managed.locator('.st-ps-tokens').first.evaluate("""e=>{
-           return lab.paperSurface(e) && lab.paperFrame(e)}"""),'统计块没有纸面和钢笔线'
+           if (document.documentElement.dataset.stnControls !== 'shared') return lab.paperSurface(e) && lab.paperFrame(e);
+           const footer=e.querySelector('[data-stn-part=stats-footer]');
+           if (!footer || !footer.offsetHeight || !e.matches('[data-stn-part=stats]')) return false;
+           // A theme may separate the figures with artwork instead of a top border.
+           const ref=document.createElement('div');
+           e.append(ref);
+           try {
+             ref.style.background='var(--stn-ui-stats,var(--page-paper))';
+             const actual=getComputedStyle(e), expected=getComputedStyle(ref);
+             if(actual.backgroundColor!==expected.backgroundColor || actual.backgroundImage!==expected.backgroundImage)return false;
+             ref.style.background='var(--stn-ui-stats-divider,none)';
+             const art=getComputedStyle(ref).backgroundImage, painted=getComputedStyle(footer);
+             return art==='none' ? lab.paperFrame(e)||parseFloat(painted.borderTopWidth)>0 :
+               painted.backgroundImage===art && parseFloat(painted.paddingTop)>0;
+           } finally {ref.remove()}
+        }"""),'统计面板底纸或分隔图未接入主题'
     if w<900:
         assert managed.evaluate("""e=>{
            const a=e.querySelector('.st-ps-flat-toolbar'),b=e.querySelector('.st-ps-mobile-list-card');
@@ -588,9 +675,19 @@ def check_workbench(tab,page,w):
         assert tab.locator('.st-ps-flat-popover').last.evaluate("e=>lab.paperSurface(e)")
         return
     if page in ('presets','worlds'):
+        tab.mouse.move(0,0)
+        tab.wait_for_timeout(180)
+        before=row.evaluate("e=>getComputedStyle(e).backgroundColor")
         row.hover()
         tab.wait_for_timeout(180)
-        assert row.evaluate("e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'"),'指向分组或条目时整行亮起'
+        assert row.evaluate("""(e,before)=>{
+            const paper=document.createElement('i');
+            paper.style.cssText='display:none;background-color:var(--page-base)!important';
+            e.append(paper);
+            const base=getComputedStyle(paper).backgroundColor;
+            paper.remove();
+            return ['rgba(0, 0, 0, 0)',base].includes(before)&&getComputedStyle(e).backgroundColor===before;
+        }""",before),'指向分组或条目时整行亮起'
     if page=='world-select':
         assert managed.locator('.st-ps-row.is-checked').count()==1
     if page=='preset-group':
@@ -635,18 +732,44 @@ def check_child(tab,page):
     if page=='persona-menu':
         tabs=tab.locator('.stn-menu-scope .stn-tabs')
         tabs.locator('button').last.click()
-        assert tabs.evaluate("""e=>getComputedStyle(e).backgroundImage==='none'&&
-          lab.paperFrame(e.querySelector('[aria-selected=true]'))"""),'选择器分段底色残留'
+        assert tabs.evaluate("""e=>{
+          const selected=e.querySelector('[aria-selected=true]');
+          if(!selected||getComputedStyle(e).backgroundImage!=='none')return false;
+          if(document.documentElement.dataset.stnControls!=='shared')return lab.paperFrame(selected);
+          const probe=document.createElement('span');
+          probe.style.background='var(--page-tab-mark)';
+          e.appendChild(probe);
+          try{
+            const mark=getComputedStyle(probe).backgroundImage;
+            return mark!=='none' && getComputedStyle(selected).backgroundImage===mark &&
+              [...e.querySelectorAll('button[aria-selected=false]')].every(b=>getComputedStyle(b).backgroundImage==='none');
+          }finally{probe.remove()}
+        }"""),'选择器选中标记与主题不一致'
     if page=='dependencies':
         assert tab.locator('.stm-current-rules').first.evaluate("e=>getComputedStyle(e).backgroundImage==='none'&&e.querySelectorAll('.stn-fold').length>=3")
     if page in ('card-world','remarks'):
         control='.stn-book-diff' if page=='card-world' else '.stn-card-sub .stn-pre'
-        assert tab.locator(control).first.evaluate("e=>lab.paperFrame(e)"),'小卡片缺少钢笔描边'
+        assert tab.locator(control).first.evaluate("""e=>{
+            if (document.documentElement.dataset.stnControls!=='shared')return lab.paperFrame(e);
+            const role=e.dataset.stnFrame;
+            if(role!=='focus'&&role!=='card')return false;
+            const probe=document.createElement('div');
+            probe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;border:var(--stn-ui-card-border,0)';
+            const base='var(--stn-ui-card-frame,var(--page-outline))';
+            probe.style.borderImage=role==='focus'?'var(--stn-ui-focus-frame,'+base+')':base;
+            e.append(probe);
+            try {
+              const actual=getComputedStyle(e),expected=getComputedStyle(probe);
+              return actual.borderImageSource===expected.borderImageSource &&
+                     actual.borderImageWidth===expected.borderImageWidth &&
+                     actual.borderTopWidth===expected.borderTopWidth;
+            } finally {probe.remove()}
+        }"""),'小卡片未使用主题指定的外框'
 
 def check_palette(tab):
     # Switch in a single mounted panel to catch persisting brushes or stale state.
     seen=tab.evaluate("""async()=>{
-      const before=document.documentElement.dataset.fufuPaper;
+      const before=document.documentElement.dataset.stnTone;
       const results=[];
       for(const key of ['light','warm','peach','pomegranate','sage','sakura','lilac','seasalt','frost','moonmist','dark','twilight']){
         lab.setPaper(key);

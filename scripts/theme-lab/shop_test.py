@@ -3,6 +3,14 @@ import gzip, hashlib, json
 
 
 def install_store(tab, host='luker'):
+    tab.evaluate('''()=>{
+      const open=indexedDB.open.bind(indexedDB);
+      window.rollbackReads=0;
+      indexedDB.open=(name,...args)=>{
+        if(name==='StarportThemeRollback')window.rollbackReads++;
+        return open(name,...args);
+      };
+    }''')
     name = '纸上旅行 · 轻量版'
     old, new = 'body{--lab:old}', 'body{--lab:new}'
     blob = gzip.compress(json.dumps(dict(format='starport-css-1', template=new, assets={})).encode())
@@ -35,6 +43,20 @@ def install_store(tab, host='luker'):
       c.themes={list:()=>[{name,source:'user'}],getActive:()=>null,delete:()=>{throw Error('unexpected delete')}};
       c.Popup={show:{confirm:async()=>true}};
     }""",name)
+    if host == 'luker' and not tab.locator('#custom-style').text_content():
+        # The host keeps its own old document even after a verified server save.
+        # Exercising its setter would create a multi-MB, unsaved account draft.
+        tab.evaluate("""([name,old])=>{
+          const c=SillyTavern.getContext(),power=c.powerUserSettings;
+          power.theme=name;
+          power.theme_source='user';
+          c.themes.getActive=()=>({name:power.theme,source:power.theme_source});
+          window.shopCache={old,writes:0};
+          Object.defineProperty(power,'custom_css',{configurable:true,get:()=>old,set:()=>{
+            window.shopCache.writes++;throw new DOMException('quota','QuotaExceededError');
+          }});
+          document.querySelector('#custom-style').textContent=old;
+        }""",[name,old])
     if host == 'trt':
         active = tab.evaluate("""name=>{
           window.__TAURITAVERN__={abiVersion:2};
@@ -65,18 +87,30 @@ def show_store(tab):
 def exercise_store(tab):
     def button(name):
         return tab.locator('.stm-shop').get_by_role('button',name=name)
+    assert tab.evaluate('window.rollbackReads===0'), '商店打开时不应读取回退库'
     opt=tab.locator('.stm-shop-backup input')
     assert not opt.is_visible() and '备份' not in tab.locator('.stm-shop').inner_text()
     tab.locator('.stm-shop-options summary').click()
     assert not opt.is_checked()
     opt.check()
     button('↑ 更新').click()
+    button('回退到').wait_for()
+    cached=tab.evaluate('!!window.shopCache')
+    if cached:
+        tab.wait_for_function("getComputedStyle(document.body).getPropertyValue('--lab')==='new'")
+        tab.evaluate("document.querySelector('#custom-style').textContent=shopCache.old")
+        tab.wait_for_function("getComputedStyle(document.body).getPropertyValue('--lab')==='new'")
     button('回退到').click()
     button('↑ 更新').wait_for()
+    if cached:
+        assert tab.evaluate("getComputedStyle(document.body).getPropertyValue('--lab')==='old'")
     opt.uncheck()
     button('↑ 更新').click()
     tab.locator('.stm-shop [role=status]').filter(has_text='已更新「').wait_for()
     assert not button('↑ 更新').count() and not tab.locator('.stm-shop-dot').count()
+    if cached:
+        assert tab.evaluate("shopCache.writes===0 && getComputedStyle(document.body).getPropertyValue('--lab')==='new'")
+        button('使用中').wait_for()
 
 
 def exercise_native_store(tab):

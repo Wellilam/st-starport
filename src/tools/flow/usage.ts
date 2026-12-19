@@ -1,8 +1,9 @@
 import { isBackgroundRequest } from './requestKind';
 import { readingChat } from '../chatReading';
-import { paperStats } from '../../look/paperLayout';
+import { updateStatusText } from '../../look/paperMotion';
+import { paperStats, paperProfile } from '../../look/paperLayout';
 import { renderPaperFloor } from './paperFloor';
-import { installFufuPet, pet } from '../../look/fufuPet';
+import { installPaperCompanion, pet } from '../../look/paperCompanion';
 import { floorVisible, setFloorVisible, restoreFloorDisplay, installFloorDisplay, type FloorField } from './floorDisplay';
 /**
  * 信息流 › 用量：记下每条回复的用量和用时，生成时显示星航状态栏和计时，写完在聊天里显示一行。
@@ -10,7 +11,7 @@ import { floorVisible, setFloorVisible, restoreFloorDisplay, installFloorDisplay
  * 只是给人看的，不能拖慢酒馆：
  * - 用量从接口回复的副本里读（res.clone），不改请求和回复；只解析带 "usage" 的那几行。
  * - 写进消息是在 MESSAGE_RECEIVED 里（酒馆等它跑完才存档），所以不用为它多存一次聊天。
- * - 收到每一段字时只比一下长度；页面每秒改一次字，只在生成时。星航状态栏不动，只有那一行字上扫一道光（CSS）。
+ * - 收到每一段字时只比一下长度；页面每秒改一次字，只在生成时。动效交由当前主题的 CSS 处理。
  */
 import { effect, signal, untracked } from '@preact/signals';
 import { lookShown } from '../../look/look';
@@ -513,12 +514,12 @@ function doneText(m: Any): string {
   return usage || parts.length ? [usage?.stopped ? T.liveStopped : T.liveDone, ...parts].join(' · ') : '';
 }
 
-// 芙芙手机端的键盘按钮可以调换顺序，罗盘始终跟随正文边距。
+// 紧凑布局的键盘按钮可以调换顺序，罗盘始终跟随正文边距。
 export function alignUsageRow(row: HTMLElement, lastMes?: Element): void {
   const bounds = row.getBoundingClientRect();
   let left: number | undefined;
   let right = '';
-  if (document.documentElement.hasAttribute('data-stm-fufu') && document.body.classList.contains('stn-compact')) {
+  if (document.documentElement.dataset.stnUsageAlign === 'text' && document.body.classList.contains('stn-compact')) {
     const text = lastMes?.querySelector<HTMLElement>(':scope > .mes_block > :is(.mes_text,.TH-streaming)');
     const rect = text?.getBoundingClientRect();
     if (text && rect?.width && rect.width > bounds.width / 2) {
@@ -604,8 +605,8 @@ function paintRow(): void {
   // 酒馆随后才把玩家刚发的消息、AI 这一楼加进来，所以每次都确认小鸟紧跟在最后一条消息后面。
   // 不抢「最后一个」：别的插件也会往聊天最后放东西（贴底用的空元素、输入中提示），抢的话每秒互相挤一次
   const chat = document.getElementById('chat');
-  const msgs = chat?.querySelectorAll(':scope > .mes');
-  const lastMes = msgs?.[msgs.length - 1];
+  let lastMes = chat?.lastElementChild ?? undefined;
+  while (lastMes && !lastMes.classList.contains('mes')) lastMes = lastMes.previousElementSibling ?? undefined;
   if (chat && (lastMes ? row.previousElementSibling !== lastMes : row.parentElement !== chat)) {
     // 本来就看着最底下的话，挪完也滚到底，不然它在输入框下面看不到
     const atBottom = !readingChat() && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
@@ -614,8 +615,7 @@ function paintRow(): void {
   }
   alignUsageRow(row, lastMes);
   if (row.dataset.s !== state) row.dataset.s = state;
-  const span = row.lastElementChild!;
-  if (span.textContent !== text) span.textContent = text;
+  updateStatusText(row.lastElementChild!, text);
   setBottomFloor(owner);
   slow('星航状态栏那一行', t0);
 }
@@ -647,9 +647,10 @@ function renderFloor(id: number, el = document.querySelector(`#chat > .mes[mesid
   if (paperStats.peek() && !system) {
     el.removeAttribute('data-stm-count');
     if (old && !old.hasAttribute('data-paper-field')) old.remove();
-    renderPaperFloor(el, id, m, busy);
+    renderPaperFloor(el, id, m, busy, paperProfile.peek().replyFooter);
     return;
   }
+  el.querySelector(':scope > .mes_block > .stn-reply-stats')?.remove();
   const paper = el.querySelector('.ch_name .stn-mes-meta[data-paper-fields]');
   if (paper) {
     paper.querySelectorAll(':scope > [data-paper-field]').forEach(n => n.remove());
@@ -682,7 +683,7 @@ function renderFloor(id: number, el = document.querySelector(`#chat > .mes[mesid
 
 export function renderAll(): void {
   const t0 = performance.now();
-  for (const el of document.querySelectorAll('#chat > .mes[mesid]')) renderOne(Number(el.getAttribute('mesid')), el);
+  for (const el of document.querySelectorAll('#chat > .mes[mesid]')) renderFloor(Number(el.getAttribute('mesid')), el);
   paintRow();
   slow('聊天里的用量', t0);
 }
@@ -719,8 +720,25 @@ export async function openRouterBalance(): Promise<{ remaining: number; total: n
 
 // ---------------------------------------------------------------- 装上 ---
 
+// Both the live host and the offline UI need to restore the native fields
+// on theme changes, including a desktop switch with no viewport resize.
+export function watchUsageLayout() {
+  // 换了美化（星航适配美化 ↔ 别人做的）：每楼那一行和星航状态栏换位置
+  let previousLayout = '';
+  return effect(() => {
+    const layout = paperStats.value ? (paperProfile.value.replyFooter ? 'footer' : 'paper') : lookShown() ? 'builtin' : 'external';
+    if (layout === previousLayout) return;
+    previousLayout = layout;
+    untracked(() => {
+      restoreFloorDisplay();
+      renderAll();
+      usageTick.value = usageTick.peek() + 1;
+    });
+  });
+}
+
 export function installUsage(): void {
-  installFufuPet();
+  installPaperCompanion();
   wrapFetch();
   const c = ctx();
   const es = c.eventSource;
@@ -770,21 +788,10 @@ export function installUsage(): void {
   // 在酒馆「用户设置」里调整楼层信息时同步刷新。
   window.jQuery?.(document).on('input', '#mesIDDisplayEnabled, #messageTimestampsEnabled, #messageTimerEnabled, #messageTokensEnabled', () => setTimeout(() => { renderAll(); usageTick.value++; }, 0));
   setTimeout(renderAll, 500);
-  // 换了美化（星航适配美化 ↔ 别人做的）：每楼那一行和星航状态栏换位置
-  let previousLayout = '';
-  effect(() => {
-    const layout = paperStats.value ? 'paper' : lookShown() ? 'builtin' : 'external';
-    if (layout === previousLayout) return;
-    previousLayout = layout;
-    untracked(() => {
-      restoreFloorDisplay();
-      renderAll();
-      usageTick.value = usageTick.peek() + 1;
-    });
-  });
+  watchUsageLayout();
   // 点每一楼的用量那一行、或者星航状态栏那一行：打开聊天工具箱的「花费明细」，看这一楼那一轮
   document.getElementById('chat')?.addEventListener('click', (e) => {
-    const hit = (e.target as Element | null)?.closest?.(`.${LINE}, .${LIVE}`);
+    const hit = (e.target as Element | null)?.closest?.(`.${LINE}, .${LIVE}, .stn-reply-stats`);
     const metric = e.composedPath().some(n => n instanceof Element && n.matches('[data-stm-metric]'));
     const target = hit ?? (metric ? (e.target as Element)?.closest?.('.stm-portrait') : null);
     if (!target) return;
