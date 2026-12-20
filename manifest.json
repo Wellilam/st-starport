@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.1.js",
-  "css": "dist/style-3.7.1.css",
+  "js": "dist/entry-3.7.2.js",
+  "css": "dist/style-3.7.2.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.1",
+  "version": "3.7.2",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "预设和世界书可在排序管理、书库和详情中单独导出 JSON。修复电脑端点击详情无反馈的问题，缩短换卡提示，避免更新提示遮挡刷新确认。"
+  "stn_whats_new": "统一星港常用控件，星撰新增前置破限词与工具参数，星绘支持共享 Vibe 和质量词库，聊天可查星忆召回，改进星轨视角与柏宝书接管。"
 }
