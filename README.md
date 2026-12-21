@@ -1,5 +1,7 @@
 # StarPort
 
+[星港 3.7.19 更新说明](docs/release-3.7.19.md)
+
 [星港 3.7.18 更新说明](docs/release-3.7.18.md)
 
 [星港 3.7.17 更新说明](docs/release-3.7.17.md)
