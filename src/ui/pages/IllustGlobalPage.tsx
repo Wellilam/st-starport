@@ -167,7 +167,8 @@ import {
 } from '../../tools/illust/engine';
 import { openIllustrationLightbox } from '../../tools/illust/inlineMount';
 import { createStyleThumbnail, openNaiInspector } from '../../tools/illust/naiInspect';
-import { privateGalleryAddon, privateStyleAction } from '../../privateSlot';
+import { privateGalleryAddon } from '../../privateSlot';
+import { StarYuanCodexAction } from './StarYuanCodexAction';
 import { illustStudioTab, type IllustStudioTab } from '../views';
 import { LibraryBackupModal, type LibraryBackupModalRequest } from '../LibraryBackupModal';
 import {
@@ -427,7 +428,7 @@ export function IllustGlobalPage() {
   const [pickingRemoval, setPickingRemoval] = useState(false);
   const savedProfiles = allIllustProfiles();
   const privAddon = privateGalleryAddon.value;
-  const StyleAction = privateStyleAction.value;
+  const StyleAction = StarYuanCodexAction;
   const illustTab: IllustStudioTab = rawIllustTab === 'delivery' && !privAddon?.Component ? 'conn' : rawIllustTab;
 
   const naiShortLabel = (NAI_MODELS.find((m) => m.id === cfg.naiModel)?.label || cfg.naiModel || 'V4.5')
