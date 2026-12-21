@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.8.js",
-  "css": "dist/style-3.7.8.css",
+  "js": "dist/entry-3.7.9.js",
+  "css": "dist/style-3.7.9.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.8",
+  "version": "3.7.9",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复关闭三栏后星忆聊天进度不显示的问题。两种界面都遵循星忆的「聊天输入框上方显示进度」开关，任务结束自动收起。"
+  "stn_whats_new": "三栏书架进卡和聊天统计只查当前卡相关人设，保留 Luker 多人设绑定和存档锁定。打字时悬浮罗盘不再消失。原版界面可按各自设置使用星绘、星声、星忆、输入助手等功能。"
 }
