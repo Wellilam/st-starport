@@ -668,7 +668,7 @@ export function matchesLiveConnection(entry: ApiVaultEntry, live = getLiveApiSta
 export function connectionForModelPick(source: string): ApiVaultEntry | null {
   // Quick switches can be used before the API library has ever been opened.
   if (!manager()?.selectedProfile) return null;
-  if (!apiVaultLoaded.peek()) void ensureApiVaultLoaded();
+  if (!apiVaultLoaded.peek()) void ensureApiVaultLoaded().catch(() => {});
   const entry = getActiveApiEntry();
   return entry && entry.source === source && matchesLiveConnection(entry) ? entry : null;
 }

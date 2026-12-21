@@ -120,11 +120,6 @@
   .sp-illust-style-transfer .stm-lib-modal-foot .stn-btn {font-size:12px;padding-inline:10px;border-radius:9px}
   .sp-illust-style-transfer .stm-lib-backup-modal .stm-lib-file-name {overflow:auto;max-height:3.2em}
 }
-@media (max-width:899px) and (max-height:550px) {
-  .sp-illust-style-transfer .stm-lib-backup-modal {overflow-y:auto}
-  .sp-illust-style-transfer .stm-single-scroll-body {min-height:170px !important}
-}
-
 /* 画风：封面、词条和配方共用一个编辑页。仅覆盖这个手机抽屉的桌面字段样式。 */
 .sp-im-style-editor .sp-im-card {gap:12px}
 .sp-im-style-editor .stm-style-modal-top {

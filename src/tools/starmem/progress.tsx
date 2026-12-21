@@ -1,3 +1,4 @@
+import { shellActive } from '../../ui/views';
 import { effect, signal } from '@preact/signals';
 import { render } from 'preact';
 import { ActionFeedback, TaskProgress } from '../../ui/common';
@@ -11,6 +12,10 @@ export function installMemoryProgress() {
   bar.setAttribute('role','status');
   const tick=signal(Date.now());
   effect(() => {
+    if (!shellActive.value) {
+      if (bar.isConnected) { render(null,bar); bar.remove(); }
+      return;
+    }
     void starMemTick.value;
     const work = starMemWork.value;
     const progress = work ?? starMemVectorProgress.value;

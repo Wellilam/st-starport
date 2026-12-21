@@ -1,3 +1,4 @@
+import { shellActive } from '../../ui/views';
 import { isBackgroundRequest } from './requestKind';
 import { readingChat } from '../chatReading';
 import { updateStatusText } from '../../look/paperMotion';
@@ -117,10 +118,15 @@ function setExtra(message: Any, key: string, value: unknown): void {
   }
 }
 
+let usageActive = () => true;
 let saveQueued: ReturnType<typeof setTimeout> | null = null;
 function saveSoon(): void {
   if (saveQueued) return;
-  saveQueued = setTimeout(() => { saveQueued = null; void ctx().saveChat?.(); }, 2000);
+  const source = ctx().chat;
+  saveQueued = setTimeout(() => {
+    saveQueued = null;
+    if (usageActive() && source === ctx().chat) void ctx().saveChat?.();
+  }, 2000);
 }
 
 const blankUsage = (): ReplyUsage => ({ model: '', input: 0, cached: null, output: 0, reasoning: null, cost: null });
@@ -210,12 +216,12 @@ function beginReply(g: Gen, at: number): void {
   paintRow();
 }
 
-function wrapFetch(): void {
+function wrapFetch(active: () => boolean): void {
   const native = window.fetch;
   window.fetch = function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
     const p = native.call(this, input, init);
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url ?? '';
-    if (!GEN_URL.test(url)) return p;
+    if (!GEN_URL.test(url) || !active()) return p;
     // 龙血数据库的召回与正文共用生成端点，内部标记只在本地 RequestInit 上。
     const internal = init && Reflect.get(init, Symbol.for('acu.internal-generation-fetch')) === true;
     const t0 = Date.now();
@@ -230,9 +236,10 @@ function wrapFetch(): void {
       });
     }
     const plugin = main ? '' : internal ? 'third-party/shujuku' : callerPlugin();
-    const usage = p.then(readFrom, () => null);
+    const source = ctx().chat;
+    const usage = p.then(r => active() && source === ctx().chat ? readFrom(r) : null, () => null);
     if (main) main.usage = usage;
-    else void usage.then((u) => { if (u) addSide(u, plugin, Date.now() - t0); });
+    else void usage.then((u) => { if (u && active() && source === ctx().chat) addSide(u, plugin, Date.now() - t0); });
     return p;
   } as typeof fetch;
 }
@@ -334,6 +341,7 @@ async function onReceived(id: unknown, type: unknown): Promise<void> {
   // 用量通常已经读好了；最多等 1 秒，别让酒馆存档等太久。没等到的稍后补上再存
   const timeout = new Promise<'late'>((r) => setTimeout(() => r('late'), 1000));
   const got = g.usage ? await Promise.race([g.usage, timeout]) : null;
+  if (!usageActive() || ctx().chat?.[i] !== m) return;
   const split = g.preparing && promptAt < g.startedAt ? {} :
     splitClock(g.preparing ? { ...g.clock, start: promptAt } : g.clock, end);
   // 这一轮抓到的提示词（信息流「这一轮」）：用量也挂到它上面，花费明细要用
@@ -366,6 +374,7 @@ async function onReceived(id: unknown, type: unknown): Promise<void> {
     if (typeof countFn !== 'function') return;
     void Promise.resolve(countFn.call(ctx(), fullGenerated))
       .then((counted: unknown) => {
+        if (!usageActive() || ctx().chat?.[i] !== m) return;
         const n = Number(counted);
         if (!Number.isFinite(n) || n <= 0) return;
         const latest = readCompatUsage<ReplyUsage>(m.extra);
@@ -381,6 +390,7 @@ async function onReceived(id: unknown, type: unknown): Promise<void> {
   if (got === 'late') {
     write(null);
     void g.usage!.then((u) => {
+      if (!usageActive() || ctx().chat?.[i] !== m) return;
       if (u) {
         write(u, readCompatUsage<ReplyUsage>(m.extra)?.side);
         renderOne(i);
@@ -561,6 +571,7 @@ function paintRow(): void {
     if (generating()) g.hiddenAt = null;
     else if (now - g.clock.start > 1500 && now - (g.hiddenAt ??= now) >= 1500) { onEnd(); return; }
   }
+  if (!shellActive.peek()) return;
   if (!birdOn()) {
     document.querySelectorAll(`#chat .${LIVE}`).forEach((x) => x.remove());
     setBottomFloor(null);
@@ -641,7 +652,8 @@ export function lineParts(m: Any): string[] {
   return completedStats(m, timerOn(), tokensOn()).parts;
 }
 
-function renderOne(id: number, el = document.querySelector(`#chat > .mes[mesid="${id}"]`)): void {
+function renderOne(id: number, el?: Element): void {
+  if (!shellActive.peek()) return;
   if (id === (ctx().chat?.length ?? 0) - 1) paintRow();
   renderFloor(id, el);
 }
@@ -694,6 +706,7 @@ function renderFloor(id: number, el = document.querySelector(`#chat > .mes[mesid
 }
 
 export function renderAll(): void {
+  if (!shellActive.peek()) return;
   const t0 = performance.now();
   for (const el of document.querySelectorAll('#chat > .mes[mesid]')) renderFloor(Number(el.getAttribute('mesid')), el);
   paintRow();
@@ -738,45 +751,62 @@ export function watchUsageLayout() {
   // 换了美化（星航适配美化 ↔ 别人做的）：每楼那一行和星航状态栏换位置
   let previousLayout = '';
   return effect(() => {
-    const layout = paperStats.value ? (paperProfile.value.replyFooter ? 'footer' : 'paper') : lookShown() ? 'builtin' : 'external';
+    const layout = !shellActive.value ? 'native' : paperStats.value ? (paperProfile.value.replyFooter ? 'footer' : 'paper') : lookShown() ? 'builtin' : 'external';
     if (layout === previousLayout) return;
     previousLayout = layout;
     untracked(() => {
       restoreFloorDisplay();
-      renderAll();
+      if (shellActive.peek()) {
+        renderAll();
+      } else {
+        document.querySelectorAll('#chat .stn-mes-usage, #chat .stn-gen, #chat .stn-reply-stats').forEach(n => n.remove());
+        document.querySelectorAll('#chat > .mes[data-stm-count]').forEach(n => n.removeAttribute('data-stm-count'));
+        bottomFloor = null;
+      }
       usageTick.value = usageTick.peek() + 1;
     });
   });
 }
 
-export function installUsage(recallKeys: () => readonly string[] | null | undefined): void {
+export function installUsage(active = () => true, recallKeys: () => readonly string[] | null | undefined = () => null): void {
+  usageActive = active;
   installPaperCompanion();
-  wrapFetch();
+  wrapFetch(active);
   const c = ctx();
   const es = c.eventSource;
   const et = c.eventTypes;
-  document.body.classList.add('stn-usage');
   const syncRecall = () => {
-    const keys = recallKeys();
+    const keys = shellActive.value ? recallKeys() : null;
     const label = keys === null ? '' : keys ? `召回 ${new Set(keys).size} 条` : '召回';
     if (label === recallLabel) return;
     recallLabel = label;
     untracked(paintRow);
   };
   effect(syncRecall);
-  installFloorDisplay(() => { renderAll(); usageTick.value++; });
+  shellActive.subscribe(on => {
+    document.body.classList.toggle('stn-usage', on);
+    if (!on && !active()) { cur = null; stopTicker(); }
+  });
+  installFloorDisplay(() => { renderAll(); usageTick.value++; }, () => shellActive.peek());
   es.on(et.CHAT_CHANGED, () => {
     cur = null;
     stopTicker();
     syncRecall();
     paintRow();
   });
-  es.on(et.GENERATION_STARTED, onStart);
+  es.on(et.GENERATION_STARTED, (type: string, params: Any, dry: boolean) => {
+    if (active()) onStart(type, params, dry);
+    else { cur = null; stopTicker(); }
+  });
   es.on(et.STREAM_TOKEN_RECEIVED, onToken);
   // 插件在回复前先找 AI（后台生成），它结束时酒馆也发「生成结束」。这一轮的请求还没发出去，就不是这一轮结束了
   es.on(et.GENERATION_ENDED, () => { if (cur?.claimed) onEnd(); });
   es.on(et.GENERATION_STOPPED, onStop);
-  es.on(et.MESSAGE_RECEIVED, onReceived);
+  es.on(et.MESSAGE_RECEIVED, (id: unknown, type: unknown) => {
+    if (active()) return onReceived(id, type);
+    cur = null;
+    stopTicker();
+  });
   // 玩家的消息在生成开始后才加进聊天：马上把小鸟挪回最下面
   for (const ev of [et.USER_MESSAGE_RENDERED, et.MESSAGE_SENT]) if (ev) es.on(ev, () => setTimeout(paintRow, 0));
   for (const ev of [et.CHARACTER_MESSAGE_RENDERED, et.USER_MESSAGE_RENDERED, et.MESSAGE_SWIPED, et.MESSAGE_UPDATED, et.MESSAGE_EDITED]) {
@@ -799,23 +829,33 @@ export function installUsage(recallKeys: () => readonly string[] | null | undefi
   }
   // 消息放进聊天时画上那一行：换聊天、「显示更多」，还有别的插件或 TT 把滚出去的楼层拿掉又放回来（不发事件）
   const chatEl = document.getElementById('chat');
-  let rowFrame = 0;
-  if (chatEl) new MutationObserver((list) => {
-    const isMessage = (n: Node): n is Element => n instanceof Element && n.matches('.mes[mesid]');
-    let needsRow = list.some(r => Array.from(r.removedNodes).some(isMessage));
-    const last = (ctx().chat?.length ?? 0) - 1;
-    for (const r of list) for (const n of r.addedNodes) {
-      if (!isMessage(n) || n.parentElement !== chatEl) continue;
-      const id = Number(n.getAttribute('mesid'));
-      renderFloor(id, n);
-      if (id === last) needsRow = true;
-    }
-    // Measure the bottom row once, after the host and extension observers finish writing.
-    if (needsRow && !rowFrame) rowFrame = requestAnimationFrame(() => {
-      rowFrame = 0;
-      paintRow();
+  if (chatEl) {
+    let rowFrame = 0;
+    const messages = new MutationObserver(list => {
+      const isMessage = (n: Node): n is Element => n instanceof Element && n.matches('.mes[mesid]');
+      let needsRow = list.some(r => Array.from(r.removedNodes).some(isMessage));
+      const last = (ctx().chat?.length ?? 0) - 1;
+      for (const r of list) for (const n of r.addedNodes) {
+        if (!isMessage(n) || n.parentElement !== chatEl) continue;
+        const id = Number(n.getAttribute('mesid'));
+        renderFloor(id, n);
+        if (id === last) needsRow = true;
+      }
+      // Measure the bottom row once, after the host and extension observers finish writing.
+      if (needsRow && !rowFrame) rowFrame = requestAnimationFrame(() => {
+        rowFrame = 0;
+        paintRow();
+      });
     });
-  }).observe(chatEl, { childList: true });
+    shellActive.subscribe(on => {
+      if (on) messages.observe(chatEl, { childList: true });
+      else {
+        messages.disconnect();
+        if (rowFrame) cancelAnimationFrame(rowFrame);
+        rowFrame = 0;
+      }
+    });
+  }
   // 在酒馆「用户设置」里调整楼层信息时同步刷新。
   window.jQuery?.(document).on('input', '#mesIDDisplayEnabled, #messageTimestampsEnabled, #messageTimerEnabled, #messageTokensEnabled', () => setTimeout(() => { renderAll(); usageTick.value++; }, 0));
   setTimeout(renderAll, 500);

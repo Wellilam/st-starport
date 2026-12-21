@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.6.js",
-  "css": "dist/style-3.7.6.css",
+  "js": "dist/entry-3.7.7.js",
+  "css": "dist/style-3.7.7.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.6",
+  "version": "3.7.7",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "公开星绘接入星渊完整同步工具，支持跨页多选、预选导入、导入历史与来源同步。"
+  "stn_whats_new": "优化 TRT 返回、长聊天和大角色库。人设页保留酒馆原生列表与分页，恢复扩展表单和翻译排版。关闭三栏后性能优化默认继续生效，可在「扩展 → 星港」单独关闭。普通酒馆恢复首次加载楼层限制和手机流式限帧，保留酒馆原有设置。"
 }

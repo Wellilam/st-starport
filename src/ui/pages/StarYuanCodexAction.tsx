@@ -233,7 +233,7 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
           const saved = imports.has(item.id);
           const checked = !saved && selected.has(item.id);
           return <article key={item.id} class={checked ? 'is-selected' : ''}>
-            <button type="button" onClick={() => show(item.id)}>
+            <button type="button" class="sp-im-card" data-stn-part="card" onClick={() => show(item.id)}>
               <Cover path={item.coverUrl} title={item.title} /><b>{item.title}</b>
               <small>{item.modelShort || '未标注'}{item.vibeBundleUrl && ' · Vibe'}{item.remixOf && ' · 改自 #' + item.remixOf}</small>
             </button>

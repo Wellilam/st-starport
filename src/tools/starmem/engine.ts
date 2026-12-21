@@ -1,3 +1,4 @@
+import { shellActive } from '../../ui/views';
 import { fetchDirectApi } from '../../core/tavernProxyAuth';
 import { planMemoryLayout, type PlacedMemory } from '../../core/starmemPlacement';
 import { detectStarMemDetailTitles } from '../../core/starmemDetailFilter';
@@ -290,6 +291,11 @@ export function updateStarMemConfig(
     updatedAt: new Date().toISOString(),
   });
   settings().starMem = next;
+  if ((prev.enabled !== next.enabled || JSON.stringify(prev.cardPolicies) !== JSON.stringify(next.cardPolicies)) && watchInstalled &&
+      isStarMemActiveNow() && !starMemActiveArchive.peek()) {
+    void loadCurrentChatStarMemArchive();
+    void restoreRecallReport();
+  }
   if (prev.recordEngine !== next.recordEngine) {
     abortStarMemAccounting();
     starMemLastError.value = '';
@@ -977,7 +983,7 @@ function ensureStarMemFloorControls(mesEl: Element): void {
   const existingBadge = mesEl.querySelector<HTMLButtonElement>(`.${MES_OMIT_BADGE_CLS}`);
   const isSysNotice = mesEl.classList.contains('smallSysMes') || Boolean(mesEl.getAttribute('type'));
   const msg: Any = Number.isInteger(mesId) && mesId >= 0 ? ctx()?.chat?.[mesId] : null;
-  const active = isStarMemActiveNow() && !isSysNotice && Boolean(msg && typeof msg === 'object');
+  const active = !isSysNotice && Boolean(msg && typeof msg === 'object');
 
   if (!active) {
     existingBtn?.remove();
@@ -1048,12 +1054,18 @@ function ensureStarMemFloorControls(mesEl: Element): void {
   }
 }
 
+function removeFloorControls() {
+  document.querySelectorAll('#chat .'+MES_OMIT_BTN_CLS+', #chat .'+MES_OMIT_BADGE_CLS).forEach(node => node.remove());
+}
+
 let floorControlsTimer: ReturnType<typeof setTimeout> | null = null;
 export function syncStarMemFloorControlsSoon(delay = 30): void {
   if (typeof document === 'undefined') return;
   if (floorControlsTimer) clearTimeout(floorControlsTimer);
+  if (!shellActive.peek()) { floorControlsTimer = null; return; }
   floorControlsTimer = setTimeout(() => {
     floorControlsTimer = null;
+    if (!shellActive.peek() || !isStarMemActiveNow()) { removeFloorControls(); return; }
     document.querySelectorAll('#chat > .mes').forEach(ensureStarMemFloorControls);
   }, delay);
 }
@@ -5096,7 +5108,7 @@ export function installStarMemRuntime(): void {
         keepFullFloors: cfg.classicKeepFullFloors,
         isOmitted: isMessageOmittedForStarMem,
       } : undefined,
-      thinkTags: (prefs.thinkFold ?? true) && typeof host.messageFormatter?.addHook === 'function'
+      thinkTags: shellActive.peek() && (prefs.thinkFold ?? true) && typeof host.messageFormatter?.addHook === 'function'
         ? effectiveThinkTags(prefs.thinkTags, host.powerUserSettings?.reasoning?.prefix) : undefined,
     };
   });
@@ -5111,12 +5123,31 @@ export function installStarMemRuntime(): void {
     getInjectionPreview: () => computeCurrentStarMemPreview(),
   };
 
-  let chatArchive = loadCurrentChatStarMemArchive();
-  void restoreRecallReport();
+  let chatArchive: Promise<StarMemArchive | null> = Promise.resolve(null);
+  const loadIfActive = () => {
+    if (isStarMemActiveNow()) {
+      chatArchive = loadCurrentChatStarMemArchive();
+      void restoreRecallReport();
+    } else {
+      // The memory workbench still loads an existing archive on demand.
+      chatArchive = Promise.resolve(null);
+      readyArchiveKey = '';
+      pendingMerge.value = null;
+      ++activeLoadToken;
+      ++recallReportLoadVersion;
+      starMemRecallDebug.value = null;
+      starMemActiveArchive.value = null;
+      clearStarMemExtensionPrompts();
+    }
+  };
+  loadIfActive();
   es.on(et.CHAT_COMPLETION_PROMPT_READY ?? 'chat_completion_prompt_ready', observeRecallPromptReady);
   if (et.GENERATE_AFTER_COMBINE_PROMPTS) es.on(et.GENERATE_AFTER_COMBINE_PROMPTS, observeRecallPromptReady);
   starMemTick.subscribe(() => syncStarMemFloorControlsSoon(20));
-  syncStarMemFloorControlsSoon(120);
+  shellActive.subscribe(on => {
+    syncStarMemFloorControlsSoon(120);
+    if (!on) removeFloorControls();
+  });
 
   for (const evKey of ['CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MORE_MESSAGES_LOADED']) {
     if (et[evKey]) es.on(et[evKey], () => syncStarMemFloorControlsSoon(40));
@@ -5168,10 +5199,9 @@ export function installStarMemRuntime(): void {
       activeSemanticResult = null;
       resetRecallReportDraft();
       semanticFailure = null;
-      void restoreRecallReport();
       abortStarMemAccounting();
       abortStarMemVectorSync();
-      chatArchive = loadCurrentChatStarMemArchive();
+      loadIfActive();
       syncStarMemFloorControlsSoon(80);
     });
   }

@@ -728,6 +728,8 @@ export interface StnSettings {
   seriesNoSuggest?: Record<string, string[]>;
   /** 收起回复开头的思考过程：只改显示和发给 AI 的那份，消息原文和酒馆设置都不动（见 tools/thinkFold.ts）。 */
   thinkFold: boolean;
+  /** 原版界面也记录每轮用量和提示词分析（默认关闭）。 */
+  recordNativeUsage?: boolean;
   /** 点按正文段落局部编辑/AI 重写的触发手势：划选触发 (select，默认最稳) / 双击段落 (dblclick) / 三击段落 (triple) / 关闭 (off)。 */
   paraEditTrigger?: 'select' | 'dblclick' | 'triple' | 'off';
   /** 段落精修（划线局部重写）使用的 LLM 渠道选择（'' / 'auto-sub' 默认优先走副 API，可指定具体副 API 渠道 ID 或 'st-main'） */
@@ -787,14 +789,19 @@ export interface StnSettings {
   themeStudioSync?: ThemeStudioSyncSnapshot;
   /** 百楼防卡防烫与第 0 楼美化 <style> 驻留守护（默认开启） */
   perfEngineEnabled?: boolean;
+  /** 关闭三栏时是否继续运行已勾选的性能项。 */
+  perfNativeEnabled?: boolean;
+  perfLoadLimitEnabled?: boolean;
+  perfStreamLimitEnabled?: boolean;
+  perfFirstStyleEnabled?: boolean;
   performanceTools?: import('../tools/perfControls').PerfOptions;
-  /** 动态楼层渲染窗口（默认开启：手机保留 28 楼 / 电脑保留 64 楼，上翻按需展开） */
+  /** 屏外历史楼层按需渲染（不改酒馆的楼层数和帧率） */
   perfFloorWindowEnabled?: boolean;
   /** 轻触聊天正文空白处进入纯享阅读（默认关闭，按需开启） */
   tapPureReading?: boolean;
   /** 删除聊天消息后自动锁定在最新楼层底部（修复 TT iOS 等移动端删楼跳回第 1 楼的问题，默认开启） */
   lockLatestOnDelete?: boolean;
-  /** 粘贴/选图自动防 413 压缩、开启多模态识图与缩略图预览（默认开启） */
+  /** 粘贴/选图自动防 413 压缩、多模态识图提示与缩略图预览（默认开启） */
   chatVisionEnabled?: boolean;
   /** 快捷回复弹窗显示发图片按钮，沿用原输入栏图标的显隐设置。 */
   chatVisionQuickBtn?: boolean;

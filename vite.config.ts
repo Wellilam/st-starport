@@ -1,3 +1,4 @@
+import { nativeEntryCss } from './scripts/nativeEntry.mjs';
 import { controlGate } from './scripts/controlGate.mjs';
 import { webkitMasks } from './scripts/webkitMasks';
 import { paperMenu } from './scripts/paperMenu';
@@ -13,6 +14,7 @@ const isPublicEdition =
 // SillyTavern's own modules (/scripts/...) are imported at runtime and must never be bundled.
 export default defineConfig({
   define: {
+    __STN_NATIVE_CSS__: JSON.stringify(nativeEntryCss()),
     __TEST_PAPERS__: '[]',
     __PRIVATE_EDITION__: JSON.stringify(!isPublicEdition),
   },

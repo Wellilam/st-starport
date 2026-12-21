@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { canSwitchChat, watchChatTasks, type ChatTask } from '../st/st';
-import { buildRecentChatsFromRaw, installRecentWatch, recentTask } from './recent';
+import { shellActive } from '../ui/views';
+import { buildRecentChatsFromRaw, installRecentWatch, recentTask, setRecentVisible } from './recent';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -38,7 +39,9 @@ it('同名存档按角色隔离，完成后刷新预览，已读不重复请求'
     hasCapability: () => true,
     getChatTasks: async () => ({ subscribe: (fn: typeof publish) => { publish = fn; } }),
   });
+  shellActive.value = true;
   installRecentWatch();
+  setRecentVisible(true);
   await Promise.resolve();
   const [a, b] = buildRecentChatsFromRaw(characters.map(c => ({ ...c, file_name: 'save.jsonl' })), { characters, pins: {} });
   const task: ChatTask = { id: 'one', avatar: a.avatar, chatId: a.chatId, state: 'running', unread: false };
@@ -52,5 +55,13 @@ it('同名存档按角色隔离，完成后刷新预览，已读不重复请求'
   expect(recentTask(a)?.unread).toBe(true);
   publish([{ ...task, state: 'completed' }]);
   await vi.advanceTimersByTimeAsync(150);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  setRecentVisible(false);
+  publish([{ ...task, state: 'failed' }]);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  shellActive.value = false;
+  publish([]);
+  await vi.advanceTimersByTimeAsync(300);
   expect(fetch).toHaveBeenCalledTimes(2);
 });

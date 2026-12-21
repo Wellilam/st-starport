@@ -1,6 +1,6 @@
 {
   "name": "st-starport",
-  "version": "3.7.6",
+  "version": "3.7.7",
   "private": true,
   "type": "module",
   "description": "Personal UI & workflow utility bundle.",
@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build --outDir dist-new && node scripts/swap-dist.mjs",
     "build:test": "node scripts/build-test.mjs",
     "watch": "vite build --watch",
+    "check:controls": "node scripts/theme-lab/check-controls.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -1,3 +1,4 @@
+import { shellActive } from '../../ui/views';
 import { naiUnconfirmedHint } from '../../core/naiTransport';
 import { VersionCompare } from '../../ui/VersionCompare';
 import { bonusPromptChanged, captureIllustrationTarget, stillOnIllustrationTarget } from './bonusRun';
@@ -1549,6 +1550,7 @@ let syncAll = false;
 let syncDeadline = 0;
 const dirtyFloors = new Set<number>();
 function syncFloorsSoon(delay: number, id?: number): void {
+  if (!shellActive.peek()) return;
   if (id === undefined || !Number.isSafeInteger(id) || id < 0) syncAll = true;
   else dirtyFloors.add(id);
   const deadline = Date.now() + delay;
@@ -1590,6 +1592,19 @@ export function installIllustChatIntegration(): void {
   if (installed) return;
   installed = true;
 
+  shellActive.subscribe(on => {
+    if (on) { syncAllChatIllustrationsSoon(); return; }
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = null;
+    dirtyFloors.clear();
+    syncAll = false;
+    for (const el of document.querySelectorAll('#chat > .mes')) {
+      releaseMounts.get(el)?.();
+      clearMounts(el);
+      el.querySelectorAll(`.${STATUS_MOUNT_CLS}`).forEach(n => { render(null, n); n.remove(); });
+      el.querySelectorAll(`.${BTN_CLS}, .${BONUS_BTN_CLS}`).forEach(n => n.remove());
+    }
+  });
   let lastTick = illustTick.peek();
   illustTick.subscribe(tick => {
     const curCtx = lightboxContext.value;

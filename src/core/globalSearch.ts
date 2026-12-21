@@ -62,7 +62,6 @@ export type ShortcutActionId =
   | 'scripts:presets'
   | 'scripts:cards'
   | 'plugins:manage'
-  | 'plugins:ext-settings'
   | 'settings:formatting'
   | 'settings:perf'
   | 'backup:main'
@@ -134,11 +133,10 @@ export const FEATURE_SHORTCUTS: readonly FeatureShortcutDef[] = [
   { id: 'scripts:cards', title: '角色卡自带脚本', parent: '脚本', desc: '管理角色卡运行授权与卡内前端脚本', icon: 'fa-address-card', keywords: '角色卡脚本 卡内脚本 授权运行' },
 
   // 扩展
-  { id: 'plugins:manage', title: '扩展查重、更新与 Git 安装', parent: '扩展', desc: '同类插件查重、拉取更新、分类备注与粘贴链接安装扩展', icon: 'fa-puzzle-piece', keywords: '扩展 插件 查重 冲突 更新插件 安装插件 git 卸载' },
-  { id: 'plugins:ext-settings', title: '扩展功能设置面板', parent: '扩展', desc: '在星港内直接展开第三方扩展自己的设置项', icon: 'fa-sliders', keywords: '扩展设置 插件设置 第三方扩展面板 扩展功能' },
+  { id: 'plugins:manage', title: '扩展设置、查重与更新', parent: '扩展', desc: '点击扩展名称查看设置，支持分类、查重、更新和 Git 安装', icon: 'fa-puzzle-piece', keywords: '扩展 插件 插件设置 扩展功能 第三方扩展面板 查重 冲突 更新插件 安装插件 git 卸载' },
 
   // 常规设置 / 备份 / 手账
-  { id: 'settings:perf', title: '性能防卡、删楼防跳与快捷发图', parent: '常规设置', desc: '百楼防卡防烫、早期楼层折叠、删楼锁定、发图压图与思维链折叠', icon: 'fa-bolt', keywords: '防卡 性能 加速 卡顿 楼层窗口 思维链 折叠 think 删楼 锁定 识图 压缩图片 413 快捷发图 图标 图片按钮 发送键' },
+  { id: 'settings:perf', title: '性能防卡、删楼防跳与快捷发图', parent: '常规设置', desc: '原版界面性能优化、首次加载楼层数、流式限帧、屏外楼层按需渲染、删楼锁定、发图压图与思维链折叠', icon: 'fa-bolt', keywords: '防卡 性能 加速 卡顿 楼层窗口 限帧 FPS 原版 思维链 折叠 think 删楼 锁定 识图 压缩图片 413 快捷发图 图标 图片按钮 发送键' },
   { id: 'settings:formatting', title: '高级格式化设置', parent: '常规设置', desc: '酒馆原生面板、上下文模板、指令模板和系统提示词', icon: 'fa-user-cog', keywords: '格式化 用户设置 常规设置 原版面板 回车' },
   { id: 'backup:main', title: '导出导入与世界书备份', parent: '备份', desc: '跨设备导出导入星港设置与查看世界书自动备份', icon: 'fa-box-archive', keywords: '备份 导出 导入 恢复 换设备 同步 世界书备份' },
   { id: 'notebook:main', title: '手账小剧场与金句摘录', parent: '手账', desc: '管理常用指令备忘录与聊天划线金句', icon: 'fa-book-open', keywords: '手账 小剧场 备忘 金句 摘录 指令' },
@@ -359,7 +357,7 @@ export function searchGlobalResources(
         kind: 'plugin',
         key: `plugin:${p.id}`,
         title: p.name,
-        subtitle: p.enabled ? '已启用 · 跳转扩展页' : '已停用 · 跳转扩展页',
+        subtitle: p.enabled ? '已启用 · 查看详情' : '已停用 · 查看详情',
         badge: '扩展',
         icon: 'fa-puzzle-piece',
         targetId: p.id,

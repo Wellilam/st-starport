@@ -32,7 +32,7 @@ function setup(size:number,retries=0,request:(start:number,call:number,prompt:st
     },
   };
   vi.stubGlobal('window',{SillyTavern:{getContext:()=>host}});
-  vi.stubGlobal('document',{querySelector:()=>null,getElementById:()=>null});
+  vi.stubGlobal('document',{querySelector:()=>null,querySelectorAll:()=>[],getElementById:()=>null});
   vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}')));
   settings().starMem=normalizeStarMemConfig({enabled:true,recordEngine:'scribe',triggerMode:'manual',
     maxRecordRetries:retries,autoHideOldFloors:false,autoDream:false,algoRecallEnabled:false,vectorEnabled:false});

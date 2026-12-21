@@ -1,3 +1,4 @@
+import { shellActive } from '../ui/views';
 import { chooseExport } from '../ui/exportFormat';
 import { expandArchives } from '../tools/batchArchive';
 import { buildZipArchive } from '../core/illust';
@@ -38,7 +39,6 @@ const LEGACY_PRESET_GROUPS = new Set([
 
 const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
-  enhanceNativePersonaPanel: true,
   takeoverChatPersonaSelector: true,
   showTopbarButton: false,
   showWandButton: true,
@@ -79,11 +79,8 @@ const state = {
   isScanningHistory: false,
   scanProgressText: '',
   wardrobeScanProgress: null,
-  hasCompletedAutoStatsScan: false,
-  autoStatsScanTimerId: null,
   cachedHostCharacters: [],
   lastUserInteractionAt: Date.now(),
-  useRawNativeLeftList: false,
   diskAvatarSet: null,
   diskAvatarFetched: false,
   personaThumbnailUnsupported: false,
@@ -91,12 +88,10 @@ const state = {
   resolvedExternalAvatars: new Map(),
   whitePlaceholderIds: new Set(),
   isHarvestingAvatars: false,
-  hasCompletedFullHarvestThisSession: false,
+  hasScannedAvatarsThisSession: false,
   harvestTimerId: null,
   avatarCacheSaveTimer: null,
   _probeCanvas: null,
-  lastLeftRenderedHtml: '',
-  lastRightRenderedHtml: '',
   lastModalRenderedHtml: '',
   inlineOptions: null,
   wardrobeDrafts: new Map(), // 当前衣柜会话内按头像保存，切到另一位不会顶掉未保存的文字。
@@ -148,8 +143,6 @@ async function waitForTauriTavernReady() {
 }
 
 function invalidateRenderedHtmlCache() {
-  state.lastLeftRenderedHtml = '';
-  state.lastRightRenderedHtml = '';
   state.lastModalRenderedHtml = '';
 }
 
@@ -325,7 +318,7 @@ function getSettings() {
     store._cleanedLegacyPresetGroups = true;
   }
 
-  // 已原位接管酒馆顶栏原生人设栏目 (#PersonaManagement)，默认关闭顶栏多余的第二个图标
+  // 衣柜入口由星港提供，旧版独立图标保持关闭。
   if (!store._migratedHideRedundantTopbar) {
     store.showTopbarButton = false;
     store._migratedHideRedundantTopbar = true;
@@ -638,7 +631,7 @@ function installHostThemeObserver() {
   syncHostThemePalette();
   let timerId = 0;
   const scheduleThemeSync = () => {
-    if (timerId) return;
+    if (timerId || !document.querySelector('#stm_pw_wardrobe_modal, .st-pw-modal-backdrop, .st-pw-chat-picker-dialog')) return;
     timerId = window.setTimeout(() => {
       timerId = 0;
       syncHostThemePalette();
@@ -1741,7 +1734,6 @@ async function scanAllHistoricalChatsForStats({ silent = false } = {}) {
       if (!silent) {
         state.scanProgressText = `扫描中 (${i + 1}/${scanTotal})：${charName}`;
         reportWardrobeScanStep(i + 1, scanTotal, charName);
-        syncNativePersonaPanelEnhancement({ forceRight: true });
       }
 
       let chatList = [];
@@ -1935,67 +1927,39 @@ async function scanAllHistoricalChatsForStats({ silent = false } = {}) {
   }
 }
 
-/**
- * 首次安装或升级到修复版后，当检测到历史统计尚未完成自动回溯（或所有 User 统计全为空）时，
- * 自动在后台静默回溯一次全部历史聊天档，无需用户手动点击「扫描历史档」即可直接看到统计数据！
- */
-function scheduleAutoHistoricalStatsBackfill(delayMs = 500) {
-  if (state.isScanningHistory || state.hasCompletedAutoStatsScan) return;
-  const settings = getSettings();
-  if (settings._autoScannedStatsVersion === 2) {
-    state.hasCompletedAutoStatsScan = true;
-    return;
-  }
-  if (state.autoStatsScanTimerId) return;
-
-  state.autoStatsScanTimerId = setTimeout(async () => {
-    state.autoStatsScanTimerId = null;
-    if (state.isScanningHistory || state.hasCompletedAutoStatsScan) return;
-    try {
-      state.hasCompletedAutoStatsScan = true;
-      await scanAllHistoricalChatsForStats({ silent: true });
-    } catch (_e) {}
-  }, delayMs);
+// Resolve only the thumbnails actually displayed by the wardrobe. A request
+// for the current speaker must never build a list of every character.
+function hostCharacter(context, c, index, current) {
+  const name = String(c?.name || '').trim();
+  if (!name) return null;
+  const avatar = String(c.avatar || '').trim();
+  let url;
+  return {
+    name, index, avatar, isCurrent: current,
+    get avatarUrl() {
+      if (!avatar) return '';
+      return url ??= typeof context.getThumbnailUrl === 'function'
+        ? context.getThumbnailUrl('avatar', avatar) : `/characters/${encodeURIComponent(avatar)}`;
+    },
+  };
 }
 
-/**
- * 读取酒馆所有角色卡与群聊实体（兼容 TauriTavern 欢迎页未展开抽屉时 context.characters 懒加载为空数组的情况）
- */
 function getHostCharacters() {
   try {
     const context = getContext();
-    const chars =
-      Array.isArray(context.characters) && context.characters.length > 0
-        ? context.characters
-        : state.cachedHostCharacters;
-    const currentChid =
-      context.characterId !== undefined && context.characterId !== null
-        ? Number(context.characterId)
-        : -1;
-    const getThumb = (avatar) => {
-      if (!avatar) return '';
-      if (typeof context.getThumbnailUrl === 'function') {
-        return context.getThumbnailUrl('avatar', avatar);
-      }
-      return `/characters/${encodeURIComponent(avatar)}`;
-    };
-
-    return chars
-      .map((c, idx) => ({
-        index: idx,
-        name: String(c?.name || '').trim(),
-        avatar: String(c?.avatar || '').trim(),
-        avatarUrl: getThumb(c?.avatar),
-        isCurrent: idx === currentChid && Array.isArray(context.characters) && context.characters.length > 0,
-      }))
-      .filter((c) => c.name);
-  } catch (_e) {
-    return [];
-  }
+    const live = Array.isArray(context.characters) && context.characters.length > 0;
+    const chars = live ? context.characters : state.cachedHostCharacters;
+    const current = live ? Number(context.characterId ?? -1) : -1;
+    return chars.map((c, idx) => hostCharacter(context, c, idx, idx === current)).filter(Boolean);
+  } catch { return []; }
 }
 
 function getCurrentCharacter() {
-  return getHostCharacters().find((c) => c.isCurrent) || null;
+  try {
+    const context = getContext();
+    const index = Number(context.characterId ?? -1);
+    return hostCharacter(context, context.characters?.[index], index, true);
+  } catch { return null; }
 }
 
 function getAvailableWorldbooks() {
@@ -2260,7 +2224,7 @@ function recordResolvedExternalAvatar(avatarId, url) {
         : cleanId.replaceAll('"', '\\"');
       document
         .querySelectorAll(
-          `#st_pw_inline_left_panel img[data-avatar-id="${esc}"], #stm_pw_wardrobe_modal img[data-avatar-id="${esc}"], #st_pw_native_persona_helper img[data-avatar-id="${esc}"]`
+          `#stm_pw_wardrobe_modal img[data-avatar-id="${esc}"]`
         )
         .forEach((img) => {
           if (img.getAttribute('src') !== cleanUrl) {
@@ -2520,72 +2484,7 @@ function harvestCurrentNativeDomAvatars() {
   return harvested;
 }
 
-/**
- * 通用原生人设池全量唤醒采集器：
- * 当检测到纯白占位图或第三方云头像脚本时，自动在隐式视口内将原生 #user_avatar_block 展开渲染全量条目，
- * 让任何依赖原生列表（翻页/MutationObserver/IntersectionObserver/is(':visible')）的未知图床/美化脚本一次性吐出全部真实头像！
- */
-function restoreNativeLeftColumnElements(leftCol) {
-  if (!leftCol) return;
-  leftCol.classList?.remove?.('st-pw-left-taken', 'st-pw-harvesting-col');
-  Array.from(leftCol.children || []).forEach((child) => {
-    if (!child || !child.style) return;
-    if (child.dataset?.stPwHiddenNative === '1') {
-      delete child.dataset.stPwHiddenNative;
-      child.style.removeProperty?.('display');
-      child.style.removeProperty?.('position');
-      child.style.removeProperty?.('left');
-      child.style.removeProperty?.('top');
-      child.style.removeProperty?.('width');
-      child.style.removeProperty?.('height');
-      child.style.removeProperty?.('overflow');
-      child.style.removeProperty?.('opacity');
-      child.style.removeProperty?.('pointer-events');
-      child.style.removeProperty?.('clip-path');
-      child.style.removeProperty?.('z-index');
-    }
-  });
-}
-
-function syncNativeLeftColumnVisibility(leftCol) {
-  if (!leftCol) return;
-  const settings = getSettings();
-  if (!settings.enhanceNativePersonaPanel || state.useRawNativeLeftList) {
-    restoreNativeLeftColumnElements(leftCol);
-    return;
-  }
-
-  leftCol.classList?.add?.('st-pw-left-taken');
-  if (state.isHarvestingAvatars) {
-    leftCol.classList?.add?.('st-pw-harvesting-col');
-  } else {
-    leftCol.classList?.remove?.('st-pw-harvesting-col');
-  }
-
-  Array.from(leftCol.children || []).forEach((child) => {
-    if (!child || !child.style) return;
-    if (child.id === 'st_pw_inline_left_panel' || child.id === 'form_upload_avatar') {
-      return;
-    }
-    if (child.dataset) child.dataset.stPwHiddenNative = '1';
-    if (state.isHarvestingAvatars && child.id === 'user_avatar_block') {
-      child.style.removeProperty?.('display');
-      child.style.setProperty?.('position', 'fixed', 'important');
-      child.style.setProperty?.('left', '0', 'important');
-      child.style.setProperty?.('top', '0', 'important');
-      child.style.setProperty?.('width', '1px', 'important');
-      child.style.setProperty?.('height', '1px', 'important');
-      child.style.setProperty?.('overflow', 'hidden', 'important');
-      child.style.setProperty?.('opacity', '0.0001', 'important');
-      child.style.setProperty?.('pointer-events', 'none', 'important');
-      child.style.setProperty?.('clip-path', 'inset(50%)', 'important');
-      child.style.setProperty?.('z-index', '-9999', 'important');
-    } else {
-      child.style.setProperty?.('display', 'none', 'important');
-    }
-  });
-}
-
+// 只读取已挂载的头像和外部映射，分页和抽屉显隐交给宿主。
 async function runUniversalNativeAvatarHarvest({ manual = false } = {}) {
   scanExternalAvatarMappings();
   harvestCurrentNativeDomAvatars();
@@ -2593,63 +2492,25 @@ async function runUniversalNativeAvatarHarvest({ manual = false } = {}) {
   if (state.isHarvestingAvatars) return;
   if (
     !manual &&
-    state.hasCompletedFullHarvestThisSession &&
+    state.hasScannedAvatarsThisSession &&
     state.whitePlaceholderIds.size === 0
   ) {
     return;
   }
 
   state.isHarvestingAvatars = true;
-  state.hasCompletedFullHarvestThisSession = true;
+  state.hasScannedAvatarsThisSession = true;
   const beforeCount = state.resolvedExternalAvatars.size;
 
-  const drawerEl = document.querySelector('#PersonaManagement');
-  const leftColEl = document.querySelector('#PersonaManagement .persona_management_left_column');
-  const addedHarvestDrawerClass = Boolean(
-    drawerEl && drawerEl.classList.contains('closedDrawer')
-  );
-  if (addedHarvestDrawerClass) {
-    drawerEl.classList.add('st-pw-harvesting-drawer');
-  }
-  syncNativeLeftColumnVisibility(leftColEl);
-
   try {
-    await probeHostModules();
-    const context = getContext();
-    const storage = context.accountStorage || globalThis.localStorage;
-    const PER_PAGE_KEY = 'Personas_PerPage';
-    const prevPerPage = storage?.getItem?.(PER_PAGE_KEY) ?? null;
-
-    if (
-      !state.useRawNativeLeftList &&
-      typeof state.hostPersonasModule?.getUserAvatars === 'function'
-    ) {
-      try {
-        storage?.setItem?.(PER_PAGE_KEY, '1000');
-        await state.hostPersonasModule.getUserAvatars(true, getActiveAvatarId());
-      } catch (err) {
-        console.warn(`[${MODULE_ID}] 唤醒原生 getUserAvatars 采集跳过:`, err);
-      } finally {
-        // 立即恢复存储中的分页偏好（保留 DOM 中已挂载的全量节点供异步云头像脚本替换）
-        if (prevPerPage !== null && prevPerPage !== undefined) {
-          storage?.setItem?.(PER_PAGE_KEY, String(prevPerPage));
-        } else {
-          storage?.removeItem?.(PER_PAGE_KEY);
-        }
-      }
-    }
-
     for (const waitMs of [120, 450, 1100, 2400]) {
       await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (!manual && !wardrobeVisible()) return;
       scanExternalAvatarMappings();
       harvestCurrentNativeDomAvatars();
     }
   } finally {
-    if (addedHarvestDrawerClass && drawerEl) {
-      drawerEl.classList.remove('st-pw-harvesting-drawer');
-    }
     state.isHarvestingAvatars = false;
-    syncNativeLeftColumnVisibility(leftColEl);
   }
 
   if (manual) {
@@ -2664,67 +2525,18 @@ async function runUniversalNativeAvatarHarvest({ manual = false } = {}) {
   }
 }
 
+function wardrobeVisible() {
+  return Boolean(document.querySelector('#stm_pw_wardrobe_modal:not(.st-pw-hidden)'));
+}
+
 function scheduleUniversalAvatarHarvest(delayMs = 220) {
-  if (state.isHarvestingAvatars || state.hasCompletedFullHarvestThisSession) return;
+  if (!wardrobeVisible()) return;
+  if (state.isHarvestingAvatars || state.hasScannedAvatarsThisSession) return;
   if (state.harvestTimerId) return;
   state.harvestTimerId = setTimeout(() => {
     state.harvestTimerId = null;
-    runUniversalNativeAvatarHarvest({ manual: false });
+    if (wardrobeVisible()) void runUniversalNativeAvatarHarvest({ manual: false });
   }, delayMs);
-}
-
-function observeNativeAvatarBlock() {
-  if (typeof MutationObserver === 'undefined') return;
-  const personaDrawer = document.querySelector('#PersonaManagement');
-  if (!personaDrawer) return;
-
-  let debounceId = null;
-  const triggerHarvestPass = () => {
-    if (debounceId) clearTimeout(debounceId);
-    debounceId = setTimeout(() => {
-      debounceId = null;
-      const gained = harvestCurrentNativeDomAvatars();
-      // 若发现原生前 5 条已经被某个云头像插件改写了外链，且本轮会话尚未全量展开同步过，自动把剩余人设也一并同步出来
-      if (gained > 0 && !state.hasCompletedFullHarvestThisSession) {
-        scheduleUniversalAvatarHarvest(180);
-      }
-    }, 80);
-  };
-
-  const observer = new MutationObserver((mutations) => {
-    let drawerOpened = false;
-    let blockMutated = false;
-    const block = document.querySelector('#user_avatar_block');
-
-    for (const m of mutations) {
-      if (m.target === personaDrawer && m.attributeName === 'class') {
-        if (personaDrawer.classList.contains('openDrawer')) {
-          drawerOpened = true;
-        }
-      } else if (block && (m.target === block || block.contains(m.target))) {
-        blockMutated = true;
-      }
-    }
-
-    if (drawerOpened) {
-      syncNativePersonaPanelEnhancement();
-      triggerHarvestPass();
-    } else if (blockMutated) {
-      triggerHarvestPass();
-    }
-  });
-
-  observer.observe(personaDrawer, {
-    attributes: true,
-    attributeFilter: ['class', 'src', 'style', 'data-src', 'data-lazy-src'],
-    childList: true,
-    subtree: true,
-  });
-
-  state.disposers.push(() => {
-    if (debounceId) clearTimeout(debounceId);
-    observer.disconnect();
-  });
 }
 
 function resolvePersonaAvatarUrl(avatarId) {
@@ -2800,7 +2612,7 @@ function resolvePersonaAvatarUrl(avatarId) {
 
 /**
  * 为面板容器绑定捕获阶段的头像 load + error 自愈链：
- * 1) load 阶段自动识别 1x1 / 纯白占位图：若检测到图床插件的纯白占位图，立即柔和暗化防刺眼，并自动后台唤醒原生列表抓取真实云头像热替换
+ * 1) load 阶段自动识别 1x1 / 纯白占位图：若检测到图床插件的纯白占位图，立即柔和暗化防刺眼，并从已加载的头像中同步真实地址
  * 2) error 阶段自动降级：失效缓存外链 -> /thumbnail?type=persona -> User Avatars/<file> 原图直链 -> img/ai4.png
  */
 function bindAvatarErrorFallback(container) {
@@ -2862,7 +2674,7 @@ function bindAvatarErrorFallback(container) {
           return;
         }
 
-        // 确认本地文件本身即为纯白占位图：柔和暗化并自动唤醒通用原生采集器拉取云头像
+        // 确认本地文件本身即为纯白占位图：柔和暗化并重查已加载的云头像
         img.classList.add('st-pw-placeholder-pending');
         state.whitePlaceholderIds.add(avatarId);
         scheduleUniversalAvatarHarvest(150);
@@ -2891,7 +2703,7 @@ function bindAvatarErrorFallback(container) {
         if (settings.avatarUrlCache?.[avatarId] === currentSrc) {
           delete settings.avatarUrlCache[avatarId];
           state.resolvedExternalAvatars.delete(avatarId);
-          state.hasCompletedFullHarvestThisSession = false;
+          state.hasScannedAvatarsThisSession = false;
           scheduleUniversalAvatarHarvest(250);
         }
       } catch (_e) {}
@@ -3446,7 +3258,7 @@ function buildUnifiedPersonaGroups(personas) {
 }
 
 /**
- * 将某个 User 绑定到指定角色名（同时开启酒馆原生 persona_allow_multi_connections 并写入 connections）
+ * 为角色添加候选人设，保留宿主的多选偏好和 Luker 专属绑定。
  */
 async function bindPersonaToCharacter(avatarId, characterName, { skipRefresh = false } = {}) {
   const cleanName = String(characterName || '').trim();
@@ -3469,35 +3281,12 @@ async function bindPersonaToCharacter(avatarId, characterName, { skipRefresh = f
       .sort((a, b) => (a?.avatar === currentAvatar ? -1 : b?.avatar === currentAvatar ? 1 : 0));
     const pu = context.powerUserSettings || globalThis.power_user;
 
-    if (pu) {
-      pu.persona_allow_multi_connections = true;
-      const multiChk = document.querySelector('#persona_allow_multi_connections');
-      if (multiChk) multiChk.checked = true;
-    }
+    const isLukerHost = typeof state.hostPersonasModule?.setCharacterDedicatedPersonaEntries === 'function';
 
-    const isLukerHost =
-      typeof state.hostPersonasModule?.setCharacterDedicatedPersonaEntries === 'function';
-
+    // Luker uses the first dedicated persona for unassigned chats. Keep the
+    // card data intact and store additional choices only in the wardrobe.
     for (const rawChar of matchedChars) {
-      if (isLukerHost) {
-        // 1. Luker 专属适配：衣柜「绑定角色」只做软关联（存在 meta.boundCharacters 候选池中，供快切置顶与开新档弹窗挑选），
-        //    绝不往 Luker 角色卡 PNG 写入 dedicated_personas 硬锁，彻底杜绝 Luker 每次进未锁档无脑强切第 1 个人设；
-        //    若同名卡面上还留有历史硬锁且当前该角色已有 >= 2 个关联人设，顺手清空历史硬锁将其平滑释放为纯候选池。
-        const currentDedicated = extractLukerDedicatedPersonas(rawChar);
-        if (currentDedicated.length > 0) {
-          const allBoundCount = Object.values(getSettings().profiles || {}).filter((prof) =>
-            Array.isArray(prof?.boundCharacters) &&
-            prof.boundCharacters.some((n) => String(n || '').trim().toLowerCase() === cleanName.toLowerCase())
-          ).length;
-          if (allBoundCount >= 2) {
-            await state.hostPersonasModule.setCharacterDedicatedPersonaEntries(
-              rawChar.avatar,
-              [],
-              { restoreRemovedToGlobal: true }
-            );
-          }
-        }
-      } else if (rawChar?.avatar && pu) {
+      if (!isLukerHost && rawChar?.avatar && pu) {
         // 2. 标准原版酒馆 / TRT 环境：100% 走原版 power_user.persona_descriptions[avatarId].connections
         if (!pu.persona_descriptions) pu.persona_descriptions = {};
         if (!pu.persona_descriptions[avatarId]) {
@@ -3614,7 +3403,7 @@ function syncMultiSelectionDomInPlace() {
 
   document
     .querySelectorAll(
-      '#st_pw_inline_left_panel .st-pw-persona-item[data-avatar-id], #stm_pw_wardrobe_modal .st-pw-persona-item[data-avatar-id]'
+      '#stm_pw_wardrobe_modal .st-pw-persona-item[data-avatar-id]'
     )
     .forEach((row) => {
       const id = row.getAttribute('data-avatar-id') || '';
@@ -5118,7 +4907,6 @@ function openNativePersonaDrawer({ fromWandClick = false } = {}) {
     if (!drawerContent.classList.contains('openDrawer')) {
       drawerToggle.click();
     }
-    syncNativePersonaPanelEnhancement();
     return true;
   }
   openWardrobeModal();
@@ -6428,7 +6216,6 @@ function renderWardrobeListPrefs(settings, addGroupBtnCls, compact = false) {
 }
 
 function renderLeftHeaderControlsHtml({
-  mode = 'inline',
   compact = false,
   customGroups = [],
   filterMenu = '',
@@ -6439,10 +6226,9 @@ function renderLeftHeaderControlsHtml({
   settings,
   sameNameBuckets = [],
 }) {
-  const isInline = mode === 'inline';
-  const createBtnCls = isInline ? 'st-pw-inline-create-btn' : 'st-pw-modal-create-btn';
-  const uploadBtnCls = isInline ? 'st-pw-inline-upload-btn' : 'st-pw-modal-upload-btn';
-  const addGroupBtnCls = isInline ? 'st-pw-inline-add-group-btn' : 'st-pw-add-group-btn';
+  const createBtnCls = 'st-pw-modal-create-btn';
+  const uploadBtnCls = 'st-pw-modal-upload-btn';
+  const addGroupBtnCls = 'st-pw-add-group-btn';
   const sortBy = settings.sortBy || 'default';
   const viewMode = settings.viewMode || 'standard';
   const sameNameGroupCount = Array.isArray(sameNameBuckets) ? sameNameBuckets.length : 0;
@@ -6499,15 +6285,6 @@ function renderLeftHeaderControlsHtml({
       <button data-stn-intent="refresh" type="button" class="menu_button st-pw-mini-btn st-pw-sync-cloud-avatars-btn" title="同步刷新图床或云端头像缓存">
         刷新头像
       </button>
-      ${
-        isInline
-          ? `
-            <button data-stn-action="tool" type="button" class="menu_button st-pw-mini-btn st-pw-toggle-raw-list-btn" title="切换到酒馆原生平铺列表">
-              原生列表
-            </button>
-          `
-          : ''
-      }
     </div>
     <div class="st-pw-sidebar-create-bar">
       <select data-stn-part="field" id="${escapeAttr(charSelectId)}" class="text_pole st-pw-flex-select" title="选一个角色卡，把多个人设绑到它下面自动归为一组">
@@ -6700,7 +6477,6 @@ function renderWardrobeModalContent({ force = false, snapshot } = {}) {
         <aside class="st-pw-sidebar" tabindex="-1" aria-label="人设列表">
           ${bulkMode ? renderWardrobeBulkHeader() : `${isEmbedded ? '<div data-stn-frame="none" class="st-pw-wardrobe-home-card">' + compactActive : ''}
           ${renderLeftHeaderControlsHtml({
-            mode: 'modal',
             compact: isEmbedded,
             customGroups,
             filterMenu: isEmbedded ? renderWardrobeFilterMenu(personas, characterGroups, customGroups, ungroupedMembers) : '',
@@ -8553,45 +8329,22 @@ function inheritEmbeddedWardrobePalette(modal) {
   }
 }
 
-function bindInlineRows(root) {
-  root.querySelectorAll('.st-pw-persona-item').forEach((card) => {
-    card.addEventListener('click', async (e) => {
-      if (state.multiSelectMode) return;
-      if (
-        e.target.closest('.st-pw-fav-btn') ||
-        e.target.closest('.st-pw-use-persona-btn')
-      ) {
-        return;
-      }
-      const id = card.getAttribute('data-avatar-id');
-      if (!id) return;
-      state.selectedAvatarId = id;
-      state.expandedTraitIdx = null;
-      await switchActivePersona(id);
-    });
-  });
-}
-
 // 搜索只替换分组树。保留焦点、详情编辑器和已有的工具栏事件。
 function refreshPersonaResults(modal, selected, personas) {
   const list = modal.querySelector('.st-pw-persona-list');
   if (!list) return;
-  const inline = list.classList.contains('st-pw-inline-persona-list');
   const { characterGroups, customGroups, ungroupedMembers } = buildUnifiedPersonaGroups(personas);
   list.innerHTML = buildGroupedTreeSectionsHtml(personas, selected?.avatarId,
     characterGroups, customGroups, ungroupedMembers, state.searchQuery.trim().toLowerCase(),
     modal.classList.contains('stm-embedded-wardrobe'));
   list.scrollTop = 0;
-  if (inline) state.lastLeftRenderedHtml = '';
-  else state.lastModalRenderedHtml = '';
+  state.lastModalRenderedHtml = '';
   bindWardrobeModalEvents(modal, selected, personas, list);
-  if (inline) bindInlineRows(list);
 }
 
 function bindWardrobeModalEvents(modal, selectedPersona, allPersonas, root = modal) {
   const settings = getSettings();
   const rerenderPanels = () => {
-    syncNativePersonaPanelEnhancement({ forceRight: true });
     renderWardrobeModalContent({ force: true });
   };
 
@@ -9086,7 +8839,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas, root = mod
 
   // 从左上角下拉框选一个角色卡，弹出带搜索多选弹窗勾选多个 User 绑到该角色下自动成组
   root
-    .querySelector('#st_pw_create_char_group_select, #st_pw_inline_char_group_select')
+    .querySelector('#st_pw_create_char_group_select')
     ?.addEventListener('change', (e) => {
       const charName = e.target.value;
       e.target.value = '';
@@ -9180,7 +8933,7 @@ function bindWardrobeModalEvents(modal, selectedPersona, allPersonas, root = mod
 
   // 新建自定义分组（直接打开带组名输入 + 实时搜索 + 默认多选 User 的建组弹窗）
   root
-    .querySelector('.st-pw-add-group-btn, .st-pw-inline-add-group-btn')
+    .querySelector('.st-pw-add-group-btn')
     ?.addEventListener('click', () => {
       openGroupMemberPickerModal({
         mode: 'create_group',
@@ -10162,11 +9915,6 @@ async function openActivePromptPreviewModal(opener) {
   tabs[0].focus({ preventScroll: true });
 }
 
-/**
- * 直接接管酒馆/Luker 原生的人设栏目 (#PersonaManagement)
- * - 左栏 (.persona_management_left_column)：直接接管为「按绑定角色自动成组 + 自定义分组折叠树 + 搜索 + 新建/上传头像 + 一键切回原生平铺列表」
- * - 右栏 (.persona_management_right_column)：在保留原生改名/换头像/复制/删除/描述/位置/连接的前提下，原位嵌入「分组与角色绑定、主/附加世界书（下拉+查看条目+跳转编辑器）、随身设定、生效预览与私密备注」
- */
 function buildGroupedTreeSectionsHtml(personas, selectedAvatarId, characterGroups, customGroups, ungroupedMembers, q, compact = false) {
   const { sortBy = 'default', viewMode = 'standard' } = getSettings();
   // Extra row actions belong to the embedded standard list only. Themes opt in via CSS.
@@ -10656,491 +10404,6 @@ function buildGroupedTreeSectionsHtml(personas, selectedAvatarId, characterGroup
   return sections.length ? sections.join('') : `<div class="st-pw-empty-state">无匹配人设</div>`;
 }
 
-function syncNativePersonaPanelEnhancement({ forceRight = false, snapshot } = {}) {
-  const settings = getSettings();
-  const leftCol = document.querySelector('#PersonaManagement .persona_management_left_column');
-  const existingLeftPanel = document.querySelector('#st_pw_inline_left_panel');
-  const existingRightPanel = document.querySelector('#st_pw_native_persona_helper');
-
-  if (!settings.enhanceNativePersonaPanel) {
-    restoreNativeLeftColumnElements(leftCol);
-    existingLeftPanel?.remove();
-    existingRightPanel?.remove();
-    return;
-  }
-
-  const personas = snapshot ?? getHostPersonas();
-  const activePersona = personas.find((p) => p.isActive) || null;
-  const availableBooks = getAvailableWorldbooks();
-  const hostChars = getHostCharacters();
-  const currentChar = getCurrentCharacter();
-  const currentCharName = currentChar?.name || '';
-
-  const { characterGroups, customGroups, ungroupedMembers, sameNameBuckets } =
-    buildUnifiedPersonaGroups(personas);
-
-  if (
-    state.activeFilter.startsWith('char:') &&
-    !characterGroups.some((cg) => cg.id === state.activeFilter)
-  ) {
-    state.activeFilter = 'all';
-  }
-  if (
-    state.activeFilter.startsWith('group:') &&
-    !customGroups.some((g) => g.id === state.activeFilter)
-  ) {
-    state.activeFilter = 'all';
-  }
-  if (state.activeFilter.startsWith('gparent:')) {
-    const pTarget = state.activeFilter.slice('gparent:'.length);
-    if (!customGroups.some((g) => splitGroupPath(g.name).parent === pTarget)) {
-      state.activeFilter = 'all';
-    }
-  }
-
-  const targetPersona =
-    activePersona ||
-    personas.find((p) => p.avatarId === state.selectedAvatarId) ||
-    personas[0] ||
-    null;
-
-  if (targetPersona && !state.selectedAvatarId) {
-    state.selectedAvatarId = targetPersona.avatarId;
-  }
-
-  const drawerEl = document.querySelector('#PersonaManagement');
-  const rightCol = document.querySelector('#PersonaManagement .persona_management_right_column');
-
-  // ==================== 1. 左栏原位接管 (.persona_management_left_column) ====================
-  if (leftCol) {
-    let leftPanel = existingLeftPanel;
-    if (!leftPanel) {
-      leftPanel = document.createElement('div');
-      leftPanel.id = 'st_pw_inline_left_panel';
-      leftPanel.className = 'st-pw-inline-left-panel';
-      leftCol.insertBefore(leftPanel, leftCol.firstChild);
-    }
-    bindAvatarErrorFallback(leftPanel);
-
-    // 如果用户正在展开左栏的下拉菜单 (<select>)，不要在后台重绘冲掉已打开的下拉框
-    const isLeftSelectFocused =
-      !forceRight &&
-      document.activeElement &&
-      leftPanel.contains(document.activeElement) &&
-      document.activeElement.tagName === 'SELECT';
-
-    if (!isLeftSelectFocused) {
-      if (state.useRawNativeLeftList) {
-        restoreNativeLeftColumnElements(leftCol);
-        const rawBarHtml = `
-          <div class="st-pw-raw-mode-bar">
-            <span class="st-pw-muted">当前为原生平铺列表</span>
-            <button data-stn-action="tool" type="button" class="menu_button st-pw-mini-btn st-pw-toggle-raw-list-btn">
-              <i class="fa-solid fa-folder-tree"></i> 切回分组接管视图
-            </button>
-          </div>
-        `;
-        if (leftPanel.childElementCount === 0 || state.lastLeftRenderedHtml !== rawBarHtml) {
-          state.lastLeftRenderedHtml = rawBarHtml;
-          leftPanel.innerHTML = rawBarHtml;
-          leftPanel.querySelector('.st-pw-toggle-raw-list-btn')?.addEventListener('click', () => {
-            state.useRawNativeLeftList = false;
-            syncNativePersonaPanelEnhancement({ forceRight: true });
-          });
-        }
-      } else {
-        syncNativeLeftColumnVisibility(leftCol);
-        const q = state.searchQuery.trim().toLowerCase();
-        const wasSearchFocused =
-          document.activeElement &&
-          document.activeElement.id === 'st_pw_inline_search_input';
-        const searchCursorPos = wasSearchFocused ? document.activeElement.selectionStart : null;
-
-        const nextLeftHtml = `
-          ${renderLeftHeaderControlsHtml({
-            mode: 'inline',
-            searchId: 'st_pw_inline_search_input',
-            charSelectId: 'st_pw_inline_char_group_select',
-            hostChars,
-            currentCharName,
-            settings,
-            sameNameBuckets,
-          })}
-
-          ${renderFilterPillsBarHtml(personas, characterGroups, customGroups, ungroupedMembers)}
-          ${renderMultiSelectToolbarHtml(settings, hostChars, currentCharName, availableBooks)}
-
-          <div class="st-pw-persona-list st-pw-inline-persona-list is-view-${escapeAttr(settings.viewMode || 'standard')}">
-            ${buildGroupedTreeSectionsHtml(
-              personas,
-              targetPersona?.avatarId,
-              characterGroups,
-              customGroups,
-              ungroupedMembers,
-              q
-            )}
-          </div>
-        `;
-
-        // 关键防回顶保护：若左栏 HTML 无任何实质变化，绝不重写 innerHTML（0 节点销毁、0 滚动跳回）
-        if (leftPanel.childElementCount === 0 || nextLeftHtml !== state.lastLeftRenderedHtml) {
-          const prevInlineList = leftPanel.querySelector('.st-pw-inline-persona-list');
-          const savedInlineScroll = prevInlineList
-            ? prevInlineList.scrollTop
-            : state.savedInlineListScrollTop;
-          const savedDrawerScroll = drawerEl ? drawerEl.scrollTop : 0;
-          const savedLeftColScroll = leftCol ? leftCol.scrollTop : 0;
-          const prevHeight = leftPanel.offsetHeight;
-          if (prevHeight > 0) {
-            leftPanel.style.minHeight = `${prevHeight}px`;
-          }
-
-          state.lastLeftRenderedHtml = nextLeftHtml;
-          leftPanel.innerHTML = nextLeftHtml;
-
-          if (wasSearchFocused) {
-            const nextInput = leftPanel.querySelector('#st_pw_inline_search_input');
-            if (nextInput) {
-              nextInput.focus({ preventScroll: true });
-              if (typeof searchCursorPos === 'number') {
-                nextInput.setSelectionRange(searchCursorPos, searchCursorPos);
-              }
-            }
-          }
-
-          const inlineSearchEl = leftPanel.querySelector('#st_pw_inline_search_input');
-          bindSearchInput(inlineSearchEl, value => {
-            state.searchQuery = value;
-            state.savedInlineListScrollTop = 0;
-            refreshPersonaResults(leftPanel, targetPersona, personas);
-          });
-
-          leftPanel.querySelector('.st-pw-inline-create-btn')?.addEventListener('click', () => {
-            document.querySelector('#create_dummy_persona')?.click();
-          });
-
-          leftPanel.querySelector('.st-pw-inline-upload-btn')?.addEventListener('click', async () => {
-            await triggerPersonaAvatarUpload({ targetAvatarId: '' });
-          });
-
-          leftPanel.querySelector('.st-pw-toggle-raw-list-btn')?.addEventListener('click', async () => {
-            state.useRawNativeLeftList = true;
-            syncNativePersonaPanelEnhancement({ forceRight: true });
-            try {
-              await state.hostPersonasModule?.getUserAvatars?.(true, getActiveAvatarId());
-            } catch (_e) {}
-          });
-
-          // 使用与主窗口一致的分组树交互绑定
-          bindWardrobeModalEvents(leftPanel, targetPersona, personas);
-
-          // 在原生人设栏目左栏点击某个人设行时，直接切换为该人设（多选模式下仅勾选，不触发切换）
-          bindInlineRows(leftPanel);
-
-          const nextInlineList = leftPanel.querySelector('.st-pw-inline-persona-list');
-          if (nextInlineList) {
-            nextInlineList.scrollTop = savedInlineScroll;
-            nextInlineList.addEventListener(
-              'scroll',
-              () => {
-                state.savedInlineListScrollTop = nextInlineList.scrollTop;
-              },
-              { passive: true }
-            );
-          }
-          if (leftCol) leftCol.scrollTop = savedLeftColScroll;
-          if (drawerEl) drawerEl.scrollTop = savedDrawerScroll;
-
-          requestAnimationFrame(() => {
-            leftPanel.style.minHeight = '';
-            if (nextInlineList && Math.abs(nextInlineList.scrollTop - savedInlineScroll) > 2) {
-              nextInlineList.scrollTop = savedInlineScroll;
-            }
-            if (drawerEl && Math.abs(drawerEl.scrollTop - savedDrawerScroll) > 2) {
-              drawerEl.scrollTop = savedDrawerScroll;
-            }
-          });
-        }
-      }
-    }
-  }
-
-  // ==================== 2. 右栏原位接管 (.persona_management_right_column) ====================
-  const personaControlsRow = document.querySelector('#persona_controls');
-  const anchorEl =
-    personaControlsRow ||
-    document.querySelector('#persona_description_lorebook') ||
-    document.querySelector('#persona_description');
-
-  if (!anchorEl || !targetPersona) return;
-
-  let rightPanel = existingRightPanel;
-  if (!rightPanel) {
-    rightPanel = document.createElement('div');
-    rightPanel.id = 'st_pw_native_persona_helper';
-    rightPanel.className = 'st-pw-inline-right-workbench';
-  }
-  rightPanel.className = 'st-pw-inline-right-workbench';
-
-  if (anchorEl.id === 'persona_description') {
-    if (rightPanel.nextElementSibling !== anchorEl) {
-      anchorEl.insertAdjacentElement('beforebegin', rightPanel);
-    }
-  } else if (rightPanel.previousElementSibling !== anchorEl) {
-    anchorEl.insertAdjacentElement('afterend', rightPanel);
-  }
-
-  // 如果用户当前正在右栏接管面板的输入框或下拉菜单 (<select>) 中操作，避免后台重绘直接销毁展开中的下拉框
-  if (
-    !forceRight &&
-    document.activeElement &&
-    rightPanel.contains(document.activeElement) &&
-    (document.activeElement.tagName === 'INPUT' ||
-      document.activeElement.tagName === 'TEXTAREA' ||
-      document.activeElement.tagName === 'SELECT') &&
-    document.activeElement.type !== 'checkbox'
-  ) {
-    return;
-  }
-
-  const meta = targetPersona.meta;
-  const currentBook = targetPersona.lorebook || '';
-  const isCurrentCharBound =
-    currentCharName &&
-    meta.boundCharacters.some((c) => c.toLowerCase() === currentCharName.toLowerCase());
-  const unboundHostChars = hostChars.filter(
-    (c) => !meta.boundCharacters.some((bc) => bc.toLowerCase() === c.name.toLowerCase())
-  );
-  const bindingCollapsed = isRightBlockCollapsed('right:binding');
-  const wbCollapsed = isRightBlockCollapsed('right:worldbooks');
-  const traitsCollapsed = isRightBlockCollapsed('right:traits');
-  const enabledExtraCount = meta.extraWorldbooks.filter((b) => b.enabled).length;
-  const enabledTraitCount = meta.traits.filter((t) => t.enabled).length;
-  const assignedGroups = getProfileGroups(meta);
-  const groupSummary =
-    assignedGroups.length === 0
-      ? '未分组'
-      : assignedGroups.length === 1
-        ? `组:${assignedGroups[0]}`
-        : `${assignedGroups.length}组:${assignedGroups[0]}+`;
-  const bindingSummary = `${groupSummary} · 绑${meta.boundCharacters.length}卡`;
-
-  const nextRightHtml = `
-    <!-- 0. 使用足迹统计（聊过几个角色卡 · 几个聊天档 · 聊了多久） -->
-    ${renderUsageStatsBlockHtml(targetPersona)}
-
-    <!-- 1. 分组、标签与角色分组绑定 -->
-    <div class="st-pw-block ${bindingCollapsed ? 'is-block-collapsed' : ''}">
-      <div class="st-pw-block-header">
-        ${renderRightBlockToggleHtml('right:binding', '分组与绑定角色卡', bindingSummary)}
-        <div class="st-pw-inline-header-btns">
-          ${
-            !bindingCollapsed && currentCharName && !isCurrentCharBound
-              ? `<button data-stn-intent="add" type="button" id="st_pw_bind_current_char_btn" class="menu_button st-pw-mini-btn" data-char="${escapeAttr(currentCharName)}">+ 绑到当前角色「${sanitizeHtml(currentCharName)}」</button>`
-              : ''
-          }
-          <button type="button" data-stn-action="tool" class="menu_button st-pw-mini-btn st-pw-open-weaver-btn" data-avatar-id="${escapeAttr(targetPersona.avatarId)}" title="打开 AI 人设编织">AI 编织</button>
-          <button type="button" data-stn-action="tool" class="menu_button st-pw-mini-btn st-pw-preview-active-prompt-btn">生效预览</button>
-          <button data-stn-action="tool" type="button" class="menu_button st-pw-mini-btn st-pw-native-wardrobe-btn" title="在星港人设衣柜大工作台中打开">星港衣柜</button>
-        </div>
-      </div>
-
-      ${
-        bindingCollapsed
-          ? ''
-          : `
-            <div class="st-pw-detail-meta-inputs">
-              <input type="text" id="st_pw_detail_tags" class="text_pole" placeholder="标签 (逗号分隔)" value="${escapeAttr(meta.tags.join(', '))}" />
-            </div>
-
-            ${renderCustomGroupChipsHtml(targetPersona, settings)}
-
-            ${renderBoundCharacterChipsHtml(targetPersona, unboundHostChars, currentCharName)}
-          `
-      }
-    </div>
-
-    <!-- 1.5 变体克隆 & 状态快照预设 -->
-    ${renderPresetsAndCloneBlockHtml(targetPersona)}
-
-    <!-- 2. 世界书绑定（主世界书 + 附加世界书） -->
-    <div class="st-pw-block ${wbCollapsed ? 'is-block-collapsed' : ''}">
-      <div class="st-pw-block-header">
-        ${renderRightBlockToggleHtml(
-          'right:worldbooks',
-          '世界书绑定',
-          `${currentBook ? `主:${currentBook}` : '未绑主书'}${enabledExtraCount ? ` · +${enabledExtraCount}书` : ''}`
-        )}
-      </div>
-      ${
-        wbCollapsed
-          ? ''
-          : `
-            <div class="st-pw-wb-bind-row">
-              <span class="st-pw-field-label">主世界书</span>
-              <select data-stn-part="field" id="st_pw_primary_book_select" class="text_pole st-pw-flex-select">
-                <option value="">— 未绑定 —</option>
-                ${availableBooks
-                  .map(
-                    (b) =>
-                      `<option value="${escapeAttr(b)}" ${currentBook === b ? 'selected' : ''}>${sanitizeHtml(b)}</option>`
-                  )
-                  .join('')}
-              </select>
-              <button type="button" data-stn-action="tool" class="menu_button st-pw-mini-btn st-pw-act-popup-book" data-book="${escapeAttr(currentBook)}" ${!currentBook ? 'disabled' : ''}>
-                查看条目
-              </button>
-              <button type="button" data-stn-action="tool" class="menu_button st-pw-mini-btn st-pw-act-jump-book" data-book="${escapeAttr(currentBook)}" ${!currentBook ? 'disabled' : ''}>
-                跳转编辑器
-              </button>
-            </div>
-
-            <div class="st-pw-wb-bind-row">
-              <span class="st-pw-field-label">附加书</span>
-              <select data-stn-part="field" id="st_pw_add_extra_book_select" class="text_pole st-pw-flex-select">
-                <option value="">添加额外关联世界书…</option>
-                ${availableBooks
-                  .filter((b) => b !== currentBook && !meta.extraWorldbooks.some((eb) => eb.name === b))
-                  .map((b) => `<option value="${escapeAttr(b)}">${sanitizeHtml(b)}</option>`)
-                  .join('')}
-              </select>
-              <button data-stn-intent="add" type="button" id="st_pw_add_extra_book_btn" class="menu_button st-pw-mini-btn">添加</button>
-            </div>
-
-            ${
-              meta.extraWorldbooks.length > 0
-                ? `
-                  <div class="st-pw-compact-rows">
-                    ${meta.extraWorldbooks
-                      .map(
-                        (eb, idx) => `
-                          <div class="st-pw-compact-row ${eb.enabled ? '' : 'is-disabled'}" data-idx="${idx}">
-                            <input data-stn-part="check" type="checkbox" class="st-pw-toggle-extra-book" data-idx="${idx}" ${eb.enabled ? 'checked' : ''} />
-                            <span class="st-pw-row-main-text">${sanitizeHtml(eb.name)}</span>
-                            <button type="button" data-stn-action="tool" class="menu_button st-pw-mini-btn st-pw-act-popup-book" data-book="${escapeAttr(eb.name)}">条目</button>
-                            <button type="button" data-stn-action="tool" class="menu_button st-pw-mini-btn st-pw-act-jump-book" data-book="${escapeAttr(eb.name)}">跳转</button>
-                            <button data-stn-intent="remove" data-stn-part="icon" type="button" class="st-pw-icon-btn st-pw-remove-extra-book" data-idx="${idx}" title="移除"><i class="fa-solid fa-xmark"></i></button>
-                          </div>
-                        `
-                      )
-                      .join('')}
-                  </div>
-                `
-                : ''
-            }
-          `
-      }
-    </div>
-
-    <!-- 3. 随身设定 & 私密备注 -->
-    <div class="st-pw-block ${traitsCollapsed ? 'is-block-collapsed' : ''}">
-      <div class="st-pw-block-header">
-        ${renderRightBlockToggleHtml(
-          'right:traits',
-          `随身设定 (${enabledTraitCount}/${meta.traits.length})`,
-          `${enabledTraitCount}/${meta.traits.length} 启用${meta.note ? ' · 有备注' : ''}`
-        )}
-        ${
-          traitsCollapsed
-            ? ''
-            : `<button data-stn-intent="add" type="button" id="st_pw_add_trait_btn" class="menu_button st-pw-mini-btn">+ 添加设定</button>`
-        }
-      </div>
-      ${
-        traitsCollapsed
-          ? ''
-          : `
-            ${
-              meta.traits.length === 0
-                ? `<div class="st-pw-muted-hint">可添加随该 User 独立开关的补充设定片段（支持常驻或关键词触发）。</div>`
-                : `
-                  <div class="st-pw-compact-rows">
-                    ${meta.traits
-                      .map((trait, idx) => {
-                        const isExp = state.expandedTraitIdx === idx;
-                        const isKw = trait.triggerMode === 'keyword';
-                        return `
-                          <div class="st-pw-trait-row ${trait.enabled ? '' : 'is-disabled'}" data-idx="${idx}">
-                            <div class="st-pw-compact-row">
-                              <input data-stn-part="check" type="checkbox" class="st-pw-trait-enable" data-idx="${idx}" ${trait.enabled ? 'checked' : ''} />
-                              <button type="button" data-stn-action="choice" aria-pressed="${!isKw}" class="st-pw-mode-tag ${isKw ? 'is-keyword' : 'is-constant'} st-pw-trait-toggle-mode" data-idx="${idx}" title="点击切换常驻 / 关键词">
-                                <span class="st-pw-dot"></span>${isKw ? '关键词' : '常驻'}
-                              </button>
-                              <span class="st-pw-row-main-text st-pw-trait-expand" data-idx="${idx}">
-                                ${sanitizeHtml(trait.title || `设定 #${idx + 1}`)}
-                                ${isKw && trait.keywords ? `<small class="st-pw-muted"> (${sanitizeHtml(trait.keywords)})</small>` : ''}
-                              </span>
-                              <button type="button" class="st-pw-icon-btn st-pw-trait-expand" data-idx="${idx}">
-                                <i class="fa-solid fa-chevron-${isExp ? 'up' : 'down'}"></i>
-                              </button>
-                              <button data-stn-intent="delete" data-stn-part="icon" type="button" class="st-pw-icon-btn st-pw-trait-delete" data-idx="${idx}" title="删除">
-                                <i class="fa-solid fa-xmark"></i>
-                              </button>
-                            </div>
-                            ${
-                              isExp
-                                ? `
-                                  <div class="st-pw-trait-editor">
-                                    <div class="st-pw-form-grid">
-                                      <input type="text" class="text_pole st-pw-trait-title" data-idx="${idx}" placeholder="标题" value="${escapeAttr(trait.title)}" />
-                                      <input type="text" class="text_pole st-pw-trait-keywords" data-idx="${idx}" placeholder="触发关键词（逗号分隔，仅关键词模式生效）" value="${escapeAttr(trait.keywords || '')}" />
-                                    </div>
-                                    <textarea class="text_pole st-pw-trait-content" data-idx="${idx}" rows="4" placeholder="设定内容…">${sanitizeHtml(trait.content || '')}</textarea>
-                                  </div>
-                                `
-                                : ''
-                            }
-                          </div>
-                        `;
-                      })
-                      .join('')}
-                  </div>
-                `
-            }
-            <div class="st-pw-inline-note-row">
-              <input type="text" id="st_pw_private_note" class="text_pole" placeholder="私密备注（仅自己可见，不发给 AI）…" value="${escapeAttr(meta.note)}" />
-            </div>
-          `
-      }
-    </div>
-  `;
-
-  if (rightPanel.childElementCount > 0 && nextRightHtml === state.lastRightRenderedHtml) {
-    return;
-  }
-
-  const savedDrawerScroll = drawerEl ? drawerEl.scrollTop : 0;
-  const savedRightColScroll = rightCol ? rightCol.scrollTop : 0;
-  const prevRightHeight = rightPanel.offsetHeight;
-  if (prevRightHeight > 0) {
-    rightPanel.style.minHeight = `${prevRightHeight}px`;
-  }
-
-  state.lastRightRenderedHtml = nextRightHtml;
-  rightPanel.innerHTML = nextRightHtml;
-  bindAvatarErrorFallback(rightPanel);
-
-  rightPanel.querySelector('.st-pw-native-wardrobe-btn')?.addEventListener('click', () => {
-    const ev = new CustomEvent('stm:open-starport-wardrobe', {
-      cancelable: true,
-      detail: { avatarId: targetPersona.avatarId },
-    });
-    if (!window.dispatchEvent(ev)) return;
-    openWardrobeModal(targetPersona.avatarId);
-  });
-
-  bindWardrobeModalEvents(rightPanel, targetPersona, personas);
-
-  if (rightCol) rightCol.scrollTop = savedRightColScroll;
-  if (drawerEl) drawerEl.scrollTop = savedDrawerScroll;
-  requestAnimationFrame(() => {
-    rightPanel.style.minHeight = '';
-    if (drawerEl && Math.abs(drawerEl.scrollTop - savedDrawerScroll) > 2) {
-      drawerEl.scrollTop = savedDrawerScroll;
-    }
-  });
-}
-
 function syncQuickEntryButtons() {
   return; // bundled inside StarNav
   const settings = getSettings();
@@ -11232,6 +10495,7 @@ function syncQuickEntryButtons() {
 }
 
 function refreshAllViews() {
+  if (!wardrobeVisible() && !document.querySelector('#st_pw_drawer_active_user')) return;
   syncHostThemePalette();
   const personas = getHostPersonas();
   const active = personas.find((p) => p.isActive);
@@ -11255,7 +10519,6 @@ function refreshAllViews() {
     extraSummaryEl.textContent = `${ebCount} 附加书 · ${trCount} 随身设定`;
   }
 
-  syncNativePersonaPanelEnhancement({ snapshot: personas });
   syncQuickEntryButtons();
   renderWardrobeModalContent({ snapshot: personas });
 }
@@ -11929,7 +11192,9 @@ async function applyChosenPersonaForChat({
     await bindPersonaToCharacter(avatarId, charName, { skipRefresh: true });
   }
 
-  await switchActivePersona(avatarId, { allowChatAutoLock: lockToChatIfEnabled, skipRefresh: true });
+  const chosenChat = getContext().chatMetadata;
+  if (!await switchActivePersona(avatarId, { allowChatAutoLock: lockToChatIfEnabled, skipRefresh: true })) return;
+  if (getContext().chatMetadata !== chosenChat) return;
 
   if (presetId) {
     const pObj = getHostPersonas().find((p) => p.avatarId === avatarId);
@@ -11938,7 +11203,7 @@ async function applyChosenPersonaForChat({
     }
   }
 
-  if (lockToChatIfEnabled) {
+  if (lockToChatIfEnabled && getContext().chatMetadata === chosenChat) {
     try {
       const context = getContext();
       if (typeof state.hostPersonasModule?.lockPersona === 'function') {
@@ -11949,7 +11214,7 @@ async function applyChosenPersonaForChat({
         context.chatMetadata.persona = avatarId;
         context.saveMetadataDebounced?.();
       }
-      if (context.chatMetadata && typeof context.chatMetadata === 'object' && !context.chatMetadata.persona) {
+      if (context.chatMetadata && typeof context.chatMetadata === 'object' && context.chatMetadata.persona !== avatarId) {
         context.chatMetadata.persona = avatarId;
         context.saveMetadataDebounced?.();
       }
@@ -12295,6 +11560,7 @@ function enhanceNewChatConfirmDialog(dlg) {
 }
 
 function openStandaloneChatPersonaPickerModal(currentChar, connectedPersonas = []) {
+  const chat = getContext().chatMetadata;
   let modal = document.querySelector('#st_pw_chat_picker_modal');
   if (!modal) {
     modal = document.createElement('div');
@@ -12320,6 +11586,7 @@ function openStandaloneChatPersonaPickerModal(currentChar, connectedPersonas = [
     connectedIds: connectedPersonas.map((p) => p.avatarId),
     onSelect: async ({ avatarId, presetId, autoBind }) => {
       modal.classList.add('st-pw-hidden');
+      if (!shellActive.peek() || getContext().chatMetadata !== chat) return;
       await applyChosenPersonaForChat({
         avatarId,
         presetId,
@@ -12339,6 +11606,7 @@ function openStandaloneChatPersonaPickerModal(currentChar, connectedPersonas = [
 }
 
 function inspectAndEnhanceDialogNode(node) {
+  if (!document.body.classList.contains('stn-shell')) return;
   if (!(node instanceof HTMLElement)) return;
   if (node.matches?.('dialog.popup')) {
     if (node.querySelector('.persona-list.avatars_inline')) {
@@ -12368,14 +11636,13 @@ function observeHostPersonaPopups() {
   try {
     observer.observe(document.body, { childList: true });
     state.popupObserver = observer;
-    state.disposers.push(() => {
-      observer.disconnect();
-      state.popupObserver = null;
-    });
+
   } catch (_e) {}
 }
 
 function onChatChanged() {
+  document.getElementById('st_pw_chat_picker_modal')?.remove();
+  if (!shellActive.peek() && !state.pendingNewChatPersonaChoice) return;
   recordCurrentOpenChatStats();
   refreshAllViews();
   const settings = getSettings();
@@ -12390,7 +11657,7 @@ function onChatChanged() {
   ) {
     const choiceRef = state.pendingNewChatPersonaChoice;
     setTimeout(async () => {
-      if (choiceRef.consumedByPopup || choiceRef.appliedFallback) {
+      if (!shellActive.peek() || choiceRef.consumedByPopup || choiceRef.appliedFallback) {
         return;
       }
       choiceRef.appliedFallback = true;
@@ -12405,6 +11672,7 @@ function onChatChanged() {
     return;
   }
 
+  if (!shellActive.peek() || (!settings.autoSwitchOnCharacterChat && !settings.takeoverChatPersonaSelector)) return;
   try {
     const currentChar = getCurrentCharacter();
     if (!currentChar?.name) return;
@@ -12417,20 +11685,10 @@ function onChatChanged() {
     const isLukerHost =
       typeof state.hostPersonasModule?.setCharacterDedicatedPersonaEntries === 'function';
 
-    // 2. Luker 专属适配：
-    // - 若同一角色在衣柜下关联了 >= 2 套人设，自动释放卡面上残留的旧 dedicated_personas 硬锁（保留在候选池与全局列表中），根除 Luker 每次进未锁档强切第 1 个的提示；
-    // - 进入全新未锁定空白存档时：>= 2 套弹出衣柜选人设窗口并锁本档，仅 1 套且开启自动切换时自动换上并锁本档。
+    // Offer a picker for an unassigned new chat without rewriting any
+    // dedicated personas stored in the Luker character card.
     if (isLukerHost && matchedList.length >= 1) {
       const context = getContext();
-      if (matchedList.length >= 2 && currentChar.avatar) {
-        const rawChar = (context.characters || []).find((c) => c?.avatar === currentChar.avatar);
-        if (rawChar && extractLukerDedicatedPersonas(rawChar).length > 0) {
-          void state.hostPersonasModule
-            .setCharacterDedicatedPersonaEntries(currentChar.avatar, [], { restoreRemovedToGlobal: true })
-            .catch(() => {});
-        }
-      }
-
       const chatArr = Array.isArray(context.chat) ? context.chat : [];
       const hasUserMsg = chatArr.some((m) => m?.is_user);
       const isLocked = Boolean(context.chatMetadata?.persona);
@@ -12439,6 +11697,7 @@ function onChatChanged() {
         if (matchedList.length >= 2 && settings.takeoverChatPersonaSelector) {
           state.lastLukerPromptedChatKey = chatKey;
           setTimeout(() => {
+            if (!shellActive.peek() || getContext().chatMetadata?.persona || currentChar.avatar !== getCurrentCharacter()?.avatar || chatKey !== `${currentChar.avatar || currentChar.name}::${getContext().chatId || ''}`) return;
             if (!document.querySelector('dialog.st-pw-chat-picker-dialog[open]')) {
               openStandaloneChatPersonaPickerModal(currentChar, matchedList);
             }
@@ -12448,6 +11707,7 @@ function onChatChanged() {
         if (matchedList.length === 1 && settings.autoSwitchOnCharacterChat) {
           state.lastLukerPromptedChatKey = chatKey;
           setTimeout(() => {
+            if (!shellActive.peek() || getContext().chatMetadata?.persona || currentChar.avatar !== getCurrentCharacter()?.avatar || chatKey !== `${currentChar.avatar || currentChar.name}::${getContext().chatId || ''}`) return;
             void applyChosenPersonaForChat({
               avatarId: matchedList[0].avatarId,
               charName: currentChar.name,
@@ -12552,7 +11812,6 @@ async function mountSettingsPanel() {
   };
 
   bindCheckbox('#st_pw_enabled', 'enabled');
-  bindCheckbox('#st_pw_enhance_native', 'enhanceNativePersonaPanel', syncNativePersonaPanelEnhancement);
   bindCheckbox('#st_pw_takeover_chat_selector', 'takeoverChatPersonaSelector');
   bindCheckbox('#st_pw_show_topbar', 'showTopbarButton', syncQuickEntryButtons);
   bindCheckbox('#st_pw_show_wand', 'showWandButton', syncQuickEntryButtons);
@@ -12943,13 +12202,18 @@ async function initExtension() {
   await refreshDiskAvatarSet();
   getSettings();
   scanExternalAvatarMappings();
-  harvestCurrentNativeDomAvatars();
   registerSlashCommands();
-  observeNativeAvatarBlock();
-  observeHostPersonaPopups();
-  recordCurrentOpenChatStats();
+  state.disposers.push(shellActive.subscribe(on => {
+    if (on) observeHostPersonaPopups();
+    else {
+      state.popupObserver?.disconnect();
+      state.popupObserver = null;
+      document.getElementById('st_pw_chat_picker_modal')?.remove();
+      state.pendingNewChatPersonaChoice = null;
+    }
+  }));
+  if (shellActive.peek()) recordCurrentOpenChatStats();
   refreshAllViews();
-  scheduleAutoHistoricalStatsBackfill(450);
 
   if (state.updateCheckTimerId) clearTimeout(state.updateCheckTimerId);
   state.updateCheckTimerId = setTimeout(() => {
@@ -12983,7 +12247,7 @@ async function initExtension() {
   // 实时聊天活跃计时器：仅在内存中静默累加活跃时长，绝不在定时器中调用 saveSettings() 触发全局 SETTINGS_UPDATED 导致滚动回顶
   const liveTimerId = setInterval(() => {
     try {
-      if (document.hidden) return;
+      if (!shellActive.peek() || document.hidden) return;
       if (Date.now() - state.lastUserInteractionAt > 120_000) return;
       const context = getContext();
       const activeId = getActiveAvatarId();
@@ -13053,8 +12317,14 @@ async function initExtension() {
     if (!target.files || target.files.length === 0) return;
     const overwriteName =
       document.querySelector('#avatar_upload_overwrite')?.value?.trim() || getActiveAvatarId();
+    if (!wardrobeVisible()) {
+      state.diskAvatarFetched = false;
+      if (overwriteName) state.avatarCacheBust.set(overwriteName, Date.now());
+      return;
+    }
     for (const delayMs of [700, 2000, 4200]) {
       setTimeout(async () => {
+        if (!wardrobeVisible()) return;
         const now = Date.now();
         if (overwriteName) {
           state.avatarCacheBust.set(overwriteName, now);
@@ -13076,25 +12346,6 @@ async function initExtension() {
   document.addEventListener('change', onAvatarFileSelected, true);
   state.disposers.push(() => document.removeEventListener('change', onAvatarFileSelected, true));
 
-  // 注意：只监听顶栏笑脸抽屉开关按钮 (.drawer-toggle)，绝不能绑定在父容器 #persona-management-button 上，
-  // 否则在 #PersonaManagement 内部点击 <select> 世界书下拉框会冒泡触发 30ms 重绘并直接销毁展开中的下拉菜单！
-  const personaDrawerToggle = document.querySelector('#persona-management-button > .drawer-toggle');
-  if (personaDrawerToggle) {
-    const onPersonaDrawerClick = (e) => {
-      if (e?.target && document.querySelector('#PersonaManagement')?.contains(e.target)) {
-        return;
-      }
-      setTimeout(() => {
-        syncNativePersonaPanelEnhancement();
-        scheduleAutoHistoricalStatsBackfill(120);
-      }, 30);
-    };
-    personaDrawerToggle.addEventListener('click', onPersonaDrawerClick);
-    state.disposers.push(() =>
-      personaDrawerToggle.removeEventListener('click', onPersonaDrawerClick)
-    );
-  }
-
   try {
     const context = getContext();
     const { eventSource } = context;
@@ -13112,14 +12363,14 @@ async function initExtension() {
         installTauriTavernBackBridge();
         await refreshDiskAvatarSet();
         scanExternalAvatarMappings();
-        harvestCurrentNativeDomAvatars();
+        if (wardrobeVisible()) harvestCurrentNativeDomAvatars();
         invalidateRenderedHtmlCache();
-        recordCurrentOpenChatStats();
+        if (shellActive.peek()) recordCurrentOpenChatStats();
         refreshAllViews();
-        scheduleAutoHistoricalStatsBackfill(350);
       };
 
       const onChatMessageActivity = () => {
+        if (!shellActive.peek() && !wardrobeVisible()) return;
         state.lastUserInteractionAt = Date.now();
         if (state.lastUsageDirty) {
           state.lastUsageDirty = false;
@@ -13133,9 +12384,8 @@ async function initExtension() {
       subscribe(evtTypes.SETTINGS_LOADED_AFTER, onAppOrSettingsLoaded);
       subscribe(evtTypes.EXTENSION_SETTINGS_LOADED, onAppOrSettingsLoaded);
       subscribe(evtTypes.CHAT_LOADED, () => {
-        recordCurrentOpenChatStats();
+        if (shellActive.peek()) recordCurrentOpenChatStats();
         refreshAllViews();
-        scheduleAutoHistoricalStatsBackfill(300);
       });
       subscribe(evtTypes.CHAT_CHANGED, () => {
         if (state.lastUsageDirty) {
@@ -13143,7 +12393,6 @@ async function initExtension() {
           saveSettings();
         }
         onChatChanged();
-        scheduleAutoHistoricalStatsBackfill(300);
       });
       subscribe(evtTypes.MESSAGE_SENT, onChatMessageActivity);
       subscribe(evtTypes.MESSAGE_RECEIVED, onChatMessageActivity);
@@ -13151,10 +12400,10 @@ async function initExtension() {
       // 保存其他模块也会收到此事件。面板重开时会自行读取最新人设。
       let settingsFrame = 0;
       subscribe(evtTypes.SETTINGS_UPDATED, () => {
-        if (settingsFrame) return;
+        if (settingsFrame || !wardrobeVisible()) return;
         settingsFrame = requestAnimationFrame(() => {
           settingsFrame = 0;
-          const visible = ['#stm_pw_wardrobe_modal', '#PersonaManagement', '#st_pw_drawer_active_user']
+          const visible = ['#stm_pw_wardrobe_modal', '#st_pw_drawer_active_user']
             .some(selector => document.querySelector(selector)?.getClientRects().length);
           if (visible) refreshAllViews();
         });
@@ -13165,7 +12414,7 @@ async function initExtension() {
         refreshAllViews();
       });
       subscribe(evtTypes.PERSONA_CHANGED, () => {
-        recordCurrentOpenChatStats();
+        if (shellActive.peek()) recordCurrentOpenChatStats();
         refreshAllViews();
       });
       subscribe(evtTypes.PERSONA_CREATED, async () => {
@@ -13205,10 +12454,6 @@ export async function onDisable() {
     clearTimeout(state.harvestTimerId);
     state.harvestTimerId = null;
   }
-  if (state.autoStatsScanTimerId) {
-    clearTimeout(state.autoStatsScanTimerId);
-    state.autoStatsScanTimerId = null;
-  }
   if (state.avatarCacheSaveTimer) {
     clearTimeout(state.avatarCacheSaveTimer);
     state.avatarCacheSaveTimer = null;
@@ -13221,22 +12466,18 @@ export async function onDisable() {
   }
   removeReturnToWardrobePill();
   cleanupHostThemePalette();
-  document.querySelector('#PersonaManagement')?.classList.remove('st-pw-harvesting-drawer');
-  restoreNativeLeftColumnElements(
-    document.querySelector('#PersonaManagement .persona_management_left_column')
-  );
-  document.querySelector('#st_pw_inline_left_panel')?.remove();
   document.querySelector('#st_pw_group_member_modal')?.remove();
   document.querySelector('#st_pw_chat_picker_modal')?.remove();
   document.querySelector('#stm_pw_wardrobe_modal')?.remove();
   document.querySelector('#st_pw_wb_inspector_modal')?.remove();
   document.querySelector('#st_pw_preview_modal')?.remove();
-  document.querySelector('#st_pw_native_persona_helper')?.remove();
   document.querySelector('#st_pw_topbar_btn')?.remove();
   document.querySelector('#st_pw_wand_btn')?.remove();
   document.querySelector('#st_persona_wardrobe_settings')?.remove();
   document.querySelector('#st_pw_share_pack_file_input')?.remove();
   state.worldbookCache.clear();
+  state.popupObserver?.disconnect();
+  state.popupObserver = null;
   state.initialized = false;
 }
 
@@ -13262,6 +12503,9 @@ export async function ensureBundledWardrobeInitialized({ backgroundHooks = false
 export async function mountInlineWardrobe(hostEl, options = {}) {
   await ensureBundledWardrobeInitialized({ backgroundHooks: false });
   if (!hostEl.isConnected) return;
+  if (!state.diskAvatarFetched) await refreshDiskAvatarSet();
+  if (!hostEl.isConnected) return;
+  harvestCurrentNativeDomAvatars();
   state.inlineOptions = options;
   const { initialAvatarId } = options;
   state.wardrobeDetailPage = Boolean(initialAvatarId);
@@ -13297,7 +12541,7 @@ export async function mountInlineWardrobe(hostEl, options = {}) {
   bindAvatarErrorFallback(modal);
   modal.classList.remove('st-pw-hidden');
   invalidateRenderedHtmlCache();
-  renderWardrobeModalContent({ force: true });
+  renderWardrobeModalContent({ force: true, snapshot: personas });
 }
 
 export function hasInlineWardrobeDraft() {
