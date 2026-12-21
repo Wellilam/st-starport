@@ -11,7 +11,8 @@ import { matchSearch } from '../core/text';
 import { ctx } from '../st/st';
 import { currentPresetName } from '../tools/cards/cards';
 import { activeConnection } from '../tools/model';
-import { openGlobal, openStarPortWorldbook, type GlobalTab } from '../ui/views';
+import { openGlobal, openStarPortWardrobe, openStarPortWorldbook, type GlobalTab } from '../ui/views';
+import { currentPersona } from '../st/personas';
 import { drawerByKey, openDrawers, sheetNoteElement, type DrawerKey } from './drawers';
 
 interface JumpSpec {
@@ -38,7 +39,7 @@ const DRAWER_JUMPS: Partial<Record<DrawerKey, JumpSpec>> = {
     tab: 'personas',
     label: '人设衣柜',
     icon: 'fa-shirt',
-    title: '打开星航台「人设衣柜」管理分组与时期快照',
+    title: '在星港衣柜中打开当前人设，管理分组、世界书和时期快照',
   },
   worldinfo: {
     tab: 'worlds',
@@ -66,6 +67,11 @@ const DRAWER_JUMPS: Partial<Record<DrawerKey, JumpSpec>> = {
   },
 };
 
+function openCurrentWardrobe(panel: HTMLElement | null): void {
+  const id = currentPersona() || panel?.querySelector<HTMLElement>('#user_avatar_block .avatar-container.selected[data-avatar-id]')?.dataset.avatarId;
+  openStarPortWardrobe(id || undefined);
+}
+
 function injectJumpButtons(): void {
   for (const [key, spec] of Object.entries(DRAWER_JUMPS) as [DrawerKey, JumpSpec][]) {
     const d = drawerByKey[key];
@@ -76,10 +82,15 @@ function injectJumpButtons(): void {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'stm-drawer-jump';
+    if (key === 'persona') btn.classList.add('stn-btn', 'stn-btn-small');
     btn.title = spec.title;
     btn.innerHTML = `<i class="fa-solid ${spec.icon} fa-fw" aria-hidden="true"></i><span>${spec.label}</span><i class="fa-solid fa-arrow-up-right-from-square stm-drawer-jump-arr" aria-hidden="true"></i>`;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (key === 'persona') {
+        openCurrentWardrobe(panel);
+        return;
+      }
       if (key === 'worldinfo') {
         const sel = document.querySelector<HTMLSelectElement>('#WorldInfo #world_editor_select');
         const picked = sel && sel.value !== '' ? sel.selectedOptions[0]?.textContent?.trim() : '';

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.3.js",
-  "css": "dist/style-3.7.3.css",
+  "js": "dist/entry-3.7.4.js",
+  "css": "dist/style-3.7.4.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.3",
+  "version": "3.7.4",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星港会记住每条 API 连接上次选用的模型，切回时自动恢复。点重连旁的「⋯」可保存为默认模型、编辑连接或另存副本。"
+  "stn_whats_new": "酒馆原生人设页恢复原有的列表、分页和编辑区，减少对第三方美化的影响。无论是否开启三栏，都能从星港标题栏一键打开当前人设的衣柜。扩展设置也整理到了一起，常用控件跟随星港主题，Luker 用户还可以从「扩展 → 其他设置」打开请求查看器。"
 }
