@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.13.js",
-  "css": "dist/style-3.7.13.css",
+  "js": "dist/entry-3.7.14.js",
+  "css": "dist/style-3.7.14.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.13",
+  "version": "3.7.14",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复关闭三栏后快捷回复重复显示的问题。启用输入与快捷回复后，按「在输入框上方显示快捷回复」开关决定是否收纳，保留单独设置的符号栏。"
+  "stn_whats_new": "星撰新增本卡工坊、悬浮球与小手机，优化预设导入和整卡审稿，API 连接页可直接调节 Gemini 思考并查看教程。"
 }
