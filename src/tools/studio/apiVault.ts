@@ -60,6 +60,7 @@ export interface ApiVaultEntry extends VertexSettings {
 }
 
 interface ConnectionMeta extends VertexSettings {
+  lastChoice?: { model: string; saved: string; binding: string };
   manualModels?: string[];
   group?: string;
   notes?: string;
@@ -204,6 +205,9 @@ function syncEntries(): void {
       ...(source === 'workers_ai' ? { workersAccountId: String(profile[mode === 'cc' ? 'workers_ai_account_id' : 'workers-ai-account-id'] ?? '') } : {}),
       notes: extra?.notes, tags: extra?.tags, updatedAt: extra?.updatedAt ?? 0, lastUsedAt: extra?.lastUsedAt,
     };
+    if (extra?.lastChoice && (extra.lastChoice.saved !== model || extra.lastChoice.binding !== modelBinding(entry))) {
+      delete extra.lastChoice;
+    }
     (mode === 'cc' ? chat : aux).push(entry);
   }
   // A profile can also be changed or deleted in the host's native connection manager.
@@ -623,7 +627,7 @@ async function nativeWriteTarget(mode: ApiMode, source: string) {
   list(); // Check before sending an explicitly supplied key to the host.
   function verify(entry: NativeProfile, profiles = list()) {
     const item = profiles.find(p => p.id === entry.id);
-    if (!item || item.name !== entry.name || item.mode !== mode || item.model !== entry.model ||
+    if (!item || item.name !== entry.name || resolveMode(item) !== mode || item.model !== entry.model ||
         resolveSource(item, mode) !== source || profileUrl(item, source, mode) !== profileUrl(entry, source, mode) ||
         item['secret-id'] !== entry['secret-id']) {
       throw new Error('酒馆原生连接库未读到这条配置，请检查连接管理器。');
@@ -651,6 +655,90 @@ async function nativeWriteTarget(mode: ApiMode, source: string) {
     }
   }
   return { cm, verify, persist };
+}
+
+// A profile may still be selected after the host changed endpoint or credentials.
+export function matchesLiveConnection(entry: ApiVaultEntry, live = getLiveApiState()): boolean {
+  return Boolean(entry.nativeProfileId && entry.nativeProfileId === manager()?.selectedProfile
+    && entry.source === live.source && modelEndpoint(entry.url) === modelEndpoint(live.url)
+    && metadata()?.detachedLiveList?.profileId !== entry.nativeProfileId);
+}
+
+export function connectionForModelPick(source: string): ApiVaultEntry | null {
+  // Quick switches can be used before the API library has ever been opened.
+  if (!manager()?.selectedProfile) return null;
+  if (!apiVaultLoaded.peek()) void ensureApiVaultLoaded().catch(() => {});
+  const entry = getActiveApiEntry();
+  return entry && entry.source === source && matchesLiveConnection(entry) ? entry : null;
+}
+
+/** StarPort remembers explicit global choices separately from the host profile used by other tools. */
+export function connectionModel(entry: ApiVaultEntry): string {
+  const choice = entry.nativeProfileId && metadata()?.profiles?.[entry.nativeProfileId]?.lastChoice;
+  return choice && choice.saved === entry.model && choice.binding === modelBinding(entry) ? choice.model : entry.model;
+}
+
+export function rememberConnectionModel(entry: ApiVaultEntry, model: string): void {
+  const active = getActiveApiEntry();
+  if (!entry.nativeProfileId || !active || active.nativeProfileId !== entry.nativeProfileId ||
+    active.model !== entry.model || modelBinding(active) !== modelBinding(entry) || !matchesLiveConnection(entry)) return;
+  const key = entry.apiKey || (entry.secretId && sessionKeys.get(entry.secretId));
+  if (!model || model.length > 512 || looksLikeServiceAccount(model) || model === entry.secretId ||
+    (key && model.includes(key)) || /(?:https?:\/\/|bearer\s|sk-[a-zA-Z0-9_-]{12,}|[\r\n])/i.test(model)) return;
+  const info = metadata(true)!.profiles[entry.nativeProfileId] ??= {};
+  if (model === entry.model) delete info.lastChoice;
+  else info.lastChoice = { model, saved: entry.model, binding: modelBinding(entry) };
+  ctx().saveSettingsDebounced();
+  apiLiveTick.value++;
+}
+
+/** A card override is temporary. Only the underlying global model belongs to the connection. */
+export function connectionModelToSave(live: { source: string; model: string }, held: boolean,
+  globalModel: { source: string; model: string } | null): string {
+  if (!held) return live.model;
+  return globalModel?.source === live.source ? globalModel.model : '';
+}
+
+export function saveConnectionModel(entry: ApiVaultEntry, value: string): Promise<void> {
+  return serializeMutation(async () => {
+    const model = value.trim();
+    if (!model || model.length > 512 || /[\r\n]/.test(model) || looksLikeServiceAccount(model) || model === entry.apiKey) {
+      throw new Error('请检查模型 ID，勿填入密钥或配置内容');
+    }
+    const { cm, verify, persist } = await nativeWriteTarget('cc', entry.source);
+    const profile = cm.profiles.find(p => p.id === entry.nativeProfileId);
+    if (!profile || manager() !== cm || ctx().mainApi !== 'openai' || !matchesLiveConnection(entry)
+      || resolveMode(profile) !== 'cc' || resolveSource(profile, 'cc') !== entry.source
+      || profileUrl(profile, entry.source, 'cc') !== entry.url || String(profile['secret-id'] ?? '') !== entry.secretId
+      || String(profile.model ?? '') !== entry.model) {
+      throw new Error('连接已变化，请重新选择连接后再保存模型。');
+    }
+    const previous = { ...profile };
+    const next: NativeProfile = { ...profile, model };
+    if (Array.isArray(profile.exclude) && profile.exclude.includes('model')) {
+      next.exclude = profile.exclude.filter(field => field !== 'model');
+    }
+    const info = metadata()?.profiles?.[profile.id];
+    const choice = info?.lastChoice;
+    if (info) delete info.lastChoice;
+    Object.assign(profile, next);
+    try {
+      verify(next);
+      await persist(next);
+    } catch (error) {
+      if (choice && info && !info.lastChoice) info.lastChoice = choice;
+      if (profile.model === model) {
+        if (Object.hasOwn(previous, 'model')) profile.model = previous.model;
+        else delete profile.model;
+      }
+      if (profile.exclude === next.exclude && next.exclude !== previous.exclude) profile.exclude = previous.exclude;
+      syncEntries();
+      throw error;
+    }
+    syncEntries();
+    verify(next);
+    queueProfileEvent('CONNECTION_PROFILE_UPDATED', previous, profile);
+  });
 }
 
 type SaveEntry = Omit<ApiVaultEntry, 'id' | 'updatedAt'> & { id?: string };
@@ -759,6 +847,8 @@ export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions =
       tags: input.tags?.filter(Boolean),
       updatedAt: Date.now(),
       lastUsedAt: state.profiles[id]?.lastUsedAt,
+      // syncEntries discards this if the binding or saved model changed.
+      lastChoice: previousMeta?.lastChoice,
       manualModels: manualModels.length ? manualModels : undefined,
       ...(vertex ? { vertexAuth: input.vertexAuth, vertexRegion: input.vertexRegion?.trim() } : {}),
       managed: true,
@@ -1145,6 +1235,8 @@ export async function switchNativeProfile(profileId: string, suppliedKey = '', e
     const c = ctx();
     if (!profile || resolveMode(profile) !== 'cc' || c.mainApi !== 'openai') return false;
     const entry = apiVaultEntries.value.find((item) => item.nativeProfileId === profileId);
+    const savedModel = String(profile.model ?? '').trim();
+    const model = entry && entry.model === savedModel ? connectionModel(entry) : savedModel;
     const managed = metadata()?.profiles?.[profileId]?.managed;
     const oai = c.chatCompletionSettings;
     let undoFields: (() => void) | undefined;
@@ -1186,7 +1278,7 @@ export async function switchNativeProfile(profileId: string, suppliedKey = '', e
         // Native profile commands can start model discovery before they reach their secret-id step.
         // Stage the target URL and credential together before allowing the host to connect.
         undoFields = stageManagedApiFields(oai, fields, def.keySel);
-        ensureModelOption(entry.source, entry.model);
+        ensureModelOption(entry.source, model);
         await selectNativeProfile(profile, false);
         selected = String(manager()?.selectedProfile ?? '') === profileId;
         if (!selected) throw new Error('酒馆未切换到所选连接');
@@ -1196,16 +1288,25 @@ export async function switchNativeProfile(profileId: string, suppliedKey = '', e
           dispatchValue(selector, value);
           oai[field] = value;
         }
-        if (entry.model) {
-          if (entry.source === 'custom') dispatchValue('#custom_model_id', entry.model);
-          dispatchValue(def.modelSel, entry.model);
-          oai[def.modelField] = entry.model;
+        if (model) {
+          if (entry.source === 'custom') dispatchValue('#custom_model_id', model);
+          dispatchValue(def.modelSel, model);
+          oai[def.modelField] = model;
         }
         document.querySelector<HTMLElement>('#api_button_openai')?.click();
       } else {
         await selectNativeProfile(profile, true);
         selected = String(manager()?.selectedProfile ?? '') === profileId;
         if (!selected) throw new Error('酒馆未切换到所选连接');
+        // Native /model can keep the previous site's ID when discovery hasn't finished.
+        const source = resolveSource(profile, 'cc');
+        if (model && entry?.source === source && oai?.chat_completion_source === source && isRegisteredApiSource(source, 'cc')
+          && (model !== savedModel || !(Array.isArray(profile.exclude) && profile.exclude.includes('model')))
+          && oai[def.modelField] !== model) {
+          if (source === 'custom') dispatchValue('#custom_model_id', model);
+          dispatchValue(def.modelSel, model);
+          oai[def.modelField] = model;
+        }
       }
       if (entry?.secretId && suppliedKey.trim() && !looksLikeServiceAccount(suppliedKey)) sessionKeys.set(entry.secretId, suppliedKey.trim());
       const state = metadata(true)!;

@@ -5,7 +5,7 @@ import { ctx, settings, toast, type Any } from '../../st/st';
 import { archiveVersion, presetNames, thumbnailUrl } from '../../tools/cards/cards';
 import { globalValue, heldByCard, presetModel, setCardItem, setGlobalModel, setPresetModel } from '../../tools/env/setup';
 import { stModelList, currentModel, modelsApply, presetBindsConnection, sameModel, withoutModelGuard, type ModelChoice } from '../../tools/model';
-import { apiLiveTick, apiModelHistory, ensureApiVaultLoaded, getActiveApiEntry, getLiveApiState, probeChatConfiguration } from '../../tools/studio/apiVault';
+import { apiLiveTick, apiModelHistory, ensureApiVaultLoaded, getActiveApiEntry, getLiveApiState, matchesLiveConnection, probeChatConfiguration } from '../../tools/studio/apiVault';
 import { getApiSourceMeta, getAvailableApiSources } from '../../tools/studio/apiSources';
 import { MvuApiConfigCard } from '../MvuApiConfigCard';
 import { openNativeDrawerFromSheet } from '../../shell/drawers';
@@ -33,7 +33,7 @@ function ModelPicker({ target, onClose, onUse, saving }: {
   const active = getActiveApiEntry();
   const sources = getAvailableApiSources('cc');
   const [source, setSource] = useState(target.kind === 'global' ? current.source : target.model?.source || current.source);
-  const [selected, setSelected] = useState(target.model?.source === source ? target.model.model : target.kind === 'global' ? current.model : '');
+  const [selected, setSelected] = useState(target.model?.source === source ? target.model.model : target.kind === 'global' && heldByCard('model') === null ? current.model : '');
   const [query, setQuery] = useState('');
   const live = source === current.source ? current : getLiveApiState(source);
   const [models, setModels] = useState(() => apiModelHistory(live, true).ids);
@@ -86,6 +86,7 @@ function ModelPicker({ target, onClose, onUse, saving }: {
     }
   }
 
+  const connection = target.kind === 'global' && active && matchesLiveConnection(active, current) ? active : undefined;
   function useModel() {
     if (!model || !source) return;
     onUse({ source, model });
@@ -99,12 +100,13 @@ function ModelPicker({ target, onClose, onUse, saving }: {
       <button type="button" disabled={!model || Boolean(busy) || saving} onClick={() => void probe('test')}>
         {busy === 'test' ? '测试中…' : '测试连通'}
       </button>
-      <button type="button" class="primary" disabled={!model || Boolean(busy) || saving} onClick={useModel}>
-        {saving ? '应用中…' : '使用模型'}
+      <button type="button" class="primary" data-stn-action="primary" disabled={!model || Boolean(busy) || saving} onClick={useModel}>
+        {saving ? '切换中…' : '使用模型'}
       </button>
     </>}>
     <div class="stm-api-v5-model-picker">
       <p class="stm-api-v5-muted">{[live.meta.label, live.url.replace(/^https?:\/\//, '')].filter(Boolean).join(' · ')}</p>
+      {connection && <small>下次切回「{connection.name}」时，星港会记住这次选择。</small>}
       {target.kind !== 'global' && <label class="stm-api-v5-field">服务来源
         <select value={source} disabled={Boolean(busy) || saving} onChange={(event) => {
           const next = event.currentTarget.value;
@@ -155,7 +157,8 @@ export function ApiModelsPage() {
   const [saving, setSaving] = useState(false);
   useEffect(() => { void ensureApiVaultLoaded(); }, []);
   const enabled = modelsApply();
-  const globalModel = enabled ? (globalValue('model') as ModelChoice | null) ?? currentModel() : null;
+  const globalModel = enabled ? (globalValue('model') as ModelChoice | null)
+    ?? (heldByCard('model') === null ? currentModel() : null) : null;
   const cards: Extract<ModelTarget, { kind: 'card' }>[] = (ctx().characters ?? []).flatMap((character: Any) => {
     const model = settings().profiles[character.avatar]?.model;
     return model ? [{ kind: 'card', name: String(character.name), avatar: String(character.avatar), model }] : [];

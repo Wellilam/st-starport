@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.2.js",
-  "css": "dist/style-3.7.2.css",
+  "js": "dist/entry-3.7.3.js",
+  "css": "dist/style-3.7.3.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.2",
+  "version": "3.7.3",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "统一星港常用控件，星撰新增前置破限词与工具参数，星绘支持共享 Vibe 和质量词库，聊天可查星忆召回，改进星轨视角与柏宝书接管。"
+  "stn_whats_new": "星港会记住每条 API 连接上次选用的模型，切回时自动恢复。点重连旁的「⋯」可保存为默认模型、编辑连接或另存副本。"
 }

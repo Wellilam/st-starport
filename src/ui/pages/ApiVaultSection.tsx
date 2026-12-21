@@ -1,3 +1,4 @@
+import { MoreMenu, type MoreItem } from '../Menu';
 import { NaiConnectionLibrary } from './NaiConnections';
 import { useEffect, useState } from 'preact/hooks';
 import { sharedUrl } from '../../tools/studio/sharedApi';
@@ -8,7 +9,7 @@ import { apiAddressLabel, scanPluginApis, type ScannedApi } from '../../tools/st
 import {
   apiLiveTick, apiVaultEntries, applyApiVaultEntry, auxiliaryApiEntries, deleteApiVaultEntries, listNaiConnections,
   canApplyApiEntryWithoutKey, ensureApiVaultLoaded, getActiveApiEntry, getApiDeletionBlocks, getApiDeletionSnapshotWarnings, getApiLibrarySort, getApiSourceMeta, getLiveApiSecretId, getLiveApiState, readApiEntryKey,
-  inferApiGroup, isLukerApiHost, legacyApiEntries, migrateLegacyApiEntries, reconnectLiveApi, saveApiVaultEntry, setApiLibrarySort,
+  connectionModel, connectionModelToSave, matchesLiveConnection, saveConnectionModel, inferApiGroup, isLukerApiHost, legacyApiEntries, migrateLegacyApiEntries, reconnectLiveApi, saveApiVaultEntry, setApiLibrarySort,
   type ApiLibrarySort, type ApiMode, type ApiVaultEntry,
 } from '../../tools/studio/apiVault';
 import { openNativeDrawerFromSheet } from '../../shell/drawers';
@@ -79,7 +80,7 @@ export function ApiVaultSection(props: VaultProps) {
   const groupNames = [...new Set(entries.map((entry) => entry.group).filter(Boolean))];
   const q = query.trim().toLocaleLowerCase();
   const filtered = entries.filter((entry) => (!group || entry.group === group)
-    && [entry.name, entry.model, entry.url, entry.group, ...(entry.tags ?? [])].join(' ').toLocaleLowerCase().includes(q));
+    && [entry.name, entry.model, chat && !libraryOnly ? connectionModel(entry) : null, entry.url, entry.group, ...(entry.tags ?? [])].join(' ').toLocaleLowerCase().includes(q));
   if (sort === 'name') filtered.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   if (sort === 'recent') filtered.sort((a, b) => (b.lastUsedAt ?? b.updatedAt) - (a.lastUsedAt ?? a.updatedAt));
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -142,12 +143,32 @@ export function ApiVaultSection(props: VaultProps) {
     }
   }
 
-  function saveCurrent() {
+  const currentModel = connectionModelToSave(live, hold !== null, libraryOnly ? null : props.globalModel);
+
+  const actions: MoreItem[] = [];
+  if (active) {
+    if (currentModel && currentModel !== active.model && matchesLiveConnection(active, live)) {
+      actions.push({ icon: 'fa-floppy-disk', intent: 'save', text: '保存为默认模型', onClick: () => void run(async () => {
+        await saveConnectionModel(active, currentModel);
+        toast('success', `已更新「${active.name}」的默认模型`);
+      }) });
+    }
+    actions.push(
+      { icon: 'fa-pen', text: '编辑连接', onClick: () => setDialog({ type: 'edit', entry: active }) },
+      { icon: 'fa-copy', intent: 'save', text: '另存副本', onClick: saveCopy },
+    );
+  }
+
+  function saveCopy() {
     void run(async () => {
       const secretId = await getLiveApiSecretId(live.source);
+      const now = getLiveApiState();
+      if (now.source !== live.source || now.url !== live.url || active?.id !== getActiveApiEntry()?.id) {
+        throw new Error('当前连接已变化，请重新保存。');
+      }
       setDialog({ type: 'edit', entry: {
         name: active ? `${active.name} (副本)` : `${live.meta.short} · ${live.model || '当前接口'}`,
-        source: live.source, model: live.model, url: live.url,
+        source: live.source, model: currentModel, url: live.url,
         group: active?.group || inferApiGroup(live.source, live.model, ''),
         secretId, vertexAuth: live.vertexAuth, vertexRegion: live.vertexRegion,
         apiKey: live.apiKey, azureDeployment: live.azureDeployment, azureApiVersion: live.azureApiVersion, workersAccountId: live.workersAccountId,
@@ -186,7 +207,9 @@ export function ApiVaultSection(props: VaultProps) {
           <button data-stn-intent="connect" type="button" disabled={!chatEnabled || busy || reconnecting} onClick={() => void reconnect()}>
             {reconnecting ? '连接中…' : '↻ 重连'}
           </button>
-          <button data-stn-intent="save" type="button" disabled={!chatEnabled || busy} onClick={saveCurrent}>存当前</button>
+          {active && chatEnabled
+            ? <MoreMenu anchored title={active.name} items={actions} disabled={busy} />
+            : <button data-stn-intent="save" type="button" disabled={!chatEnabled || busy} onClick={saveCopy}>存当前</button>}
         </div>
       </div>
       {connectionResult && <p class={`stm-api-v5-feedback ${connectionResult.error ? 'is-error' : 'is-success'}`}
@@ -246,12 +269,13 @@ export function ApiVaultSection(props: VaultProps) {
       {!visible.length && <p class="stm-api-v5-empty">{entries.length ? '没有匹配的连接' : '还没有连接配置'}</p>}
       {visible.map((entry) => {
         const current = chat && active?.id === entry.id;
+        const model = chat && !libraryOnly ? connectionModel(entry) : entry.model;
         return <div key={entry.id} data-stn-frame={current ? 'focus' : undefined} class={`stm-api-v5-row ${current ? 'is-current' : ''}`}>
           <Plug active={current} />
           <button type="button" class="stm-api-v5-info stm-api-v5-row-button" disabled={!writable || busy}
             onClick={() => editingList ? !current && toggle(entry.id)
               : chat && !libraryOnly ? void run(() => selectConnection(entry)) : setDialog({ type: 'edit', entry })}>
-            <b>{entry.name}</b><small>{[entry.model, entry.group].filter(Boolean).join(' · ')}</small>
+            <b>{entry.name}</b><small>{[model, entry.group].filter(Boolean).join(' · ')}</small>
           </button>
           {current && <span class="stm-api-v5-active">使用中</span>}
           {editingList
