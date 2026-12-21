@@ -174,6 +174,10 @@ export function GeneralSettingsPage({
       <div class="stn-page-cols">
         <div class="stn-page-group">
           <Section bookmark title="快捷入口设置" hint="管理星港布局、输入栏和酒馆原生入口">
+            {document.getElementById('astra-xingzai-panel') && (
+              <NavRow title="Astra 设置中心" sub="模型连接、后台任务和星仔授权"
+                onClick={() => window.dispatchEvent(new Event('astra:open-settings'))} />
+            )}
             <CheckRow
               label="三栏界面"
               detail="开启星港三栏布局，关闭后切回酒馆原版界面。"

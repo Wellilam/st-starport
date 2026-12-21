@@ -212,7 +212,7 @@ export async function openCharacter(it: CharItem): Promise<void> {
   try {
     if (it.kind === 'group') {
       await openGroup(it.ref);
-    } else if ((String(c.characterId) !== it.ref || c.groupId) && canSwitchChat()) {
+    } else if ((String(c.characterId) !== it.ref || c.groupId) && canSwitchChat('single')) {
       await c.selectCharacterById(Number(it.ref));
     }
   } catch (e) {

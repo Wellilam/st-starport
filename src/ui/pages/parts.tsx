@@ -22,7 +22,7 @@ import {
   type CardInfo,
   type ExtStatus,
 } from '../../tools/cards/cards';
-import { Chip } from '../common';
+import { ActionFeedback, Chip } from '../common';
 import { SourceLine } from '../SourceEditor';
 import { sourceFor, sourcesTick, updateSource, type SourceKind } from '../../tools/sources';
 import { openDrawer, openNativeDrawerFromSheet } from '../../shell/drawers';
@@ -179,7 +179,7 @@ export function inputValue(e: Event): string {
 export async function withCardOpen(info: CardInfo, then: () => void | Promise<void>): Promise<void> {
   if (currentCharacter()?.avatar !== info.avatar) {
     const target = findChar(info.avatar);
-    if (!target || !canSwitchChat()) return;
+    if (!target || !canSwitchChat('single')) return;
     closeSheet();
     await ctx().selectCharacterById(target.chid);
     if (currentCharacter()?.avatar !== info.avatar) return;
@@ -403,7 +403,7 @@ export function CardActionsMenu({ info, onAvatarRotation, inline }: {
 
 export function CardInlineEditor({ info, onClose, original }: { info: CardInfo; onClose: () => void; original?: boolean }) {
   const char = findChar(info.avatar)?.char;
-  if (!char || char.shallow) return <div class="stm-card-desc-editor" role="status">正在加载角色设定…</div>;
+  if (!char || char.shallow) return <div class="stm-card-desc-editor"><ActionFeedback tone="loading" text="正在加载角色设定…" /></div>;
   return <CardEditableForm key={info.avatar} original={original} info={info} onClose={onClose} fields={readCharEditableFields(char)} />;
 }
 

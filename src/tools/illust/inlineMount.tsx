@@ -1288,13 +1288,17 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
   const syncBtnState = (el: HTMLElement) => {
     el.dataset.mesid = String(mesId);
     const busy = Boolean(generatingFloors.value[mesId]);
+    const failed = Boolean(floorErrors.value[mesId]);
     el.classList.toggle('is-busy', busy);
+    el.classList.toggle('is-error', failed && !busy);
     el.classList.toggle('fa-palette', !busy);
     el.classList.toggle('fa-spinner', busy);
     el.classList.toggle('fa-spin', busy);
     el.title = busy
       ? `第 #${mesId} 楼：${generatingFloors.value[mesId]}（点击立即停止）`
-      : `为第 #${mesId} 楼手动生成插图`;
+      : failed
+        ? `第 #${mesId} 楼提词失败（点击重试）`
+        : `为第 #${mesId} 楼手动生成插图`;
     el.setAttribute('aria-label', el.title);
   };
 
@@ -1319,7 +1323,8 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
       cancelFloorGeneration(id);
       return;
     }
-    void generateIllustrationForMessage(id);
+    if (floorErrors.value[id]) void retryFloorIllustration(id);
+    else void generateIllustrationForMessage(id);
   });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -1920,6 +1925,13 @@ export function installIllustChatIntegration(): void {
     };
     setTimeout(() => attempt(), 260);
   }
+
+  es?.on('astra_offline_reply', (message: Any) => {
+    const chat = ctx().chat;
+    if (message.extra?.astraOffline && chat.at(-1) === message) {
+      scheduleAutoIllustForReply(chat.length - 1, 'normal', 'received');
+    }
+  });
 
   if (et.MESSAGE_RECEIVED) {
     es?.on(et.MESSAGE_RECEIVED, (mesId: unknown, type: unknown) => {

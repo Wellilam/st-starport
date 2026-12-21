@@ -22,6 +22,7 @@ import { ctx, currentCharacter, saveSettings, settings, confirmText, toast } fro
 import { openPanel, panelOpen } from '../ui/Panel';
 import { openFloorCatalog } from '../ui/FloorCatalogDialog';
 import { useLazyComponent, useLazyState } from '../ui/LazyMount';
+import { ActionFeedback } from '../ui/common';
 import { isStarPortTileActive, resolveStarPortRouteForDrawer, type RoutableDrawerKey } from '../core/topbarRoute';
 import { DRAWERS, drawerButtonHandlers, extButtonHandlers, extDrawers, openDrawer, openDrawers, openExt, type DrawerKey } from './drawers';
 import { ToolboxButton } from './EnvStatus';
@@ -72,6 +73,7 @@ import {
   shortSaveName,
   recentChats,
   recentLoading,
+  recentTask,
   shortTime,
   timeGroup,
   togglePinnedChat,
@@ -247,6 +249,8 @@ function recentMenu(r: RecentChat, anchor: HTMLElement): void {
 
 function RecentRow({ r, current }: { r: RecentChat; current: boolean }) {
   void chatNotesTick.value;
+  const task = recentTask(r);
+  const status = task?.unread ? '已回复' : task?.state === 'running' ? '生成中' : task?.state === 'failed' ? '生成失败' : '';
   const alias = getChatAlias({ avatar: r.avatar, group: r.group, chatId: r.chatId });
   return (
     <div class="stn-recent-item">
@@ -256,7 +260,8 @@ function RecentRow({ r, current }: { r: RecentChat; current: boolean }) {
         <span class="stn-recent-line1">
           <span class="stn-recent-name">{r.name}</span>
           {alias && <span class="stm-recent-alias-tag" title={`存档备注：${alias}`}>{alias}</span>}
-          <span class="stn-recent-time">{shortTime(r.time)}</span>
+          {status ? <span class="stn-recent-task" data-state={task?.state} aria-label={task?.unread ? '已回复，未读' : status}>{status}</span>
+            : <span class="stn-recent-time">{shortTime(r.time)}</span>}
         </span>
         <span class="stn-recent-preview">{r.preview || alias || prettyChatName(r.chatId, r.name)}</span>
       </span>
@@ -737,7 +742,9 @@ function LeftColumn() {
 
         {searching ? (Results
           ? <Results query={query} onDone={() => { setQ(''); if (phone) setNavOpen(false); }} />
-          : <div class="stn-recent">{error ? <button type="button" onClick={retry}>重新载入搜索</button> : '正在加载搜索…'}</div>
+          : <div class="stn-recent">{error
+            ? <ActionFeedback tone="error" text="搜索加载失败" onRetry={retry} />
+            : <ActionFeedback tone="loading" text="正在加载搜索…" />}</div>
         ) : <>
         {/* 书架主入口 + 随机抽卡 */}
         <nav class="stm-left-nav stm-master-nav" aria-label="角色书架">

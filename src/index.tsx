@@ -6,7 +6,8 @@ import { installFloatingQr } from './tools/floatingQr';
  * Views (see ui/views.ts): 信息流 / 变量 live in the right-side dock; 这张卡 / 全局 / 维护 open as
  * large overlays when the three-column shell is active, and as dock tabs otherwise.
  */
-import { installOrbit } from './tools/orbit';
+import { installOrbit, readOrbit, stamp as orbitStamp } from './tools/orbit';
+import { playerMemories, surfacedFloors } from './core/playerClues';
 import { installThemeExtras } from './look/themeExtras';
 import { installChatGuard } from './st/chatGuard';
 import { installUploadProgress } from './st/upload';
@@ -117,11 +118,13 @@ import { installPerfEngine } from './tools/perfEngine';
 import { installDeleteScrollGuard, lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from './tools/deleteScrollGuard';
 import { installChatVision } from './tools/chatVision';
 import { installComposer } from './tools/composer';
+import { installMemoryProgress } from './tools/starmem/progress';
 import { installFullscreenSync } from './ui/browserFullscreen';
 import { closeFloorCatalog, exitPureReading, floorCatalogOpen, installReadingExperience, openFloorCatalog, PureReadingHost, pureReadingActive } from './ui/FloorCatalogDialog';
 import { installPersonaWeaverAutoWatch } from './tools/studio/personaWeaver';
 import { PersonaWeaverAutoConfirmHost } from './ui/pages/PersonaWeaverPage';
-import { installStarMemRuntime } from './tools/starmem/engine';
+import { installStarMemRuntime, isStarMemActiveNow, playerArchive, starMemStaleFromFloor, starMemRecallDebug, starMemTick } from './tools/starmem/engine';
+import { requestedModelsTab, openStarPortSettings } from './ui/views';
 
 const loadImportDialog = () => import('./ui/ImportDialog');
 const loadNaiInspector = () => import('./ui/NaiInspectorDialog');
@@ -594,7 +597,11 @@ async function init(): Promise<void> {
   });
   // Older call sites still name the former pages.
   installFlowCapture();
-  installUsage();
+  installUsage(() => {
+    // 包括本卡单独启停，切换时不必等下一次生成。
+    starMemTick.value;
+    return isStarMemActiveNow() ? starMemRecallDebug.value?.injectedRecallKeys : null;
+  });
   installTTBackdrop();
   installKeep();
   installVarsWatch();
@@ -663,6 +670,22 @@ async function init(): Promise<void> {
   // Debug handle & public gallery compatibility bridge (e.g. ST-Bai-Discord-Gallery & private edition slot)
   const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openStarMemory, openStarOrbit, openStarWriter, openFloorCatalog, setShellEnabled, reloadChatSafe };
   const starMapBridge = {
+    openConnections() {
+      requestedModelsTab.value = 'connections';
+      openGlobal('models', { asSheet: true });
+    },
+    openInterfaceSettings: () => openStarPortSettings(undefined, { asSheet: true }),
+    openMemorySettings: () => openStarMemory('settings'),
+    openOrbitSettings: () => openStarOrbit('', 'settings'),
+    playerMemories() {
+      if (!isStarMemActiveNow()) throw new Error('当前聊天未开启星忆。');
+      const archive = playerArchive();
+      if (!archive) throw new Error('星忆正在核对当前对话，请稍后再查。');
+      return playerMemories(archive, ctx().name1, starMemStaleFromFloor.value);
+    },
+    surfacedFloors() {
+      return surfacedFloors(readOrbit(), orbitStamp);
+    },
     get version() {
       return installedVersion() || '3.0.2';
     },
@@ -772,6 +795,7 @@ async function init(): Promise<void> {
   safeInstall('ttsChatIntegration', installTtsChatIntegration);
   safeInstall('personaWeaverAutoWatch', installPersonaWeaverAutoWatch);
   safeInstall('starMemRuntime', installStarMemRuntime);
+  safeInstall('starMemProgress', installMemoryProgress);
   window.addEventListener('stm:open-persona-weaver', ((ev: CustomEvent<{ avatarId?: string }>) => {
     openStarPortPersonaWeaver(ev.detail?.avatarId, 'user', { asSheet: true });
   }) as EventListener);

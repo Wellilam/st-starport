@@ -58,7 +58,7 @@ export async function stModule(url: string): Promise<Any | null> {
  * 酒馆的 openGroupChat 只在已经选中这个群时换聊天，不会选中群，所以先用 openGroupById 选中群。
  */
 export async function openGroup(groupId: string, chatId?: string): Promise<void> {
-  if (!canSwitchChat()) return;
+  if (!canSwitchChat('group')) return;
   const c = ctx();
   if (String(c.groupId ?? '') !== groupId) {
     const gc = await stModule('/scripts/group-chats.js');
@@ -107,11 +107,42 @@ export function charaFileName(avatar: string | undefined): string {
   return (avatar ?? '').replace(/\.[^/.]+$/, '');
 }
 
-/** 正在生成回复，或有消息正在编辑（编辑框还没保存）。 */
-/**
- * 正在生成回复时，酒馆不让换卡、换群（什么也不做，也不提示）。工具箱换聊天前先问一句，没法换就告诉玩家。
- */
-export function canSwitchChat(): boolean {
+export interface ChatTask {
+  id: string;
+  avatar: string;
+  chatId: string;
+  state: 'running' | 'completed' | 'failed';
+  unread: boolean;
+}
+
+interface ChatTaskHost {
+  switchState(): 'idle' | 'saving' | 'editing' | 'managed' | 'busy';
+  subscribe(listener: (tasks: readonly ChatTask[]) => void): () => void;
+}
+
+let taskHost: ChatTaskHost | undefined;
+
+export async function watchChatTasks(listener: (tasks: readonly ChatTask[]) => void): Promise<void> {
+  const host = (globalThis as { __ASTRA_HOST__?: {
+    hasCapability(feature: string): boolean;
+    getChatTasks(): Promise<ChatTaskHost>;
+  } }).__ASTRA_HOST__;
+  if (!host?.hasCapability('chat-tasks')) return;
+  taskHost = await host.getChatTasks();
+  taskHost.subscribe(listener);
+}
+
+/** 只有宿主已接手的单聊可以边生成边切换到其他单聊。 */
+export function canSwitchChat(target: 'single' | 'group'): boolean {
+  if (taskHost) {
+    const state = taskHost.switchState();
+    if (state === 'idle' || (state === 'managed' && target === 'single')) return true;
+    if (state === 'editing') toast('info', '请先保存或取消正在编辑的消息。');
+    else if (state === 'saving') toast('info', '正在保存聊天，请稍后再切换。');
+    else if (state === 'managed') toast('info', '回复生成中，暂时只能切换到其他单聊。');
+    else toast('info', '回复还在生成，请稍后再切换聊天。');
+    return false;
+  }
   const stop = document.getElementById('mes_stop');
   if (!stop || getComputedStyle(stop).display === 'none') return true;
   toast('info', '回复还在生成，写完才能换聊天。想马上换，先点停止。');
@@ -336,6 +367,8 @@ export interface StylePreset {
   /** 首次加入本地画风库的时间，旧记录按原库顺序排列。 */
   addedAt?: number;
   id: string;
+  /** Stable upstream reference, independent of local renaming and copy IDs. */
+  catalogRef?: string;
   name: string;
   /** 给人看的简明中文风格说明（展示在卡片副标题，避免糊一脸英文 Tag） */
   descZh?: string;
@@ -444,6 +477,7 @@ export interface IllustConfig {
   autoGenerate: boolean;
   /** 手动临时暂停自动生图（保持 autoGenerate 开启状态，但收到新回复时暂不自动触发，一键即可恢复） */
   autoGeneratePaused?: boolean;
+  autoDirectorThinking?: boolean;
   trackOutfits?: boolean;
   placement: 'inline' | 'bottom';
   backend: IllustBackendId;

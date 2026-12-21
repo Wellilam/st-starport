@@ -137,7 +137,7 @@ export function drawerButtonHandlers(key: DrawerKey): { onPointerDown: () => voi
 
 // ------------------------------------------------ title bar + close ---
 
-/** 人设抽屉在两种布局下共用一个标题栏，其他抽屉仅在三栏模式显示。 */
+/** Give every managed drawer a sticky title bar with a × (hidden by CSS when the shell is off). */
 function injectHeaders(): void {
   for (const d of DRAWERS) {
     const node = el(d);

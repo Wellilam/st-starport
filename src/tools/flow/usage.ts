@@ -436,6 +436,7 @@ function liveCost(g: Gen): number | null {
 // --------------------------------------------------------- 星航状态栏那一行 ---
 
 const LIVE = 'stn-gen';
+let recallLabel = '';
 let bottomFloor: number | null = null;
 
 /** 移除最新楼层的重复统计，并给刚变成历史楼层的回复补回头部。 */
@@ -600,7 +601,7 @@ function paintRow(): void {
     row = document.createElement('div');
     row.className = LIVE;
     row.setAttribute('role', 'status');
-    row.innerHTML = '<i class="stn-gen-bird fa-solid fa-compass" aria-hidden="true"></i><button type="button" class="stn-recall-link">星忆召回</button><span></span>';
+    row.innerHTML = '<i class="stn-gen-bird fa-solid fa-compass" aria-hidden="true"></i><span></span>';
   }
   // 酒馆随后才把玩家刚发的消息、AI 这一楼加进来，所以每次都确认小鸟紧跟在最后一条消息后面。
   // 不抢「最后一个」：别的插件也会往聊天最后放东西（贴底用的空元素、输入中提示），抢的话每秒互相挤一次
@@ -615,7 +616,18 @@ function paintRow(): void {
   }
   alignUsageRow(row, lastMes);
   if (row.dataset.s !== state) row.dataset.s = state;
-  updateStatusText(row.lastElementChild!, text);
+  updateStatusText(row.querySelector(':scope > span')!, text);
+  const link = row.querySelector<HTMLButtonElement>('.stn-recall-link');
+  if (owner !== null && recallLabel) {
+    const button = link ?? document.createElement('button');
+    if (!link) {
+      button.type = 'button';
+      button.className = 'stn-recall-link';
+      button.title = '查看星忆最近一轮召回明细';
+      row.append(button);
+    }
+    if (button.textContent !== recallLabel) button.textContent = recallLabel;
+  } else link?.remove();
   setBottomFloor(owner);
   slow('星航状态栏那一行', t0);
 }
@@ -737,17 +749,26 @@ export function watchUsageLayout() {
   });
 }
 
-export function installUsage(): void {
+export function installUsage(recallKeys: () => readonly string[] | null | undefined): void {
   installPaperCompanion();
   wrapFetch();
   const c = ctx();
   const es = c.eventSource;
   const et = c.eventTypes;
   document.body.classList.add('stn-usage');
+  const syncRecall = () => {
+    const keys = recallKeys();
+    const label = keys === null ? '' : keys ? `召回 ${new Set(keys).size} 条` : '召回';
+    if (label === recallLabel) return;
+    recallLabel = label;
+    untracked(paintRow);
+  };
+  effect(syncRecall);
   installFloorDisplay(() => { renderAll(); usageTick.value++; });
   es.on(et.CHAT_CHANGED, () => {
     cur = null;
     stopTicker();
+    syncRecall();
     paintRow();
   });
   es.on(et.GENERATION_STARTED, onStart);
@@ -778,12 +799,22 @@ export function installUsage(): void {
   }
   // 消息放进聊天时画上那一行：换聊天、「显示更多」，还有别的插件或 TT 把滚出去的楼层拿掉又放回来（不发事件）
   const chatEl = document.getElementById('chat');
+  let rowFrame = 0;
   if (chatEl) new MutationObserver((list) => {
     const isMessage = (n: Node): n is Element => n instanceof Element && n.matches('.mes[mesid]');
+    let needsRow = list.some(r => Array.from(r.removedNodes).some(isMessage));
+    const last = (ctx().chat?.length ?? 0) - 1;
     for (const r of list) for (const n of r.addedNodes) {
-      if (isMessage(n)) renderOne(Number(n.getAttribute('mesid')), n);
+      if (!isMessage(n) || n.parentElement !== chatEl) continue;
+      const id = Number(n.getAttribute('mesid'));
+      renderFloor(id, n);
+      if (id === last) needsRow = true;
     }
-    if (list.some((r) => Array.from(r.removedNodes).some(isMessage))) paintRow();
+    // Measure the bottom row once, after the host and extension observers finish writing.
+    if (needsRow && !rowFrame) rowFrame = requestAnimationFrame(() => {
+      rowFrame = 0;
+      paintRow();
+    });
   }).observe(chatEl, { childList: true });
   // 在酒馆「用户设置」里调整楼层信息时同步刷新。
   window.jQuery?.(document).on('input', '#mesIDDisplayEnabled, #messageTimestampsEnabled, #messageTimerEnabled, #messageTokensEnabled', () => setTimeout(() => { renderAll(); usageTick.value++; }, 0));

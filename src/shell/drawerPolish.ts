@@ -9,10 +9,10 @@ import { bindSearchInput } from '../core/searchInput';
  */
 import { matchSearch } from '../core/text';
 import { ctx } from '../st/st';
+import { currentPersona } from '../st/personas';
 import { currentPresetName } from '../tools/cards/cards';
 import { activeConnection } from '../tools/model';
 import { openGlobal, openStarPortWardrobe, openStarPortWorldbook, type GlobalTab } from '../ui/views';
-import { currentPersona } from '../st/personas';
 import { drawerByKey, openDrawers, sheetNoteElement, type DrawerKey } from './drawers';
 
 interface JumpSpec {

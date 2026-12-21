@@ -32,7 +32,7 @@ beforeEach(()=>{
   host.chat.length=0;
   host.eventSource.on.mockClear();
   installFlowCapture();
-  installUsage();
+  installUsage(() => null);
 });
 afterEach(async()=>{
   await emit('CHAT_CHANGED');

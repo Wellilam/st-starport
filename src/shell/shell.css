@@ -487,6 +487,12 @@ button.stn-ver.new:hover { background: color-mix(in srgb, var(--stnd-text1, #888
 .stn-recent-avatar { width: 32px; height: 32px; flex-shrink: 0; border-radius: 50%; object-fit: cover; }
 .stn-recent-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .stn-recent-line1 { display: flex; align-items: baseline; gap: 6px; }
+.stn-recent-task { flex: none; font-size: 12px; color: var(--stnd-accent-ink, var(--stnd-accent)); }
+.stn-recent-task[data-state="completed"]::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 4px;
+  border-radius: 50%; vertical-align: 2px; background: currentColor;
+}
+.stn-recent-task[data-state="failed"] { color: var(--stnd-danger, var(--stnd-text2)); }
 .stn-recent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .stn-recent-time { flex-shrink: 0; font-size: 11px; color: var(--stnd-text3, #6b707a); }
 .stn-recent-preview {
