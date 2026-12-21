@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.7.js",
-  "css": "dist/style-3.7.7.css",
+  "js": "dist/entry-3.7.8.js",
+  "css": "dist/style-3.7.8.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.7",
+  "version": "3.7.8",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "优化 TRT 返回、长聊天和大角色库。人设页保留酒馆原生列表与分页，恢复扩展表单和翻译排版。关闭三栏后性能优化默认继续生效，可在「扩展 → 星港」单独关闭。普通酒馆恢复首次加载楼层限制和手机流式限帧，保留酒馆原有设置。"
+  "stn_whats_new": "修复关闭三栏后星忆聊天进度不显示的问题。两种界面都遵循星忆的「聊天输入框上方显示进度」开关，任务结束自动收起。"
 }
