@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.10.js",
-  "css": "dist/style-3.7.10.css",
+  "js": "dist/entry-3.7.11.js",
+  "css": "dist/style-3.7.11.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.10",
+  "version": "3.7.11",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘支持批量删除画风和按发布者筛选星渊配方，常规设置新增 Gemini 思考调节与正文篇幅核对。"
+  "stn_whats_new": "优化进卡、世界书、模型与 API、衣柜和角色分类。修复柏宝绘同名卡外貌串写。保留 3.7.10 的画风批量删除、星渊发布者筛选、Gemini 思考调节和正文篇幅核对。"
 }
