@@ -9,7 +9,7 @@ import { hostWindow, virtualChat } from '../../tools/hostPerf';
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_THINK_TAGS, parseThinkTags, prefixTag } from '../../core/think';
-import { shellOn, setShellEnabled } from '../../shell/Shell';
+import { shellOn, shellActivation, setShellEnabled } from '../../shell/Shell';
 import { nativeDrawersOn, setNativeDrawersEnabled } from '../../shell/nativeMode';
 import { compass, setCompassEnabled } from '../../shell/compassSettings';
 import { ctx, scheduleReloadChatSafe, saveSettings, settings, toast, type Any } from '../../st/st';
@@ -87,6 +87,8 @@ export function GeneralSettingsPage({
   const [nativeUsage, setNativeUsage] = useState(() => settings().recordNativeUsage === true);
   void chatOptionRevision.value;
   const autoWorld = chatOption('autoImportWorld', shellOn.value);
+  const [autoPersona, setAutoPersona] = useState(() =>
+    ctx().extensionSettings?.['st-persona-wardrobe']?.autoSwitchOnCharacterChat === true);
   const [switchToast, setSwitchToast] = useState(() => Boolean(settings().toastOnCardSwitch));
   const [paraMode, setParaMode] = useState<ParaEditTrigger>(() => getParaEditTrigger());
   const thinkOn = chatOption('thinkFold', shellOn.value);
@@ -192,7 +194,7 @@ export function GeneralSettingsPage({
               label="三栏界面"
               detail="关闭后还原酒馆顶栏、输入栏和楼层布局。可从魔法棒继续打开星港工具。"
               checked={shellOn.value}
-              onChange={setShellEnabled}
+              onChange={on => setShellEnabled(on, '星港常规设置')}
             />
             <label class="stn-field">
               <span class="stn-field-label">快捷入口打开方式</span>
@@ -211,6 +213,12 @@ export function GeneralSettingsPage({
               checked={compass.value.enabled}
               onChange={setCompassEnabled}
             />
+            <details class="stn-shell-diagnostics">
+              <summary>界面诊断</summary>
+              <small id="stn_shell_activation">{shellActivation.value
+                ? '本页最近开启三栏的来源 · ' + shellActivation.value
+                : '本页尚未开启三栏。'}</small>
+            </details>
             <FloatingQrSettings />
             <NavRow title="输入与快捷回复" sub="设置输入框旁的固定按钮、发图片、常用符号与快捷回复" onClick={() => openComposer('设置')} />
             <NavRow
@@ -222,6 +230,17 @@ export function GeneralSettingsPage({
           </Section>
 
           <Section title="角色切换与自动应用" hint="管理打开角色卡时的世界书导入与专属配置提示">
+            <CheckRow
+              label="人设衣柜自动切换"
+              detail="Luker 新聊天只有一个匹配人设时自动切换，不改已锁定的存档。其他酒馆仅提示匹配的人设。"
+              checked={autoPersona}
+              onChange={on => {
+                const wardrobe = (ctx().extensionSettings['st-persona-wardrobe'] ??= {});
+                wardrobe.autoSwitchOnCharacterChat = on;
+                setAutoPersona(on);
+                saveSettings();
+              }}
+            />
             <CheckRow
               label="自动导入角色卡内置世界书"
               detail="切换角色时自动导入并绑定卡内世界书（不会覆盖已有的同名世界书）"

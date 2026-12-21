@@ -269,7 +269,7 @@ function addMenuButton(): boolean {
   shell.addEventListener('click', () => {
     dismissBlockingHostOverlays();
     if (shellOn.value) void leaveShell();
-    else setShellEnabled(true);
+    else setShellEnabled(true, '魔法棒菜单');
   });
   menu.append(item, paint, shell);
   return true;
@@ -392,7 +392,7 @@ function addSettingsDrawer(): boolean {
   };
   const lookCb = bind('stn_look_switch', () => lookOn.value, (v) => { if (v) void useBuiltInLook(); else setLook(false); });
   lookOn.subscribe((v) => { lookCb.checked = v; });
-  const shellCb = bind('stn_shell_switch', () => shellOn.value, (v) => setShellEnabled(v));
+  const shellCb = bind('stn_shell_switch', () => shellOn.value, (v) => setShellEnabled(v, '扩展设置'));
   shellOn.subscribe((v) => { shellCb.checked = v; lookCb.closest('label')?.toggleAttribute('hidden', !v); });
   const nativeCb = bind('stn_native_drawers', () => nativeDrawersOn.value, (v) => setNativeDrawersEnabled(v));
   nativeDrawersOn.subscribe((v) => { nativeCb.checked = v; });
@@ -555,6 +555,10 @@ function installTauriTavernBackBridge(): void {
       const close = Array.from(document.querySelectorAll<HTMLElement>('.stm-rsp-modal-head > .stn-titlebar-x')).at(-1);
       if (close) { close.click(); return true; }
     }
+    // These overlays can be launched from an independent workbench. Close
+    // the visible child before popping the page or delegating to the host.
+    if (charFolderModalState.peek().open) { closeCharFolderManager(); return true; }
+    if (gachaOpen.peek()) { closeGacha(); return true; }
     if (compass.peek().enabled && dismissCompass()) return true;
     const menuBack = handleHubMenuBack(prev);
     if (menuBack !== undefined) return menuBack;
@@ -564,8 +568,6 @@ function installTauriTavernBackBridge(): void {
       // TRT 2.5.1 用原生欢迎页是否可见判断能否退出。书架隐藏了它，
       // 直接转交会反复触发关闭聊天。原生浮层仍交给宿主优先处理。
       if (nativeLayerOpen()) return typeof prev === 'function' && Boolean(prev());
-      if (charFolderModalState.peek().open) { closeCharFolderManager(); return true; }
-      if (gachaOpen.peek()) { closeGacha(); return true; }
       if (navOpen.peek()) { setNavOpen(false); return true; }
       if (panelOpen.peek()) {
         if (currentStack.peek().length) void backCurrent();
@@ -583,7 +585,7 @@ function addSlashCommand(): void {
   const c = ctx();
   const handle = (_args: unknown, tab: string) => {
     const arg = String(tab ?? '').trim();
-    if (arg === 'shell') { setShellEnabled(!shellOn.value); return ''; }
+    if (arg === 'shell') { setShellEnabled(!shellOn.value, '斜杠命令'); return ''; }
     if (arg === 'nai') { void openNaiInspector(); return ''; }
     if (arg === 'paint' || arg === 'draw' || arg === 'starpaint' || arg === 'xinghui') { openStarPaint(); return ''; }
     if (arg === 'memory' || arg === 'starmem' || arg === 'xingyi') { openStarMemory(); return ''; }
@@ -744,7 +746,7 @@ async function init(): Promise<void> {
   );
 
   // Debug handle & public gallery compatibility bridge (e.g. ST-Bai-Discord-Gallery & private edition slot)
-  const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openStarMemory, openStarOrbit, openStarWriter, openFloorCatalog, setShellEnabled, reloadChatSafe };
+  const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openStarMemory, openStarOrbit, openStarWriter, openFloorCatalog, setShellEnabled: (on: boolean) => setShellEnabled(on, '外部接口'), reloadChatSafe };
   const starMapBridge = {
     openConnections() {
       requestedModelsTab.value = 'connections';

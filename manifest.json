@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.14.js",
-  "css": "dist/style-3.7.14.css",
+  "js": "dist/entry-3.7.15.js",
+  "css": "dist/style-3.7.15.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.14",
+  "version": "3.7.15",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星撰新增本卡工坊、悬浮球与小手机，优化预设导入和整卡审稿，API 连接页可直接调节 Gemini 思考并查看教程。"
+  "stn_whats_new": "修复原版界面下的人设自动切换、星绘和星声开关、符号栏与思考折叠样式。切换三栏保留纯享阅读，TRT 返回先关弹窗。三栏开启来源可在常规设置的界面诊断里查看。"
 }
