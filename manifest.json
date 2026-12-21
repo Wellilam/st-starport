@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.9.js",
-  "css": "dist/style-3.7.9.css",
+  "js": "dist/entry-3.7.10.js",
+  "css": "dist/style-3.7.10.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.9",
+  "version": "3.7.10",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "三栏书架进卡和聊天统计只查当前卡相关人设，保留 Luker 多人设绑定和存档锁定。打字时悬浮罗盘不再消失。原版界面可按各自设置使用星绘、星声、星忆、输入助手等功能。"
+  "stn_whats_new": "星绘支持批量删除画风和按发布者筛选星渊配方，常规设置新增 Gemini 思考调节与正文篇幅核对。"
 }
