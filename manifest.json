@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.20.js",
-  "css": "dist/style-3.7.20.css",
+  "js": "dist/entry-3.7.21.js",
+  "css": "dist/style-3.7.21.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.20",
+  "version": "3.7.21",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "优化启动、世界书备份恢复与星绘试串，星声支持回听与本地音乐。"
+  "stn_whats_new": "修复手机预设缝合时插入位置弹窗无法下滑、底栏遮挡的问题，星忆六个宏兼容新旧酒馆。"
 }

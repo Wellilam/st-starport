@@ -8130,6 +8130,7 @@ function renderInsertPositionPickerPopoverHtml(rowsOnly = false) {
           </button>
         </div>
 
+        <div class="st-ps-pos-picker-body" data-scroll-id="insert-pos-picker-body">
         <div class="st-ps-picker-toolbar">
           <div class="st-ps-pos-quick-bar">
             <button type="button"
@@ -8258,6 +8259,7 @@ function renderInsertPositionPickerPopoverHtml(rowsOnly = false) {
 
         <div class="st-ps-picker-list" data-scroll-id="insert-pos-picker-list">
           ${rowsHtml}
+        </div>
         </div>
       </div>
     </div>

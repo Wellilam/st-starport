@@ -5066,29 +5066,41 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
 let watchInstalled = false;
 
 function registerStarMemMacros(c: Any): void {
-  if (typeof c?.registerMacro !== 'function') return;
+  // 酒馆关闭新引擎时仍暴露注册表，但只从旧表解析宏。
+  const registry = c.powerUserSettings?.experimental_macro_engine ? c.macros?.registry : undefined;
+  const useRegistry = typeof registry?.registerMacro === 'function';
+  if (!useRegistry && typeof c.registerMacro !== 'function') return;
+
+  function register(name: string, handler: () => string, description: string): void {
+    if (useRegistry) {
+      if (!registry.hasMacro?.(name)) registry.registerMacro(name, { handler, description });
+    } else {
+      c.registerMacro(name, handler, description);
+    }
+  }
+
   try {
-    c.registerMacro(
+    register(
       'starmem_static',
       () => (isStarMemActiveNow() ? computeCurrentStarMemPreview().staticPrompt : ''),
       '星港·星忆：顶部长期周期冻结记忆块',
     );
-    c.registerMacro(
+    register(
       'starmem_state',
       () => (isStarMemActiveNow() ? computeCurrentStarMemPreview().statePrompt : ''),
       '星港·星忆：上次总结时的剧情与人物近况，默认放在已总结的聊天后面',
     );
-    c.registerMacro(
+    register(
       'starmem_recall',
       () => (isStarMemActiveNow() ? computeCurrentStarMemPreview().recallPrompt : ''),
       '星港·星忆：本轮发言按需触发的实时往事召回与提及离场人物块（无命中时为空）',
     );
-    c.registerMacro(
+    register(
       'starmem_dynamic',
       () => (isStarMemActiveNow() ? computeCurrentStarMemPreview().dynamicPrompt : ''),
       '星港·星忆：合并版现场、知情隔离与按需召回记忆块',
     );
-    c.registerMacro(
+    register(
       'starmem',
       () => {
         if (!isStarMemActiveNow()) return '';
@@ -5097,7 +5109,7 @@ function registerStarMemMacros(c: Any): void {
       },
       '星港·星忆：完整五维记忆档案（长期冻结块 + 本轮现场召回块）',
     );
-    c.registerMacro(
+    register(
       'starmem_clock',
       () => {
         if (!isStarMemActiveNow()) return '';

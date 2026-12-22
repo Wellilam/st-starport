@@ -706,7 +706,7 @@ html.stn-look.stn-look-light .stn-bgshade {
 
   /* 整理/多选/待刷新/详情页时自动隐藏悬浮二级胶囊，交由底部操作栏独占 */
   .stn-sheet-body:has(.st-pw-bulk-mode, .stm-org-page, .stm-rsp-batch-dock, .stm-rsp-apply-bar,
-    .st-ps-flat-dock, .stm-api-v5-selection, [data-stn-detail])
+    .st-ps-flat-dock, .st-ps-picker-backdrop, .stm-api-v5-selection, [data-stn-detail])
     + .stm-sheet-dock-host > :is(.stm-resource-tabs, .stm-scope-tabs.stn-vseg),
   .stn-sheet-body .stn-page:is(
     .stm-org-page,
@@ -714,6 +714,7 @@ html.stn-look.stn-look-light .stn-bgshade {
     :has(.stm-rsp-batch-dock),
     :has(.stm-rsp-apply-bar),
     :has(.st-ps-flat-dock),
+    :has(.st-ps-picker-backdrop),
     :has(.stm-api-v5-batch),
     :has([data-stn-detail])
   ) > :is(.stm-resource-tabs, .stm-scope-tabs.stn-vseg) {

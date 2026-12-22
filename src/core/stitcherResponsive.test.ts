@@ -122,6 +122,16 @@ describe('preset & worldbook desktop split-pane + mobile ergonomics contracts', 
     expect(guardTs).toContain('.st-ps-picker-search');
   });
 
+  it('keeps insert options and B rows in one restorable scroll area above the mobile dock', async () => {
+    const js = await loadText('../bundled/stitcher.js');
+    const css = await loadText('../bundled/stitcher.css');
+    const nav = await loadText('../ui/navigationRefresh.css');
+    expect(js).toMatch(/class="st-ps-pos-picker-body" data-scroll-id="insert-pos-picker-body">\s*<div class="st-ps-picker-toolbar">[\s\S]*?data-scroll-id="insert-pos-picker-list"/);
+    expect(css).toMatch(/\.st-ps-pos-picker-body\s*\{[^}]*overflow-y:\s*auto/);
+    expect(css).toMatch(/\.st-ps-pos-picker-body \.st-ps-picker-list\s*\{[^}]*overflow:\s*visible/);
+    expect(nav).toMatch(/\.stn-sheet-body:has\([^)]*\.st-ps-picker-backdrop[^)]*\)\s*\+ \.stm-sheet-dock-host[^{}]*\{[^}]*display:\s*none/);
+  });
+
   it('keeps the active search input mounted in both workbench modes', async () => {
     const js = await loadText('../bundled/stitcher.js');
     const update = js.slice(js.indexOf('const applySearchInputRender'), js.indexOf("modal.addEventListener('compositionend'"));

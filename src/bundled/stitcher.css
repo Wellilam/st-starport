@@ -723,13 +723,27 @@ html[data-stn-preset-icons=font] body.stn-compact :is(.st-ps-window,.st-ps-async
 /* 「放进 B 选位置」弹层行与快捷位置栏 */
 .st-ps-pos-picker-popover {
   width: min(560px, 100%);
-  max-height: min(680px, 88dvh);
+  max-height: min(680px, 88dvh, 100%);
 }
 
-.st-ps-pos-picker-popover .st-ps-picker-toolbar {
-  max-height: 54%;
-  overflow-y: auto;
+.st-ps-pos-picker-popover .st-ps-picker-head {
   flex-shrink: 0;
+}
+
+.st-ps-pos-picker-popover :is(.st-ps-picker-title, .st-ps-picker-tab) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 变量壳、正则和脚本可能超过一屏，和 B 条目共用一个滚动区。 */
+.st-ps-pos-picker-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.st-ps-pos-picker-body .st-ps-picker-list {
+  overflow: visible;
 }
 
 .st-ps-pos-quick-bar {
