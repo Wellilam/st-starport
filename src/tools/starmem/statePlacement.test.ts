@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeStarMemArchiveSeamDepth, createEmptyStarMemArchive, normalizeStarMemConfig, upsertStarMemPresetEntries } from '../../core/starmem';
-import { currentStarMemChatKey, starMemActiveArchive, syncStarMemExtensionPrompts } from './engine';
+import { installStarMemRuntime, interceptGenerationForStarMem, starMemInjectionSnapshots, starMemStaleFromFloor, currentStarMemChatKey, starMemActiveArchive, syncStarMemExtensionPrompts } from './engine';
 import { settings } from '../../st/st';
 
 const sent = new Map<string, [string, number, number]>();
@@ -19,7 +19,7 @@ beforeEach(()=>{
   starMemActiveArchive.value=archive;
   sent.clear();
 });
-afterEach(()=>{starMemActiveArchive.value=null;vi.unstubAllGlobals()});
+afterEach(()=>{starMemStaleFromFloor.value=null;starMemActiveArchive.value=null;vi.unstubAllGlobals()});
 it('default follows the seam, then the UI can select a real prefix or independent fixed depth',()=>{
   const cfg=settings().starMem!;
   syncStarMemExtensionPrompts();
@@ -134,4 +134,73 @@ it('does not retain a custom prompt in the original merged layout or after disab
   cfg.enabled=false;
   syncStarMemExtensionPrompts();
   expect(delivered()).toHaveLength(0);
+});
+
+it('失效楼层不参与注入，保留原档供重修',()=>{
+ const a=starMemActiveArchive.value!;
+ Object.assign(a.stage,{updatedFloor:6,time:'13:35',present:['旧人'],situation:'待包扎'});
+ a.stage.date='2030-05-04';
+ a.characters['模拟']={name:'模拟',currentMood:'受伤中',identity:'领队',updatedFloor:6,attitudeToUser:'',unresolvedMind:'',recentAnswered:[],relations:{},memories:[]};
+ a.timeline.push({id:'past',floor:3,summary:'早期',time:'',location:'',present:['模拟'],cause:'',effect:''});
+ starMemStaleFromFloor.value=6;
+ syncStarMemExtensionPrompts();
+ const text=JSON.stringify([...sent.values()]);
+ expect(text).toContain('早期');
+ expect(text).not.toMatch(/花园|旧人|待包扎|受伤中|2030-05-04|13:35/);
+ expect(a.stage.location).toBe('花园');
+});
+it('固定尾部快照不声称正文在下方',()=>{
+ const cfg=settings().starMem!;
+ cfg.statePlacement='fixed-depth';cfg.stateDepth=0;
+ syncStarMemExtensionPrompts();
+ expect(sent.get('starmem_state')![0]).not.toContain('下方');
+});
+
+it('宿主最终请求快照、切换回复、编辑、重新生成及聊天改名',async()=>{
+ vi.useFakeTimers();
+ const events=new Map<string,(...args:unknown[])=>void>();
+ const storage=new Map<string,string>();
+ vi.stubGlobal('localStorage',{getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v),removeItem:(k:string)=>storage.delete(k)});
+ vi.stubGlobal('fetch',vi.fn(async (_url:string,opts:RequestInit)=>opts.method==='POST'?Response.json({}):new Response(null,{status:404})));
+ const a=starMemActiveArchive.value!;
+ const cfg=settings().starMem!;
+ cfg.enabled=false;
+ Object.assign(host,{eventSource:{on:(k:string,fn:()=>void)=>events.set(k,fn)},getRequestHeaders:()=>({}),
+  eventTypes:{GENERATION_ENDED:'end',MESSAGE_EDITED:'edit',MESSAGE_SWIPED:'change',CHAT_RENAMED:'rename'}});
+ try {
+  installStarMemRuntime();
+  cfg.enabled=true;cfg.triggerMode='manual';
+  starMemActiveArchive.value=a;
+  a.stage.updatedFloor=6;
+  host.chat[10].mes='13:50 已离场';
+  host.chat[11]={mes:'继续',is_user:true};
+  await interceptGenerationForStarMem([...host.chat],'normal');
+  const [content,,depth]=sent.get('starmem_state')!;
+  const chat=host.chat.map(m=>({content:m.mes}));
+  chat.splice(chat.length-depth,0,{content});
+  events.get('chat_completion_prompt_ready')!({dryRun:false,chat});
+  host.chat.push({mes:'新回复',is_user:false});
+  events.get('end')!();
+  const snap=starMemInjectionSnapshots.value.at(-1)!;
+  expect(snap.outgoingChecked).toBe(true);
+  expect(chat.findIndex(m=>m.content===snap.statePrompt)).toBe(7);
+  expect(chat[11].content).toBe('13:50 已离场');
+  for(const key of ['edit','change','swipe','regenerate']){
+   starMemStaleFromFloor.value=null;
+   a.lastRecordedFloor=a.stage.updatedFloor=12;
+   syncStarMemExtensionPrompts();
+   expect(sent.get('starmem_state')![0]).toContain('花园');
+   if(events.has(key))events.get(key)!(12);
+   else await interceptGenerationForStarMem([...host.chat],key);
+   expect(JSON.stringify([...sent.values()])).not.toContain('花园');
+  }
+  const {idbSet}=await import('../studio/idb');
+  const {buildStarMemFileName}=await import('../../core/starmem');
+  a.revision='old';
+  await idbSet('stm_starmem_v1:'+buildStarMemFileName(a.chatKey),a);
+  host.getCurrentChatId=()=> 'new';
+  starMemActiveArchive.value=createEmptyStarMemArchive(currentStarMemChatKey()!);
+  await events.get('rename')!('mock-chat.jsonl','new.jsonl');
+  expect(starMemActiveArchive.value.stage.location).toBe('花园');
+ } finally {vi.useRealTimers()}
 });

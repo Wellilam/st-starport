@@ -61,8 +61,8 @@ export interface BonusResult {
   summary: string;
 }
 
-type Outcome = 'director' | 'missing' | 'mismatch' | 'failed' | 'unconfirmed' | 'orderPending' | 'stopped' | BonusIllustrationMeta;
-const labels = { director: '分镜请求失败', missing: '未返回对应分镜', mismatch: '画面与主题不符', failed: '绘制失败', unconfirmed: '暂未收到图片', orderPending: '已接单，未回成品', stopped: '已停止' };
+type Outcome = 'director' | 'missing' | 'mismatch' | 'failed' | 'unconfirmed' | 'orderPending' | 'downloadFailed' | 'stopped' | BonusIllustrationMeta;
+const labels = { downloadFailed: '已出图，下载失败，请查看站点记录', director: '分镜请求失败', missing: '未返回对应分镜', mismatch: '画面与主题不符', failed: '绘制失败', unconfirmed: '暂未收到图片', orderPending: '已接单，未回成品', stopped: '已停止' };
 
 // Each requested ID gets exactly one outcome. Don't count story illustrations or
 // concurrent cards simply because they appeared on the same floor.
@@ -94,7 +94,7 @@ export class BonusBatch {
         continue;
       }
       const label = labels[state];
-      if (state !== 'orderPending') retry.push(t);
+      if (state !== 'orderPending' && state !== 'downloadFailed') retry.push(t);
       grouped.set(label, [...(grouped.get(label) ?? []), t.name]);
     }
     const requested = this.themes.length;

@@ -15,7 +15,7 @@ const BTN_CLS = 'stm-tts-mes-btn';
 
 function syncButton(btn: HTMLElement, mesId: number): void {
   const st = ttsPlaybackState.value;
-  const active = st.mesId === mesId && st.status !== 'idle';
+  const active = st.mesId === mesId && ['playing', 'paused', 'loading'].includes(st.status);
   const loading = active && st.status === 'loading';
   if (btn.dataset.mesid !== String(mesId)) btn.dataset.mesid = String(mesId);
   btn.classList.toggle('fa-volume-high', !active);
@@ -118,7 +118,7 @@ export function installTtsChatIntegration(): void {
   let playing: number | undefined;
   let loading = false;
   ttsPlaybackState.subscribe(state => {
-    const next = state.status === 'idle' ? undefined : floorId(state.mesId);
+    const next = ['playing', 'paused', 'loading'].includes(state.status) ? floorId(state.mesId) : undefined;
     const busy = state.status === 'loading';
     if (next === playing && busy === loading) return;
     if (playing !== undefined && playing !== next) syncTtsFloorButtonsSoon(0, playing);
@@ -136,10 +136,12 @@ export function installTtsChatIntegration(): void {
   for (const k of ['MORE_MESSAGES_LOADED', 'MESSAGE_DELETED']) {
     if (et[k]) es?.on(et[k], () => syncTtsFloorButtonsSoon(40));
   }
+  let autoTimer: ReturnType<typeof setTimeout> | undefined;
   let chatRevision = 0;
   if (et.CHAT_CHANGED) {
     es?.on(et.CHAT_CHANGED, () => {
       chatRevision++;
+      clearTimeout(autoTimer);
       stopTtsPlayback();
       syncTtsFloorButtonsSoon(60);
     });
@@ -147,7 +149,8 @@ export function installTtsChatIntegration(): void {
   if (et.MESSAGE_SWIPED) {
     es?.on(et.MESSAGE_SWIPED, (mesId: unknown) => {
       const id = floorId(mesId);
-      if (id === ttsPlaybackState.value.mesId) stopTtsPlayback();
+      clearTimeout(autoTimer);
+      if (id === undefined || id === ttsPlaybackState.value.mesId) stopTtsPlayback();
       syncTtsFloorButtonsSoon(40, id);
     });
   }
@@ -159,7 +162,10 @@ export function installTtsChatIntegration(): void {
   if (et.GENERATION_STARTED) {
     es?.on(et.GENERATION_STARTED, (type: unknown, _opts: unknown, dryRun: unknown) => {
       if (dryRun) return;
-      if (type === 'regenerate' || type === 'swipe') stopTtsPlayback();
+      if (type === 'regenerate' || type === 'swipe') {
+        clearTimeout(autoTimer);
+        stopTtsPlayback();
+      }
     });
   }
 
@@ -173,7 +179,8 @@ export function installTtsChatIntegration(): void {
       if (!Number.isFinite(id) || id < 0) return;
       const revision = chatRevision;
       // 等酒馆把这一楼渲染完再读，避免读到流式未完成的半截正文
-      setTimeout(() => {
+      clearTimeout(autoTimer);
+      autoTimer = setTimeout(() => {
         if (revision !== chatRevision || Date.now() - lastStoppedAt < 1200) return;
         const live = getTtsConfig();
         if (!live.enabled || !live.autoPlay || live.autoPlayPaused) return;

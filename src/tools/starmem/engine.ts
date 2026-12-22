@@ -1086,6 +1086,11 @@ export function countStarMemHiddenFloors(): number {
   return count;
 }
 
+function usableRecordedFloor(archive: StarMemArchive): number {
+  const stale = starMemStaleFromFloor.value;
+  return stale === null ? archive.lastRecordedFloor : Math.max(0, Math.min(archive.lastRecordedFloor, stale - 1));
+}
+
 export function getCurrentStarMemSeamPlacement(): StarMemSeamPlacement {
   const c = ctx();
   const chat: Any[] = Array.isArray(c?.chat) ? c.chat : [];
@@ -1094,7 +1099,7 @@ export function getCurrentStarMemSeamPlacement(): StarMemSeamPlacement {
   const archiveMatches = Boolean(archive && archive.chatKey === currentStarMemChatKey());
   return computeStarMemArchiveSeamDepth({
     messages: chat.map((m) => ({ is_system: Boolean(m?.is_system) })),
-    lastRecordedFloor: archiveMatches ? archive!.lastRecordedFloor : 0,
+    lastRecordedFloor: archiveMatches ? usableRecordedFloor(archive!) : 0,
     fallbackDepth: cfg.dynamicDepth,
   });
 }
@@ -1113,7 +1118,7 @@ export function getCurrentStarMemFloorVisibility(): StarMemFloorVisibilitySummar
       isOmittedSystem: isMessageOmittedForStarMem(m),
     })),
     autoHideEnabled: active && archiveMatches && cfg.autoHideOldFloors,
-    lastRecordedFloor: archiveMatches ? archive!.lastRecordedFloor : 0,
+    lastRecordedFloor: archiveMatches ? usableRecordedFloor(archive!) : 0,
     keepVisibleFloors: cfg.keepVisibleFloors,
     floorInterval: cfg.floorInterval,
   });
@@ -1136,7 +1141,7 @@ export function syncStarMemHiddenFloors(): number {
   const archiveMatches = Boolean(archive && archive.chatKey === currentStarMemChatKey());
   const cutoff = computeStarMemHideCutoffFloor({
     enabled: active && archiveMatches && cfg.autoHideOldFloors,
-    lastRecordedFloor: archiveMatches ? archive!.lastRecordedFloor : 0,
+    lastRecordedFloor: archiveMatches ? usableRecordedFloor(archive!) : 0,
     totalFloors: chat.length,
     keepVisibleFloors: cfg.keepVisibleFloors,
     floorInterval: cfg.floorInterval,
@@ -1521,7 +1526,7 @@ function extractRecentAlgoTurnsFromChat(chat: Any[], latestUserInput: string): S
 }
 
 export function computeCurrentStarMemPreview(latestUserOverride?: string): AssembledStarMemInjection {
-  const archive = starMemActiveArchive.value;
+  let archive = starMemActiveArchive.value;
   const cfg = getStarMemConfig();
   const c = ctx();
   if (!archive || archive.chatKey !== currentStarMemChatKey()) {
@@ -1538,10 +1543,15 @@ export function computeCurrentStarMemPreview(latestUserOverride?: string): Assem
     };
   }
   const hostChat: Any[] = Array.isArray(c?.chat) ? c.chat : [];
+  const stale = starMemStaleFromFloor.value;
+  if (stale !== null && stale <= archive.lastRecordedFloor) {
+    archive = structuredClone(archive);
+    reconcileStarMemWithChatFloor(archive, stale - 1);
+  }
   const view = horaePromptView(archive, hostChat, cfg.horaeLive, (globalThis as Any).Horae);
   const latestUserInput = latestUserOverride ?? latestUserInputFromChat();
   const sem =
-    (cfg.vectorEnabled || cfg.llmRecallEnabled) &&
+    stale === null && (cfg.vectorEnabled || cfg.llmRecallEnabled) &&
     activeSemanticResult &&
     activeSemanticResult.chatKey === archive.chatKey &&
     activeSemanticResult.filterFingerprint === semanticFilterFingerprint(cfg, archive) &&
@@ -4909,6 +4919,13 @@ export async function interceptGenerationForStarMem(chatCopy: Any[], genType: st
     syncStarMemHiddenFloors();
     return;
   }
+  if ((genType === 'regenerate' || genType === 'swipe') && getStarMemConfig().recordEngine !== 'classic-summary') {
+    const chat = ctx().chat;
+    const floor = chat.length - (chat.at(-1)?.is_user ? 0 : 1);
+    if (floor >= 0 && floor <= (starMemActiveArchive.value?.lastRecordedFloor ?? -1)) {
+      starMemStaleFromFloor.value = Math.min(starMemStaleFromFloor.value ?? floor, floor);
+    }
+  }
   syncStarMemHiddenFloors();
   // 酒馆调用 generate_interceptor 时传入的 chatCopy 已预先滤除 is_system=true 隐藏楼层；
   // 判定是否存在隐藏旧楼与生成语义召回查询键必须优先对齐完整 ctx().chat，防止误判免调向量或与 MESSAGE_SENT 预取键错位双发请求
@@ -5293,15 +5310,16 @@ export function installStarMemRuntime(): void {
       return;
     }
     syncLiveStoryClockFromChat();
-    syncStarMemExtensionPrompts();
     const cur = starMemActiveArchive.value;
-    if (!cur || cur.chatKey !== currentStarMemChatKey() || !hasAnyStarMemContent(cur)) return;
+    if (!cur || cur.chatKey !== currentStarMemChatKey() || !hasAnyStarMemContent(cur)) return syncStarMemExtensionPrompts();
     const rawId = typeof payload === 'number' ? payload : Number((payload as Any)?.mesId ?? (payload as Any)?.id ?? NaN);
     const mesId = Number.isFinite(rawId) && rawId >= 0 ? Math.floor(rawId) : currentMaxValidChatFloor();
     if (mesId <= cur.lastRecordedFloor) {
       starMemStaleFromFloor.value = starMemStaleFromFloor.value === null ? mesId : Math.min(starMemStaleFromFloor.value, mesId);
+      syncStarMemHiddenFloors();
       bumpStarMem();
     }
+    syncStarMemExtensionPrompts();
   };
   if (et.MESSAGE_SWIPED) es.on(et.MESSAGE_SWIPED, onMessageContentMutated);
   if (et.MESSAGE_EDITED) es.on(et.MESSAGE_EDITED, onMessageContentMutated);
@@ -5332,27 +5350,30 @@ export function installStarMemRuntime(): void {
 
   // 存档重命名：自动把本地与服务端记忆迁到新存档键
   if (et.CHAT_RENAMED) {
-    es.on(et.CHAT_RENAMED, (payload: unknown) => {
-      void (async () => {
-        const d = (payload ?? {}) as { oldFileName?: unknown; newFileName?: unknown };
-        const oldClean = String(d.oldFileName ?? '').replace(/\.jsonl$/i, '').trim();
-        const newClean = String(d.newFileName ?? '').replace(/\.jsonl$/i, '').trim();
-        if (!oldClean || !newClean || oldClean === newClean) return;
-        const oldKey = makeChatNoteKey(currentChatOwnerTarget(oldClean));
-        const newKey = makeChatNoteKey(currentChatOwnerTarget(newClean));
-        if (!oldKey || !newKey) return;
-        const oldFile = buildStarMemFileName(oldKey);
-        const existing = (await idbGet<StarMemArchive>(`${IDB_PREFIX}${oldFile}`)) ?? (await fetchServerArchive(oldFile));
-        if (!existing || existing.chatKey !== oldKey) return;
-        if(await fetchServerArchive(buildStarMemFileName(newKey))!==null) {
-          toast('warning','无法确认新名称下的档案为空，已保留原档。',MEMORY_NAME);
-          return;
-        }
-        serverRevisions.set(newKey,null);
-        const migrated = normalizeStarMemArchive({ ...existing, chatKey: newKey }, newKey, currentCardDisplayName());
-        await saveActiveStarMemArchive(migrated, { immediateServer: true });
-        await idbDel(`${IDB_PREFIX}${oldFile}`).catch(() => {});
-      })();
+    es.on(et.CHAT_RENAMED, async (payload: unknown, nextName: unknown) => {
+      const d = typeof payload === 'string' ? {oldFileName:payload,newFileName:nextName} : (payload ?? {}) as { oldFileName?: unknown; newFileName?: unknown };
+      const oldClean = String(d.oldFileName ?? '').replace(/\.jsonl$/i, '').trim();
+      const newClean = String(d.newFileName ?? '').replace(/\.jsonl$/i, '').trim();
+      if (!oldClean || !newClean || oldClean === newClean) return;
+      const oldKey = makeChatNoteKey(currentChatOwnerTarget(oldClean));
+      const newKey = makeChatNoteKey(currentChatOwnerTarget(newClean));
+      if (!oldKey || !newKey) return;
+      const oldFile = buildStarMemFileName(oldKey);
+      const existing = (await idbGet<StarMemArchive>(`${IDB_PREFIX}${oldFile}`)) ?? (await fetchServerArchive(oldFile));
+      if (!existing || existing.chatKey !== oldKey) return;
+      if(await fetchServerArchive(buildStarMemFileName(newKey))!==null) {
+        toast('warning','无法确认新名称下的档案为空，已保留原档。',MEMORY_NAME);
+        return;
+      }
+      const active = starMemActiveArchive.value;
+      if (active?.chatKey === newKey && (active.revision || hasAnyStarMemContent(active))) {
+        toast('warning','新名称下已有本地档案，已保留原档。',MEMORY_NAME);
+        return;
+      }
+      serverRevisions.set(newKey,null);
+      const migrated = normalizeStarMemArchive({ ...existing, revision: undefined, chatKey: newKey }, newKey, currentCardDisplayName());
+      await saveActiveStarMemArchive(migrated, { immediateServer: true });
+      await idbDel(`${IDB_PREFIX}${oldFile}`);
     });
   }
 }

@@ -559,6 +559,7 @@ interface BonusDrawRequest {
 }
 
 const jobTargets = new WeakMap<AbortController, IllustrationTarget>();
+const pendingComicPages = new Map<number, { target: IllustrationTarget; plans: DirectorScenePlan[] }>();
 const pendingBonusRetries = new Map<number, { target: IllustrationTarget; draw: BonusDrawRequest }>();
 
 export function floorGenerationSignal(floor: number): AbortSignal | undefined {
@@ -570,6 +571,7 @@ export function pendingBonusCount(floor: number): number {
 }
 
 export function dismissFloorError(floor: number): void {
+  pendingComicPages.delete(floor);
   pendingBonusRetries.delete(floor);
   const next = { ...floorErrors.value };
   delete next[floor];
@@ -577,6 +579,13 @@ export function dismissFloorError(floor: number): void {
 }
 
 export function retryFloorIllustration(floor: number, expectBonus = false): Promise<MessageIllustration | null> {
+  const comic = pendingComicPages.get(floor);
+  if (comic && !expectBonus) {
+    if (stillOnIllustrationTarget(ctx(), comic.target)) return generateIllustrationForMessage(floor, { overridePlans: comic.plans });
+    dismissFloorError(floor);
+    toast('info', '原消息已变更，请重新选择漫画分镜。');
+    return Promise.resolve(null);
+  }
   const pending = pendingBonusRetries.get(floor);
   if (!pending) return expectBonus ? Promise.resolve(null) : generateIllustrationForMessage(floor);
   if (!stillOnIllustrationTarget(ctx(), pending.target)) {
@@ -618,7 +627,7 @@ export function detachMovedIllustrationJobs() {
     delete status[id];
     generatingIllusts.value = status;
   }
-  for (const [floor, pending] of pendingBonusRetries) {
+  for (const [floor, pending] of [...pendingBonusRetries, ...pendingComicPages]) {
     if (!stillOnIllustrationTarget(room, pending.target)) dismissFloorError(floor);
   }
 }
@@ -4833,7 +4842,7 @@ async function generateViaSdWebui(
 }
 
 async function generateViaComfyUI(
-  cfg: IllustConfig,
+  cfg: GenerationConfig,
   assembled: AssembledPrompt,
   seed: number,
   signal?: AbortSignal,
@@ -4857,6 +4866,7 @@ async function generateViaComfyUI(
       body: JSON.stringify({ url: baseUrl, prompt: JSON.stringify(promptGraph) }),
       signal,
     });
+    if (cfg[strictScene] && proxyRes.status === 202) throw new ImageOrderPending();
     if (proxyRes.ok) {
       const raw = (await proxyRes.text()).trim();
       if (raw && !raw.startsWith('{')) {
@@ -4865,10 +4875,11 @@ async function generateViaComfyUI(
       try {
         const j = JSON.parse(raw);
         if (typeof j?.data === 'string') return { base64: j.data, mime: 'image/png', model: 'ComfyUI' };
-      } catch { /* fallthrough */ }
+      } catch (error) { if (cfg[strictScene]) throw error; }
     }
+    if (cfg[strictScene] && ![404, 405].includes(proxyRes.status)) throw Error('ComfyUI 提交结果未确认，请检查队列。');
   } catch (e) {
-    if (signal?.aborted || isAbortError(e)) throw e;
+    if (cfg[strictScene] || signal?.aborted || isAbortError(e)) throw e;
     /* fallthrough to direct ComfyUI API */
   }
 
@@ -5605,6 +5616,8 @@ function probeBrowserImageReachable(url: string, signal?: AbortSignal, timeoutMs
  * 3) 若仍只能保留外链，先在浏览器实测 `<img>` 是否真能加载该图床；若因海外图床被墙、填了服务端内网图床或死链打不开，
  *    立即抛出清晰报错，绝不静默塞入灰底裂图卡片欺骗玩家以为生图成功。
  */
+class ImageDownloadFailed extends Error {}
+
 async function resolveRemoteGeneratedImageOrThrow(
   remoteUrl: string,
   model: string,
@@ -5653,7 +5666,7 @@ async function resolveRemoteGeneratedImageOrThrow(
   } catch { /* ignore */ }
 
   if (isServerInternalEndpointUrl(cleanUrl)) {
-    throw new Error(
+    throw new ImageDownloadFailed(
       `生图接口返回了仅服务端内网可达的图片地址（${hostLabel}），手机/浏览器无法直接加载该内网图床。请在「星绘 › ① 生图接口」将返回格式切换为「Base64 (b64_json)」，或让生图网关直接返回 Base64 数据。`,
     );
   }
@@ -5661,7 +5674,7 @@ async function resolveRemoteGeneratedImageOrThrow(
   const reachable = await probeBrowserImageReachable(cleanUrl, signal, 12000);
   if (!reachable) {
     if (signal?.aborted) throw makeUserAbortError();
-    throw new Error(
+    throw new ImageDownloadFailed(
       `生图接口虽已出图，但返回的外链图床（${hostLabel}）在当前设备网络无法打开（常见于海外图床被墙或临时链接失效）。请在「星绘 › ① 生图接口」将返回格式切换为「Base64 (b64_json)」或开启代理后重试。`,
     );
   }
@@ -5692,7 +5705,7 @@ async function generateViaOpenAIImage(
   const check=cfg[strictScene];
   const response=async (pending:Promise<Response>) => {
     const res=await pending;
-    if (strict && res.status===202) throw new ImageOrderPending();
+    if (res.status===202) throw new ImageOrderPending();
     return res;
   };
   const send:typeof fetch=(...args)=>{check?.();return response(fetch(...args));};
@@ -5813,7 +5826,7 @@ async function generateViaOpenAIImage(
               parseRetryHintMs(lkRes.headers.get('retry-after'), lkRaw),
             );
           }
-          const lkExt = extractGeneratedImageFromApiPayload(lkRaw, { finalizedOnly:strict, lukerNativeImage:true });
+          const lkExt = extractGeneratedImageFromApiPayload(lkRaw, { finalizedOnly:true, lukerNativeImage:true });
           if (lkExt?.base64) return { base64: lkExt.base64, mime: lkExt.mime || 'image/png', model };
           if (lkExt?.url) return resolveRemoteGeneratedImageOrThrow(lkExt.url, model, signal);
           throw new Error(`生图接口未返回可识别的图片数据（${lkRaw.slice(0, 140)}）`);
@@ -5893,7 +5906,7 @@ async function generateViaOpenAIImage(
         parseRetryHintMs(res.headers.get('retry-after'), rawText),
       );
     }
-    const extracted = extractGeneratedImageFromApiPayload(rawText, { finalizedOnly:strict });
+    const extracted = extractGeneratedImageFromApiPayload(rawText, { finalizedOnly:true });
     if (!extracted) {
       throw new Error(`生图接口未返回可识别的图片数据（${rawText.slice(0, 140)}）`);
     }
@@ -5974,10 +5987,7 @@ async function generateViaOpenAIImage(
       if (
         !strict && !srvRes.ok &&
         serverRefs.length > 0 &&
-        srvRes.status !== 401 &&
-        srvRes.status !== 402 &&
-        srvRes.status !== 403 &&
-        srvRes.status !== 429 &&
+        [400,404,405,415,422,501].includes(srvRes.status) &&
         !/safety|moderation|content[_ -]?policy|nsfw|blocked|insufficient|quota|balance|credit/i.test(srvRaw)
       ) {
         if (srvRes.status === 404 || srvRes.status === 405 || srvRes.status === 501) {
@@ -6005,7 +6015,7 @@ async function generateViaOpenAIImage(
         );
       }
 
-      const srvExt = extractGeneratedImageFromApiPayload(srvRaw, { finalizedOnly:strict });
+      const srvExt = extractGeneratedImageFromApiPayload(srvRaw, { finalizedOnly:true });
       if (!srvExt) {
         throw new Error(`生图接口未返回可识别的图片数据（${srvRaw.slice(0, 140)}）`);
       }
@@ -6035,42 +6045,34 @@ async function generateViaOpenAIImage(
         }
         form.append('image', refBlob, 'character_reference.jpg');
 
-        let editsHttpResponded = false;
-        try {
-          const editsRes = relay ? await bridge('image', { ...imageAuth, apiUrl: editsEndpoint, payload: form }, signal) : await direct(editsEndpoint, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${key}` },
-            body: form,
-            signal,
-          });
-          editsHttpResponded = true;
-          const editsRaw = await editsRes.text();
-          if (editsRes.ok) {
-            const editsExtracted = extractGeneratedImageFromApiPayload(editsRaw, { finalizedOnly:strict });
-            if (editsExtracted?.base64) {
-              return { base64: editsExtracted.base64, mime: editsExtracted.mime || 'image/png', model };
-            }
-            if (editsExtracted?.url) {
-              return resolveRemoteGeneratedImageOrThrow(String(editsExtracted.url), model, signal);
-            }
-          } else if (editsRes.status === 404 || editsRes.status === 405 || editsRes.status === 501) {
-            unsupportedEditsEndpoints.add(editsCacheKey);
-          } else if (relay || editsRes.status === 401 || editsRes.status === 402 || editsRes.status === 403 || editsRes.status === 429) {
-            throw new IllustHttpError(
-              `生图垫图接口返回 HTTP ${editsRes.status}${editsRaw ? `：${editsRaw.slice(0, 200)}` : ''}`,
-              editsRes.status,
-              parseRetryHintMs(editsRes.headers.get('retry-after'), editsRaw),
-            );
+        const editsRes = relay ? await bridge('image', { ...imageAuth, apiUrl: editsEndpoint, payload: form }, signal) : await direct(editsEndpoint, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}` },
+          body: form,
+          signal,
+        });
+        const editsRaw = await editsRes.text();
+        if (editsRes.ok) {
+          const editsExtracted = extractGeneratedImageFromApiPayload(editsRaw, { finalizedOnly:true });
+          if (editsExtracted?.base64) {
+            return { base64: editsExtracted.base64, mime: editsExtracted.mime || 'image/png', model };
           }
-          if (strict) throw noRefs();
-          console.info(`[StarPort] 当前网关 /images/edits 未接受垫图请求 (HTTP ${editsRes.status})，自动无感回退 /images/generations 文字硬锁脸`);
-        } catch (err) {
-          if (strict || relay || signal?.aborted || isAbortError(err) || err instanceof IllustHttpError) throw err;
-          console.info('[StarPort] 当前网关 /images/edits 跨域或未开放，自动无感回退 /images/generations 文字硬锁脸');
+          if (editsExtracted?.url) {
+            return resolveRemoteGeneratedImageOrThrow(String(editsExtracted.url), model, signal);
+          }
+          throw new Error('垫图请求未返回可用图片，请核对站点记录，不会再次提交。');
+        } else if (editsRes.status === 404 || editsRes.status === 405 || editsRes.status === 501) {
+          unsupportedEditsEndpoints.add(editsCacheKey);
+        } else if (relay || ![400,415,422].includes(editsRes.status)) {
+          throw new IllustHttpError(
+            `生图垫图接口返回 HTTP ${editsRes.status}${editsRaw ? `：${editsRaw.slice(0, 200)}` : ''}`,
+            editsRes.status,
+            parseRetryHintMs(editsRes.headers.get('retry-after'), editsRaw),
+          );
         }
-        if (editsHttpResponded) {
-          await raceWithAbort(new Promise((r) => setTimeout(r, 1200)), signal);
-        }
+        if (strict) throw noRefs();
+        console.info(`[StarPort] 当前网关 /images/edits 未接受垫图请求 (HTTP ${editsRes.status})，自动无感回退 /images/generations 文字硬锁脸`);
+        await raceWithAbort(new Promise((r) => setTimeout(r, 1200)), signal);
       }
     }
   }
@@ -6091,33 +6093,11 @@ async function generateViaOpenAIImage(
       signal,
     };
 
-    if (!isInternalUrl) {
-      try {
-        const r = await direct(endpoint, reqInit);
-        return { res: r, text: await r.text() };
-      } catch (err) {
-        if (strict || signal?.aborted || isAbortError(err)) throw err;
-      }
-    }
-
-    // 内网地址（如 CPA 127.0.0.1:8317）或跨域拦截时尝试酒馆服务端 `/proxy/` 转发
-    if (hasStServer && !await proxyLoginConflict()) {
-      try {
-        const proxyRes = await send(`/proxy/${encodeURIComponent(endpoint)}`, reqInit);
-        const proxyTxt = await proxyRes.text();
-        if (strict || !/CORS proxy is disabled/i.test(proxyTxt) && proxyRes.status !== 404) {
-          return { res: proxyRes, text: proxyTxt };
-        }
-      } catch (err) {
-        if (strict || signal?.aborted || isAbortError(err)) throw err;
-      }
-    }
-
-    if (isInternalUrl) {
+    // POST 后断线无法确认扣费，发送前确定唯一通道。
+    if (isInternalUrl && (!hasStServer || await proxyLoginConflict())) {
       throw new Error('无法连接酒馆所在的生图服务。请检查站点地址，或在生图接口中选择「对话生图」。');
     }
-
-    const r = await direct(endpoint, reqInit);
+    const r = isInternalUrl ? await send(`/proxy/${encodeURIComponent(endpoint)}`, reqInit) : await direct(endpoint, reqInit);
     return { res: r, text: await r.text() };
   };
 
@@ -6138,7 +6118,7 @@ async function generateViaOpenAIImage(
       parseRetryHintMs(res.headers.get('retry-after'), rawText),
     );
   }
-  const extracted = extractGeneratedImageFromApiPayload(rawText, { finalizedOnly:strict });
+  const extracted = extractGeneratedImageFromApiPayload(rawText, { finalizedOnly:true });
   if (!extracted) {
     throw new Error(`生图接口未返回可识别的图片数据（${rawText.slice(0, 140)}）`);
   }
@@ -6498,6 +6478,11 @@ function sceneChoice(result: ReturnType<typeof resolveScene>) {
     matched: rules.map(rule => rule.keywords) };
 }
 
+export function trialStyles(backend: IllustConfig['backend'], model: string, mode: IllustConfig['oaiPromptMode'], styles = allStylePresets()) {
+  const natural = backend === 'openai' && shouldUseNaturalPromptForOpenAi(model, mode);
+  return styles.filter(style => natural ? !isNaiArtistOnlyStyle(style) : !isGptNaturalOnlyStyle(style));
+}
+
 let lastRandomStyle = '';
 const previewStyles = new WeakMap<DirectorScenePlan, string>();
 export const previewStyleFor = (plan: DirectorScenePlan) => previewStyles.get(plan);
@@ -6568,6 +6553,7 @@ async function generateIllustrationForMessageInternal(
     overridePlan?: DirectorScenePlan;
     /** 传入确认好的多张分槽计划（用于划线生词微调弹窗确认出 1~4 张图，无需二次请求导演模型） */
     overridePlans?: DirectorScenePlan[];
+    trialStyleIds?: string[];
     /** 划线确认会复制分镜，把已预览的画风带到对应的新对象。 */
     previewStyleIds?: (string | undefined)[];
     /** 在某张已有插图槽位上重绘（保留历史版本供 ‹ 1/2 › 翻页对比，不覆盖旧图） */
@@ -6661,6 +6647,7 @@ async function generateIllustrationForMessageInternal(
   if (targetIllustId) activeIllustAborts.set(targetIllustId, abortCtrl);
   else {
     activeFloorAborts.set(messageId, abortCtrl);
+    pendingComicPages.delete(messageId);
     pendingBonusRetries.delete(messageId);
   }
 
@@ -7105,15 +7092,31 @@ async function generateIllustrationForMessageInternal(
       ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)
       : undefined;
 
-    const scenes = plans.map((plan, i) => {
+    const trial = opts.trialStyleIds;
+    const originalSeed = existingReplacingTarget?.seed;
+    const sharedSeed = trial
+      ? (originalSeed != null && originalSeed >= 0 ? originalSeed : Math.floor(Math.random() * 2147483647))
+      : undefined;
+    let scenes = plans.map((plan, i) => {
       const result = resolveScene(cfg, plan, styles, {
         category: planBonusThemes[i]?.category ?? existingReplacingTarget?.bonusMeta?.categoryId,
         previous: lastRandomStyle,
         reuse: existingReplacingTarget?.assembled?.sceneChoice?.styleId ?? opts.previewStyleIds?.[i],
       });
-      if (result.randomized) lastRandomStyle = result.style.id;
+      if (!trial && result.randomized) lastRandomStyle = result.style.id;
       return result;
     });
+    if (trial) {
+      const scene = scenes[0];
+      const { backend, oaiModel, oaiPromptMode } = scene.cfg;
+      const compatible = new Map(trialStyles(backend, oaiModel, oaiPromptMode, styles).map(s => [s.id, s]));
+      scenes = trial.map(id => {
+        const style = compatible.get(id);
+        if (!style) throw Error('画师串已删除或与当前模型不兼容，请重新选择。');
+        return { ...scene, style, randomized: false };
+      });
+      plans = trial.map(() => plans[0]);
+    }
     const concurrency = normalizeConcurrency(cfg.concurrency);
     const routesEnabled = scenes.some(scene=>{const g=groupFor(scene);return g && (g.ref || (g.auto!==false && Array.isArray(g.backups) && g.backups.some(b=>b?.ref && b.enabled!==false)));});
     if (routesEnabled) { await ensureApiVaultLoaded(); checkLive(); if(ctx().extensionSettings!==taskOwner)throw makeUserAbortError(); }
@@ -7131,6 +7134,7 @@ async function generateIllustrationForMessageInternal(
     let firstError: Error | null = null;
     let failedCount = 0;
     let failedStoryCount = 0;
+    const rejectedPages = new Set<number>();
     let cursor = 0;
     const generatedLocalSrcs: string[] = [];
 
@@ -7154,6 +7158,7 @@ async function generateIllustrationForMessageInternal(
         resolveOpenAiProtocol(next.oaiApiUrl,next.oaiModel,next.oaiProtocol)==='images' &&
         unsupportedEditsEndpoints.has(buildOpenAiImageEditsEndpointUrl(next.oaiApiUrl)+'::'+next.oaiModel.toLowerCase())
           ? '该线路不支持本次锁脸所需的参考图' : undefined : undefined) : undefined;
+      if (trial && planForLine) planForLine.choices.length = 1;
       const tag=sceneResult.adult?'NSFW':'SFW';
       const lease=planForLine ? await sceneAdmission.acquire(planForLine,concurrency,signal,s=>setStatus(tag+' · '+s)) : undefined;
       try {
@@ -7242,7 +7247,7 @@ async function generateIllustrationForMessageInternal(
         ...(isFullAnimalBonus ? { defaultActorForm: 'full_animal' as const } : {}),
       });
 
-      if (cfg.sceneSettings) assembled.sceneChoice = {...sceneChoice({...sceneResult,cfg,style}), ...(routeNote && {line:routeNote})};
+      if (trial || cfg.sceneSettings) assembled.sceneChoice = {...sceneChoice({...sceneResult,cfg,style}), ...(routeNote && {line:routeNote})};
       if (bTheme && !opts.overridePlan && !opts.overridePlans?.length &&
           !bonusOutputMatches(bTheme,plan,assembled,cfg.backend==='novelai')) {
         batch?.record(bTheme.id, 'mismatch');
@@ -7252,15 +7257,15 @@ async function generateIllustrationForMessageInternal(
       const genSize = oaiResolved
         ? { width: oaiResolved.width, height: oaiResolved.height }
         : resolveGenerationSize(cfg, plan);
-      const runCfg: GenerationConfig = { ...cfg, width: genSize.width, height: genSize.height, ...(routed && {[strictScene]:checkLine}) };
-      const progressPrefix = plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
+      const runCfg: GenerationConfig = { ...cfg, width: genSize.width, height: genSize.height, ...((trial || routed) && {[strictScene]:checkLine}) };
+      const progressPrefix = trial ? `试串 ${i + 1}/${plans.length} · ${styleName} · ` : plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
       const prevReplacingSeed = targetIllustId
         ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)?.seed
         : undefined;
-      let actualSeed = opts.forceRandomSeed || cfg.seed < 0
+      let actualSeed = sharedSeed ?? (opts.forceRandomSeed || cfg.seed < 0
         ? Math.floor(Math.random() * 2147483647)
-        : cfg.seed + i;
-      if (targetIllustId && prevReplacingSeed !== undefined && actualSeed === prevReplacingSeed) {
+        : cfg.seed + i);
+      if (!trial && targetIllustId && prevReplacingSeed !== undefined && actualSeed === prevReplacingSeed) {
         actualSeed = Math.floor(Math.random() * 2147483647);
       }
 
@@ -7271,7 +7276,7 @@ async function generateIllustrationForMessageInternal(
         gateKey,
         async () => {
           checkLive();
-          if(routed)checkLine();
+          if(trial || routed)checkLine();
           lease?.entered();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
           if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
@@ -7281,7 +7286,7 @@ async function generateIllustrationForMessageInternal(
         },
         {
           concurrency,
-          retryOnlyRateLimit: !!routed || cfg.backend === 'novelai',
+          retryOnlyRateLimit: !!trial || !!routed || cfg.backend === 'novelai' || cfg.backend === 'openai',
           minIntervalMs,
           signal,
           onRetry: ({ attempt, maxRetries, waitMs, status }) => {
@@ -7316,7 +7321,7 @@ async function generateIllustrationForMessageInternal(
 
       const existing = readMessageIllustrations(message);
 
-      if (opts.replaceIllustId && i === 0) {
+      if (opts.replaceIllustId && (trial || i === 0)) {
         const next = existing.map((it) => {
           if (it.id !== opts.replaceIllustId) return it;
           const priorVersions: IllustrationVersion[] = it.versions && it.versions.length > 0
@@ -7402,26 +7407,37 @@ async function generateIllustrationForMessageInternal(
       const g=groupFor(scene);
       return Math.max(max,g && g.auto!==false && Array.isArray(g.backups) ? 1+g.backups.filter(b=>b?.ref && b.enabled!==false).length : 1);
     },1) : 1;
-    const workerCount = Math.min(plans.length,normalizeConcurrency(concurrency*lanes));
+    const workerCount = trial ? 1 : Math.min(plans.length,normalizeConcurrency(concurrency*lanes));
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (cursor < plans.length && live()) {
           const idx = cursor++;
           try {
+            if (trial) setStatus(`试串 ${idx + 1}/${plans.length} · ${scenes[idx].style.name} · 准备中`);
             await runSceneIndex(idx);
           } catch (err) {
             if (signal.aborted || isAbortError(err)) {
               if (!firstError) firstError = err instanceof Error ? err : makeUserAbortError();
               break;
             }
+            if (trial) {
+              setErr(`试串已停止，已保存 ${completedCount}/${plans.length} 张。「${scenes[idx].style.name}」${err instanceof Error ? err.message : String(err)}。请先核对出图记录，未自动重发。`);
+              break;
+            }
             const failedTheme = planBonusThemes[idx];
             if (failedTheme) {
-              if (err instanceof ImageOrderPending) {
+              if (err instanceof ImageOrderPending || err instanceof ImageDownloadFailed) {
                 bonusOrderPending = true;
-                batch?.record(failedTheme.id, 'orderPending');
+                batch?.record(failedTheme.id, err instanceof ImageDownloadFailed ? 'downloadFailed' : 'orderPending');
               } else batch?.record(failedTheme.id, err instanceof NaiImageUnconfirmed ? 'unconfirmed' : 'failed');
             }
-            else failedStoryCount++;
+            else {
+              failedStoryCount++;
+              if ((plans[idx].directorModeId || effectiveDirectorModeId) === 'comic' &&
+                  err instanceof IllustHttpError && [400,401,402,403,404,415,422,429].includes(err.status)) {
+                rejectedPages.add(idx);
+              }
+            }
             failedCount++;
             if (!firstError) firstError = err instanceof Error ? err : new Error(String(err));
           }
@@ -7441,6 +7457,10 @@ async function generateIllustrationForMessageInternal(
       return lastRecord;
     }
 
+    if (!batch && !targetIllustId && rejectedPages.size) {
+      pendingComicPages.set(messageId, {target, plans: plans.filter((_, i) => rejectedPages.has(i))});
+      setErr(`有 ${rejectedPages.size} 页漫画被拒绝，重试只提交这些页。`);
+    }
     const batchError = firstError as Error | null;
     if (batch && batchError && !(batchError instanceof NaiImageUnconfirmed) && !(batchError instanceof ImageOrderPending)) bonusError = batchError.message;
     if (completedCount === 0 && firstError) {
@@ -7470,7 +7490,7 @@ async function generateIllustrationForMessageInternal(
       return null;
     }
     setErr(msg);
-    if (e instanceof NaiImageUnconfirmed || e instanceof ImageOrderPending) toast('warning', msg, APP_NAME);
+    if (opts.trialStyleIds || e instanceof NaiImageUnconfirmed || e instanceof ImageOrderPending || e instanceof ImageDownloadFailed) toast('warning', msg, APP_NAME);
     else toast('error', `${msg} · 点此重试提词`, APP_NAME, {
       timeOut: 12000,
       onclick: () => { void retryFloorIllustration(messageId); },
@@ -7531,7 +7551,10 @@ export async function generateIllustrationForMessage(
   opts: Parameters<typeof generateIllustrationForMessageInternal>[1] = {},
 ): Promise<MessageIllustration | null> {
   const locks = navigator.locks;
-  if (!locks) return generateIllustrationForMessageInternal(messageId, opts);
+  if (!locks) {
+    if (opts.isAutoTrigger && (document.hidden || document.hasFocus?.() === false)) return null;
+    return generateIllustrationForMessageInternal(messageId, opts);
+  }
   const c = ctx();
   const target = captureIllustrationTarget(c, messageId);
   const taskKey = [
@@ -7541,7 +7564,6 @@ export async function generateIllustrationForMessage(
     target.floor,
     target.swipe,
     opts.replaceIllustId || 'story',
-    opts.bonusDraw?.themes?.length ? 'bonus' : 'normal',
   ].join(':');
   return locks.request(taskKey, { ifAvailable: true }, async (lock) => {
     if (!lock) {
@@ -7766,7 +7788,7 @@ export async function generateRawIllustration(opts: RawIllustGenerateOptions): P
     },
     {
       concurrency: normalizeConcurrency(cfg.concurrency),
-      retryOnlyRateLimit: cfg.backend === 'novelai',
+      retryOnlyRateLimit: cfg.backend === 'novelai' || cfg.backend === 'openai',
       minIntervalMs: cfg.backend === 'comfyui' ? 250 : 1500,
     },
   );

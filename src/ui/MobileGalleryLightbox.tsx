@@ -4,6 +4,7 @@ import type { MessageIllustration } from '../core/illust';
 import { galleryPlacement, bindImageAsCharacterRef, setIllustrationAsCurrentUserAvatar, switchIllustrationVersion } from '../tools/illust/engine';
 import { downloadCleanImage, downloadOriginalImage } from '../tools/illust/cleanDownload';
 import { GenerationRecord } from './GenerationRecord';
+import { ZoomImage } from '../tools/illust/ZoomImage';
 import './illustMobileSheet.css';
 import './illustEditorGalleryMobile.css';
 
@@ -74,7 +75,7 @@ export function MobileGalleryLightbox({
         <button type="button" aria-label="关闭大图预览" onClick={onClose}>✕</button>
       </header>
       <div class="sp-lb-stage">
-        <img src={url} alt={title} referrerPolicy="no-referrer" />
+        <ZoomImage key={url} src={url} alt={title} />
         <div class="sp-lb-badges">
           {floor !== undefined && <span>#{floor}</span>}
           {item && Number.isFinite(item.seed) && <span>Seed {item.seed}</span>}

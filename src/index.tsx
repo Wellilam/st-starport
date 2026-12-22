@@ -615,11 +615,12 @@ function addSlashCommand(): void {
 }
 
 async function init(): Promise<void> {
-  // The host can reopen the last chat while the manifest is still loading.
+  performance.mark('starport:init');
   safeInstall('perfPolicy', installPerfPolicy);
   const hostReady = preloadModules();
   preloadHomeGallery();
   await Promise.all([hostReady, loadInstalledManifest()]);
+  performance.mark('starport:modules');
   void detectLukerNai();
   installViewportStyles();
   installStarSelect();
@@ -747,6 +748,7 @@ async function init(): Promise<void> {
     </>,
     shellRoot,
   );
+  performance.mark('starport:rendered');
 
   // Debug handle & public gallery compatibility bridge (e.g. ST-Bai-Discord-Gallery & private edition slot)
   const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openStarMemory, openStarOrbit, openStarWriter, openFloorCatalog, setShellEnabled: (on: boolean) => setShellEnabled(on, '外部接口'), reloadChatSafe };
@@ -908,6 +910,5 @@ try { performance.setResourceTimingBufferSize(1000); } catch { /* 老浏览器�
 // 酒馆加载完（APP_READY）时看角色卡下载了多大，手机上太大就提醒一次；要在 init 之前挂上，免得错过
 installSlowLoadNotice();
 const start = () => { init().catch((e) => console.error('[StarMap] init failed', e)); };
-if (window.jQuery) window.jQuery(start);
-else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
 else start();

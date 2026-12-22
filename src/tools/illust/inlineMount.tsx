@@ -14,9 +14,11 @@ import { staleBonusRedraw } from '../../core/bonusScene';
  */
 import { render } from 'preact';
 import { readRenderedStoryTextForFloor } from './domStory';
+import { ZoomImage } from './ZoomImage';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import {
+  matchStylePreset,
   advanceAutoIllustSessionForChat,
   createLiveAutoIllustSession,
   DISPLAY_SIZE_HEIGHTS,
@@ -50,6 +52,7 @@ import {
 } from '../../core/illust';
 import { confirmText, ctx, currentCharacter, settings, toast, type Any, type IllustBackendId } from '../../st/st';
 import {
+  trialStyles,
   activeUserInfo,
   addIllustrationToUserRotation,
   backfillChatGalleryArchiveFromCurrentChat,
@@ -101,7 +104,10 @@ import { openStarPaint } from '../../ui/views';
 import { collectStoryParagraphBlocks, MOUNT_CLS, mountHostInStory, storySegments, STATUS_MOUNT_CLS } from './domStory';
 import { openNaiInspector } from './naiInspect';
 import { downloadCleanImage, downloadOriginalImage } from './cleanDownload';
-import { Tag } from '../../ui/common';
+import './styleTrial.css';
+import { StudioFold } from '../../ui/pages/StudioFold';
+import { SearchBox } from '../../ui/SearchField';
+import { CheckRow, Tag } from '../../ui/common';
 import { MoreMenu, type MoreItem } from '../../ui/Menu';
 import { GenerationRecord } from '../../ui/GenerationRecord';
 import { NaiQuotaBar } from '../../ui/NaiQuotaBar';
@@ -124,6 +130,33 @@ const CAST_LABELS: Record<CastKind, string> = {
   both: '双人',
   scenery: '空镜',
 };
+
+function StyleTrial({ styles, busy, start }: {
+  styles: ReturnType<typeof trialStyles>;
+  busy: boolean;
+  start: (ids: string[]) => void;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [query, setQuery] = useState('');
+  const shown = styles.filter(style => matchStylePreset(style, query));
+  return (
+    <StudioFold mobile embedded title="排队试画师串" meta={`已选 ${selected.length} 组`}>
+      <div class="stm-trial-controls">
+        <SearchBox compact value={query} onSearch={setQuery} placeholder="搜索画师串" />
+        <span>按勾选顺序每串出一张，沿用当前画面和原种子。缺少种子时整批共用一个随机值，部分模型或工作流会忽略种子。</span>
+        <strong>共 {selected.length} 张，可能逐张扣费。停止后已提交的请求仍可能计费。</strong>
+        <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={busy || !selected.length}
+          onClick={() => start(selected)}>开始试串（{selected.length} 张）</button>
+        {shown.length === 0 && <span>{styles.length ? '没有匹配的画师串' : '当前模型没有兼容的画师串'}</span>}
+        {shown.map(style => {
+          const index = selected.indexOf(style.id);
+          return <CheckRow key={style.id} label={(index < 0 ? '' : (index + 1) + ' · ') + style.name}
+            checked={index >= 0} onChange={on => setSelected(ids => on ? [...ids, style.id] : ids.filter(id => id !== style.id))} />;
+        })}
+      </div>
+    </StudioFold>
+  );
+}
 
 /** 会话内手动展开/折叠状态记忆（避免楼层重绘冲掉手动开关） */
 const manualCollapseMap = new Map<string, boolean>();
@@ -403,7 +436,7 @@ function IllustCard({
     }
   };
 
-  const submitRedraw = (nextPlan: DirectorScenePlan) => {
+  const submitRedraw = (nextPlan: DirectorScenePlan, trialStyleIds?: string[]) => {
     if (item.bonusMeta) {
       // Compare the unsynchronised inputs. Automatic alias/slot filling in
       // buildCurrentPlan is not evidence that the user edited a drawing tag.
@@ -419,9 +452,10 @@ function IllustCard({
     setEditing(false);
     void generateIllustrationForMessage(messageId, {
       overridePlan: nextPlan,
+      trialStyleIds,
       previewStyleIds: [liveAssembledPreview?.sceneChoice?.styleId],
       replaceIllustId: item.id,
-      forceRandomSeed: true,
+      forceRandomSeed: !trialStyleIds,
       directorModeId: nextPlan.directorModeId || tempDirectorModeId,
     });
   };
@@ -1033,6 +1067,13 @@ function IllustCard({
             {item.assembled?.sceneChoice && <small>{item.assembled.sceneChoice.adult ? 'NSFW' : 'SFW'} · {item.model} · {item.assembled.sceneChoice.styleName}</small>}
             <code>{item.assembled?.fullPrompt ?? '旧记录未保存提示词'}</code>
           </details>
+          {liveAssembledPreview && <StyleTrial
+            key={liveAssembledPreview.sceneChoice?.model ?? cfg.backend}
+            styles={trialStyles(liveAssembledPreview.sceneChoice?.backend ?? cfg.backend,
+              liveAssembledPreview.sceneChoice?.model ?? cfg.oaiModel, cfg.oaiPromptMode)}
+            busy={!!cardBusy || rewriting || !!instruction.trim()}
+            start={ids => submitRedraw(buildCurrentPlan(), ids)} />}
+          {instruction.trim() && <small>试串前请先完成 AI 重写或清空改词要求。</small>}
           <div class="stm-illust-editor-foot">
             <button type="button" class="stn-btn stn-btn-small" onClick={() => { stopRewrite(); setInstruction(''); setEditing(false); }}>取消</button>
             <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={!!cardBusy || rewriting} onClick={onRedraw}>
@@ -1194,7 +1235,7 @@ export function IllustLightbox() {
     <div data-stn-part="viewer" class="stm-lightbox stn-scope" role="dialog" aria-modal="true" aria-label={liveItem.plan.captionZh || '插图预览'} onClick={closeLb}>
       <div class="stm-lightbox-inner" onClick={(e) => e.stopPropagation()}>
         <div class="stm-lightbox-stage">
-          <img src={liveItem.imageUrl} alt={liveItem.plan.captionZh} referrerPolicy="no-referrer" />
+          <ZoomImage key={liveItem.imageUrl} src={liveItem.imageUrl} alt={liveItem.plan.captionZh} />
           {verCount > 1 && (
             <div class="stm-ver-overlay" role="group" aria-label="切换重绘版本">
               {lbCtx && <button type="button" class="stm-ver-btn" title="上一版 (←)" aria-label="上一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, -1)}>‹</button>}
@@ -1216,6 +1257,7 @@ export function IllustLightbox() {
           <div class="stm-lightbox-meta">
             <b>{liveItem.plan.captionZh}</b>
             <small>
+              {liveItem.assembled?.sceneChoice && <>{liveItem.assembled.sceneChoice.styleName}<br/></>}
               {liveItem.assembled?.sceneChoice?.line && <>{liveItem.assembled.sceneChoice.line.rank?'备用 '+liveItem.assembled.sceneChoice.line.rank:'主线路'} · {liveItem.assembled.sceneChoice.line.name} · {liveItem.assembled.sceneChoice.line.reason}<br/>{!!liveItem.assembled.sceneChoice.line.skipped?.length && <small>未用：{liveItem.assembled.sceneChoice.line.skipped.join('；')}<br/></small>}</>}
               {liveItem.backend} · {liveItem.model} · {liveItem.width}×{liveItem.height} · Seed {liveItem.seed}
               {liveItem.naiSpend && ` · ⚡ ${formatNaiSpendShort(liveItem.naiSpend)}（剩 ${liveItem.naiSpend.remainingAnlas.toLocaleString('zh-CN')} Anlas${liveItem.naiSpend.remainingBatteryPercent !== null ? ` / 电量 ${liveItem.naiSpend.remainingBatteryPercent}%` : ''}）`}
@@ -1387,7 +1429,7 @@ function clearMounts(mesText: Element): void {
 // 只监视已挂载的楼层；内部渲染不触发同步，整段被替换才补挂，不触发生图。
 const releaseMounts = new WeakMap<Element, () => void>();
 const HOST_EDITOR = '.mes_text #curEditTextarea, .mes_text textarea.edit_textarea';
-function watchMounts(mesEl: Element, id: number): void {
+function watchMounts(mesEl: Element): void {
   if (typeof MutationObserver === 'undefined') return;
   const hosts = Array.from(mesEl.querySelectorAll(`.${MOUNT_CLS}, .${STATUS_MOUNT_CLS}`));
   const observer = new MutationObserver(changes => {
@@ -1397,7 +1439,8 @@ function watchMounts(mesEl: Element, id: number): void {
       (change.target.matches('.mes_text, .mes_block') || change.target.closest('.mes_text')))) return;
     if (mesEl.querySelector(HOST_EDITOR)) return;
     releaseMounts.get(mesEl)?.();
-    if (mesEl.isConnected && mesEl.getAttribute('mesid') === String(id)) syncFloorsSoon(0, id);
+    const current = mesEl.getAttribute('mesid');
+    if (mesEl.isConnected && current !== null) syncFloorsSoon(0, Number(current));
   });
   releaseMounts.set(mesEl, () => {
     observer.disconnect();
@@ -1464,7 +1507,7 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
   if (!hasStatus && !list.length) {
     releaseUnused();
     // 正文被改写后挂载点可能暂时为零；撤销编辑也可能只更新 DOM 而没有宿主事件。
-    if (cfg.enabled && resolveSwipeIllustrations(message, settings().thinkTags, true).length) watchMounts(mesEl, mesId);
+    if (cfg.enabled && resolveSwipeIllustrations(message, settings().thinkTags, true).length) watchMounts(mesEl);
     return;
   }
 
@@ -1493,7 +1536,7 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
   // 2) 同步本楼层的所有插图卡片（支持轻小说式正文原句下方精准内嵌）
   if (!list.length) {
     releaseUnused();
-    watchMounts(mesEl, mesId);
+    watchMounts(mesEl);
     return;
   }
 
@@ -1543,7 +1586,7 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
     field.focus({ preventScroll: true });
     field.setSelectionRange(cursor[0], cursor[1], cursor[2] ?? undefined);
   }
-  watchMounts(mesEl, mesId);
+  watchMounts(mesEl);
 }
 
 // 同一轮的状态、插图写回与宿主事件合并为一次 DOM 同步；未知范围或全局设置变更仍全量核对。
@@ -1594,6 +1637,20 @@ let installed = false;
 export function installIllustChatIntegration(): void {
   if (installed) return;
   installed = true;
+
+  // 宿主虚拟列表可能直接换楼，不发渲染事件。仅同步 DOM，不进入自动配图。
+  const chat = document.getElementById('chat');
+  if (chat && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(changes => {
+      for (const change of changes) {
+        for (const node of change.addedNodes) {
+          if (!(node as Element).matches?.('.mes')) continue;
+          const id = (node as Element).getAttribute('mesid');
+          if (id !== null) syncFloorsSoon(10, Number(id));
+        }
+      }
+    }).observe(chat, {childList:true});
+  }
 
   let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
   function scheduleReconciliation(delay: number) {
@@ -1815,6 +1872,7 @@ export function installIllustChatIntegration(): void {
       activeAutoSession = null;
       pendingAuto = null;
       lastGenerationStoppedAt = Date.now();
+      syncAllChatIllustrationsSoon(0);
     });
   }
 

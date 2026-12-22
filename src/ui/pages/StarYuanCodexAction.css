@@ -29,3 +29,5 @@
 .sc-catalog .sp-im-ft { align-items:center; font-variant-numeric:tabular-nums; }
 .sc-catalog .sp-im-ft .sp-im-btn { padding-inline:8px; }
 .ms-styles .ms-tools > button .fa-book-open { width:16px; text-align:center; color:var(--studio-blue); }
+.sc-catalog .sc-models { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,148px),1fr)); gap:4px 8px; }
+.sc-catalog .sc-models .stn-check-row { min-height:44px; white-space:normal; min-width:0; }

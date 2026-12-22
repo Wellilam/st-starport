@@ -4,6 +4,7 @@
  * - 支持单张一键删除（同步从楼层移除并清理服务端磁盘图片文件，不留垃圾占空间）以及多选「批量删除」；
  * - 支持放大灯箱预览、解析 NAI 原图画师串、存为角色参考图、设为当前 User 头像与原图下载。
  */
+import { ZoomImage } from '../tools/illust/ZoomImage';
 import { GenerationRecord } from './GenerationRecord';
 import { MobileGalleryLightbox, galleryFileName } from './MobileGalleryLightbox';
 import { useTouchStudio } from './useStudioMobile';
@@ -296,7 +297,7 @@ export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'glob
         >
           <div class="stm-lightbox-inner" onClick={(e) => e.stopPropagation()}>
             <div class="stm-lightbox-stage">
-              <img src={previewAlbumUrl.url} alt={previewAlbumUrl.fileName} />
+              <ZoomImage key={previewAlbumUrl.url} src={previewAlbumUrl.url} alt={previewAlbumUrl.fileName} />
               <button
                 type="button"
                 class="stm-lightbox-close"

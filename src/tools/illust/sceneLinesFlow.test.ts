@@ -129,3 +129,167 @@ it('NovelAI direct routing does not save embedded PNGs from a nonterminal JSON o
  expect(await engine.generateIllustrationForMessage(1,{overridePlan:privatePlan})).toBeTruthy();
  expect(requested.map(i=>i.host)).toEqual(['c.invalid','d.invalid']);expect(uploads).toBe(1);
 });
+
+it.each(['network','502','202'])('单线路 %s 不重复提交或保存预览',async kind=>{
+ settings().illust!.sceneSettings!.lines=undefined;
+ onGenerate=async()=>{
+  if(requested.length>1)return Response.json({data:[{b64_json:png}]});
+  if(kind==='network')throw new TypeError('lost response');
+  return Response.json({data:[{b64_json:png}]},{status:Number(kind)});
+ };
+ await engine.generateIllustrationForMessage(0,{overridePlan:plan});
+ expect([requested.length,uploads]).toEqual([1,0]);
+});
+it('漫画只续失败页',async()=>{
+ const comic={...plan,directorModeId:'comic'};
+ onGenerate=async()=>requested.length===2?new Response('denied',{status:403}):Response.json({data:[{b64_json:png}]});
+ await engine.generateIllustrationForMessage(0,{overridePlans:[comic,{...comic,sceneTags:'rain, mountains'}]});
+ expect(uploads).toBe(1);
+ await engine.retryFloorIllustration(0);
+ expect(requested).toHaveLength(3);
+ expect(requested[2].prompt).toBe(requested[1].prompt);
+ expect(engine.readMessageIllustrations(room.chat[0])).toHaveLength(2);
+});
+it('下载失败不补抽',async()=>{
+ onGenerate=async()=>Response.json({data:[{url:'http://127.0.0.1/x.png'}]});
+ await engine.generateIllustrationForMessage(0,{bonusDraw:{themes:[BUILTIN_BONUS_THEMES[0]]},overridePlan:plan});
+ expect(requested).toHaveLength(1);
+ expect(engine.pendingBonusCount(0)).toBe(0);
+});
+
+it('上传失败保留内联图，聊天改名后仍可从图库找到',async()=>{
+ const original=fetch;
+ vi.stubGlobal('fetch',(url:string,init:RequestInit)=>url==='/api/images/upload'?new Response('',{status:500}):original(url,init));
+ const image=await engine.generateIllustrationForMessage(0,{overridePlan:plan});
+ expect(image?.imageUrl).toMatch(/^data:image/);
+ room.chatId='renamed';
+ expect(engine.listCurrentChatGalleryIllustrations().map(r=>r.item.imageUrl)).toContain(image!.imageUrl);
+ expect(requested).toHaveLength(1);
+});
+it('无 Web Locks 时非活动标签不重复自动提交',async()=>{
+ vi.stubGlobal('navigator',{});
+ document.hasFocus=()=>false;
+ await engine.generateIllustrationForMessage(0,{isAutoTrigger:true,overridePlan:plan});
+ expect(requested).toHaveLength(0);
+});
+
+it('同楼跨标签有锁时自动正文和盲盒无法并发抢占',async()=>{
+ const held=new Set<string>();
+ vi.stubGlobal('navigator',{locks:{request:async(key:string,_opts:unknown,run:(lock:unknown)=>Promise<unknown>)=>{
+  if(held.has(key))return run(null);
+  held.add(key);
+  try{return await run({})}finally{held.delete(key)}
+ }}});
+ let release!:()=>void,enter!:()=>void;
+ const wait=new Promise<void>(r=>release=r),ready=new Promise<void>(r=>enter=r);
+ onGenerate=async()=>{enter();await wait;return Response.json({data:[{b64_json:png}]})};
+ const task=engine.generateIllustrationForMessage(0,{overridePlan:plan,isAutoTrigger:true});
+ await ready;
+ try{
+  expect(await engine.generateIllustrationForMessage(0,{bonusDraw:{themes:[BUILTIN_BONUS_THEMES[0]]},overridePlan:plan})).toBeNull();
+  expect(held.size).toBe(1);
+ }finally{release();await task}
+ expect(requested).toHaveLength(1);
+});
+it('垫图请求断线后不得转为文生图再次提交',async()=>{
+ settings().illust!.sceneSettings!.lines=undefined;
+ settings().illust!.oaiSendRefImages=true;
+ const core=await import('../../core/illust');
+ const vibe=await import('./vibeRuntime');
+ const assemble=core.validateAndAssemblePrompts;
+ vi.spyOn(core,'validateAndAssemblePrompts').mockImplementation(opts=>({...assemble(opts),refImages:[{name:'模拟',imageUrl:'ref.png'}]}));
+ vi.spyOn(vibe,'resolveRefImageToDataUrl').mockResolvedValue('data:image/png;base64,'+png);
+ vi.spyOn(vibe,'buildCompositeRefSheetBlob').mockResolvedValue(new Blob(['png']));
+ const post=vi.fn(async(_url:string)=>{throw new TypeError('lost response')});
+ vi.stubGlobal('fetch',post);
+ try{
+  await engine.generateIllustrationForMessage(0,{overridePlan:plan});
+  expect(post.mock.calls.map(([url])=>url)).toEqual(['https://global.invalid/v1/images/edits']);
+ }finally{vi.restoreAllMocks()}
+});
+
+const trials = ['gpt-ink', 'gpt-rule', 'gpt-oil'];
+async function prepareTrial(seed: number) {
+  const original = await engine.generateIllustrationForMessage(0, {overridePlan: plan});
+  engine.writeMessageIllustrations(0, [{...original!, seed}]);
+  resetIllustGatesForTest();
+  requested = [];
+  for (const id of [trials[0], trials[2]]) {
+    settings().stylePresets![id] = {id, name: id, prefixTags: id + ' painting', negativeTags: '', updatedAt: '2026'};
+  }
+  return {replaceIllustId: original!.id, overridePlan: plan, trialStyleIds: trials};
+}
+
+it.each([0, -1])('queues styles in click order on the primary line and preserves the original, seed %i', async seed => {
+  const options = await prepareTrial(seed);
+  const before = JSON.stringify(settings().illust);
+  const result = await engine.generateIllustrationForMessage(0, {...options, trialStyleIds: trials.slice(0, 2)});
+  expect(requested.map(r => r.host)).toEqual(['a.invalid', 'a.invalid']);
+  expect(requested[0].prompt).toContain('gpt-ink painting');
+  expect(requested[1].prompt).toContain('museum print');
+  const versions = result!.versions!;
+  expect(versions).toHaveLength(3);
+  expect(versions[0].imageUrl).toContain('1.png');
+  expect(versions.slice(1).map(v => v.assembled.sceneChoice?.styleName)).toEqual(['gpt-ink', 'Rule style']);
+  expect(versions[1].seed).toBe(seed === 0 ? 0 : versions[2].seed);
+  expect(versions[2].seed).toBe(versions[1].seed);
+  expect(versions[1].seed).toBeGreaterThanOrEqual(0);
+  expect(versions[1].plan).toEqual(versions[2].plan);
+  expect(engine.readMessageIllustrations(room.chat[0])).toHaveLength(1);
+  expect(JSON.stringify(settings().illust)).toBe(before);
+}, 15000);
+
+it.each(['pending', 'disconnect', 'stop'])('keeps completed trial results and stops after %s', async outcome => {
+  const options = await prepareTrial(42);
+  onGenerate = async () => {
+    if (requested.length === 1) return Response.json({data:[{b64_json:png}]});
+    if (outcome === 'stop') engine.cancelIllustCardGeneration(options.replaceIllustId);
+    if (outcome === 'disconnect') throw new TypeError('lost');
+    return Response.json({status:'queued', id:'order'}, {status:202});
+  };
+  await engine.generateIllustrationForMessage(0, options);
+  expect(requested).toHaveLength(2);
+  expect(engine.readMessageIllustrations(room.chat[0])[0].versions).toHaveLength(2);
+  if (outcome !== 'stop') expect(engine.illustErrors.value[options.replaceIllustId]).toContain('1/3');
+}, 15000);
+
+it('rejects the entire selection before billing when a style is incompatible', async () => {
+  const options = await prepareTrial(0);
+  settings().illust!.sceneSettings = undefined;
+  settings().illust!.backend = 'sdwebui';
+  expect(await engine.generateIllustrationForMessage(0, options)).toBeNull();
+  expect(requested).toHaveLength(0);
+  expect(engine.illustErrors.value[options.replaceIllustId]).toContain('不兼容');
+});
+
+it('sends identical SD parameters including seed zero, changing only the style', async () => {
+  const options = await prepareTrial(0);
+  Object.assign(settings().illust!, {sceneSettings: undefined, backend:'sdwebui', sdMode:'st-proxy', concurrency:4});
+  const ids = engine.trialStyles('sdwebui', '', 'auto').slice(0, 2).map(s => s.id);
+  const payloads: Any[] = [];
+  vi.stubGlobal('fetch', async (url:string, init:RequestInit) => {
+    if (url === '/api/images/upload') return Response.json({path:'/user/images/fixture/'+(++uploads)+'.png'});
+    if (url !== '/api/sd/generate') throw Error(url);
+    payloads.push(JSON.parse(init.body as string));
+    return Response.json({images:[png]});
+  });
+  const result = await engine.generateIllustrationForMessage(0, {...options, trialStyleIds:ids});
+  expect(payloads).toHaveLength(2);
+  expect(payloads[0].seed).toBe(0);
+  expect(payloads[0].prompt).not.toEqual(payloads[1].prompt);
+  const params = payloads.map(({prompt, negative_prompt, ...rest}) => rest);
+  expect(params[0]).toEqual(params[1]);
+
+  expect(result!.versions!.slice(1).map(v => v.assembled.sceneChoice?.styleId)).toEqual(ids);
+}, 15000);
+
+it('does not submit directly after losing a ComfyUI proxy receipt', async () => {
+  const options = await prepareTrial(7);
+  Object.assign(settings().illust!, {sceneSettings: undefined, backend:'comfyui'});
+  const ids = engine.trialStyles('comfyui', '', 'auto').slice(0, 2).map(s => s.id);
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (url:string) => { calls.push(url); throw new TypeError('lost'); });
+  await engine.generateIllustrationForMessage(0, {...options, trialStyleIds:ids});
+  expect(calls).toEqual(['/api/sd/comfy/generate']);
+  expect(engine.illustErrors.value[options.replaceIllustId]).toContain('0/2');
+});

@@ -34,7 +34,9 @@ export function startupSizes(): unknown {
     return e ? { transferKB: Math.round(e.transferSize / 1024), sizeKB: Math.round(e.decodedBodySize / 1024) } : null;
   };
   const chars = (ctx().characters ?? []) as { shallow?: boolean }[];
-  return { cards: chars.length, cardsNotLoaded: chars.filter((c) => c.shallow).length, cardList: entry('/api/characters/all'), settings: entry('/api/settings/get') };
+  const marksMs = Object.fromEntries(performance.getEntriesByType('mark')
+    .filter(m => m.name.startsWith('starport:')).map(m => [m.name, Math.round(m.startTime)]));
+  return { marksMs, cards: chars.length, cardsNotLoaded: chars.filter((c) => c.shallow).length, cardList: entry('/api/characters/all'), settings: entry('/api/settings/get') };
 }
 
 function firstRequest(path: string): PerformanceResourceTiming | undefined {

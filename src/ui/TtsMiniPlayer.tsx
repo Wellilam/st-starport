@@ -6,6 +6,8 @@ import { useTouchStudio } from './useStudioMobile';
  */
 import { VOICE_NAME } from '../core/name';
 import {
+  getTtsConfig,
+  replayTts,
   stepTtsChunk,
   stopTtsPlayback,
   togglePauseTtsPlayback,
@@ -25,6 +27,16 @@ export function TtsMiniPlayer({ floating = false }: { floating?: boolean }) {
     );
   }
 
+  if (st.status === 'ended') {
+    const system = getTtsConfig().provider === 'browser';
+    return <div data-stn-frame="card" class={`stm-voice-player ${floating ? 'is-floating stn-scope' : ''}`} style={{ flexWrap: 'wrap' }}>
+      <small style={{ flex: '1 1 100px', overflowWrap: 'anywhere' }}>{st.sourceLabel} · {system ? '系统朗读无录音' : '已播完'}</small>
+      <button type="button" class="stn-btn stn-btn-small" onClick={() => void replayTts()}>{system ? '再次朗读' : '重播'}</button>
+      <button type="button" class="stn-titlebar-btn" aria-label="关闭播放条" onClick={stopTtsPlayback}>
+        <i class="fa-solid fa-xmark" />
+      </button>
+    </div>;
+  }
   const busy = st.status === 'loading';
   const isError = st.status === 'error';
   const progress = st.totalChunks > 0 ? `${st.chunkIndex + 1}/${st.totalChunks}` : '';
@@ -42,7 +54,7 @@ export function TtsMiniPlayer({ floating = false }: { floating?: boolean }) {
           <small>
             {st.sourceLabel}
             {progress ? ` · 第 ${progress} 句` : ''}
-            {busy ? ' · 合成中…' : ''}
+            {busy ? ' · 加载中…' : ''}
           </small>
         </div>
         <div class="stm-voice-player-text" title={isError ? st.error : st.currentText}>

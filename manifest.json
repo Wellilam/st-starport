@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.19.js",
-  "css": "dist/style-3.7.19.css",
+  "js": "dist/entry-3.7.20.js",
+  "css": "dist/style-3.7.20.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.19",
+  "version": "3.7.20",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "减少三栏下切换预设和用户设置时的样式计算，优化楼层、世界书、存档和换卡刷新。衣柜编辑器与缝合工作台改为按需加载。"
+  "stn_whats_new": "优化启动、世界书备份恢复与星绘试串，星声支持回听与本地音乐。"
 }

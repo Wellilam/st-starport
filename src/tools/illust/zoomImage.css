@@ -1,0 +1,9 @@
+.stm-lightbox-stage:has(> .stm-zoom-image),
+.sp-lb-stage:has(> .stm-zoom-image) {
+  overflow: clip;
+}
+img.stm-zoom-image {
+  touch-action: none;
+  user-select: none;
+  transform-origin: center;
+}

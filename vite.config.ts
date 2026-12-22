@@ -22,7 +22,7 @@ export default defineConfig({
   define: {
     __STN_NATIVE_CSS__: JSON.stringify(nativeEntryCss()),
     __TEST_PAPERS__: '[]',
-    __STN_BUILD_MANIFEST__: JSON.stringify(isPublicEdition ? { version: buildVersion, homePage: manifest.homePage } : null),
+    __STN_BUILD_MANIFEST__: JSON.stringify({ version: buildVersion, homePage: manifest.homePage }),
     __PRIVATE_EDITION__: JSON.stringify(!isPublicEdition),
   },
   css: { postcss: { plugins: [paperGrain,paperMenu,paperTablet,webkitMasks,paperRules] } },

@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { applicable, catalogPages, labels, marksKey, matchingPage, unknownModel, type Marks } from '../../core/codexModels';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { settings, type StylePreset } from '../../st/st';
 import { IllustMobileSheet, IllustSheetConfirm } from '../IllustMobileSheet';
-import { ActionFeedback, CheckMark, Empty, NavRow, SegmentChoices, SwitchRow, Tag, TaskProgress, TextField, Toggle } from '../common';
+import { ActionFeedback, CheckRow, CheckMark, Empty, NavRow, SegmentChoices, SwitchRow, Tag, TaskProgress, TextField, Toggle } from '../common';
 import { SearchBox } from '../SearchField';
 import { styleModelChoices, styleModelVersion } from '../../core/styleLibrary';
 import { collectSelection, importedStyles, preselectedIds, remixBody, request, session, syncImports, type Recipe } from '../../core/starYuanCodex';
@@ -37,11 +38,24 @@ const shelves = [['home','首页'], ['recommended','推荐区'], ['discarded','�
 const models = [['','全版本'], ['V5','V5'], ['V4.5','V4.5'], ['V4','V4'], ['V3','V3']] as const;
 const sections = [['styles','画风图鉴'], ['prompts','提示词库'], ['plaintext','明文串库']] as const;
 const vibes = [['','全部配方'], ['pkg','带 Vibe 包'], ['pure','不含 Vibe']] as const;
-const defaults = { shelf: 'home', section: 'styles', vibe: '', model: '', contributor: '' };
+const defaults = { shelf: 'home', section: 'styles', vibe: '', model: '', contributor: '', wanted: [] as string[] };
 const initialFilter = { ...defaults, q: '', page: 1 };
 // 只在本次法典登录期间记住列表位置。详情与历史另开一层，原网格保留在下面。
 let lastView = { filter: initialFilter, top: 0 };
 const contributors = new Map<string, string>();
+
+function ModelChecks({value, onChange, local = false}: {value: string[]; onChange: (v: string[]) => void; local?: boolean}) {
+  return <section class="sp-im-card" data-stn-part="card">
+    <div class="sp-im-between"><b>{local ? '本机补标' : '适用模型 · 任一匹配'}</b>
+      <button type="button" class="sp-im-btn" disabled={!value.length} onClick={() => onChange([])}>清空</button>
+    </div>
+    <div class="sc-models">{(local ? labels : [...labels, unknownModel]).map(label =>
+      <CheckRow key={label} label={label} checked={value.includes(label)}
+        onChange={on => onChange(on ? [...value, label] : value.filter(v => v !== label))} />)}
+    </div>
+    {local && <small>仅保存在本机浏览器，清空后仍保留法典原有标记。不会切换生图模型。</small>}
+  </section>;
+}
 
 function Catalog({ preset, close }: { preset?: StylePreset; close: () => void }) {
   const token = session.value;
@@ -64,8 +78,25 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
   const [progress, setProgress] = useState<{ done: number; total: number }>();
   const [stopping, setStopping] = useState(false);
   const [listError, setListError] = useState('');
-  const [items, setItems] = useState<Recipe[]>([]);
-  const [total, setTotal] = useState(0);
+  const [rows, setItems] = useState<Recipe[]>([]);
+  const [remoteTotal, setTotal] = useState(0);
+  const [marks, setMarks] = useState<Marks>({});
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(marksKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (!parsed || typeof parsed !== 'object' || Object.values(parsed).some(v => !Array.isArray(v) || v.some(m => !labels.includes(m))))
+          throw new Error('本机模型标注格式异常');
+        setMarks(parsed);
+      }
+    } catch (e) { setError((e as Error).message); }
+  }, []);
+  const {wanted, page, ...query} = filter;
+  const all = wanted.length > 0;
+  const params = new URLSearchParams({...query, page: String(all ? 1 : page), pageSize: '12'}).toString();
+  const {items, total} = useMemo(() => all ? matchingPage(rows, wanted, marks, page) : {items: rows, total: remoteTotal},
+    [rows, wanted, marks, page, remoteTotal]);
   const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState<Recipe>();
   const [withVibe, setWithVibe] = useState(false);
@@ -80,8 +111,8 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
     setListError('');
     const timer = window.setTimeout(async () => {
       try {
-        const params = new URLSearchParams({ ...filter, page: String(filter.page), pageSize: '12' });
-        const data = await (await request('/api/codex/list?' + params, undefined, signal)).json();
+        const data = await catalogPages(new URLSearchParams(params), all, async q =>
+          (await request('/api/codex/list?' + q, undefined, signal)).json());
         if (signal.aborted) return;
         // 法典目录只列分区前 24 位，补上这次登录浏览过的其他发布者。
         for (const { qq, name } of data.contributors) contributors.set(qq, name);
@@ -96,7 +127,7 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
       }
     }, filter.q ? 280 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [filter, token, revision]);
+  }, [params, all, token, revision]);
 
   useLayoutEffect(() => {
     if (!grid.current) return;
@@ -105,7 +136,7 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
     const remember = () => { lastView.top = body.scrollTop; };
     body.addEventListener('scroll', remember);
     return () => body.removeEventListener('scroll', remember);
-  }, [items, loading]);
+  }, [rows, filter, loading]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true); setError(''); setNotice('');
@@ -174,7 +205,7 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
   const back = () => { setDetail(undefined); setNotice(''); setError(''); };
   const summary = [
     filter.contributor && '发布者 · ' + contributors.get(filter.contributor),
-    filter.model,
+    filter.model, wanted.join(' / '),
     filter.shelf !== defaults.shelf && shelves.find(([v]) => v === filter.shelf)?.[1],
     filter.section !== defaults.section && sections.find(([v]) => v === filter.section)?.[1],
     filter.vibe && vibes.find(([v]) => v === filter.vibe)?.[1],
@@ -230,7 +261,7 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
       <div class="sp-im-row sc-search">
         <SearchBox value={filter.q} onSearch={q => change({ q })} placeholder="搜索画风、画师或帖子" disabled={busy} />
         <button type="button" class="sp-im-btn" aria-haspopup="dialog" disabled={busy}
-          onClick={() => setDraft({shelf:filter.shelf, section:filter.section, vibe:filter.vibe, model:filter.model, contributor:filter.contributor})}>
+          onClick={() => setDraft({shelf:filter.shelf, section:filter.section, vibe:filter.vibe, model:filter.model, contributor:filter.contributor, wanted})}>
           <i class="fa-solid fa-sliders" aria-hidden="true" /> 筛选
         </button>
       </div>
@@ -245,6 +276,7 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
             <button type="button" class="sp-im-card" data-stn-part="card" onClick={() => show(item.id)}>
               <Cover path={item.coverUrl} title={item.title} /><b>{item.title}</b>
               <small>{item.modelShort || '未标注'}{item.vibeBundleUrl && ' · Vibe'}{item.remixOf && ' · 改自 #' + item.remixOf}</small>
+              <small>适用 · {applicable(item, marks).join(' / ')}</small>
             </button>
             {saved || item.imported ? <span class="sp-im-card sc-badge" data-stn-part="card"><Tag tone={saved ? 'ok' : 'accent'}>{saved ? '已导入' : '曾导入'}</Tag></span>
               : <label class="sp-im-card sc-pick" data-stn-part="card"><CheckMark checked={checked} onChange={v => toggle(item, v)} />
@@ -263,12 +295,13 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
     footer={<>
       <button type="button" class="sp-im-btn" data-stn-intent="reset" onClick={() => setDraft(defaults)}>重置</button>
       <button type="button" class="sp-im-btn primary" onClick={() => {
-        if (draft.shelf !== filter.shelf || draft.section !== filter.section || draft.model !== filter.model ||
+        if (draft.wanted !== wanted || draft.shelf !== filter.shelf || draft.section !== filter.section || draft.model !== filter.model ||
           draft.vibe !== filter.vibe || draft.contributor !== filter.contributor) change(draft);
         setDraft(undefined);
       }}>应用筛选</button>
     </>}>
     <SegmentChoices label="模型版本" options={models} value={draft.model} onSelect={model => setDraft({...draft, model})} />
+    <ModelChecks value={draft.wanted} onChange={wanted => setDraft({...draft, wanted})} />
     <SegmentChoices label="口碑分区" options={shelves} value={draft.shelf} onSelect={shelf => setDraft({...draft, shelf})} />
     <select class="text_pole" aria-label="发布者" data-stn-searchable="" value={draft.contributor}
       onChange={e => setDraft({...draft, contributor:e.currentTarget.value})}>
@@ -331,6 +364,16 @@ function Catalog({ preset, close }: { preset?: StylePreset; close: () => void })
         {detail.vibeBundleUrl && <SwitchRow class="sp-im-btn" checked={withVibe} onToggle={() => setWithVibe(!withVibe)}>同时收藏并绑定 Vibe</SwitchRow>}
         <small>同名时另存副本。入库后不自动启用画风和 Vibe。</small>
       </section>
+      <small>适用 · {applicable(detail, marks).join(' / ')}</small>
+      <ModelChecks local value={marks[detail.id] ?? []} onChange={value => {
+        const next = {...marks};
+        if (value.length) next[detail.id] = value; else delete next[detail.id];
+        try {
+          localStorage.setItem(marksKey, JSON.stringify(next));
+          setMarks(next); setError('');
+          if (all) change({page: 1});
+        } catch (e) { setError((e as Error).message); }
+      }} />
       {confirmCopy && <IllustSheetConfirm title="另存画风副本" message="本库已导入这套画风。仍要再保存一份吗？" label="另存副本"
         onClose={() => setConfirmCopy(false)} onConfirm={() => { setConfirmCopy(false); save([detail], withVibe); }} />}
   </IllustMobileSheet>}

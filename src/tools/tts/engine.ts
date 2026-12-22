@@ -1,3 +1,4 @@
+import { clearRecordings, readRecording, recordingKey, saveRecording } from './recordings';
 /**
  * 星声（StarVoice）运行时语音调度与播放引擎：
  * - 对接 OpenAI 兼容 `/v1/audio/speech`（优先经酒馆服务端 `/api/openai/custom/generate-voice` 免跨域代发，兼容本机/内网中转与硅基流动 CosyVoice2，带浏览器直连自动回退）及浏览器原生 `speechSynthesis` 兜底；
@@ -46,7 +47,7 @@ import { sharedEntry, resolveSharedApi, sharedUrl, vaultRef } from '../studio/sh
 
 export const ttsTick = signal(0);
 
-export type TtsPlayStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
+export type TtsPlayStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error';
 
 export interface TtsPlaybackSnapshot {
   status: TtsPlayStatus;
@@ -429,6 +430,7 @@ async function synthesizeViaOpenAiCompatible(
   voiceEntry: TtsVoiceEntry,
   cfg: TtsConfig,
   signal: AbortSignal,
+  recording: string,
 ): Promise<Blob> {
   if (cfg.apiRef) {
     if (cfg.transportMode === 'server') throw new Error('服务端转发需要另存语音密钥。跟随副 API 时请选自动或浏览器直连。');
@@ -443,7 +445,7 @@ async function synthesizeViaOpenAiCompatible(
   const effModel = voiceEntry.model?.trim() || cfg.model.trim() || 'tts-1';
   const effSpeed = clampTtsSpeed(voiceEntry.speed ?? cfg.speed);
   const instructions = voiceEntry.instructions?.trim() || '';
-  const cacheKey = `${cfg.apiRef || ''}|${fingerprintApiKey(cfg.apiKey)}|${endpointUrl}|${effModel}|${voiceEntry.voice}|${effSpeed}|${cfg.responseFormat}|${instructions}|${text}`;
+  const cacheKey = `${recording}|${cfg.apiRef || ''}|${fingerprintApiKey(cfg.apiKey)}|${endpointUrl}|${effModel}|${voiceEntry.voice}|${effSpeed}|${cfg.responseFormat}|${instructions}|${text}`;
   const cached = audioBlobCache.get(cacheKey);
   if (cached) return cached;
 
@@ -481,7 +483,7 @@ async function synthesizeViaOpenAiCompatible(
         if (!ct.includes('text/html') && !ct.includes('application/json')) {
           const blob = await serverRes.blob();
           if (blob.size > 32) {
-            rememberAudioBlob(cacheKey, blob);
+            if (!signal.aborted) rememberAudioBlob(cacheKey, blob);
             return blob;
           }
         }
@@ -530,7 +532,7 @@ async function synthesizeViaOpenAiCompatible(
   if (!blob.size) {
     throw new Error('语音接口返回了空音频数据，请检查模型名与音色 ID 是否匹配');
   }
-  rememberAudioBlob(cacheKey, blob);
+  if (!signal.aborted) rememberAudioBlob(cacheKey, blob);
   return blob;
 }
 
@@ -555,6 +557,9 @@ let activeObjectUrl: string | null = null;
 let activeSessionId = 0;
 let activeAbort: AbortController | null = null;
 let activeChunks: TtsPlayableChunk[] = [];
+let activeBlobs: Blob[] = [];
+let activeKey = '';
+let activeSelection: string | undefined;
 let activeMesId = -1;
 let activeSourceLabel = '';
 let browserPaused = false;
@@ -574,7 +579,7 @@ function revokeActiveObjectUrl(): void {
   }
 }
 
-export function stopTtsPlayback(): void {
+function releasePlayback(): void {
   activeSessionId++;
   if (activeAbort) {
     try { activeAbort.abort(); } catch { /* ignore */ }
@@ -591,12 +596,30 @@ export function stopTtsPlayback(): void {
   }
   browserPaused = false;
   revokeActiveObjectUrl();
+}
+
+export function stopTtsPlayback(): void {
+  releasePlayback();
+  activeKey = '';
+  activeSelection = undefined;
+  activeBlobs = [];
   activeChunks = [];
   activeMesId = -1;
   activeSourceLabel = '';
   if (ttsPlaybackState.value.status !== 'idle') {
     ttsPlaybackState.value = { ...IDLE_SNAPSHOT };
   }
+}
+
+export async function clearLocalTts() {
+  stopTtsPlayback();
+  audioBlobCache.clear();
+  await clearRecordings();
+}
+
+export function replayTts() {
+  if (ttsPlaybackState.value.status !== 'ended') return;
+  return playFromChunkIndex(0);
 }
 
 export function togglePauseTtsPlayback(): void {
@@ -622,10 +645,11 @@ export function togglePauseTtsPlayback(): void {
     sharedAudio.pause();
     ttsPlaybackState.value = { ...cur, status: 'paused' };
   } else {
+    const session = activeSessionId;
     void sharedAudio.play().then(() => {
-      ttsPlaybackState.value = { ...ttsPlaybackState.value, status: 'playing' };
+      if (session === activeSessionId) ttsPlaybackState.value = { ...ttsPlaybackState.value, status: 'playing' };
     }).catch((err) => {
-      ttsPlaybackState.value = { ...ttsPlaybackState.value, status: 'error', error: (err as Error).message };
+      if (session === activeSessionId) ttsPlaybackState.value = { ...ttsPlaybackState.value, status: 'error', error: (err as Error).message };
     });
   }
 }
@@ -679,16 +703,17 @@ function speakChunkViaBrowserSpeech(
 }
 
 async function playFromChunkIndex(startIdx: number): Promise<void> {
+  if (activeKey && activeKey !== recordingKey(activeMesId, activeSelection)) return stopTtsPlayback();
   const chunks = activeChunks;
   if (!chunks.length || startIdx < 0 || startIdx >= chunks.length) {
     stopTtsPlayback();
     return;
   }
 
-  const sessionId = ++activeSessionId;
-  if (activeAbort) {
-    try { activeAbort.abort(); } catch { /* ignore */ }
-  }
+  releasePlayback();
+  const sessionId = activeSessionId;
+  const blobs = activeBlobs;
+  const key = activeKey;
   const controller = new AbortController();
   activeAbort = controller;
 
@@ -697,12 +722,19 @@ async function playFromChunkIndex(startIdx: number): Promise<void> {
   const prefetched = new Map<number, Promise<Blob>>();
 
   const getChunkBlob = (idx: number): Promise<Blob> => {
+    if (blobs[idx]) return Promise.resolve(blobs[idx]);
     const existing = prefetched.get(idx);
     if (existing) return existing;
     const target = chunks[idx];
     const vEntry = exactVoice(voices, target.voiceId);
     if (!vEntry) return Promise.reject(new Error(unavailableVoiceText(catalog)));
-    const p = synthesizeViaOpenAiCompatible(target.text, vEntry, cfg, controller.signal);
+    const p = synthesizeViaOpenAiCompatible(target.text, vEntry, cfg, controller.signal, key).then(blob => {
+      if (!controller.signal.aborted) {
+        blobs[idx] = blob;
+        if (key && chunks.every((_, i) => blobs[i])) saveRecording(key, { chunks, blobs });
+      }
+      return blob;
+    });
     prefetched.set(idx, p);
     return p;
   };
@@ -711,7 +743,7 @@ async function playFromChunkIndex(startIdx: number): Promise<void> {
     if (sessionId !== activeSessionId || controller.signal.aborted) return;
     const chunk = chunks[i];
     const voiceEntry = exactVoice(voices, chunk.voiceId);
-    if (!voiceEntry) return reportMissingVoice(catalog);
+    if (!voiceEntry && !blobs[i]) return reportMissingVoice(catalog);
 
     ttsPlaybackState.value = {
       status: 'loading',
@@ -720,14 +752,14 @@ async function playFromChunkIndex(startIdx: number): Promise<void> {
       chunkIndex: i,
       totalChunks: chunks.length,
       currentSpeaker: chunk.speakerName,
-      currentVoiceId: voiceEntry.id,
-      currentVoiceName: voiceEntry.name,
+      currentVoiceId: chunk.voiceId,
+      currentVoiceName: voiceEntry?.name ?? '本机录音',
       currentText: chunk.text,
       error: '',
     };
 
     try {
-      if (cfg.provider === 'browser') {
+      if (cfg.provider === 'browser' && voiceEntry) {
         await speakChunkViaBrowserSpeech(chunk, voiceEntry, cfg, sessionId);
         continue;
       }
@@ -783,6 +815,7 @@ async function playFromChunkIndex(startIdx: number): Promise<void> {
       });
     } catch (err) {
       if (sessionId !== activeSessionId || controller.signal.aborted) return;
+      releasePlayback();
       const msg = err instanceof Error ? err.message : String(err);
       ttsPlaybackState.value = {
         ...ttsPlaybackState.value,
@@ -795,7 +828,8 @@ async function playFromChunkIndex(startIdx: number): Promise<void> {
   }
 
   if (sessionId === activeSessionId) {
-    stopTtsPlayback();
+    releasePlayback();
+    ttsPlaybackState.value = { ...ttsPlaybackState.value, status: 'ended' };
   }
 }
 
@@ -816,6 +850,38 @@ function resolveEffectiveCardPrimaryVoiceId(cfg: TtsConfig): string {
   if (cfg.provider === 'browser') return (char?.avatar && devicePrefs(char.avatar).voiceId) || cfg.defaultCharVoiceId;
   const cardBound = char?.avatar ? settings().profiles?.[char.avatar]?.ttsVoice : undefined;
   return cardBound?.trim() || cfg.defaultCharVoiceId;
+}
+
+async function startMessage(id: number, label: string, selection?: string) {
+  stopTtsPlayback();
+  activeMesId = id;
+  activeSourceLabel = label;
+  activeSelection = selection;
+  const session = activeSessionId;
+  ensureSharedAudio();
+  ttsPlaybackState.value = { ...IDLE_SNAPSHOT, status: 'loading', mesId: id, sourceLabel: label };
+  if (getTtsConfig().provider === 'browser') return session;
+  activeKey = recordingKey(id, selection);
+  if (!activeKey) {
+    toast('info', '缺少聊天标识，录音只能在当前播放条回听。', VOICE_NAME);
+    return session;
+  }
+  try {
+    const saved = await readRecording(activeKey);
+    if (session !== activeSessionId) return;
+    if (activeKey !== recordingKey(id, selection)) return stopTtsPlayback();
+    if (saved) {
+      activeChunks = saved.chunks;
+      activeBlobs = saved.blobs;
+      await playFromChunkIndex(0);
+      return;
+    }
+    return session;
+  } catch (error) {
+    if (session !== activeSessionId) return;
+    stopTtsPlayback();
+    toast('error', String(error), VOICE_NAME);
+  }
 }
 
 /**
@@ -839,11 +905,14 @@ export async function toggleSpeakChatFloor(
     if (isErroredOrRateLimitedFloorMessage(msg, settings().thinkTags, 'tts').blocked) return;
   }
 
+  const session = await startMessage(mesId, `#${mesId} 楼`);
+  if (session !== activeSessionId) return;
   const catalog = activeVoiceCatalog();
   const { cfg } = catalog;
-  if (!ensureProviderReadyOrPrompt(cfg, opts?.isAutoTrigger)) return;
+  if (!ensureProviderReadyOrPrompt(cfg, opts?.isAutoTrigger)) return stopTtsPlayback();
   if (!catalog.voices.length) {
     if (!opts?.isAutoTrigger) reportMissingVoice(catalog);
+    else stopTtsPlayback();
     return;
   }
 
@@ -868,6 +937,7 @@ export async function toggleSpeakChatFloor(
   });
 
   if (!chunks.length) {
+    stopTtsPlayback();
     if (!opts?.isAutoTrigger) {
       toast(
         'info',
@@ -880,14 +950,7 @@ export async function toggleSpeakChatFloor(
     return;
   }
 
-  // 在用户点击的同步栈内预先触发一次空音频解锁移动端自动连播权限
-  if (!opts?.isAutoTrigger) {
-    ensureSharedAudio();
-  }
-
   activeChunks = chunks;
-  activeMesId = mesId;
-  activeSourceLabel = `#${mesId} 楼`;
   await playFromChunkIndex(0);
 }
 
@@ -896,9 +959,12 @@ export async function speakSelectedPassage(
   text: string,
   opts?: { mesId?: number; charName?: string; isUser?: boolean },
 ): Promise<void> {
+  const id = opts?.mesId ?? -1;
+  const session = await startMessage(id, id >= 0 ? `#${id} 楼划词` : '划词朗读', text);
+  if (session !== activeSessionId) return;
   const catalog = activeVoiceCatalog();
   const { cfg } = catalog;
-  if (!ensureProviderReadyOrPrompt(cfg, false)) return;
+  if (!ensureProviderReadyOrPrompt(cfg, false)) return stopTtsPlayback();
   if (!catalog.voices.length) return reportMissingVoice(catalog);
 
   const c = ctx();
@@ -923,14 +989,12 @@ export async function speakSelectedPassage(
   });
 
   if (!chunks.length) {
+    stopTtsPlayback();
     toast('info', '所选文字没有可朗读的内容', VOICE_NAME);
     return;
   }
 
-  ensureSharedAudio();
   activeChunks = chunks;
-  activeMesId = typeof opts?.mesId === 'number' ? opts.mesId : -1;
-  activeSourceLabel = activeMesId >= 0 ? `#${activeMesId} 楼划词` : '划词朗读';
   await playFromChunkIndex(0);
 }
 
@@ -949,6 +1013,7 @@ export async function auditionTtsVoice(voiceId: string, customSampleText?: strin
   if (!entry) return reportMissingVoice(catalog);
   const sample = (customSampleText ?? '').trim() || `你好，我是${entry.name.split('·')[0].trim()}。星港长夜漫漫，愿我的声音能陪你走过这一程故事。`;
 
+  stopTtsPlayback();
   ensureSharedAudio();
   activeChunks = [{
     index: 0,

@@ -1,3 +1,4 @@
+import { VoiceMusic } from './VoiceMusic';
 import { shellActive } from '../views';
 import { chatToolEnabled } from '../../tools/chatFeatures';
 import { SuggestedInput } from '../StarSelect';
@@ -29,6 +30,7 @@ import { ensureApiVaultLoaded } from '../../tools/studio/apiVault';
 import {
   applyTtsEndpointFromVaultEntry,
   auditionTtsVoice,
+  clearLocalTts,
   deleteCustomTtsVoice,
   exportTtsVoicesAsJson,
   getCardTtsCastRules,
@@ -731,6 +733,18 @@ export function VoiceStudioPage({ compact = false }: { compact?: boolean } = {})
       {/* 手机端把播放条放在默认音色下，试听变停止时按钮不跳位。 */}
       {(!mobile || (tab !== 'conn' && tab !== 'voices')) && <TtsMiniPlayer />}
 
+      <VoiceMusic />
+      {tab === 'read' && <Section title="本机录音" hint="同楼同版本优先回听原录音。系统语音只可再次朗读，不生成录音。">
+        <button type="button" class="stn-btn stn-btn-small" data-stn-intent="delete" onClick={async () => {
+          if (!await confirmText('清理本机录音', '将停止朗读并删除当前账号在本浏览器保存的所有聊天录音。下次接口合成可能收费。', '清理')) return;
+          try {
+            await clearLocalTts();
+            toast('success', '已清理本机录音', VOICE_NAME);
+          } catch (error) {
+            toast('error', String(error), VOICE_NAME);
+          }
+        }}>清理本机录音</button>
+      </Section>}
       {tab === 'conn' && <ConnTab mobile={mobile} />}
       {tab === 'voices' && <VoicesTab key={cfg.provider} mobile={mobile} />}
       {tab === 'cast' && <CastTab />}

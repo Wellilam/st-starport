@@ -23,6 +23,9 @@ const room = {
   eventSource: { on: (key: string, handler: Handler) => events.set(key, [...(events.get(key) ?? []), handler]) },
 };
 let busy = false;
+let observeChat: MutationCallback;
+const chatRoot = {};
+const scan = vi.fn(()=>[]);
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const start = () => {
   emit('GENERATION_STARTED', 'normal', {}, false);
@@ -43,7 +46,11 @@ beforeEach(async () => {
   room.extensionSettings = {};
   room.streamingProcessor = null;
   busy = false;
-  vi.stubGlobal('document', { addEventListener: vi.fn(), querySelectorAll: () => [], getElementById: () => busy ? {} : null });
+  vi.stubGlobal('MutationObserver',class {
+    constructor(private cb:MutationCallback){}
+    observe(root:unknown){if(root===chatRoot)observeChat=this.cb}
+  });
+  vi.stubGlobal('document', { addEventListener: vi.fn(), querySelectorAll: scan, getElementById: (id:string) => id==='chat'?chatRoot:busy ? {} : null });
   vi.stubGlobal('getComputedStyle', () => ({ display: 'block' }));
   vi.stubGlobal('window', { location: { origin: 'https://example.invalid' }, addEventListener: vi.fn(), SillyTavern: { getContext: () => room } });
   settings().illust = { ...defaultIllustConfig(), enabled: true, autoGenerate: true, autoGeneratePaused: false,
@@ -137,4 +144,21 @@ describe('宿主自动配图入口', () => {
     await tick(600);
     expect(generate).not.toHaveBeenCalled();
   });
+});
+
+it('回复中虚拟列表换楼及停止后只调度挂载',async()=>{
+ await tick(1000);
+ busy=true;
+ emit('GENERATION_STARTED','normal',{},false);
+ scan.mockClear();
+ const floor={matches:(sel:string)=>sel==='.mes',getAttribute:()=> '0'};
+ observeChat([{addedNodes:[floor]}] as unknown as MutationRecord[],{} as MutationObserver);
+ await tick(100);
+ expect(scan).toHaveBeenCalledWith('#chat > .mes[mesid="0"]');
+ scan.mockClear();
+ emit('GENERATION_STOPPED');
+ emit('GENERATION_ENDED',1);
+ await tick(2000);
+ expect(scan).toHaveBeenCalledWith('#chat > .mes');
+ expect(generate).not.toHaveBeenCalled();
 });

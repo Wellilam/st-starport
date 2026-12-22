@@ -1,0 +1,19 @@
+.stm-trial-controls {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-bottom: 12px;
+}
+.stm-trial-controls .stn-check-row {
+  min-height: 44px;
+  margin-inline: 0;
+  border-top: 1px solid var(--hair, var(--stnd-hairline));
+}
+.stm-trial-controls .stn-check-text,
+.stm-trial-controls .stn-check-text > span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

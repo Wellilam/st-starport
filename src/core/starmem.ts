@@ -4822,8 +4822,8 @@ export function buildStarMemInjectionPrompts(
         return `截至第 #${archive.lastRecordedFloor} 楼，后续变化以最新对话为准。`;
       }
       return summaryOnly
-        ? `基准说明：以下剧情纪要截至第 #${archive.lastRecordedFloor} 楼（此后尚未入档的最新对话紧接在本快照下方，近期地点转移与突发变化一律以下方最新对话原文为准）；实时人物状态与数值以卡片原生状态栏及最新对话为准。`
-        : `基准说明：以下档案截至第 #${archive.lastRecordedFloor} 楼（此后尚未入档的最新对话紧接在本快照下方，近期地点转移与突发变化一律以下方最新对话原文为准）；过往态度与状态仅作背景快照参考，绝非本轮关系上限或行动禁令，当前明确剧情推进优先。`;
+        ? `基准说明：以下剧情纪要截至第 #${archive.lastRecordedFloor} 楼（时间、地点、人员在场及临时状态仅代表归档当时，后续变动以最新对话原文为准）；实时人物状态与数值以卡片原生状态栏及最新对话为准。`
+        : `基准说明：以下档案截至第 #${archive.lastRecordedFloor} 楼（时间、地点、人员在场及临时状态仅代表归档当时，后续变动以最新对话原文为准）；过往态度与状态仅作背景快照参考，绝非本轮关系上限或行动禁令，当前明确剧情推进优先。`;
     })();
 
     // 1. 当前舞台与重要约定是独立模块
@@ -5673,22 +5673,22 @@ export function reconcileStarMemWithChatFloor(archive: StarMemArchive, maxValidF
     const st = archive.stage;
     const locked = new Set(st.lockedFields);
     const latestTl = archive.timeline[archive.timeline.length - 1];
-    if (!hasRemainingHistory || cap === 0) {
-      if (!locked.has('date')) {
-        st.date = '';
-        st.weekday = '';
-        st.startDate = '';
-        st.dayIndex = null;
-      }
+    if (!locked.has('date')) {
+      st.date = '';
+      st.weekday = '';
+      st.startDate = '';
+      st.dayIndex = null;
+    }
+    if (!latestTl || cap === 0) {
       if (!locked.has('time')) st.time = '';
       if (!locked.has('location')) st.location = '';
       if (!locked.has('present')) st.present = [];
       if (!locked.has('situation')) st.situation = '';
       st.milestones = st.milestones.filter((m) => Boolean(m.locked));
-    } else if (latestTl) {
-      if (!locked.has('time') && latestTl.time) st.time = latestTl.time;
-      if (!locked.has('location') && latestTl.location) st.location = latestTl.location;
-      if (!locked.has('present') && latestTl.present.length > 0) st.present = [...latestTl.present];
+    } else {
+      if (!locked.has('time')) st.time = latestTl.time || '';
+      if (!locked.has('location')) st.location = latestTl.location || '';
+      if (!locked.has('present')) st.present = [...latestTl.present];
       if (!locked.has('situation')) st.situation = latestTl.summary;
     }
     st.updatedFloor = hasRemainingHistory ? cap : 0;
@@ -5723,7 +5723,10 @@ export function reconcileStarMemWithChatFloor(archive: StarMemArchive, maxValidF
       delete archive.characters[key];
       continue;
     }
-    if (rec.updatedFloor > cap) rec.updatedFloor = cap;
+    if (rec.updatedFloor > cap) {
+      if (!profileLocked(rec, 'currentMood')) rec.currentMood = '';
+      rec.updatedFloor = cap;
+    }
   }
 
   if (Array.isArray(archive.pendingGaps)) {

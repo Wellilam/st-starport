@@ -1,3 +1,4 @@
+import { WorldBackupList } from './WorldBackupList';
 import { chatOption, chatOptionRevision, chooseChatOption } from '../../tools/chatFeatures';
 import { ModuleArt } from '../ModuleArt';
 import { chooseExport } from '../exportFormat';
@@ -1507,7 +1508,6 @@ function BackupPage() {
   const s = settings();
   const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<'merge' | 'overwrite'>('merge');
-  const backups = s.worldBackups.slice(-8).reverse();
   const pickFile = (m: 'merge' | 'overwrite') => { setMode(m); fileRef.current?.click(); };
   const onFile = async (e: Event) => {
     const input = e.currentTarget as HTMLInputElement;
@@ -1544,8 +1544,7 @@ function BackupPage() {
         </div>
         <div class="stn-page-group">
           <Section title="世界书备份" hint="替换世界书或更新角色卡前，都会自动备份原版本">
-            {backups.map((b) => <div key={b.file} class="stn-link-row" title={`酒馆的 user/files 文件夹里：${b.file}`}><span>「{b.world}」</span><small class="stn-muted stn-push">{new Date(b.at).toLocaleString()}</small></div>)}
-            {!backups.length && <small class="stn-muted">还没有备份。</small>}
+            <WorldBackupList />
           </Section>
         </div>
       </div>
