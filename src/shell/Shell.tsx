@@ -512,7 +512,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
 
   return (
     <section class="stm-topbar-dock" aria-label="快捷总控">
-      <SideChoices side="left" visible={navOpen.value}>
+      <SideChoices side="left" visible={!compact.value || navOpen.value}>
       <div class="stm-topbar-bento">
         {CURATED_TOPBAR_KEYS.map(({ key, short }) => {
           if (key === 'looks') {
@@ -577,6 +577,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           );
         })}
         <button
+          key="星航台" data-side-name="星航台"
           type="button"
           class={`stm-topbar-tile hub ${hubOpen && !anyTileMappedActive ? 'active' : ''}`}
           title="打开星航台（角色总表、人设衣柜、预设/世界书工作台、API库、美化工坊、正则与备份）"
@@ -595,6 +596,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
 
       <div class="stm-ext-pill-strip" aria-label="快捷直达与第三方顶栏扩展">
         <button
+          key={WRITER_NAME} data-side-name={WRITER_NAME}
           type="button"
           class={`stm-ext-mini-pill ${writerSoloOpen ? 'active' : ''}`}
           title={`独立打开「${WRITER_NAME} · 写卡台」（角色卡创作、AI 红绿对比改稿与整卡体检）`}
@@ -604,6 +606,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           <span>{WRITER_NAME}</span>
         </button>
         <button
+          key={ILLUSTRATION_NAME} data-side-name={ILLUSTRATION_NAME}
           type="button"
           class={`stm-ext-mini-pill ${paintSoloOpen ? 'active' : ''}`}
           title={`独立打开「${ILLUSTRATION_NAME}」生图工坊（无需先进入星航台）`}
@@ -613,6 +616,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           <span>{ILLUSTRATION_NAME}</span>
         </button>
         <button
+          key="星声" data-side-name="星声"
           type="button"
           class={`stm-ext-mini-pill ${voiceSoloOpen ? 'active' : ''}`}
           title="独立打开「星声」剧情配音工坊（语音接口、音色库、群像分角色与自动播报）"
@@ -622,6 +626,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           <span>星声</span>
         </button>
         <button
+          key={MEMORY_NAME} data-side-name={MEMORY_NAME}
           type="button"
           class={`stm-ext-mini-pill ${memorySoloOpen ? 'active' : ''}`}
           title={`独立打开「${MEMORY_NAME}」五维防天眼记忆档案与保缓存召回设置`}
@@ -630,7 +635,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           <i class="fa-solid fa-diagram-project fa-fw" aria-hidden="true" />
           <span>{MEMORY_NAME}</span>
         </button>
-        <button type="button" class={`stm-ext-mini-pill ${scriptsActive ? 'active' : ''}`} title="打开「脚本」"
+        <button key="脚本" data-side-name="脚本" type="button" class={`stm-ext-mini-pill ${scriptsActive ? 'active' : ''}`} title="打开「脚本」"
           onClick={() => { if (scriptsActive) closeSheet(); else openGlobal('scripts'); onAction?.(); }}>
           <i class="fa-solid fa-scroll fa-fw" aria-hidden="true" /><span>脚本</span>
         </button>

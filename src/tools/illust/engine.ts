@@ -240,6 +240,7 @@ import {
   buildLukerChatImageDispatchBody,
   buildLukerOpenAiImagesDispatchBody,
   fingerprintApiKey,
+  isLukerSecretUrlMismatchError,
   isMissingSecretIdError,
   isServerInternalEndpointUrl,
   normalizeServerImageApiBaseUrl,
@@ -4507,7 +4508,8 @@ async function prepareVibes(cfg:IllustConfig, assembled:AssembledPrompt, signal?
     }
     cachedOnly = canImportCachedVibes(cfg,vibes,dataById);
   }
-  const native = (cachedOnly || lukerVibeMode(cfg)) && (!cfg.naiApiRef || !!(await resolveNaiAccess(cfg,true,signal)).secretId);
+  const access = cfg.naiApiRef ? await resolveNaiAccess(cfg,true,signal) : undefined;
+  const native = (cachedOnly || lukerVibeMode(cfg)) && (!cfg.naiApiRef || !!access?.secretId || !!access?.proxyAuth);
   for (const v of vibes) {
     signal?.throwIfAborted();
     if (native && dataById.has(v.id)) continue;
@@ -4565,13 +4567,16 @@ async function generateViaNovelAIStProxy(
   secretId?: string,
   assertCurrent?: () => void,
   bundle?: VibeBundle,
+  proxyPassword?: string,
 ): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> {
   const proxySupportsCharPartitions =
     assembled.characterPrompts.length > 0 ? await detectStProxySupportsCharacterPrompts() : true;
   // 若宿主为原版上游 SillyTavern（后端 /api/novelai/generate-image 不读取 characterPrompts 字段），自动回退发送含全部人物与微调词的 fullPrompt，杜绝人物分区词被静默丢弃！
   const effectiveBasePrompt = proxySupportsCharPartitions ? assembled.basePrompt : assembled.fullPrompt;
   const positioned = proxySupportsCharPartitions && usesCharacterPositions(assembled);
-  const request = {
+  const rootUrl = buildNaiRootUrl(cfg.naiApiUrl);
+  const useReverseProxy = Boolean(proxyPassword?.trim());
+  const requestBase = {
     prompt: effectiveBasePrompt,
     negative_prompt: assembled.negativePrompt,
     model,
@@ -4584,8 +4589,6 @@ async function generateViaNovelAIStProxy(
     sm: cfg.naiSmea,
     sm_dyn: cfg.naiDyn,
     variety_boost: cfg.naiVarietyBoost,
-    novel_url: buildNaiRootUrl(cfg.naiApiUrl),
-    ...(secretId ? { secret_id: secretId } : {}),
     // Luker 收到数字坐标即开启定位，自动布局时必须省略。
     characterPrompts: assembled.characterPrompts.map((cp) => ({
       prompt: toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined),
@@ -4593,6 +4596,9 @@ async function generateViaNovelAIStProxy(
       ...(positioned ? { center: cp.center } : {}),
     })),
   };
+  const request = useReverseProxy
+    ? { ...requestBase, reverse_proxy: rootUrl, proxy_password: proxyPassword!.trim() }
+    : { ...requestBase, novel_url: rootUrl, ...(secretId ? { secret_id: secretId } : {}) };
   const parameters:Record<string,unknown> = {
     cfg_rescale:isNaiV5Medium(model) ? 0 : cfg.naiCfgRescale ?? 0,
     noise_schedule:cfg.naiNoiseSchedule || 'karras',
@@ -4603,7 +4609,7 @@ async function generateViaNovelAIStProxy(
     parameters.director_reference_images = refs.pngBase64s;
   }
   const styles = bundle && !refs.applied.length ? await lukerStyles(bundle, model, cfg.naiNormalizeVibeStrength !== false, signal) : undefined;
-  const naiHistory = snapshotNaiRequest('proxy', model, {...request,...parameters,
+  const naiHistory = snapshotNaiRequest('proxy', model, {...requestBase, novel_url: rootUrl, ...parameters,
     ...(styles && {reference_information_extracted_multiple:styles.references.map(r=>r.informationExtracted),
       normalize_reference_strength_multiple:cfg.naiNormalizeVibeStrength !== false})}, styles?.applied, bundle?.dataById, refs.applied);
   assertCurrent?.();
@@ -4756,7 +4762,7 @@ async function generateViaNovelAI(
   const full = (hasActiveVibes && !vibeBundle?.native) || (!lukerNaiV5.peek() && (canUsePreciseRef || isNaiV5(model)));
   const version = naiCredentialVersion(cfg.naiApiRef);
   const cachedVibe = !!vibeBundle?.cachedOnly && !full;
-  const { cfg: connection, secretId, assertCurrent:assertNai } = await resolveNaiAccess(cfg, cachedVibe ? 'cachedVibe' : !full, signal, () => {
+  const { cfg: connection, secretId, proxyAuth, assertCurrent:assertNai } = await resolveNaiAccess(cfg, cachedVibe ? 'cachedVibe' : !full, signal, () => {
     const current = getIllustConfig();
     if (current.naiApiRef || current.naiApiKey !== cfg.naiApiKey || current.naiApiUrl !== cfg.naiApiUrl ||
         current.naiTransport !== cfg.naiTransport) throw Error('NAI 连接或密钥已变更，请重新选择后再试。');
@@ -4764,6 +4770,7 @@ async function generateViaNovelAI(
   const assertCurrent=()=>{cfg[strictScene]?.();assertNai();};
   assertCurrent();
   const hasKey = Boolean(connection.naiApiKey.trim());
+  const proxyPassword = proxyAuth ? connection.naiApiKey.trim() : '';
   const native = naiNativeGeneration(cfg, full)
     && !(canUseLukerImageKey(cfg,cachedVibe) && cfg.naiApiKey.trim())
     && (!(canUsePreciseRef || isNaiV5(model)) || !cfg.naiApiKey.trim());
@@ -4771,9 +4778,9 @@ async function generateViaNovelAI(
   const quotaBefore = await fetchNaiSubscriptionQuota(cfg, { timeoutMs: 2500 });
   assertCurrent();
   const generate = async () => {
-    if (secretId || (native && await syncOfficialNaiSecret(cfg.naiApiKey, signal))) {
+    if (secretId || proxyPassword || (native && await syncOfficialNaiSecret(cfg.naiApiKey, signal))) {
       try {
-        return await generateViaNovelAIStProxy(connection, assembled, seed, model, signal, secretId, assertCurrent, vibeBundle);
+        return await generateViaNovelAIStProxy(connection, assembled, seed, model, signal, secretId, assertCurrent, vibeBundle, proxyPassword);
       } catch (err) {
         if (!(err instanceof NativeNaiUnavailable) || !hasKey || signal?.aborted) throw err;
       }
@@ -5797,8 +5804,9 @@ async function generateViaOpenAIImage(
   // =========================================================================
   if (protocol === 'chat') {
     if (!relay && hasStServer && lukerChatImageRouteState !== 'unsupported') {
-      let secretId = cfg.oaiApiRef ? credentials.secretId : await ensureIsolatedIllustSecretId(key);
-      if (secretId) {
+      const useProxyKey = Boolean(key);
+      let secretId = useProxyKey ? '' : credentials.secretId;
+      if (useProxyKey || secretId) {
         const serverRefs = resolvedRefs.length > 0 ? await stageRefsForServerDispatch(resolvedRefs, signal) : [];
         if (strict && serverRefs.length !== resolvedRefs.length) throw noRefs();
         const callLukerChatImage = async (sid: string, refs: readonly ServerManagedReferenceInput[]) => {
@@ -5811,7 +5819,7 @@ async function generateViaOpenAIImage(
                 prompt: refs.length > 0 ? refPoseLockNote : textPromptForChat,
                 model,
                 apiUrl: serverApiBaseUrl,
-                secretId: sid,
+                ...(useProxyKey ? { proxyPassword: key } : { secretId: sid }),
                 sizeStr,
                 references: refs,
               }),
@@ -5825,7 +5833,7 @@ async function generateViaOpenAIImage(
           lukerChatImageRouteState = 'unsupported';
         } else {
           lukerChatImageRouteState = 'supported';
-          if (!cfg.oaiApiRef && !lkRes.ok && isMissingSecretIdError(lkRes.status, lkRaw)) {
+          if (!useProxyKey && !cfg.oaiApiRef && !lkRes.ok && isMissingSecretIdError(lkRes.status, lkRaw)) {
             secretId = await ensureIsolatedIllustSecretId(key, { forceRefresh: true });
             if (secretId) {
               ({ res: lkRes, text: lkRaw } = await callLukerChatImage(secretId, serverRefs));
@@ -5837,6 +5845,12 @@ async function generateViaOpenAIImage(
             ({ res: lkRes, text: lkRaw } = await callLukerChatImage(secretId, []));
           }
           if (!lkRes.ok) {
+            if (isLukerSecretUrlMismatchError(lkRes.status, lkRaw)) {
+              throw new IllustHttpError(
+                '酒馆拦截了未在原生设置登记的自定义生图地址（secret_url_mismatch），请尝试补填本页密钥或将该地址保存到酒馆原生连接配置。',
+                lkRes.status,
+              );
+            }
             throw new IllustHttpError(
               `生图接口返回 HTTP ${lkRes.status}${lkRaw ? `：${lkRaw.slice(0, 200)}` : ''}`,
               lkRes.status,
@@ -5962,8 +5976,9 @@ async function generateViaOpenAIImage(
         : '';
 
   if (!relay && hasStServer && isLukerServerHost()) {
-    let secretId = cfg.oaiApiRef ? credentials.secretId : await ensureIsolatedIllustSecretId(key);
-    if (secretId) {
+    const useProxyKey = Boolean(key);
+    let secretId = useProxyKey ? '' : credentials.secretId;
+    if (useProxyKey || secretId) {
       const wantServerEdits = resolvedRefs.length > 0 && !isDalleLegacy && !unsupportedEditsEndpoints.has(editsCacheKey);
       const serverRefs = wantServerEdits ? await stageRefsForServerDispatch(resolvedRefs, signal) : [];
 
@@ -5984,7 +5999,7 @@ async function generateViaOpenAIImage(
           body: JSON.stringify(
             buildLukerOpenAiImagesDispatchBody(effectivePayload, {
               apiUrl: serverApiBaseUrl,
-              secretId: sid,
+              ...(useProxyKey ? { proxyPassword: key } : { secretId: sid }),
               references: refs,
             }),
           ),
@@ -5993,7 +6008,7 @@ async function generateViaOpenAIImage(
       };
 
       let { res: srvRes, text: srvRaw } = await postLukerOpenAiImages(secretId, reqBody, serverRefs);
-      if (!cfg.oaiApiRef && !srvRes.ok && isMissingSecretIdError(srvRes.status, srvRaw)) {
+      if (!useProxyKey && !cfg.oaiApiRef && !srvRes.ok && isMissingSecretIdError(srvRes.status, srvRaw)) {
         secretId = await ensureIsolatedIllustSecretId(key, { forceRefresh: true });
         if (secretId) {
           ({ res: srvRes, text: srvRaw } = await postLukerOpenAiImages(secretId, reqBody, serverRefs));
@@ -6025,6 +6040,12 @@ async function generateViaOpenAIImage(
       }
 
       if (!srvRes.ok) {
+        if (isLukerSecretUrlMismatchError(srvRes.status, srvRaw)) {
+          throw new IllustHttpError(
+            '酒馆拦截了未在原生设置登记的自定义生图地址（secret_url_mismatch），请尝试补填本页密钥或将该地址保存到酒馆原生连接配置。',
+            srvRes.status,
+          );
+        }
         throw new IllustHttpError(
           `生图接口返回 HTTP ${srvRes.status}${srvRaw ? `：${srvRaw.slice(0, 200)}` : ''}`,
           srvRes.status,

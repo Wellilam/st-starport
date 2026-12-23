@@ -7,7 +7,7 @@ import { openFloorCatalog } from '../FloorCatalogDialog';
 import { currentCharacter } from '../../st/st';
 import { openCharFolderManager, openStarWriter } from '../views';
 import { findTasks, taskGroups, type Task } from './catalog';
-import { dockChoices, hiddenDock, hideDockChoice, openCurrent, type CurrentPage } from './navigation';
+import { openCurrent, type CurrentPage } from './navigation';
 
 function visit(route: Task['route']) {
   switch (route) {
@@ -47,17 +47,6 @@ export function Finder({ page }: { page: CurrentPage }) {
     <div class="stm-current-find">
       <SearchBox className="stm-current-search" value={filter.text} placeholder="搜索功能，如画风、头像、变量"
         ariaLabel="搜索功能" onSearch={text => update({ text, limit: 6 })} />
-      {!filter.text.trim() && <details class="stm-current-box stm-orbit-pins">
-        <summary>常驻入口 · 选六项</summary>
-        <label>收起一项<select value={hiddenDock.value} onChange={e=>hideDockChoice(e.currentTarget.value)}>
-          {dockChoices.map(([id,title])=><option key={id} value={id}>{title}</option>)}
-        </select></label>
-        <button type="button" class="stn-btn" onClick={()=>{
-          const id=dockChoices.find(([id])=>id===hiddenDock.value)![0];
-          if(id==='orbit') visit('orbit');
-          else void import('../views').then(m=>m.openView(id));
-        }}>打开已收起的入口</button>
-      </details>}
       {filter.text.trim() ? <>
         <div class="stm-current-count" role="status">{results.length ? `找到 ${results.length} 项` : '没有找到相关功能，换个词试试'}</div>
         <div class="stm-current-box">

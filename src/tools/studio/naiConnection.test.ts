@@ -263,10 +263,16 @@ it('uses one non-active Astra slot for quota, Vibe and images without requesting
 });
 
 describe('Luker independent image key',()=>{
-  it('binds once across parallel generations and reloads without rotating or exposing the old secret',async()=>{
+  it('uses reverse_proxy auth for non-official URLs without writing secrets, and binds official URLs once without rotating',async()=>{
     const v=await modules();
     (await import('../../core/naiTransport')).lukerNaiV5.value=true;
-    const cfg={...defaultIllustConfig(),naiTransport:'server' as const,naiApiKey:draft.apiKey,naiApiUrl:url};
+    const customCfg={...defaultIllustConfig(),naiTransport:'server' as const,naiApiKey:draft.apiKey,naiApiUrl:url};
+    const customAccess=await v.resolveNaiAccess(customCfg,true);
+    expect(customAccess.secretId).toBe('');
+    expect(customAccess.proxyAuth).toBe(true);
+    expect(env.fetcher).not.toHaveBeenCalled();
+
+    const cfg={...defaultIllustConfig(),naiTransport:'server' as const,naiApiKey:draft.apiKey,naiApiUrl:official};
     await v.resolveNaiAccess(cfg,false);
     await v.resolveNaiAccess({...cfg,naiTransport:'direct'},true);
     expect(env.fetcher).not.toHaveBeenCalled();
@@ -285,12 +291,29 @@ describe('Luker independent image key',()=>{
     expect((await reloaded.resolveNaiAccess(cfg,true)).secretId).toBe('key-1');
     expect(env.fetcher.mock.calls.filter(([p])=>p.endsWith('/write'))).toHaveLength(1);
     expect((await reloaded.resolveNaiAccess({...cfg,naiApiKey:'different'},true)).secretId).toBe('key-2');
-    expect((await reloaded.resolveNaiAccess({...cfg,naiApiUrl:official},true)).secretId).toBe('key-3');
     expect(env.secrets.api_key_novel[0]).toEqual(native);
     expect(v.listNaiConnections()).toHaveLength(0);
   });
 
-  it('leaves saved connections alone and never writes a temporary page override',async()=>{
+  it('mirrors saved custom NAI profile URLs into extension_settings.sd on Luker and cleans up on delete',async()=>{
+    vi.stubGlobal('Luker',{});
+    const v=await modules();
+    (await import('../../core/naiTransport')).lukerNaiV5.value=true;
+    const saved=await v.saveNaiConnection(draft);
+    const sd=env.host.extensionSettings.sd as Record<string,string>;
+    expect(Object.values(sd)).toContain(url);
+    // Simulate a pre-existing saved profile whose sd mirror was missing before upgrade.
+    delete env.host.extensionSettings.sd;
+    env.host.saveSettings.mockClear();
+    const access=await v.resolveNaiAccess({...defaultIllustConfig(),...v.naiBinding(saved)},true);
+    expect(access.secretId).toBe(saved.secretId);
+    expect(Object.values(env.host.extensionSettings.sd as Record<string,string>)).toContain(url);
+    expect(env.host.saveSettings).toHaveBeenCalledTimes(1);
+    await v.deleteNaiConnection(saved.id);
+    expect(Object.values((env.host.extensionSettings.sd ?? {}) as Record<string,string>)).not.toContain(url);
+  });
+
+  it('leaves saved connections alone and uses reverse_proxy for a temporary page override without writing secrets',async()=>{
     const v=await modules();
     (await import('../../core/naiTransport')).lukerNaiV5.value=true;
     const old=await v.saveNaiConnection(draft);
@@ -298,7 +321,9 @@ describe('Luker independent image key',()=>{
     env.fetcher.mockClear();
     expect((await v.resolveNaiAccess(cfg,true)).secretId).toBe(old.secretId);
     v.rememberSharedKey(old,'page-override','nai');
-    expect((await v.resolveNaiAccess(cfg,true)).secretId).toBe('');
+    const override=await v.resolveNaiAccess(cfg,true);
+    expect(override.secretId).toBe('');
+    expect(override.proxyAuth).toBe(true);
     expect(env.fetcher.mock.calls.some(([p])=>p.endsWith('/write')||p.endsWith('/find'))).toBe(false);
   });
 });

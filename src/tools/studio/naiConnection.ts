@@ -1,7 +1,7 @@
-import { lukerNaiV5, lukerCachedVibeOnly, usesAstraNai } from '../../core/naiTransport';
+import { lukerNaiV5, lukerCachedVibeOnly, usesAstraNai, naiOfficial } from '../../core/naiTransport';
 import { buildNaiEndpointUrl, buildNaiRootUrl } from '../../core/illust';
 import { ctx, type IllustConfig } from '../../st/st';
-import { bindIndependentNaiKey, naiConnectionUrl, matchesActiveNaiSecret, NAI_OFFICIAL_URL, isLukerApiHost, verifyApiSecretBinding, type ApiVaultEntry } from './apiVault';
+import { bindIndependentNaiKey, ensureLukerNaiUrlMirrored, naiConnectionUrl, matchesActiveNaiSecret, NAI_OFFICIAL_URL, isLukerApiHost, verifyApiSecretBinding, type ApiVaultEntry } from './apiVault';
 import { naiCredentialVersion, resolveSharedApi, sharedEntry, sharedUrl, vaultRef, missingShared } from './sharedApi';
 
 type NaiConfig = Pick<IllustConfig, 'naiApiRef' | 'naiApiUrl' | 'naiApiKey' | 'naiTransport'>;
@@ -65,6 +65,12 @@ export async function resolveNaiAccess<T extends NaiConfig>(cfg: T, nativeImage:
       if (ctx().extensionSettings !== owner) throw Error('酒馆账号已切换，请重新选择。');
       check?.();
     };
+    assertCurrent();
+    // Luker 对非官方自定义 URL 的已保存密钥（secret_id）会强制校验 settings.json 白名单；
+    // 独立填写的明文密钥改走 reverse_proxy + proxy_password 直接代发，不写 secrets.json 也不触发 403。
+    if (!naiOfficial(cfg)) {
+      return { cfg, secretId:'', proxyAuth:true, assertCurrent };
+    }
     let secretId = '';
     try {
       secretId = await bindIndependentNaiKey(buildNaiRootUrl(cfg.naiApiUrl),cfg.naiApiKey,assertCurrent,signal);
@@ -74,9 +80,9 @@ export async function resolveNaiAccess<T extends NaiConfig>(cfg: T, nativeImage:
       // No generation has been submitted. Auto can still use the typed key.
     }
     assertCurrent();
-    return {cfg,secretId,assertCurrent};
+    return {cfg,secretId,proxyAuth:false,assertCurrent};
   }
-  if (!cfg.naiApiRef) return { cfg, secretId:'', assertCurrent:()=>signal?.throwIfAborted() };
+  if (!cfg.naiApiRef) return { cfg, secretId:'', proxyAuth:false, assertCurrent:()=>signal?.throwIfAborted() };
   const owner = ctx().extensionSettings;
   const revision = naiCredentialVersion(cfg.naiApiRef);
   const relay = usesAstraNai(cfg);
@@ -85,7 +91,14 @@ export async function resolveNaiAccess<T extends NaiConfig>(cfg: T, nativeImage:
   const { entry, url, apiKey, temporary, stored } = await resolveSharedApi(cfg.naiApiRef, 'nai', relay || allowId, signal);
   if (url !== cfg.naiApiUrl) throw new Error('NAI 连接地址已变化，请重新选择后再试。');
   const secretId = !relay && allowId && (!temporary || stored) ? entry.secretId || '' : '';
-  if (secretId) await verifyApiSecretBinding(entry.source, secretId, signal);
+  if (secretId) {
+    await verifyApiSecretBinding(entry.source, secretId, signal);
+    if (!naiOfficial({ naiApiUrl: url })) {
+      await ensureLukerNaiUrlMirrored(url, signal);
+    }
+  }
+  const proxyAuth = Boolean(!relay && !secretId && apiKey.trim() && nativeImage
+    && canUseLukerImageKey({ naiTransport: cfg.naiTransport, naiApiUrl: url }, nativeImage === 'cachedVibe'));
   const naiRelayAuth = relay && !apiKey && entry.secretId ? { provider: entry.source, secretId: entry.secretId } : undefined;
   if (!secretId && !apiKey && !naiRelayAuth) throw new Error(naiKeyHint);
   function assertCurrent() {
@@ -97,5 +110,5 @@ export async function resolveNaiAccess<T extends NaiConfig>(cfg: T, nativeImage:
     }
   }
   assertCurrent();
-  return { cfg:{ ...cfg, naiApiUrl:url, naiApiKey:apiKey, ...(naiRelayAuth && { naiRelayAuth }) }, secretId, assertCurrent };
+  return { cfg:{ ...cfg, naiApiUrl:url, naiApiKey:apiKey, ...(naiRelayAuth && { naiRelayAuth }) }, secretId, proxyAuth, assertCurrent };
 }

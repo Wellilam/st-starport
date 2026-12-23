@@ -3,6 +3,7 @@ import {
   buildLukerChatImageDispatchBody,
   buildLukerOpenAiImagesDispatchBody,
   fingerprintApiKey,
+  isLukerSecretUrlMismatchError,
   isMissingSecretIdError,
   isServerInternalEndpointUrl,
   normalizeServerImageApiBaseUrl,
@@ -69,5 +70,46 @@ describe('oaiImageProxy', () => {
       isMissingSecretIdError(400, 'API key for connection profile secret_id "sec_123" was not found.'),
     ).toBe(true);
     expect(isMissingSecretIdError(401, 'Incorrect API key provided')).toBe(false);
+
+    const imgProxyBody = buildLukerOpenAiImagesDispatchBody(
+      { model: 'gpt-image-1', prompt: 'warm fireplace', n: 1, size: '1024x1536' },
+      {
+        apiUrl: 'http://127.0.0.1:8317/v1/images/generations',
+        proxyPassword: 'sk-inline-key',
+      },
+    );
+    expect(imgProxyBody).toEqual({
+      model: 'gpt-image-1',
+      prompt: 'warm fireplace',
+      n: 1,
+      size: '1024x1536',
+      reverse_proxy: 'http://127.0.0.1:8317/v1',
+      proxy_password: 'sk-inline-key',
+    });
+    expect(imgProxyBody).not.toHaveProperty('api_url');
+    expect(imgProxyBody).not.toHaveProperty('secret_id');
+
+    const chatProxyBody = buildLukerChatImageDispatchBody({
+      prompt: 'misty cabin',
+      model: 'gemini-2.5-flash-image',
+      apiUrl: 'http://cpa:8317/v1/chat/completions',
+      proxyPassword: 'sk-chat-key',
+      sizeStr: '1024x1024',
+    });
+    expect(chatProxyBody).toEqual({
+      prompt: 'misty cabin',
+      model: 'gemini-2.5-flash-image',
+      reverse_proxy: 'http://cpa:8317/v1',
+      proxy_password: 'sk-chat-key',
+      aspect_ratio: '1024x1024',
+    });
+    expect(chatProxyBody).not.toHaveProperty('api_url');
+    expect(chatProxyBody).not.toHaveProperty('secret_id');
+
+    expect(
+      isLukerSecretUrlMismatchError(403, '{"error":{"code":"secret_url_mismatch","message":"Saved media secret cannot be sent to an unsaved custom URL while allowKeysExposure is disabled."}}'),
+    ).toBe(true);
+    expect(isLukerSecretUrlMismatchError(403, 'Forbidden')).toBe(false);
+    expect(isLukerSecretUrlMismatchError(401, 'secret_url_mismatch')).toBe(false);
   });
 });

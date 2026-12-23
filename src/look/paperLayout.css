@@ -104,3 +104,53 @@ html[data-stn-template=paper]:is(html,#stn-shell-root) body.stn-shell:is(.stn-co
   }
   & #chat>.mes>.mes_block:has(>.stn-edit-bar)>.ch_name .stn-mes-meta[data-paper-fields]{display:none!important}
 }
+
+/* Native and paper surface styling for SideChoices */
+html body dialog.ff-choices.ff-choices-native[open]{
+ border:1px solid var(--hair,rgba(128,128,128,.24));border-radius:16px;
+ background:var(--g1,#1e2028);color:var(--t1,#eef1f7);
+ box-shadow:0 16px 40px rgba(0,0,0,.32);font:14px/1.45 inherit;
+}
+html body dialog.ff-choices.ff-choices-native::backdrop{background:rgba(0,0,0,.38);backdrop-filter:blur(2px)}
+html body dialog.ff-choices.ff-choices-native[open] input{
+ background:var(--g2,rgba(128,128,128,.14));color:var(--t1,inherit);
+ border:1px solid var(--hair,rgba(128,128,128,.2));border-radius:12px;
+}
+html body dialog.ff-choices.ff-choices-native .ff-zones{border-radius:10px;background:var(--g2,rgba(128,128,128,.12))}
+html body dialog.ff-choices.ff-choices-native[open] .ff-zones button{border-radius:8px}
+html body dialog.ff-choices.ff-choices-native[open] .ff-zones button[aria-pressed=true]{
+ color:var(--t1,inherit);background:var(--g1,rgba(255,255,255,.12));box-shadow:0 1px 4px rgba(0,0,0,.14);
+}
+html body dialog.ff-choices.ff-choices-native[open] .ff-picked-tool button{border-radius:8px}
+
+@media(max-width:1440px){
+ html[data-stn-template=paper] body .ff-pen-slot button.ff-personalize{width:36px;height:38px;border:none!important;box-shadow:none!important;color:inherit;background:transparent!important;font-size:21px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open]{padding:12px 16px;border:1px solid var(--page-rule,#455e85);border-radius:14px 10px 16px 11px;background:var(--paper,#fffbf7)!important;color:var(--page-ink,#20375d)!important;font:16px/1.45 KaiTi,STKaiti,serif;box-shadow:0 8px 30px #172a4933}
+ html[data-stn-template=paper] dialog.ff-choices:not(.ff-choices-native)::backdrop{background:color-mix(in srgb,var(--page-ink,#223957) 25%,transparent)}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] :is(header,footer){padding:2px 0 6px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] header strong{font-size:19px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] button{border:0;background:transparent;box-shadow:none;color:inherit;padding:0;font:inherit;min-height:36px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] header button{font-size:23px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] small{font:13px/1.5 KaiTi,serif;color:var(--page-sub,#46678e)}
+ html[data-stn-template=paper] dialog.ff-choices:not(.ff-choices-native) .ff-choice-scroll{border-top:1px dashed var(--page-rule,#91a5c0)}
+ html[data-stn-template=paper] dialog.ff-choices:not(.ff-choices-native) .ff-picked-tool{border-bottom:1px dashed var(--page-rule,#a9b7c8);min-height:43px}
+ html[data-stn-template=paper][data-stn-side-art] dialog.ff-choices:not(.ff-choices-native) .ff-picked-tool i{display:block;width:29px;height:30px;background:var(--choice-icon,var(--stn-choice-icon,none)) center/contain no-repeat}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] .ff-picked-tool button{font:18px system-ui}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] .ff-picked-tool button:last-child{color:var(--page-accent,#975244)}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] button:disabled{opacity:.23}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] button:not(:disabled):active{color:var(--page-accent,#375f9b);background-color:transparent}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] input{background:var(--page-search,transparent);color:var(--page-ink,#223c65);border:none;border-radius:19px;margin:12px 0 7px;font:15px KaiTi,serif}
+ html[data-stn-template=paper] dialog.ff-choices:not(.ff-choices-native) .ff-available{gap:5px;padding-bottom:0}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] .ff-available button{background:transparent;border-radius:7px;padding:3px 6px;font-size:14px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] .ff-tucked{font-size:14px;color:var(--page-accent,#456587)}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native) .ff-zones{gap:8px;margin:2px 0 8px;padding:0;background:transparent}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] .ff-zones button{font:bold 15px KaiTi,serif;color:var(--page-sub,#46678e);border-radius:7px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] .ff-zones button[aria-pressed=true]{color:var(--page-ink);background:var(--page-tab-mark,none);box-shadow:none}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] footer{margin-top:5px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] footer button:first-child{padding-inline:5px}
+ html[data-stn-template=paper] body dialog.ff-choices:not(.ff-choices-native)[open] footer button:last-child{background:var(--stn-choice-confirm,linear-gradient(#6395cc,#5789be)) center/100% 100% no-repeat;color:white;font-weight:bold;border-radius:16px}
+ html[data-stn-template=paper] body .stm-current .stm-current-bottom nav:has(.ff-anchor)>button{padding-inline:3px;min-width:0}
+ html[data-stn-template=paper] body .stm-current .stm-current-bottom nav:has(.ff-anchor)>button[aria-current="page"]{background:transparent!important;box-shadow:none!important;color:var(--stnd-accent,#326cb0)}
+ html[data-stn-template=paper] body .stm-topbar-dock .ff-mini-strip{display:flex;align-items:center;box-sizing:border-box;min-height:44px;padding:7px 12px 0}
+ html[data-stn-template=paper] body .stm-topbar-dock .ff-mini-strip button.ff-mini-link{display:flex;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:35px;flex:1;border:0;background:none;color:inherit;box-shadow:none;padding:0;font:inherit;position:relative}
+}

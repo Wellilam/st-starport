@@ -77,6 +77,13 @@ export function isMissingSecretIdError(httpStatus: number, rawText: string): boo
 }
 
 /**
+ * 识别 Luker `assertSavedSecretAllowedForUrl` 拦截未登记自定义 URL 时返回的 403 `secret_url_mismatch`。
+ */
+export function isLukerSecretUrlMismatchError(httpStatus: number, rawText: string): boolean {
+  return httpStatus === 403 && /secret_url_mismatch|unsaved custom URL/i.test(String(rawText ?? ''));
+}
+
+/**
  * 归一化传给酒馆 / Luker 服务端生图转发接口（`/api/openai/generate-image`、`/api/sd/chat-image/generate`）的 `api_url`：
  * 剥离末尾 `/images/generations`、`/images/edits` 或 `/chat/completions`，保留干净的 `/v1` 基础路径。
  */
@@ -93,14 +100,18 @@ export function buildLukerOpenAiImagesDispatchBody(
   baseImagesBody: Record<string, unknown>,
   opts: {
     apiUrl: string;
-    secretId: string;
+    secretId?: string;
+    proxyPassword?: string;
     references?: readonly ServerManagedReferenceInput[];
   },
 ): Record<string, unknown> {
+  const baseUrl = normalizeServerImageApiBaseUrl(opts.apiUrl) || 'https://api.openai.com/v1';
+  const proxyPassword = String(opts.proxyPassword ?? '').trim();
   const out: Record<string, unknown> = {
     ...baseImagesBody,
-    api_url: normalizeServerImageApiBaseUrl(opts.apiUrl) || 'https://api.openai.com/v1',
-    secret_id: opts.secretId,
+    ...(proxyPassword
+      ? { reverse_proxy: baseUrl, proxy_password: proxyPassword }
+      : { api_url: baseUrl, secret_id: opts.secretId || '' }),
   };
   if (Array.isArray(opts.references) && opts.references.length > 0) {
     out.references = opts.references;
@@ -112,15 +123,19 @@ export function buildLukerChatImageDispatchBody(opts: {
   prompt: string;
   model: string;
   apiUrl: string;
-  secretId: string;
+  secretId?: string;
+  proxyPassword?: string;
   sizeStr: string;
   references?: readonly ServerManagedReferenceInput[];
 }): Record<string, unknown> {
+  const baseUrl = normalizeServerImageApiBaseUrl(opts.apiUrl) || 'https://api.openai.com/v1';
+  const proxyPassword = String(opts.proxyPassword ?? '').trim();
   const out: Record<string, unknown> = {
     prompt: opts.prompt,
     model: opts.model,
-    api_url: normalizeServerImageApiBaseUrl(opts.apiUrl) || 'https://api.openai.com/v1',
-    secret_id: opts.secretId,
+    ...(proxyPassword
+      ? { reverse_proxy: baseUrl, proxy_password: proxyPassword }
+      : { api_url: baseUrl, secret_id: opts.secretId || '' }),
     aspect_ratio: opts.sizeStr,
   };
   if (Array.isArray(opts.references) && opts.references.length > 0) {

@@ -439,11 +439,34 @@ it('sends raw and previously encoded V4.5 styles through Luker with normalized s
   } finally {lukerNaiV5.value=false;}
 });
 
-it.each(['nai-diffusion-5-full','nai-diffusion-4-5-full'])('binds a legacy independent key for Luker %s without activating it',async model=>{
+it.each(['nai-diffusion-5-full','nai-diffusion-4-5-full'])('sends reverse_proxy credentials for non-official Luker %s without writing secrets',async model=>{
+  const {lukerNaiV5}=await import('../../core/naiTransport');
+  lukerNaiV5.value=true;
+  Object.assign(settings().illust!,{naiModel:model,naiMode:'direct',naiTransport:'server'});
+  const f=vi.fn(async(url:string,_init:RequestInit)=>{
+    if(url==='/api/novelai/generate-image')return new Response(png);
+    return Response.json({});
+  });
+  vi.stubGlobal('fetch',f);
+  try{
+    const res=await engine.generateRawIllustration(sample);
+    const imageCalls=f.mock.calls.filter(([path])=>path==='/api/novelai/generate-image');
+    expect(imageCalls).toHaveLength(1);
+    const sent=JSON.parse(String(imageCalls[0][1].body));
+    expect(sent).toMatchObject({reverse_proxy:api,proxy_password:token,model});
+    expect(sent).not.toHaveProperty('secret_id');
+    expect(sent).not.toHaveProperty('novel_url');
+    expect(JSON.stringify(res)).not.toContain(token);
+    expect(f.mock.calls.some(([path])=>path.startsWith('/api/secrets/'))).toBe(false);
+  } finally {lukerNaiV5.value=false;}
+});
+
+it('binds an official independent key for Luker without activating it',async()=>{
   const {lukerNaiV5}=await import('../../core/naiTransport');
   lukerNaiV5.value=true;
   const slots=[{id:'original',active:true}];
-  Object.assign(settings().illust!,{naiModel:model,naiMode:'direct',naiTransport:'server'});
+  const official='https://image.novelai.net';
+  Object.assign(settings().illust!,{naiApiUrl:official,naiModel:'nai-diffusion-5-full',naiMode:'direct',naiTransport:'server'});
   const f=vi.fn(async(url:string,init:RequestInit)=>{
     if(url==='/api/secrets/read')return Response.json({api_key_novel:slots});
     if(url==='/api/secrets/write'){
@@ -459,25 +482,19 @@ it.each(['nai-diffusion-5-full','nai-diffusion-4-5-full'])('binds a legacy indep
     await engine.generateRawIllustration(sample);
     const imageCalls=f.mock.calls.filter(([path])=>path==='/api/novelai/generate-image');
     expect(imageCalls).toHaveLength(1);
-    expect(JSON.parse(String(imageCalls[0][1].body))).toMatchObject({secret_id:'independent',model,novel_url:api});
+    expect(JSON.parse(String(imageCalls[0][1].body))).toMatchObject({secret_id:'independent',model:'nai-diffusion-5-full',novel_url:official});
     expect(f.mock.calls.filter(([path])=>path.endsWith('/write'))).toHaveLength(1);
     expect(slots[0].active).toBe(true);
   } finally {lukerNaiV5.value=false;}
 });
 
-it('uses an independent saved key for native Vibe and does not issue a browser encoding request',async()=>{
+it('uses reverse_proxy for non-official independent native Vibe without writing secrets or browser encoding',async()=>{
   const {lukerNaiV5}=await import('../../core/naiTransport');
   lukerNaiV5.value=true;
-  const slots:{id:string;active:boolean}[]=[];
   Object.assign(settings().illust!,{naiModel:'nai-diffusion-4-5-full',naiMode:'direct',naiTransport:'auto',activeVibeIds:['independent']});
   settings().vibes={independent:{id:'independent',name:'test',dataPath:'/independent.json',strength:0.7,hasImage:true,modelKeys:[],fingerprint:'test',updatedAt:'2026-12-17'}};
-  const f=vi.fn(async(url:string,init:RequestInit)=>{
+  const f=vi.fn(async(url:string,_init:RequestInit)=>{
     if(url==='/independent.json')return Response.json({image:png,encodings:{}});
-    if(url==='/api/secrets/read')return Response.json({api_key_novel:slots});
-    if(url==='/api/secrets/write'){
-      slots.push({id:'slot',active:false});
-      return Response.json({id:'slot'});
-    }
     if(url==='/api/novelai/generate-image')return new Response(png);
     return Response.json({});
   });
@@ -486,8 +503,8 @@ it('uses an independent saved key for native Vibe and does not issue a browser e
     await engine.generateRawIllustration({...sample,useActiveStyle:true});
     const calls=f.mock.calls.filter(([url])=>url==='/api/novelai/generate-image');
     expect(calls).toHaveLength(1);
-    expect(JSON.parse(String(calls[0][1].body))).toMatchObject({secret_id:'slot',references:[{role:'style',strength:0.7}]});
-    expect(f.mock.calls.some(([url])=>url.includes('encode-vibe'))).toBe(false);
+    expect(JSON.parse(String(calls[0][1].body))).toMatchObject({reverse_proxy:api,proxy_password:token,references:[{role:'style',strength:0.7}]});
+    expect(f.mock.calls.some(([url])=>url.includes('encode-vibe')||url.startsWith('/api/secrets/'))).toBe(false);
   } finally {lukerNaiV5.value=false;}
 });
 

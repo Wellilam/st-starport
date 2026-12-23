@@ -486,6 +486,119 @@ export function bindIndependentNaiKey(url:string, value:string, assertCurrent:()
   });
 }
 
+const LUKER_SD_NAI_URL_PREFIX = 'starport_nai_url_';
+
+function lukerSdNaiUrlKey(id: string): string {
+  const safe = String(id || '').replace(/[^a-zA-Z0-9_]/g, '_');
+  return LUKER_SD_NAI_URL_PREFIX + (safe || 'default');
+}
+
+function shouldMirrorLukerNaiUrls(owner: Any, force = false): boolean {
+  if (force || isLukerApiHost()) return true;
+  if (globalThis.document?.getElementById?.('luker_update_controls')
+    || globalThis.document?.querySelector?.('script[src*="luker-toast"],link[href*="luker-"]')) return true;
+  const sd = owner?.sd;
+  return Boolean(sd && typeof sd === 'object' && Object.keys(sd).some(key => key.startsWith(LUKER_SD_NAI_URL_PREFIX)));
+}
+
+function syncLukerSdNaiUrlMirror(
+  owner: Any,
+  profiles: readonly NaiVaultProfile[],
+  opts?: { force?: boolean; extraUrl?: string },
+): { changed: boolean; restore: () => void } {
+  const noop = { changed: false, restore: () => undefined };
+  if (!owner || typeof owner !== 'object' || !shouldMirrorLukerNaiUrls(owner, opts?.force)) return noop;
+  const desired = new Map<string, string>();
+  for (const profile of profiles) {
+    const clean = naiConnectionUrl(profile.url);
+    if (clean && clean !== NAI_OFFICIAL_URL) desired.set(lukerSdNaiUrlKey(profile.id), clean);
+  }
+  const extra = opts?.extraUrl ? naiConnectionUrl(opts.extraUrl) : '';
+  if (extra && extra !== NAI_OFFICIAL_URL && !Array.from(desired.values()).includes(extra)) {
+    desired.set(LUKER_SD_NAI_URL_PREFIX + 'active', extra);
+  }
+  const hadSd = Object.prototype.hasOwnProperty.call(owner, 'sd') && owner.sd && typeof owner.sd === 'object' && !Array.isArray(owner.sd);
+  const sd: Record<string, unknown> = hadSd ? owner.sd : {};
+  const prevEntries: Array<[string, unknown]> = [];
+  for (const [key, val] of Object.entries(sd)) {
+    if (key.startsWith(LUKER_SD_NAI_URL_PREFIX)) prevEntries.push([key, val]);
+  }
+  let changed = false;
+  if (desired.size > 0 && !hadSd) {
+    owner.sd = sd;
+    changed = true;
+  }
+  for (const [key] of prevEntries) {
+    if (!desired.has(key)) {
+      delete sd[key];
+      changed = true;
+    }
+  }
+  for (const [key, val] of desired) {
+    if (sd[key] !== val) {
+      sd[key] = val;
+      changed = true;
+    }
+  }
+  if (!changed) return noop;
+  return {
+    changed: true,
+    restore: () => {
+      if (!hadSd) {
+        if (owner.sd === sd) delete owner.sd;
+        return;
+      }
+      for (const key of Object.keys(sd)) {
+        if (key.startsWith(LUKER_SD_NAI_URL_PREFIX)) delete sd[key];
+      }
+      for (const [key, val] of prevEntries) sd[key] = val;
+    },
+  };
+}
+
+/**
+ * Luker 的 `assertSavedSecretAllowedForUrl` 在 `allowKeysExposure: false` 下会扫描 `extension_settings.sd`
+ * 中的非 `horde` URL 字符串。将星港保存的非官方 NAI 连接 URL 镜像到此命名空间并落盘，避免 `secret_id` 代发被 403 拦截。
+ */
+export async function ensureLukerNaiUrlMirrored(url: string, signal?: AbortSignal): Promise<void> {
+  const clean = naiConnectionUrl(url);
+  if (!clean || clean === NAI_OFFICIAL_URL) return;
+  const owner = ctx().extensionSettings;
+  const sd = owner?.sd;
+  if (sd && typeof sd === 'object' && !Array.isArray(sd)) {
+    for (const [key, value] of Object.entries(sd)) {
+      if (!/^horde/i.test(key) && typeof value === 'string' && naiConnectionUrl(value) === clean) return;
+    }
+  }
+  await serializeMutation(async () => {
+    signal?.throwIfAborted();
+    if (ctx().extensionSettings !== owner) return;
+    const currentSd = owner?.sd;
+    if (currentSd && typeof currentSd === 'object' && !Array.isArray(currentSd)) {
+      for (const [key, value] of Object.entries(currentSd)) {
+        if (!/^horde/i.test(key) && typeof value === 'string' && naiConnectionUrl(value) === clean) return;
+      }
+    }
+    const profiles = metadata()?.naiProfiles ?? [];
+    const mirrored = syncLukerSdNaiUrlMirror(owner, profiles, { force: true, extraUrl: clean });
+    if (!mirrored.changed) return;
+    try {
+      const host = typeof ctx().saveSettings === 'function'
+        ? ctx()
+        : ((globalThis as Any).Luker ? await stModule('/script.js').catch(() => undefined) : undefined);
+      signal?.throwIfAborted();
+      if (ctx().extensionSettings !== owner) return;
+      if (typeof host?.saveSettings === 'function') {
+        await host.saveSettings(0);
+      } else {
+        ctx().saveSettingsDebounced?.();
+      }
+    } catch {
+      // 尽量不阻断后续生图（单元测试或离线 mock 环境可能无 saveSettings）。
+    }
+  });
+}
+
 async function persistNaiProfiles(owner: Any, state: VaultMetadata, next: NaiVaultProfile[]) {
   const host = typeof ctx().saveSettings === 'function' ? ctx() : await stModule('/script.js');
   if (!host?.saveSettings || ctx().extensionSettings !== owner || state !== metadata()) {
@@ -493,6 +606,7 @@ async function persistNaiProfiles(owner: Any, state: VaultMetadata, next: NaiVau
   }
   const previous = state.naiProfiles;
   state.naiProfiles = next;
+  const mirror = syncLukerSdNaiUrlMirror(owner, next);
   let acknowledged = false;
   try {
     const result = await host.saveSettings(0, { onSaved: () => { acknowledged = true; } });
@@ -505,6 +619,7 @@ async function persistNaiProfiles(owner: Any, state: VaultMetadata, next: NaiVau
   } catch {
     if (!acknowledged) {
       if (state.naiProfiles === next) state.naiProfiles = previous;
+      mirror.restore();
       throw new Error('酒馆未确认保存，NAI 连接未更新。若已填写密钥，请检查酒馆密钥库。');
     }
   } finally {

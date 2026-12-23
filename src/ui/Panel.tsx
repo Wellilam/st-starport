@@ -18,7 +18,7 @@ import { ImportButton } from './quickImport';
 import { useStudioMobile } from './useStudioMobile';
 import { openFloorCatalog } from './FloorCatalogDialog';
 import { detailStack, globalTab, shellActive, type ViewId } from './views';
-import { backCurrent, currentStack, currentTitle, visibleDock, openCurrent, resetCurrent, type CurrentPage } from './current/navigation';
+import { backCurrent, currentStack, currentTitle, dockChoices, visibleDock, openCurrent, resetCurrent, type CurrentPage } from './current/navigation';
 import { searchHandlesEscape } from './SearchField';
 import './current/current.css';
 import './current/currentDock.css';
@@ -274,7 +274,7 @@ export function Panel() {
       </div>
       {root && <div class="stm-current-bottom">
         <nav data-stn-part="dock" aria-label="当前对话分区">
-          <SideChoices side="right" extra={<>
+          <SideChoices side="right" defaultIds={visibleDock().map(([id]) => id)} extra={<>
             <button type="button" key="世界书" onClick={()=>openCurrent({id:'worlds'})}>世界书</button>
             <button type="button" key="预设" onClick={()=>openCurrent({id:'pick',field:'对话预设'})}>预设</button>
             <button type="button" key="人设" onClick={()=>openCurrent({id:'pick',field:'用户人设'})}>人设</button>
@@ -284,7 +284,7 @@ export function Panel() {
             <button type="button" key="正则" onClick={()=>openCurrent({id:'rules'})}>正则</button>
             <button type="button" key="备注" onClick={()=>openCurrent({id:'remarks'})}>备注</button>
           </>}>
-          {visibleDock().map(([id, title]) => (
+          {dockChoices.map(([id, title]) => (
             <button type="button" key={id} aria-current={selected === id ? 'page' : undefined}
               onClick={() => { if (id === 'orbit') void import('./Orbit').then(m=>m.openOrbit()); else if (selected !== id) chooseTab(id); }}>{title}</button>
           ))}

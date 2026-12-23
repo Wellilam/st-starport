@@ -126,6 +126,8 @@ function rejection(res: Response, text: string): string {
 }
 
 function httpHint(status: number, text: string, operation: Operation): string {
+  if (status === 403 && /secret_url_mismatch|unsaved custom URL/i.test(text))
+    return '酒馆拦截了未在原生设置登记的自定义地址，请尝试补填本页密钥或重新保存该 NAI 连接。';
   if (status === 401 || status === 403 || (status === 400 && /unauthorized|invalid token|api key/i.test(text)))
     return '请核对当前站点的密钥和使用权限。';
   if (status === 402) return '请检查订阅或剩余点数。';
