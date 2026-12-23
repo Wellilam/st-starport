@@ -42,6 +42,13 @@ describe('自动正文配图', () => {
     }
     expect(parseDirectorPlans('<think>草稿</think>' + reply, story, strict)[0].anchorText).toBe(tail);
   });
+  it('保留接口错误原文，不将附带的 JSON 当成分镜或截断的方案', () => {
+    const error = '[API 错误] 找不到目标服务地址，请检查网络连接、VPN 或代理。';
+    for (const text of [error, '<think>草稿</think>\n' + error, error + reply]) {
+      expect(() => parseDirectorPlans(text, story, strict)).toThrow(error);
+    }
+    expect(parseDirectorPlans(reply.replace('rain', '[API 错误]'), story, strict)[0].anchorText).toBe(tail);
+  });
   it('识别输出截断', () => {
     expect(() => parseDirectorPlans('{"scenes":[{"sceneTags":"rain', story, strict)).toThrow(DirectorIncompleteJsonError);
   });

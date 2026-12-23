@@ -327,7 +327,7 @@ export function bumpIllust(): void {
 const LOCAL_ILLUST_PREFS_KEY = 'stn-illust-prefs-v1';
 const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'enabled', 'autoGenerate', 'autoGeneratePaused', 'autoDirectorThinking', 'placement', 'backend', 'activeStyleId', 'sceneSettings',
-  'directorSource', 'directorPresetMode', 'directorPresetName',
+  'directorSource', 'directorPresetMode', 'directorPresetName', 'directorMaxTokens',
   'directorApiRef', 'directorModelOverride', 'activeDirectorChannelId', 'directorApiUrl', 'directorModel', 'directorReasoningEffort', 'directorStream', 'directorTemperature',
   'directorCustomHeaders', 'directorCustomBody', 'directorMergeSystemUser', 'directorTransport',
   'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
@@ -472,7 +472,7 @@ export interface UpdateIllustOptions {
 
 const requestOnlyFields = new Set<string>([
   'steps', 'cfgScale', 'seed', 'sampler', 'naiApiKey', 'naiApiUrl', 'directorApiKey', 'directorApiUrl',
-  'oaiApiKey', 'oaiApiUrl', 'directorTemperature', 'directorCustomHeaders', 'directorCustomBody',
+  'oaiApiKey', 'oaiApiUrl', 'directorTemperature', 'directorMaxTokens', 'directorCustomHeaders', 'directorCustomBody',
 ] satisfies (keyof IllustConfig)[]);
 
 export function updateIllustConfig(patch: Partial<IllustConfig>, opts: UpdateIllustOptions = {}): void {
@@ -4070,6 +4070,8 @@ async function callDirectorModelInternal(
     throw new DOMException('已取消请求', 'AbortError');
   }
   const cfg = getIllustConfig();
+  const directorMaxTokens = opts?.requireCompletePlan && Number.isSafeInteger(cfg.directorMaxTokens) &&
+    Number(cfg.directorMaxTokens) > 0 ? cfg.directorMaxTokens : undefined;
   const msgList = messagesOverride && messagesOverride.length > 0
     ? messagesOverride
     : [
@@ -4129,6 +4131,7 @@ async function callDirectorModelInternal(
         requestChatViaStPreset({
           presetMode,
           presetName: cfg.directorPresetName,
+          directorMaxTokens,
           requireCompletePlan: opts?.requireCompletePlan,
           messages: msgList,
           worldInfoScanText: opts?.worldInfoScanText,
@@ -4148,7 +4151,7 @@ async function callDirectorModelInternal(
       }
       const errMsg = (err as Error)?.message || String(err);
       const hasActiveTransport = transport.toolCall.enabled || transport.tailMessages.enabled;
-      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg)) {
+      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg, directorMaxTokens)) {
         if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
           try {
             return await runPresetOnce({
@@ -4160,7 +4163,7 @@ async function callDirectorModelInternal(
               throw makeUserAbortError();
             }
             const retryMsg = (retryErr as Error)?.message || String(retryErr);
-            if (!isToolTransportUpstreamErrorMessage(retryMsg)) throw retryErr;
+            if (!isToolTransportUpstreamErrorMessage(retryMsg, directorMaxTokens)) throw retryErr;
           }
         }
         return await runPresetOnce(undefined);
@@ -4183,6 +4186,7 @@ async function callDirectorModelInternal(
       });
       return requestChatViaStProxy({
         requireCompletePlan: opts?.requireCompletePlan,
+        directorMaxTokens,
         rawUrl: subEndpoint.rawUrl,
         ...auth,
         model: subEndpoint.model,
@@ -4212,7 +4216,7 @@ async function callDirectorModelInternal(
       }
       const errMsg = (err as Error)?.message || String(err);
       const hasActiveTransport = transport.toolCall.enabled || transport.tailMessages.enabled;
-      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg)) {
+      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg, directorMaxTokens)) {
         if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
           try {
             return await runProxyOnce(
@@ -4224,7 +4228,7 @@ async function callDirectorModelInternal(
               throw makeUserAbortError();
             }
             const retryMsg = (retryErr as Error)?.message || String(retryErr);
-            if (!isToolTransportUpstreamErrorMessage(retryMsg)) {
+            if (!isToolTransportUpstreamErrorMessage(retryMsg, directorMaxTokens)) {
               throw new Error(`副 API（${subEndpoint.label}）返回错误：${retryMsg}`);
             }
           }
@@ -4255,7 +4259,7 @@ async function callDirectorModelInternal(
     const activeStUrl = String(
       c?.chatCompletionSettings?.reverse_proxy || c?.chatCompletionSettings?.custom_url || '',
     );
-    const safeLen = resolveSafeDirectorMaxTokens({ model: activeStModel, rawUrl: activeStUrl });
+    const safeLen = directorMaxTokens ?? resolveSafeDirectorMaxTokens({ model: activeStModel, rawUrl: activeStUrl });
     const runRaw = (len: number) =>
       (opts?.auditSession?.beginAttempt({ route: 'tavern-generate-raw', model: activeStModel, stream: false }),
       raceWithAbort(
@@ -4272,7 +4276,7 @@ async function callDirectorModelInternal(
         throw makeUserAbortError();
       }
       const rawMsg = (rawErr as Error)?.message || String(rawErr);
-      if (safeLen > 4096 && !isDirectorContextLimit(rawMsg) && /max_tokens|max_completion_tokens|range|InvalidParameter/i.test(rawMsg)) {
+      if (!directorMaxTokens && safeLen > 4096 && !isDirectorContextLimit(rawMsg) && /max_tokens|max_completion_tokens|range|InvalidParameter/i.test(rawMsg)) {
         out = await runRaw(4096);
       } else {
         throw rawErr;
@@ -4288,7 +4292,7 @@ async function callDirectorModelInternal(
   if (typeof c.generateQuietPrompt === 'function') {
     opts?.auditSession?.beginAttempt({ route: 'tavern-generate-quiet', model: activeStModel, stream: false });
     const out = await raceWithAbort(
-      c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}` }),
+      c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}`, responseLength: directorMaxTokens }),
       opts?.signal,
     );
     if (typeof out === 'string' && out.trim()) {
@@ -7505,8 +7509,8 @@ async function generateIllustrationForMessageInternal(
       return null;
     }
     setErr(msg);
-    if (opts.trialStyleIds || e instanceof NaiImageUnconfirmed || e instanceof ImageOrderPending || e instanceof ImageDownloadFailed) toast('warning', msg, APP_NAME);
-    else toast('error', `${msg} · 点此重试提词`, APP_NAME, {
+    if (opts.trialStyleIds || e instanceof NaiImageUnconfirmed || e instanceof ImageOrderPending || e instanceof ImageDownloadFailed) toast('warning', msg, APP_NAME, { escapeHtml: true });
+    else toast('error', `${msg} · 点此重试提词`, APP_NAME, { escapeHtml: true,
       timeOut: 12000,
       onclick: () => { void retryFloorIllustration(messageId); },
     });

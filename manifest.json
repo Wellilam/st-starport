@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.23.js",
-  "css": "dist/style-3.7.23.css",
+  "js": "dist/entry-3.7.24.js",
+  "css": "dist/style-3.7.24.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.23",
+  "version": "3.7.24",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘试串支持对比和收藏，星渊分享可选保留原图，完善快捷回复与面板布局，加快最近聊天加载。"
+  "stn_whats_new": "星绘导演支持自定义最大输出长度，截断时显示请求上限。接口报错隐藏敏感信息，减少无效重试并兼容不支持推理强度的渠道。"
 }

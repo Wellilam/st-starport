@@ -1914,6 +1914,20 @@ export function IllustGlobalPage() {
         </select>
       </label>
     </div>
+    <label class="stn-field">
+      <span class="stn-field-label">导演最大输出长度（Token）</span>
+      <StudioNumber type="number" min={0} step={1} class="text_pole" placeholder="自动"
+        value={cfg.directorMaxTokens || ''}
+        onInput={e => {
+          const n = Number(e.currentTarget.value);
+          if (!Number.isSafeInteger(n) || n < 0) {
+            toast('warning', '请填写正整数，留空或填 0 恢复自动。');
+            return;
+          }
+          updateIllustConfig({ directorMaxTokens: n });
+        }} />
+      <small class="stn-field-hint">只影响画面方案。留空或填 0 自动选择，手动值优先于预设，实际输出受接口限制。</small>
+    </label>
 
     {cfg.directorPresetMode === 'named-preset' && (
       <label class="stn-field">

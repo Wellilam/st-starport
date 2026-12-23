@@ -489,6 +489,7 @@ export function defaultIllustConfig(): IllustConfig {
     activeStyleId: 'nai-v4-lightnovel',
     directorSource: 'st',
     directorPresetMode: 'independent',
+    directorMaxTokens: 0,
     directorPresetName: '',
     directorApiUrl: '',
     directorApiKey: '',

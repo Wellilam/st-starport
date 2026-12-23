@@ -704,6 +704,31 @@ describe('director preset tool transport boundaries', () => {
     });
   });
 
+  it('预设渠道拒绝推理强度时仅补发一次，保留手动长度且不修改渠道配置', async () => {
+    const { requestChatViaStPreset } = await import('./apiVault');
+    const generate = vi.fn().mockRejectedValue(new Error('HTTP 422: unsupported parameter reasoning_effort'));
+    vi.stubGlobal('TavernHelper', { generate });
+    const customChannel = { rawUrl:'https://side.invalid/v1', model:'side', apiKey:'', reasoningEffort:'high' };
+    await expect(requestChatViaStPreset({presetMode:'current-preset', messages, customChannel,
+      directorMaxTokens:24576, directorTransport:transport })).rejects.toThrow(/reasoning_effort/);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generate.mock.calls[0][0].custom_api.custom_include_body.reasoning_effort).toBe('high');
+    expect(generate.mock.calls[1][0].custom_api.max_tokens).toBe(24576);
+    expect(generate.mock.calls[1][0].custom_api.custom_include_body).toBeUndefined();
+    expect(customChannel.reasoningEffort).toBe('high');
+  });
+
+  it('手动长度被拒绝时，即使开启工具和尾消息也只调用一次导演', async () => {
+    const { callDirectorModel, updateIllustConfig } = await import('../illust/engine');
+    const generate = vi.fn().mockRejectedValue(new Error('HTTP 400: max_tokens out of range'));
+    vi.stubGlobal('TavernHelper', { generate });
+    updateIllustConfig({directorSource:'st', directorPresetMode:'current-preset', directorMaxTokens:32768,
+      directorTransport:transport});
+    await expect(callDirectorModel('导演', '正文', undefined, {requireCompletePlan:true,channelChoiceId:'st-main'}))
+      .rejects.toThrow(/max_tokens/);
+    expect(generate).toHaveBeenCalledTimes(1);
+  }, 15000);
+
   it('lets callDirectorModel use a Luker vault sub-API under current-preset mode when allowKeysExposure is false', async () => {
     const subProfile = {
       id: 'sub-fast',
@@ -761,8 +786,12 @@ describe('director preset tool transport boundaries', () => {
       directorApiKey: '',
       directorModel: 'gemini-2.5-flash',
     });
+    updateIllustConfig({ directorMaxTokens: 32768 });
     await expect(callDirectorModel('导演系统指令', '剧情正文')).resolves.toContain('通过');
+    expect(sentPayload).toMatchObject({ max_tokens: 16384 });
+    await expect(callDirectorModel('导演系统指令', '剧情正文', undefined, { requireCompletePlan: true })).resolves.toContain('通过');
     expect(sentPayload).toMatchObject({
+      max_tokens: 32768,
       chat_completion_source: 'custom',
       custom_url: 'https://llm.windfarbey.cc.cd/v1',
       secret_id: 'sub-secret-uuid',
@@ -961,10 +990,60 @@ describe('Astra secondary connections', () => {
     expect(calls).toEqual(['/api/astra/relay/models','/api/astra/relay/chat']);
   });
 
+  it('导演手动长度优先，超出接口范围不静默降到 4096，清空后恢复自动', async () => {
+    const { requestChatViaStProxy } = await import('./apiVault');
+    const opts = { rawUrl:'https://side.invalid/v1', apiKey:'', model:'deepseek-flash',
+      messages:[{role:'user',content:'test'}], requireCompletePlan:true };
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('max_tokens out of range', { status:400 }))
+      .mockResolvedValueOnce(Response.json({choices:[{message:{content:'ok'}}]}));
+    vi.stubGlobal('fetch', fetch);
+    await expect(requestChatViaStProxy({...opts, directorMaxTokens:24576, customBody:{max_tokens:512}})).rejects.toThrow(/max_tokens/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await requestChatViaStProxy(opts);
+    expect(fetch.mock.calls.map(([,init]) => {
+      const body = JSON.parse(init.body);
+      return (body.payload ?? body).max_tokens;
+    })).toEqual([24576,8192]);
+  });
+
+  it.each([400, 422])('手动长度下仅移除被拒绝的推理强度，保留工具和上限 HTTP %s', async status => {
+    const { requestChatViaStProxy } = await import('./apiVault');
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('unsupported parameter: reasoning_effort', { status }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content:'ok' } }] }));
+    vi.stubGlobal('fetch', fetch);
+    const tools = [{ type:'function', function:{ name:'plan' } }];
+    const customBody = { reasoning_effort:'high', top_p:0.7 };
+    await requestChatViaStProxy({rawUrl:'https://side.invalid/v1', apiKey:'', model:'deepseek-flash',
+      messages:[{role:'user',content:'test'}], tools, requireCompletePlan:true,
+      directorMaxTokens:24576, reasoningEffort:'high', customBody });
+    const payloads = fetch.mock.calls.map(([,init]) => JSON.parse(init.body).payload);
+    expect(payloads).toHaveLength(2);
+    expect(payloads[0].reasoning_effort).toBe('high');
+    expect(payloads[1]).not.toHaveProperty('reasoning_effort');
+    expect(payloads[1]).toMatchObject({ max_tokens:24576, tools, top_p:0.7 });
+    expect(customBody.reasoning_effort).toBe('high');
+  });
+
+  it.each([false, true])('Gemini 原生 MAX_TOKENS 提示本次请求上限，流式 %s', async stream => {
+    const { requestChatViaStProxy } = await import('./apiVault');
+    const data = { candidates: [{ finishReason: 'MAX_TOKENS' }] };
+    const fetch = vi.fn().mockResolvedValueOnce(stream
+      ? new Response('data: ' + JSON.stringify(data) + '\n\n')
+      : Response.json(data));
+    vi.stubGlobal('fetch', fetch);
+    await expect(requestChatViaStProxy({
+      rawUrl: 'https://side.invalid/v1', apiKey: '', model: 'gemini-2.5-flash',
+      messages: [{ role: 'user', content: 'test' }], stream, requireCompletePlan: true, directorMaxTokens: 32768,
+    })).rejects.toThrow(/输出上限.*32768 Token/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(fetch.mock.calls[0][1].body);
+    expect((body.payload ?? body).max_tokens).toBe(32768);
+  });
+
   it.each([false, true])('有推理字段也保留真实停止原因，流式 %s', async stream => {
     const { requestChatViaStProxy } = await import('./apiVault');
     const opts = { rawUrl:'https://side.invalid/v1', apiKey:'', customSecretId:'slot', model:'side',
-      messages:[{role:'user',content:'test'}], stream, requireCompletePlan:true };
+      messages:[{role:'user',content:'test'}], stream, requireCompletePlan:true, directorMaxTokens:16384 };
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     for (const finish of ['length', 'content_filter', 'stop']) {
@@ -974,7 +1053,7 @@ describe('Astra secondary connections', () => {
         '\n\ndata: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }] }) + '\n\n' : JSON.stringify(data);
       fetch.mockResolvedValueOnce(new Response(body));
       await expect(requestChatViaStProxy(opts)).rejects.toThrow(
-        finish === 'length' ? /输出上限/ : finish === 'content_filter' ? /content_filter/ : /没有返回正文/);
+        finish === 'length' ? /输出上限.*16384 Token/ : finish === 'content_filter' ? /content_filter/ : /没有返回正文/);
     }
     expect(fetch).toHaveBeenCalledTimes(3);
   });
@@ -1020,11 +1099,11 @@ describe('Astra secondary connections', () => {
       const result = await fetch(normal,{method:'POST',body:JSON.stringify(p)});
       return (await result.json()).choices[0].message.content;
     }});
-    expect(await requestChatViaStPreset({presetMode:'current-preset', messages:[{role:'user',content:'illustration request'}],
+    expect(await requestChatViaStPreset({presetMode:'current-preset', directorMaxTokens:24576, messages:[{role:'user',content:'illustration request'}],
       customChannel:{rawUrl:'https://side.invalid/v1',apiKey:'',provider:'deepseek',customSecretId:'director',model:'side'}})).toBe('ok');
     expect(f.mock.calls.map(c=>c[0])).toEqual([normal,'/api/astra/relay/chat']);
     const wire = String(f.mock.calls[1][1]?.body);
-    expect(JSON.parse(wire)).toMatchObject({provider:'deepseek', secretId:'director', payload:{model:'side',top_p:0.75}});
+    expect(JSON.parse(wire)).toMatchObject({provider:'deepseek', secretId:'director', payload:{model:'side',top_p:0.75,max_tokens:24576}});
     expect(wire).not.toMatch(/main-only|main-id|astraDirectorId|STM_DIR_REQ/);
   });
 });

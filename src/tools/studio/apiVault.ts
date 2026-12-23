@@ -13,6 +13,7 @@ import {
   resolveCompatibleDirectorToolChoice,
   resolveSafeDirectorMaxTokens,
   isDirectorContextLimit,
+  rejectedDirectorParameter,
   shouldOmitToolChoiceField,
   unpackDirectorToolCallArguments,
   type DirectorToolCallConfig,
@@ -1661,15 +1662,18 @@ function extractToolCallsPayload(msg: Any, toolCallConfig?: DirectorToolCallConf
   return '';
 }
 
-function checkChatFinish(data: Any, requireCompletePlan: boolean): void {
+function checkChatFinish(data: Any, requireCompletePlan: boolean, limit?: number): void {
   if (data?.error) throw new Error(typeof data.error === 'string' ? data.error : data.error.message || '接口返回错误');
   const reason = data?.choices?.[0]?.finish_reason ?? data?.finish_reason ?? data?.candidates?.[0]?.finishReason;
   if (reason === 'content_filter' || reason === 'SAFETY') throw new Error('上游接口内容安全拦截 (' + reason + ')');
-  if (requireCompletePlan && (reason === 'length' || reason === 'MAX_TOKENS')) throw new Error('模型已达到本次输出上限，请调高最大回复长度或减少分镜数量。');
+  if (requireCompletePlan && (reason === 'length' || reason === 'MAX_TOKENS')) {
+    if (!limit) throw new Error('模型已达到本次输出上限，请调高最大回复长度。');
+    throw new Error(`模型已达到本次输出上限（请求 ${limit} Token），请在星绘导演设置调高最大输出长度，或减少分镜数量。`);
+  }
 }
 
-function extractChatPayloadText(data: Any, toolCallConfig?: DirectorToolCallConfig, requireCompletePlan = false): string {
-  checkChatFinish(data, requireCompletePlan);
+function extractChatPayloadText(data: Any, toolCallConfig?: DirectorToolCallConfig, requireCompletePlan = false, limit?: number): string {
+  checkChatFinish(data, requireCompletePlan, limit);
   const unwrapped = !toolCallConfig ? rewriteToolCallJsonPayload(data) : null;
   const effective: Any = unwrapped ?? data;
   const choice = effective?.choices?.[0];
@@ -1703,12 +1707,13 @@ async function readChatSseResponse(
   requireCompletePlan = false,
   toolCallConfig?: DirectorToolCallConfig,
   onStreamText?: (partialContent: string) => void,
+  limit?: number,
 ): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) {
     const data: Any = await resp.json().catch(() => null);
     if (data?.error) throw new Error(typeof data.error === 'string' ? data.error : data.error?.message || '流式请求返回错误');
-    return data ? extractChatPayloadText(data, toolCallConfig, requireCompletePlan) : '';
+    return data ? extractChatPayloadText(data, toolCallConfig, requireCompletePlan, limit) : '';
   }
   const decoder = new TextDecoder();
   let buf = '';
@@ -1725,7 +1730,7 @@ async function readChatSseResponse(
     const payload = t.slice(5).trim();
     if (!payload || payload === '[DONE]') return;
     const json: Any = JSON.parse(payload);
-    checkChatFinish(json, requireCompletePlan);
+    checkChatFinish(json, requireCompletePlan, limit);
     const choice = json?.choices?.[0];
     const src = choice?.delta ?? choice?.message;
     const piece = textOfChoiceField(src?.content) || textOfChoiceField(choice?.text);
@@ -1777,7 +1782,7 @@ async function readChatSseResponse(
 
   // 兼容忽略 stream:true 直接返回整段 JSON 的反代端点
   if (!seenDataLine && rawAll.trim().startsWith('{')) {
-    return extractChatPayloadText(JSON.parse(rawAll), toolCallConfig, requireCompletePlan);
+    return extractChatPayloadText(JSON.parse(rawAll), toolCallConfig, requireCompletePlan, limit);
   }
 
   if (toolArgsByIndex.size > 0) {
@@ -1798,6 +1803,16 @@ async function readChatSseResponse(
   return reasoningOut.trim() ? `<thinking>\n${reasoningOut.trim()}\n</thinking>` : '';
 }
 
+function withoutRejectedEffort<T extends { reasoningEffort?: string; customBody?: Record<string, unknown> }>(
+  channel: T, message: string,
+) {
+  if (isDirectorContextLimit(message) || rejectedDirectorParameter(message) !== 'effort') return;
+  if (!channel.reasoningEffort && channel.customBody?.reasoning_effort === undefined) return;
+  const customBody = { ...channel.customBody };
+  delete customBody.reasoning_effort;
+  return { ...channel, reasoningEffort: '', customBody };
+}
+
 /**
  * 通过酒馆服务端 `/api/backends/chat-completions/generate` 代转发调用独立 OpenAI 兼容对话渠道（无酒馆后端时自动回退浏览器直连）：
  * - 规避火山方舟、天翼云等云厂商无浏览器 CORS 导致的 `Failed to fetch`；
@@ -1810,6 +1825,7 @@ export async function requestChatViaStProxy(opts: {
   /** 非流式多工具请求需要完整的调用编号和参数，不能按导演格式展开。 */
   rawToolCalls?:boolean;
   requireCompletePlan?: boolean;
+  directorMaxTokens?: number;
   rawUrl: string;
   apiKey: string;
   model: string;
@@ -1840,7 +1856,7 @@ export async function requestChatViaStProxy(opts: {
   const effort = String(opts.reasoningEffort ?? '').trim();
   const useStream = Boolean(opts.stream);
   const temp = opts.temperature ?? 1.0;
-  const maxTokens = resolveSafeDirectorMaxTokens({
+  const maxTokens = opts.directorMaxTokens ?? resolveSafeDirectorMaxTokens({
     model,
     rawUrl: base,
     requested: opts.maxTokens,
@@ -1856,18 +1872,29 @@ export async function requestChatViaStProxy(opts: {
     rawUrl: base,
   });
   const extraHeaders = opts.customHeaders && Object.keys(opts.customHeaders).length > 0 ? opts.customHeaders : null;
-  const extraBody = opts.customBody && Object.keys(opts.customBody).length > 0 ? opts.customBody : null;
+  const extraBody = opts.customBody && Object.keys(opts.customBody).length > 0 ? { ...opts.customBody } : null;
+  if (extraBody && opts.directorMaxTokens) delete extraBody.max_tokens;
+  const requestLimit = Number(extraBody?.max_tokens ?? maxTokens);
   const isNonOfficialOpenAiBase = Boolean(base && !/^https:\/\/api\.openai\.com(?:\/|$)/i.test(base));
   const useCustomSource =
     !cleanKey || Boolean(effort || hasTools || extraHeaders || extraBody || opts.customSecretId || isNonOfficialOpenAiBase);
   const c = ctx();
   const audit = opts.auditSession;
 
-  const shouldRetryParamRange = (errMsg: string) =>
-    !isDirectorContextLimit(errMsg) && opts.allowParamRetry !== false && (maxTokens > 4096 || Boolean(effort)) &&
-    /HTTP (?:400|422)\b[\s\S]*(?:max_tokens|max_completion_tokens|reasoning_effort|thinking|range|invalid_request|InvalidParameter)/i.test(
-      errMsg,
-    );
+  const handleHttpError = async (response: Response): Promise<string> => {
+    const detail = (await response.text()).slice(0, 180);
+    const message = 'HTTP ' + response.status + (detail ? '：' + detail : '');
+    if (opts.allowParamRetry !== false && !isDirectorContextLimit(message)) {
+      if (opts.directorMaxTokens) {
+        const retry = withoutRejectedEffort(opts, message);
+        if (retry) return requestChatViaStProxy({ ...retry, allowParamRetry: false });
+      } else if ((maxTokens > 4096 || effort) &&
+        /HTTP (?:400|422)\b[\s\S]*(?:max_tokens|max_completion_tokens|reasoning_effort|thinking|range|invalid_request|InvalidParameter)/i.test(message)) {
+        return requestChatViaStProxy({ ...opts, maxTokens: Math.min(maxTokens, 4096), reasoningEffort: '' });
+      }
+    }
+    throw new Error(message);
+  };
 
   if (typeof c?.getRequestHeaders === 'function') {
     const commonBody: Record<string, unknown> = {
@@ -1929,20 +1956,9 @@ export async function requestChatViaStProxy(opts: {
         });
     if (relay || resp.status !== 404 || opts.nativePayload) {
       audit?.markResponse(resp.status);
-      if (!resp.ok) {
-        const detail = (await resp.text().catch(() => '')).slice(0, 180);
-        const httpErr = `HTTP ${resp.status}${detail ? `：${detail}` : ''}`;
-        if (shouldRetryParamRange(httpErr)) {
-          return requestChatViaStProxy({
-            ...opts,
-            maxTokens: Math.min(maxTokens, 4096),
-            reasoningEffort: '',
-          });
-        }
-        throw new Error(httpErr);
-      }
+      if (!resp.ok) return handleHttpError(resp);
       if (useStream) {
-        const streamed = await readChatSseResponse(resp, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText);
+        const streamed = await readChatSseResponse(resp, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText, requestLimit);
         if (!streamed.trim()) throw new Error('模型没有返回正文（流式）');
         audit?.markParsed(streamed.length);
         return streamed;
@@ -1954,7 +1970,7 @@ export async function requestChatViaStProxy(opts: {
         audit?.markParsed(content.length);
         return content;
       }
-      const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan);
+      const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan, requestLimit);
       if (!content) throw new Error('模型没有返回正文');
       audit?.markParsed(content.length);
       return content;
@@ -1992,20 +2008,9 @@ export async function requestChatViaStProxy(opts: {
     }),
   });
   audit?.markResponse(res.status);
-  if (!res.ok) {
-    const detail = (await res.text().catch(() => '')).slice(0, 180);
-    const httpErr = `HTTP ${res.status}${detail ? `：${detail}` : ''}`;
-    if (shouldRetryParamRange(httpErr)) {
-      return requestChatViaStProxy({
-        ...opts,
-        maxTokens: Math.min(maxTokens, 4096),
-        reasoningEffort: '',
-      });
-    }
-    throw new Error(httpErr);
-  }
+  if (!res.ok) return handleHttpError(res);
   if (useStream) {
-    const streamed = await readChatSseResponse(res, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText);
+    const streamed = await readChatSseResponse(res, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText, requestLimit);
     if (!streamed.trim()) throw new Error('流式返回内容为空');
     audit?.markParsed(streamed.length);
     return streamed;
@@ -2017,7 +2022,7 @@ export async function requestChatViaStProxy(opts: {
     audit?.markParsed(content.length);
     return content;
   }
-  const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan);
+  const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan, requestLimit);
   if (!content) throw new Error('返回内容为空');
   audit?.markParsed(content.length);
   return content;
@@ -2365,6 +2370,7 @@ function buildNativeActivePresetMessagesFallback(
  */
 export async function requestChatViaStPreset(opts: {
   requireCompletePlan?: boolean;
+  directorMaxTokens?: number;
   presetMode: 'current-preset' | 'named-preset';
   signal?: AbortSignal;
   presetName?: string;
@@ -2412,13 +2418,14 @@ export async function requestChatViaStPreset(opts: {
     const wiMarker = `[STM_DIR_WI:${genId}]`;
     const wiEndMarker = `[STM_DIR_WI_END:${genId}]`;
 
-    const initialSafeMaxTokens = resolveSafeDirectorMaxTokens({
+    const initialSafeMaxTokens = opts.directorMaxTokens ?? resolveSafeDirectorMaxTokens({
       model: opts.customChannel?.model ?? String(c?.chatCompletionSettings?.openai_model ?? ''),
       rawUrl:
         opts.customChannel?.rawUrl ??
         String(c?.chatCompletionSettings?.reverse_proxy || c?.chatCompletionSettings?.custom_url || ''),
       requested: opts.customChannel?.maxTokens,
     });
+    let requestLimit = initialSafeMaxTokens;
     const customApi: Record<string, unknown> = {
       max_tokens: initialSafeMaxTokens,
     };
@@ -2441,6 +2448,7 @@ export async function requestChatViaStPreset(opts: {
         ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
         ...(opts.customChannel.customBody ?? {}),
       };
+      if (opts.directorMaxTokens) delete mergedBody.max_tokens;
       if (Object.keys(mergedBody).length > 0) {
         customApi.custom_include_body = mergedBody;
       }
@@ -2526,7 +2534,8 @@ export async function requestChatViaStPreset(opts: {
               model: customApi.model, temperature: customApi.temperature, max_tokens: p.max_tokens,
               top_p: p.top_p, frequency_penalty: p.frequency_penalty, presence_penalty: p.presence_penalty,
               stop: p.stop, seed: p.seed, tools: p.tools, tool_choice: p.tool_choice, response_format: p.response_format,
-              reasoning_effort: ch.reasoningEffort || undefined, ...ch.customBody, messages: p.messages, stream: shouldStream,
+              reasoning_effort: ch.reasoningEffort || undefined, ...ch.customBody,
+              ...(opts.directorMaxTokens ? { max_tokens: opts.directorMaxTokens } : {}), messages: p.messages, stream: shouldStream,
             },
           }, opts.signal && signal ? AbortSignal.any([opts.signal, signal]) : opts.signal ?? signal),
         };
@@ -2554,10 +2563,13 @@ export async function requestChatViaStPreset(opts: {
         requested: opts.customChannel?.maxTokens,
       });
       const curPayloadMax = Number(payload.max_tokens);
-      if (!Number.isFinite(curPayloadMax) || curPayloadMax < Math.min(4096, safeCap) || curPayloadMax > safeCap) {
+      if (opts.directorMaxTokens) {
+        payload.max_tokens = opts.directorMaxTokens;
+      } else if (!Number.isFinite(curPayloadMax) || curPayloadMax < Math.min(4096, safeCap) || curPayloadMax > safeCap) {
         payload.max_tokens = safeCap;
       }
 
+      requestLimit = Number(opts.directorMaxTokens ?? opts.customChannel?.customBody?.max_tokens ?? payload.max_tokens);
       const presetAlreadyHasTools = Array.isArray(payload.tools) && payload.tools.length > 0;
       const hasEmbeddedGuide = payload.messages.some(isToolGuide);
       // A preset's own tools take precedence. Never move the task into a
@@ -2605,6 +2617,7 @@ export async function requestChatViaStPreset(opts: {
       }
     };
 
+    let retryChannel: typeof opts.customChannel;
     try {
       es?.on?.(promptReadyEvt, onPromptReady);
       es?.on?.(afterDataEvt, onAfterData);
@@ -2624,10 +2637,14 @@ export async function requestChatViaStPreset(opts: {
         ...(opts.customChannel ? { custom_api: customApi } : {}),
       });
 
-      const out = typeof rawRes === 'string' ? rawRes.trim() : extractChatPayloadText(rawRes, unwrapScope.toolCfg, opts.requireCompletePlan).trim();
+      const out = typeof rawRes === 'string' ? rawRes.trim() : extractChatPayloadText(rawRes, unwrapScope.toolCfg, opts.requireCompletePlan, requestLimit).trim();
       if (!out) throw new Error('酒馆预设模式下导演模型返回内容为空');
       opts.auditSession?.markParsed(out.length);
       return out;
+    } catch (err) {
+      if (!opts.directorMaxTokens || !opts.customChannel || opts.signal?.aborted || !(err instanceof Error) || err.name === 'AbortError') throw err;
+      retryChannel = withoutRejectedEffort(opts.customChannel, err.message);
+      if (!retryChannel) throw err;
     } finally {
       releaseToolUnwrap();
       restoreGuards();
@@ -2636,6 +2653,8 @@ export async function requestChatViaStPreset(opts: {
       unbind?.(afterDataEvt, onAfterData);
       unbind?.(settingsReadyEvt, onSettingsReady);
     }
+    // 先解绑本轮预设监听，再用原长度重试。
+    return requestChatViaStPreset({ ...opts, customChannel: retryChannel });
   }
 
   if (opts.presetMode === 'named-preset') {
@@ -2664,6 +2683,7 @@ export async function requestChatViaStPreset(opts: {
     return requestChatViaStProxy({
       rawUrl: opts.customChannel.rawUrl,
       requireCompletePlan: opts.requireCompletePlan,
+      directorMaxTokens: opts.directorMaxTokens,
       apiKey: opts.customChannel.apiKey,
       customSecretId: opts.customChannel.customSecretId,
       provider: opts.customChannel.provider,
@@ -2689,7 +2709,7 @@ export async function requestChatViaStPreset(opts: {
   }
   if (typeof c?.generateRaw === 'function') {
     opts.auditSession?.beginAttempt({ route: 'tavern-generate-raw', model: String(c?.chatCompletionSettings?.openai_model ?? ''), stream: false });
-    const out = await c.generateRaw({ prompt: builtFallback.messages });
+    const out = await c.generateRaw({ prompt: builtFallback.messages, responseLength: opts.directorMaxTokens });
     if (typeof out === 'string' && out.trim()) {
       opts.auditSession?.markParsed(out.trim().length);
       return out.trim();

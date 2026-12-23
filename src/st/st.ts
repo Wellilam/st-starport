@@ -498,6 +498,8 @@ export interface IllustConfig {
   directorStream?: boolean;
   /** 导演请求采样温度（默认 1.0，对齐柏宝绘与 DeepSeek 思考模型推荐值） */
   directorTemperature?: number;
+  /** 星绘画面方案的输出预算，0 表示自动。 */
+  directorMaxTokens?: number;
   /** 当前生效导演副 API 的自定义请求头（支持每行 Key: Value 或 JSON 对象） */
   directorCustomHeaders?: string;
   /** 当前生效导演副 API 的附加请求体（标准 JSON 对象，如 {"route":"go"}） */

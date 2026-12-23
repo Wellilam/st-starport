@@ -6,6 +6,7 @@ import {
   createDirectorTransportPreset,
   detectDirectorTransportPresetTier,
   ensureAssistantReasoningContentForWire,
+  extractDirectorJsonValue,
   generateRuntimeToolName,
   isDirectorThinkingTruncatedError,
   isToolTransportUpstreamErrorMessage,
@@ -315,6 +316,24 @@ describe('directorTransport (ToolCall & Tail Messages sandbox protocol)', () => 
     );
     expect(wiredMsgs[1].reasoning_content).toBe(' ');
   });
+});
+
+it('导演错误只显示脱敏的短文本，保留诊断信息', () => {
+  const raw = '[API 错误] 地址无法解析 https://example.invalid/?key=private123\nAuthorization: Bearer hidden123\n' +
+    'api_key=secret123\n{"token":"abc123"}\n<img src=x> sk-test123 ' + 'x'.repeat(500);
+  const message = directorFloorError(raw);
+  expect(message).toContain('地址无法解析');
+  expect(message).not.toMatch(/example|private123|hidden123|secret123|abc123|<|test123/);
+  expect(message.length).toBeLessThanOrEqual(240);
+  expect(() => extractDirectorJsonValue(raw)).toThrow(new Error(message));
+});
+
+it('明确拒绝输出长度或推理强度时不再重复尝试工具组合', () => {
+  for (const error of ['HTTP 400: max_tokens out of range', 'HTTP 422: max_completion_tokens must be <= 8192',
+    'HTTP 400: unsupported parameter reasoning_effort']) {
+    expect(isToolTransportUpstreamErrorMessage(error, 24576)).toBe(false);
+  }
+  expect(isToolTransportUpstreamErrorMessage('HTTP 400: unsupported tool_choice', 24576)).toBe(true);
 });
 
 it('explains a director authentication error without showing the raw response on the floor', () => {

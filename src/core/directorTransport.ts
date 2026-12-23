@@ -750,6 +750,12 @@ export function resolveSafeDirectorMaxTokens(opts?: {
   return ceiling;
 }
 
+export function rejectedDirectorParameter(message: string): 'length' | 'effort' | undefined {
+  if (!/\bHTTP (?:400|422)\b/i.test(message)) return;
+  if (/\bmax[_ -]?(?:completion[_ -]?|output[_ -]?)?tokens\b/i.test(message)) return 'length';
+  if (/\breasoning_effort\b/i.test(message) && !/\b(?:tools?|tool_choice|tool_calls)\b/i.test(message)) return 'effort';
+}
+
 export function isDirectorContextLimit(message: string): boolean {
   return /context[_ -](?:length[_ -]exceeded|window exceeded)|maximum context length|input (?:is )?too long|prompt (?:is )?too long|上下文.{0,8}(?:过长|超限|超过)/i.test(message);
 }
@@ -757,7 +763,8 @@ export function isDirectorContextLimit(message: string): boolean {
 /**
  * 识别因上游网关/模型不兼容 `tools`、强制 `tool_choice`、`assistant` 预填或 `reasoning_content` 导致的请求报错，供导演调用层自动降级重试。
  */
-export function isToolTransportUpstreamErrorMessage(rawMessage: string): boolean {
+export function isToolTransportUpstreamErrorMessage(rawMessage: string, directorMaxTokens?: number): boolean {
+  if (directorMaxTokens && rejectedDirectorParameter(rawMessage)) return false;
   if (isDirectorContextLimit(rawMessage)) return false;
   const msg = String(rawMessage ?? '');
   if (!msg) return false;
@@ -1464,6 +1471,8 @@ export function extractDirectorJsonValue(rawText: string, finalOnly = false): Ex
   if (finalOnly && OPENING_THINK_TAG_RE.test(stripped)) {
     return { found: false, cleanedReply: '', truncatedInThinking: true, truncatedInJson: false };
   }
+  // 部分宿主把请求错误作为正常回复返回，后附的 JSON 也不能当成画面方案。
+  if (/^\[API\s*错误\]/i.test(stripped)) throw new Error(directorErrorSummary(stripped));
   const fullScan = scanTextForBestJson(stripped);
   if (fullScan.found) {
     return {
@@ -1490,10 +1499,18 @@ export function extractDirectorJsonValue(rawText: string, finalOnly = false): Ex
   };
 }
 
-// Translate only the director's authentication failure. Preserve unrelated
-// image backend errors and the original message for retry classification.
+function directorErrorSummary(message: string): string {
+  const text = message
+    .replace(/https?:\/\/[^\s<>"']+/gi, '[链接已隐藏]')
+    .replace(/\b(?:authorization|api[-_ ]?key|key|(?:access[-_ ]?|refresh[-_ ]?)?token|password|cookie|secret)["']?\s*[:=：][^\r\n]*/gi, '[凭据已隐藏]')
+    .replace(/\b(?:bearer\s+[^\s,;]+|sk-[\w-]+|[\w.+-]+@[\w.-]+\.\w+)\b/gi, '[已隐藏]')
+    .replace(/<\/?[a-z][^>]*>?/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
+  return text.length > 240 ? text.slice(0, 239) + '…' : text;
+}
+
 export function directorFloorError(message: string): string {
-  if (!/副\s*API/i.test(message) || !/\bHTTP\s*401\b|\binvalid[ _-]+(?:token|api[ _-]?key)\b/i.test(message)) return message;
+  if (!/副\s*API/i.test(message) || !/\bHTTP\s*401\b|\binvalid[ _-]+(?:token|api[ _-]?key)\b/i.test(message)) return directorErrorSummary(message);
   const name = message.match(/副\s*API（([^）\n]{1,100})）/i)?.[1];
-  return '导演副 API' + (name ? '「' + name + '」' : '') + '验证失败，请检查这条连接的密钥，或换一条连接后重试。';
+  return '导演副 API' + (name ? '「' + directorErrorSummary(name) + '」' : '') + '验证失败，请检查这条连接的密钥，或换一条连接后重试。';
 }
