@@ -1,6 +1,7 @@
 import { createPortal } from 'preact/compat';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { IllustrationVersion } from '../core/illust';
+import { shotStyleName } from './galleryRecord';
 import './versionCompare.css';
 
 type Props = {
@@ -13,7 +14,9 @@ export function VersionCompare({ versions, active, onLoad }: Props) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" class="stm-ver-num" aria-haspopup="dialog" title="对比重绘版本"
-      onClick={() => setOpen(true)}>{active + 1} / {versions.length} · 对比</button>
+      onClick={() => setOpen(true)}>{active + 1} / {versions.length} · 对比
+      {shotStyleName(versions[active]) && <span>{shotStyleName(versions[active])}</span>}
+    </button>
     {open && createPortal(<CompareDialog versions={versions} active={active} onLoad={onLoad}
       onClose={() => setOpen(false)} />, document.body)}
   </>;
@@ -45,9 +48,10 @@ function CompareDialog({ versions, active, onLoad, onClose }: Props & { onClose:
               if (next === (side ? left : right)) (side ? setLeft : setRight)(index);
               (side ? setRight : setLeft)(next);
             }}>
-            {versions.map((_, i) => <option key={i} value={i}>第 {i + 1} 版{i === active && ' · 当前'}</option>)}
+            {versions.map((shot, i) => <option key={i} value={i}>第 {i + 1} 版{shotStyleName(shot) && ' · ' + shotStyleName(shot)}{i === active && ' · 当前'}</option>)}
           </select>
           <img src={v.imageUrl} alt={v.plan.captionZh} referrerPolicy="no-referrer" />
+          {shotStyleName(v) && <strong>{shotStyleName(v)}</strong>}
           <div>{v.backend} · {v.model}</div>
           <div>{v.width} × {v.height}</div>
           <div>种子 {v.seed}</div>

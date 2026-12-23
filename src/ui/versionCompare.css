@@ -1,6 +1,16 @@
 .stm-ver-overlay button.stm-ver-num {
   background: transparent; color: inherit; border: 0; margin: 0; font: inherit; cursor: pointer;
 }
+.stm-ver-overlay:has(.stm-ver-num span) {
+  max-width: calc(100% - 20px); height: auto; min-height: 32px; padding-block: 4px;
+  opacity: 1;
+}
+.stm-ver-overlay button.stm-ver-num:has(span) {
+  min-width: 0; height: auto; line-height: 1.4; white-space: normal !important;
+}
+.stm-ver-overlay .stm-ver-num span {
+  display: block; overflow-wrap: anywhere; word-break: normal !important; font-weight: 600;
+}
 dialog.stm-compare {
   --vc-card: var(--g2, var(--stnd-bg2, #161d2b));
   --vc-ink: var(--t1, var(--stnd-text1, var(--stn-fg)));

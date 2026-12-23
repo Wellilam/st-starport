@@ -5,6 +5,7 @@
  * - 支持放大灯箱预览、解析 NAI 原图画师串、存为角色参考图、设为当前 User 头像与原图下载。
  */
 import { ZoomImage } from '../tools/illust/ZoomImage';
+import { shotStyleName } from './galleryRecord';
 import { GenerationRecord } from './GenerationRecord';
 import { MobileGalleryLightbox, galleryFileName } from './MobileGalleryLightbox';
 import { useTouchStudio } from './useStudioMobile';
@@ -444,7 +445,7 @@ export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'glob
               const title = item.plan.captionZh || '剧情插图';
               const name = item.plan.presentCharacters?.[0]?.name || char?.name;
               return renderTile(`${floor}::${item.id}::${item.imageUrl}`, item.imageUrl, title,
-                [name, item.model || item.backend].filter(Boolean).join(' · '), [
+                [shotStyleName(item), name, item.model || item.backend].filter(Boolean).join(' · '), [
                   { icon: 'fa-location-dot', text: `定位到 #${floor} 楼`, onClick: () => jumpToFloor(floor) },
                   { icon: 'fa-id-card', text: '存为角色参考图', onClick: () => { void bindImageAsCharacterRef(item.imageUrl, name); } },
                   { icon: 'fa-user-check', text: '设为当前 User 头像', onClick: () => { void setIllustrationAsCurrentUserAvatar(item.imageUrl); } },
@@ -638,7 +639,7 @@ export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'glob
                       )}
                     </div>
                     <div class="stm-gallery-foot">
-                      <span class="stm-gallery-cap" title={item.plan.captionZh}>{item.plan.captionZh || '剧情插图'}</span>
+                      <span class="stm-gallery-cap" title={shotStyleName(item) || item.plan.captionZh}>{shotStyleName(item) || item.plan.captionZh || '剧情插图'}</span>
                       <div class="stm-gallery-btns">
                         <button type="button" class="stn-linkbtn" onClick={() => jumpToFloor(floor)} title="定位到所在楼层">定位</button>
                         <button data-stn-intent="save"

@@ -7,6 +7,7 @@ import {
   createBlankWorldEntry,
   detectThreeWayConflicts,
   draftWorldbookToStWorldInfo,
+  recordSavedWorldEntries,
   normalizeCardToDraft,
   normalizeRegexRules,
   normalizeWorldEntries,
@@ -185,6 +186,60 @@ describe('cardModel 往返无损与六大模块模型', () => {
     expect(card.data.system_prompt).not.toContain('绝不能出现在导出卡里');
     expect(card.data.character_book.entries.map((e) => e.comment)).toEqual(['[规则] 文风基调']);
     expect(JSON.stringify(card)).not.toContain('绝不能出现在导出卡里');
+  });
+
+  it('绑定书按原 UID 保留宿主字段，重排、改名、删除再新建都不串条', () => {
+    const draft = createBlankCardDraft('测试');
+    const legacy = { names: ['A'], tags: ['1'], isExclude: true };
+    const filters = [
+      { type: 'character', name: 'A', state: 'oneOf' },
+      { type: 'tag', name: '1', state: 'required' },
+      { type: 'persona', name: 'p.png', state: 'excluded' },
+    ];
+    const book = { entries: {
+      0: { uid: 0, characterFilter: legacy },
+      3: { uid: 3, characterFilter: filters, triggers: ['normal'] },
+      4: { uid: 4 },
+      7: { uid: 7, characterFilter: legacy },
+      8: { uid: 8, characterFilter: legacy },
+    } };
+    const [a, b, c, d] = normalizeWorldEntries(book.entries);
+    draft.worldbook.entries = [
+      { ...b, comment: '改名', content: '新正文' }, a, c, createBlankWorldEntry(8),
+    ];
+    const live = { ...book.entries, 3: { ...book.entries[3], characterFilter: [] }, 0: { uid: 0 } };
+    const out = draftWorldbookToStWorldInfo(draft, { entries: live }).entries;
+    expect(out).toMatchObject({ 3: { characterFilter: [], triggers: ['normal'], content: '新正文', displayIndex: 0 } });
+    for (const uid of [0, 4, 8]) expect(out).not.toHaveProperty(uid + '.characterFilter');
+    expect(out).not.toHaveProperty('7');
+    draft.worldbook.entries.push(d);
+    const copy = draftWorldbookToStWorldInfo(draft).entries;
+    expect(copy).toMatchObject({ 3: { characterFilter: filters }, 7: { characterFilter: legacy } });
+    expect(copy).not.toHaveProperty('8.characterFilter');
+    expect(worldEntryToCharacterBookEntry(b)).not.toHaveProperty('characterFilter');
+
+    recordSavedWorldEntries(draft, copy);
+    const next = { entries: { ...copy, 8: { ...copy[8], characterFilter: filters } } };
+    const again = draftWorldbookToStWorldInfo(draft, next);
+    expect(again.entries[8].characterFilter).toEqual(filters);
+    expect(again.entries[8].characterFilter).not.toBe(filters);
+    delete again.entries[3].characterFilter;
+    recordSavedWorldEntries(draft, again.entries);
+    const cloned = draftWorldbookToStWorldInfo(draft).entries;
+    expect(cloned[3]).not.toHaveProperty('characterFilter');
+    expect(cloned[8].characterFilter).toEqual(filters);
+  });
+
+  it('已导入的规则保留原条目，新增规则不覆盖旧规则', () => {
+    const label = createBlankCardDraft().rules[0].label;
+    const original = { uid: 0, comment: '[规则] ' + label, constant: true, content: '原规则', characterFilter: [] };
+    const draft = normalizeCardToDraft({ data: { name: '测试' } }, {
+      externalWorldInfo: { name: '测试', data: { entries: { 0: original } } },
+    });
+    Object.assign(draft.rules[1], { enabled: true, target: 'worldbook', content: '新增' });
+    const out = draftWorldbookToStWorldInfo(draft).entries;
+    expect(out).toMatchObject({ 0: original, 1: { content: '新增' } });
+    expect(out).not.toHaveProperty('1.characterFilter');
   });
 
   it('世界书与酒馆原生 world_info 结构双向转换字段一致', () => {

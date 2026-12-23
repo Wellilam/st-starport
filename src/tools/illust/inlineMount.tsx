@@ -1210,6 +1210,7 @@ export function IllustLightbox() {
   useEffect(() => {
     if (!liveItem) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest('dialog.sp-im-sheet')) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         lightboxIllust.value = null;

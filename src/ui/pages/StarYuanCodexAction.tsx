@@ -57,7 +57,7 @@ function ModelChecks({value, onChange, local = false}: {value: string[]; onChang
   </section>;
 }
 
-function Catalog({ preset, close }: { preset?: StylePreset; close: () => void }) {
+export function Catalog({ preset, close }: { preset?: StylePreset; close: () => void }) {
   const token = session.value;
   const source = preset?.catalogRef?.split(':')[1];
   const [qq, setQQ] = useState('');

@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MessageIllustration } from '../core/illust';
-import { embeddedVibes, readGalleryOriginal, viewedVersion } from './galleryRecord';
+import { shotStyleName, workFields, embeddedVibes, readGalleryOriginal, viewedVersion } from './galleryRecord';
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('星绘 · 只读生成记录', () => {
+  it('试串名与分享参数取自选中的历史版本，空值和零值分开处理', () => {
+    const shot = { assembled: { sceneChoice: { styleName: '水墨' }, fullPrompt: 'ink', negativePrompt: 'noise' },
+      model: 'old', seed: 0, naiHistory: { styleName: '历史串', cfgScale: 0, steps: 22 } } as MessageIllustration;
+    expect(shotStyleName(shot)).toBe('水墨');
+    expect(shotStyleName({ ...shot, assembled: { ...shot.assembled, sceneChoice: undefined } })).toBe('历史串');
+    expect(shotStyleName()).toBe('');
+    expect(workFields(shot)).toEqual({ title: '', prompt: 'ink', negativePrompt: 'noise', model: 'old',
+      sampler: '', seed: '0', steps: '22', cfgScale: '0' });
+    expect(workFields({ ...shot, seed: -1 }).seed).toBe('');
+    expect(workFields().prompt).toBe('');
+  });
+
   it('按原图找版本，不把当前版本写回或套到历史图上', () => {
     const item = { imageUrl: 'old', activeVersionIndex: 1, versions: [{imageUrl:'old'}, {imageUrl:'new'}] } as MessageIllustration;
     expect(viewedVersion(item)).toBe(0);

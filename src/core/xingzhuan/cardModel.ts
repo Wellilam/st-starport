@@ -20,6 +20,7 @@ export type WorldEntryRole = 'system' | 'user' | 'assistant';
 export interface XingZhuanWorldEntry {
   id: string;
   uid: number;
+  savedUid?: number;
   comment: string;
   content: string;
   enabled: boolean;
@@ -60,6 +61,7 @@ export type RuleModuleKey = 'style' | 'forbidden' | 'redlines' | 'pov' | 'format
 
 export interface XingZhuanRuleModule {
   id: RuleModuleKey;
+  sourceEntry?: XingZhuanWorldEntry;
   label: string;
   enabled: boolean;
   content: string;
@@ -669,14 +671,19 @@ export function compileEffectiveWorldEntries(
 ): XingZhuanWorldEntry[] {
   const managedTitles = new Set(rules.map((r) => ruleEntryTitle(r)));
   const baseEntries = entries.filter((e) => !managedTitles.has(e.comment.trim()));
-  let maxUid = baseEntries.reduce((m, e) => Math.max(m, e.uid), -1);
+  const used = new Set(baseEntries.map((e) => e.uid));
+  let maxUid = entries.reduce((m, e) => Math.max(m, e.uid), -1);
+  for (const rule of rules) {
+    if (rule.sourceEntry) maxUid = Math.max(maxUid, rule.sourceEntry.uid);
+  }
 
   const ruleEntries: XingZhuanWorldEntry[] = rules
     .filter((r) => r.enabled && r.target === 'worldbook' && r.content.trim())
     .sort((a, b) => a.order - b.order)
     .map((r) => {
-      const prev = entries.find((e) => e.comment.trim() === ruleEntryTitle(r));
-      const uid = prev ? prev.uid : ++maxUid;
+      const prev = entries.find((e) => e.comment.trim() === ruleEntryTitle(r)) ?? r.sourceEntry;
+      const uid = prev && !used.has(prev.uid) ? prev.uid : ++maxUid;
+      used.add(uid);
       return {
         ...(prev ?? createBlankWorldEntry(uid)),
         uid,
@@ -972,6 +979,7 @@ export function normalizeCardToDraft(
   for (const entry of entries) {
     const matchedRule = rules.find((r) => entry.comment.trim() === ruleEntryTitle(r));
     if (matchedRule && entry.mode === 'always') {
+      matchedRule.sourceEntry = entry;
       matchedRule.enabled = entry.enabled;
       matchedRule.content = entry.content;
       matchedRule.target = 'worldbook';
@@ -1113,6 +1121,7 @@ export function worldEntryToCharacterBookEntry(entry: XingZhuanWorldEntry): Obj 
   };
 
   delete base._xz_id;
+  if (base.uid != null) delete base.characterFilter;
   delete base.uid;
   delete base.disable;
   delete base.key;
@@ -1167,13 +1176,17 @@ export function worldEntryToCharacterBookEntry(entry: XingZhuanWorldEntry): Obj 
 export function draftWorldbookToStWorldInfo(
   draft: Pick<XingZhuanDraft, 'worldbook' | 'rules'>,
   existingWorldData?: unknown,
-): Obj {
+): Obj & { entries: Record<string, Obj> } {
   const baseBook = isPlainObj(existingWorldData) ? deepClone(existingWorldData) : {};
   const effective = compileEffectiveWorldEntries(draft.worldbook.entries, draft.rules);
   const entriesObj: Record<string, Obj> = {};
+  const liveEntries = isPlainObj(baseBook.entries) ? baseBook.entries : {};
 
   effective.forEach((entry, index) => {
-    const raw = entry.raw ? deepClone(entry.raw) : {};
+    // 新建条目可能复用被删除的 UID。只用原生条目的来源 UID 查找最新宿主字段。
+    const sourceUid = entry.savedUid ?? entry.raw?.uid;
+    const live = sourceUid != null ? liveEntries[String(sourceUid)] : undefined;
+    const raw = isPlainObj(live) ? live : entry.raw ? deepClone(entry.raw) : {};
     const rawExt = isPlainObj(raw.extensions) ? raw.extensions : {};
     delete raw.keys;
     delete raw.secondary_keys;
@@ -1187,6 +1200,7 @@ export function draftWorldbookToStWorldInfo(
 
     const uid = Number.isFinite(entry.uid) ? entry.uid : index;
     entriesObj[String(uid)] = {
+      ...(raw.uid != null ? raw : {}),
       uid,
       key: [...entry.keys],
       keysecondary: [...entry.secondaryKeys],
@@ -1231,6 +1245,27 @@ export function draftWorldbookToStWorldInfo(
     ...baseBook,
     entries: entriesObj,
   };
+}
+
+/** 成功写回后，新条目和重新分配 UID 的规则也要能追踪下一次宿主修改。 */
+export function recordSavedWorldEntries(
+  draft: Pick<XingZhuanDraft, 'worldbook' | 'rules'>,
+  saved: Record<string, Obj>,
+): void {
+  for (const entry of draft.worldbook.entries) {
+    entry.savedUid = entry.uid;
+    // 以后另存为新书时也沿用上次成功写回的筛选条件。
+    const source = saved[String(entry.uid)];
+    if (source && Object.hasOwn(source, 'characterFilter')) {
+      entry.raw = { ...entry.raw, uid: entry.uid, characterFilter: deepClone(source.characterFilter) };
+    } else if (entry.raw) {
+      delete entry.raw.characterFilter;
+    }
+  }
+  const entries = normalizeWorldEntries(saved);
+  for (const rule of draft.rules) {
+    rule.sourceEntry = entries.find((entry) => entry.comment === ruleEntryTitle(rule));
+  }
 }
 
 /**

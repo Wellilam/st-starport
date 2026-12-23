@@ -1,12 +1,15 @@
-import { createPortal } from 'preact/compat';
+import { createPortal, lazy, Suspense } from 'preact/compat';
+import { CardLocalNav } from './pages/CardLocalNav';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { formatNaiSpendShort, type MessageIllustration } from '../core/illust';
 import type { ParsedAiImageMeta } from '../core/naiMeta';
 import { inspectImageBlob } from '../tools/illust/naiInspect';
 import { copyTextToClipboard } from '../tools/notebook';
-import { embeddedVibes, readGalleryOriginal, viewedVersion, type Shot, type VibeRow } from './galleryRecord';
+import { shotStyleName, embeddedVibes, readGalleryOriginal, viewedVersion, type Shot, type VibeRow } from './galleryRecord';
 import './illustMobileSheet.css';
 import './generationRecord.css';
+
+const ShareWork = lazy(() => import('./ShareWork'));
 
 type Props = { url: string; item?: MessageIllustration };
 const missing = '未记录';
@@ -54,7 +57,7 @@ function Details({ url, shot, prompt }: { url: string; shot?: Shot; prompt: bool
   const spend = shot?.naiSpend;
   const fields: [string, string | number | boolean | undefined | null][] = [
     ['来源', record ? (record.source === 'direct' ? 'NovelAI 直连' : 'NovelAI 代理') : shot?.backend || meta?.software],
-    ['画风预设', record?.styleName],
+    ['画师串', shotStyleName(shot)],
     ['模型', record?.model || shot?.model || meta?.source],
     ['尺寸', width && height ? width + ' × ' + height : undefined],
     ['种子', record?.seed ?? shot?.seed ?? meta?.seed],
@@ -157,9 +160,18 @@ function RecordSheet({ url, item, close }: Props & { close: () => void }) {
 
 export function GenerationRecord({ url, item, mobile }: Props & { mobile?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [share, setShare] = useState(false);
+  const shot = item?.imageUrl === url ? item.versions?.[viewedVersion(item)] ?? item : item?.versions?.find(v => v.imageUrl === url);
   return <>
     <button type="button" class={mobile ? 'sp-im-link sp-gr-entry' : 'stn-btn stn-btn-small'} aria-haspopup="dialog" aria-expanded={open}
       onClick={() => setOpen(true)}><i class="fa-solid fa-clock-rotate-left" /> 生成记录{mobile && ' ⌃'}</button>
+    <button type="button" class={mobile ? 'sp-im-link sp-gr-entry' : 'stn-btn stn-btn-small'} aria-haspopup="dialog"
+      onClick={() => setShare(true)}><i class="fa-solid fa-share-nodes" /> 分享到星渊</button>
+    {share && <Suspense fallback={<span role="status">加载分享…</span>}>
+      <CardLocalNav.Provider value={null}>
+        <ShareWork key={url} url={url} shot={shot} close={() => setShare(false)} />
+      </CardLocalNav.Provider>
+    </Suspense>}
     {open && <RecordSheet key={url} url={url} item={item} close={() => setOpen(false)} />}
   </>;
 }

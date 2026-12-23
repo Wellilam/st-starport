@@ -1,8 +1,10 @@
+import { stripImageMetadataToCleanPngBlob } from '../tools/illust/cleanDownload';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { collect, collectSelection, importedStyles, preselectedIds, remixBody, session, type Recipe } from './starYuanCodex';
+import { publishWork, collect, collectSelection, importedStyles, preselectedIds, remixBody, session, type Recipe } from './starYuanCodex';
 import { inspectStylePresetsBackupFile, commitSelectiveStylePresetsImport } from '../tools/illust/engine';
 import { importNaiv4vibeFiles } from '../tools/illust/vibeRuntime';
 
+vi.mock('../tools/illust/cleanDownload', () => ({ stripImageMetadataToCleanPngBlob: vi.fn() }));
 vi.mock('../tools/illust/engine', () => ({
   inspectStylePresetsBackupFile: vi.fn(), commitSelectiveStylePresetsImport: vi.fn(), illustTick: { value: 0 },
 }));
@@ -13,6 +15,45 @@ describe('星渊收藏和回传', () => {
     session.value = '';
     vi.unstubAllGlobals();
     vi.resetAllMocks();
+  });
+
+  it('文生图仅提交一张纯净图和确认字段，原样重试复用作品链接', async () => {
+    session.value = 'mock-only';
+    const image = new Blob(['old private prompt'], { type: 'image/jpeg' });
+    const clean = vi.mocked(stripImageMetadataToCleanPngBlob);
+    clean.mockRejectedValueOnce(new Error('清理失败')).mockResolvedValueOnce(new Blob(['pixels'], { type: 'image/png' }));
+    const fields = { title: '', prompt: ' sky ', negativePrompt: '', model: 'A', sampler: '', seed: '0',
+      steps: '28', cfgScale: '0', chat: 'private', refImages: ['local'] };
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe('https://nai.graxiv.com/api/works');
+      expect(init).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error' });
+      expect(init.headers).toEqual({ Authorization: 'Bearer mock-only' });
+      const form = init.body as FormData;
+      expect([...form.keys()]).toEqual(['image', 'prompt', 'model', 'seed', 'steps', 'cfgScale']);
+      expect(form.get('prompt')).toBe('sky');
+      expect(form.get('seed')).toBe('0');
+      expect(form.get('cfgScale')).toBe('0');
+      expect(await (form.get('image') as Blob).text()).toBe('pixels');
+      return Response.json({ ok: true, duplicate: true, work: { webPath: '/#works/42' } });
+    });
+    vi.stubGlobal('fetch', send);
+    await expect(publishWork(image, { ...fields, prompt: '  ' })).rejects.toThrow('正向');
+    await expect(publishWork(image, fields)).rejects.toThrow('清理失败');
+    expect(send).not.toHaveBeenCalled();
+    expect(clean).toHaveBeenCalledWith(image);
+    await expect(publishWork(image, fields)).resolves.toEqual({ href: 'https://nai.graxiv.com/#works/42', duplicate: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('登录过期只清会话，不自动重发或回传配方', async () => {
+    const send = vi.fn(async () => Response.json({ error: '重新登录' }, { status: 401 }));
+    vi.stubGlobal('fetch', send);
+    session.value = 'expired';
+    vi.mocked(stripImageMetadataToCleanPngBlob).mockResolvedValue(new Blob(['clean']));
+    const fields = { title: '', prompt: 'sky', negativePrompt: '', model: '', sampler: '', seed: '-1', steps: '', cfgScale: '' };
+    await expect(publishWork(new Blob(['pixels']), fields)).rejects.toThrow('重新登录');
+    expect(session.value).toBe('');
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('按来源去重并保留最新的本地名称，兼容网站 ZIP，删除最后一份才可再导入', () => {

@@ -2,6 +2,11 @@ import type { IllustrationVersion, MessageIllustration } from '../core/illust';
 import type { ParsedAiImageMeta } from '../core/naiMeta';
 
 export type Shot = IllustrationVersion | MessageIllustration;
+/** 只显示生成时保存的串名，预设改名或删除后仍能对照。 */
+export function shotStyleName(shot?: Shot) {
+  return shot?.assembled?.sceneChoice?.styleName || shot?.naiHistory?.styleName || '';
+}
+
 export interface VibeRow { name?: string; strength?: number; requestedStrength?: number; informationExtracted?: number }
 
 /** Match the viewed version, never a different generation in the same chat slot. */
@@ -11,6 +16,22 @@ export function viewedVersion(item?: MessageIllustration) {
   const preferred = item.activeVersionIndex ?? versions.length - 1;
   if (versions[preferred]?.imageUrl === item.imageUrl) return preferred;
   return versions.findIndex(v => v?.imageUrl === item.imageUrl);
+}
+
+export function workFields(shot?: Shot, meta?: ParsedAiImageMeta | null) {
+  const record = shot?.naiHistory;
+  const params = record ?? meta;
+  const seed = record?.seed ?? shot?.seed ?? meta?.seed;
+  return {
+    title: '',
+    prompt: shot?.assembled?.fullPrompt || shot?.assembled?.basePrompt || meta?.fullPrompt || meta?.basePrompt || '',
+    negativePrompt: shot?.assembled?.negativePrompt ?? meta?.negativePrompt ?? '',
+    model: record?.model || shot?.model || meta?.source || '',
+    sampler: params?.sampler ?? '',
+    seed: seed == null || seed === -1 ? '' : String(seed),
+    steps: String(params?.steps ?? ''),
+    cfgScale: String(params?.cfgScale ?? ''),
+  };
 }
 
 const unit = (value: unknown) => typeof value === 'number' && Number.isFinite(value)
@@ -31,16 +52,16 @@ export function embeddedVibes(meta: Pick<ParsedAiImageMeta, 'rawChunks' | 'gener
 }
 
 /** Called only while viewing a record. Do not fetch cross-origin resources, follow redirects or retain a decoded image. */
-export async function readGalleryOriginal(
-  url: string, signal: AbortSignal, inspect: (blob: Blob) => Promise<ParsedAiImageMeta | null>,
-): Promise<ParsedAiImageMeta | null> {
+export async function readGalleryOriginal<T>(
+  url: string, signal: AbortSignal, inspect: (blob: Blob) => Promise<T>,
+): Promise<T | null> {
   const src = new URL(url, location.href);
   // 智绘姬的本地缓存可能是同源 blob: 或内嵌图片，不必把图片上传到酒馆再读取。
-  const inlineImage = src.protocol === 'data:' && /^data:image\/(?:png|webp)[;,]/i.test(src.href);
+  const inlineImage = src.protocol === 'data:' && /^data:image\/(?:png|webp|jpeg)[;,]/i.test(src.href);
   if (!url.trim() || (!inlineImage && src.origin !== location.origin) || src.username || src.password || signal.aborted) return null;
   const response = await fetch(src, { signal, redirect: 'error', mode: 'same-origin' });
   if (!response.ok || signal.aborted) return null;
   const blob = await response.blob();
-  if (signal.aborted || (blob.type && !/^image\/(png|webp)\b|^application\/octet-stream\b/i.test(blob.type))) return null;
+  if (signal.aborted || (blob.type && !/^image\/(png|webp|jpeg)\b|^application\/octet-stream\b/i.test(blob.type))) return null;
   return inspect(blob);
 }

@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { MessageIllustration } from '../core/illust';
 import { galleryPlacement, bindImageAsCharacterRef, setIllustrationAsCurrentUserAvatar, switchIllustrationVersion } from '../tools/illust/engine';
 import { downloadCleanImage, downloadOriginalImage } from '../tools/illust/cleanDownload';
+import { shotStyleName } from './galleryRecord';
 import { GenerationRecord } from './GenerationRecord';
 import { ZoomImage } from '../tools/illust/ZoomImage';
 import './illustMobileSheet.css';
@@ -71,7 +72,7 @@ export function MobileGalleryLightbox({
       }}>
       <header class="sp-lb-top">
         <span>{index + 1} / {count}</span>
-        <strong>{title}</strong>
+        <strong>{shotStyleName(item) || title}</strong>
         <button type="button" aria-label="关闭大图预览" onClick={onClose}>✕</button>
       </header>
       <div class="sp-lb-stage">
@@ -92,8 +93,8 @@ export function MobileGalleryLightbox({
           </div>}
       </div>
       <footer data-stn-part="action-dock" class="sp-lb-dock">
-        <div class="sp-im-between">
-          <div class="sp-lb-meta"><strong>{folder}</strong><small class="sp-im-hint">{fileName}</small></div>
+        <div class="sp-im-between" style={{ flexWrap: 'wrap' }}>
+          <div class="sp-lb-meta" style={{ flexBasis: '100%', minWidth: 0 }}><strong>{folder}</strong><small class="sp-im-hint">{fileName}</small></div>
           <GenerationRecord key={url} url={url} item={item} mobile />
         </div>
         {placement && placement.paragraphs.length > 0 && (

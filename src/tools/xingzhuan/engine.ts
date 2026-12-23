@@ -28,6 +28,7 @@ import {
   createBlankWorldEntry,
   detectThreeWayConflicts,
   draftWorldbookToStWorldInfo,
+  recordSavedWorldEntries,
   normalizeCardToDraft,
   projectDraftToCardJson,
   regexRuleToNativePayload,
@@ -1229,12 +1230,10 @@ export function applyActiveHabitatGuide(): void {
 async function loadHostWorldBookData(worldName: string): Promise<unknown | null> {
   if (!worldName) return null;
   const loader = loaded.worldInfo?.loadWorldInfo ?? ctx().loadWorldInfo;
-  if (typeof loader !== 'function') return null;
-  try {
-    return await loader(worldName);
-  } catch {
-    return null;
-  }
+  if (typeof loader !== 'function') throw new Error('酒馆未提供世界书读取接口');
+  const book = await loader(worldName);
+  if (!book?.entries) throw new Error(`无法读取绑定世界书「${worldName}」`);
+  return book;
 }
 
 async function fetchOriginalCharacterPng(avatar: string): Promise<Blob | null> {
@@ -2815,6 +2814,7 @@ async function importNewCardIntoTavern(
           : pickUniqueNewWorldBookName(preferredName, draft.meta.name);
       const nextStWorld = draftWorldbookToStWorldInfo(draft, null);
       await loaded.worldInfo.saveWorldInfo(targetWorldName, nextStWorld, true);
+      recordSavedWorldEntries(draft, nextStWorld.entries);
       await loaded.worldInfo.updateWorldInfoList?.();
       invalidateWorldBookCounts(targetWorldName);
       if (foundBeforeSelect && typeof ctx().writeExtensionField === 'function') {
@@ -3039,6 +3039,7 @@ export async function executeWritebackToTavern(
             : null;
           const nextStWorld = draftWorldbookToStWorldInfo(mergedDraft, existingWorldData);
           await loaded.worldInfo.saveWorldInfo(boundName, nextStWorld, true);
+          recordSavedWorldEntries(mergedDraft, nextStWorld.entries);
           await loaded.worldInfo.updateWorldInfoList?.();
           invalidateWorldBookCounts(boundName);
           if (!worldNames().includes(boundName) || findChar(avatar)?.char?.data?.extensions?.world !== boundName) {
@@ -3052,6 +3053,7 @@ export async function executeWritebackToTavern(
           );
           const nextStWorld = draftWorldbookToStWorldInfo(mergedDraft, null);
           await loaded.worldInfo.saveWorldInfo(createdWorldName, nextStWorld, true);
+          recordSavedWorldEntries(mergedDraft, nextStWorld.entries);
           await loaded.worldInfo.updateWorldInfoList?.();
           invalidateWorldBookCounts(createdWorldName);
           newlyBoundWorldName = createdWorldName;

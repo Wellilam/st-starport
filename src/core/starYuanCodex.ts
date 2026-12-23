@@ -1,3 +1,4 @@
+import { stripImageMetadataToCleanPngBlob } from '../tools/illust/cleanDownload';
 import { signal } from '@preact/signals';
 import { type StylePreset } from '../st/st';
 import { inspectStylePresetsBackupFile, commitSelectiveStylePresetsImport, illustTick } from '../tools/illust/engine';
@@ -31,10 +32,11 @@ export function importedStyles(styles: StylePreset[]) {
 
 export async function request(path: string, body?: object, signal?: AbortSignal) {
   const token = session.value;
+  const multipart = body instanceof FormData;
   const res = await fetch(origin + path, {
     method: body ? 'POST' : 'GET', credentials: 'omit', redirect: 'error', signal,
-    headers: { ...(body && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
-    body: body ? JSON.stringify(body) : undefined,
+    headers: { ...(body && !multipart && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
+    body: multipart ? body : body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     if (res.status === 401 && token === session.value) session.value = '';
@@ -42,6 +44,30 @@ export async function request(path: string, body?: object, signal?: AbortSignal)
     throw new Error(error || `法典请求失败（${res.status}）`);
   }
   return res;
+}
+
+export async function publishWork(image: Blob, fields: {
+  title: string; prompt: string; negativePrompt: string; model: string; sampler: string;
+  seed: string; steps: string; cfgScale: string;
+}) {
+  if (!session.value) throw new Error('请先登录星渊法典');
+  if (!fields.prompt.trim()) throw new Error('请填写正向提示词');
+  if (image.size >= 32 * 1024 ** 2) throw new Error('图片过大，请选择小于 32 MiB 的图片');
+  const clean = await stripImageMetadataToCleanPngBlob(image);
+  if (clean.size >= 32 * 1024 ** 2) throw new Error('清理后的 PNG 超出上传限制，请缩小图片后重试');
+  const body = new FormData();
+  body.append('image', clean, 'work.png');
+  const limits = { title: 100, prompt: 16000, negativePrompt: 16000, model: 100, sampler: 100, seed: 32, steps: 5, cfgScale: 16 };
+  for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
+    const value = fields[key].trim();
+    if (!value || (key === 'seed' && value === '-1')) continue;
+    if (value.length > limits[key]) throw new Error(key + ' 最多 ' + limits[key] + ' 个字符');
+    body.append(key, value);
+  }
+  const res = await request('/api/works', body, AbortSignal.timeout(60000));
+  const data = await res.json();
+  if (!data.ok || !/^\/#works\/\d+$/.test(data.work?.webPath)) throw new Error(data.error || '未收到作品链接，请原样重试');
+  return { href: origin + data.work.webPath, duplicate: Boolean(data.duplicate) };
 }
 
 export function remixBody(p: StylePreset) {

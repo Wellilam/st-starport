@@ -1,3 +1,4 @@
+import { shotStyleName } from '../galleryRecord';
 import { SearchBox } from '../SearchField';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { buildZipArchive, normalizeLocalUserImageKey } from '../../core/illust';
@@ -118,7 +119,7 @@ export function DrawGallery({ current, busy, onDelete, onInspect, onJump, album 
         key: shotKey(row, chatId, origin), row,
         deleteKey: row.archive ? undefined : `${row.floor}::${row.item.id}::${row.item.imageUrl}`,
         url: row.item.imageUrl, title: row.item.plan?.captionZh || galleryFileName(row.item.imageUrl) || '剧情插图',
-        detail: '#' + row.floor + (row.archive ? ' · ' + row.archive : row.isHistory ? ' · 历史' : ''),
+        detail: [shotStyleName(row.item), '#' + row.floor, row.archive || (row.isHistory && '历史')].filter(Boolean).join(' · '),
       })), [album.active, album.items, archiveOn, current, past, chatId, origin]);
   const term = query.trim().toLowerCase();
   const visible = shots.filter(shot => {
