@@ -22,6 +22,23 @@ describe('输入与快捷回复', () => {
     replies[0].run();
     expect(executeQuickReply).toHaveBeenCalledWith('对话', '继续');
   });
+  it('双马尾直挂入口随按钮显隐，与酒馆助手或扩展已登记入口去重', () => {
+    const click = vi.fn();
+    const launcher = { id: 'tt-qr-bar-btn', style: {display: ''}, matches: (s: string) => s.includes('#qr--bar'), click };
+    const doc = {getElementById: (id: string) => id === launcher.id ? launcher : null} as unknown as Document;
+    const emit = vi.fn();
+    const direct = collectReplies({ document: doc }, emit);
+    expect(direct.map(r => r.label)).toEqual(['⚙ 双马尾插件']);
+    expect(click).not.toHaveBeenCalled();
+    direct[0].run();
+    expect(click).toHaveBeenCalledTimes(1);
+    const TavernHelper = { getAllEnabledScriptButtons: () => ({ a: [{button_id:'btn',button_name:'⚙ 双马尾插件'}] }) };
+    expect(collectReplies({ document: doc, TavernHelper }, emit).map(r => r.id)).toEqual(['script:btn']);
+    expect(collectReplies({document:doc, qrAssistantExtensionApi:[{dom_id:launcher.id}]}, emit)).toHaveLength(1);
+    launcher.style.display = 'none';
+    expect(collectReplies({ document:doc }, emit)).toEqual([]);
+  });
+
   it('同名脚本按 ID 分开，禁用任务不显示', () => {
     const emit = vi.fn();
     const host = {

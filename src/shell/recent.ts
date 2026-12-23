@@ -26,6 +26,8 @@ export interface RecentChat {
 
 export const recentChats = signal<RecentChat[]>([]);
 export const recentLoading = signal(false);
+export const RECENT_PAGE = 40;
+export const recentHasMore = signal(false);
 const tasks = signal<readonly ChatTask[]>([]);
 
 export function recentTask(r: RecentChat): ChatTask | undefined {
@@ -161,15 +163,20 @@ function startPendingCatalogPoll(): void {
  * 刚进酒馆时 `/api/chats/recent` 往往比 `ctx().characters` 更早返回；
  * 若角色表尚未到齐，先保留原始响应并维持「读取中…」，待角色表就绪后零请求瞬间回填。
  */
-export function rehydrateRecentChatsIfReady(): boolean {
+export function rehydrateRecentChatsIfReady(catalogChanged = false): boolean {
   const c = ctx();
   const catalogCount = (c.characters?.length ?? 0) + (c.groups?.length ?? 0);
   if (catalogCount <= 0) return false;
-  if (lastRawRecentItems && (pendingCatalogHydration || recentChats.value.length === 0)) {
+  if (lastRawRecentItems && (pendingCatalogHydration || !recentChats.peek().length || catalogChanged)) {
+    const current = new Map(recentChats.peek().map(r => [r.key, r]));
     pendingCatalogHydration = false;
     stopPendingCatalogPoll();
-    recentChats.value = buildRecentChatsFromRaw(lastRawRecentItems);
-    recentLoading.value = false;
+    // 角色和群聊可能分批到达，补齐归属时保留消息事件刚更新的预览。
+    recentChats.value = buildRecentChatsFromRaw(lastRawRecentItems).map(row => {
+      const live = current.get(row.key);
+      return live ? { ...live, name: row.name, thumb: row.thumb } : row;
+    }).sort(byPinThenTime);
+    if (!inFlight) recentLoading.value = false;
     return recentChats.value.length > 0;
   }
   return false;
@@ -178,14 +185,26 @@ export function rehydrateRecentChatsIfReady(): boolean {
 let recentVisible = false;
 let dirty = true;
 let revision = 0;
-export function setRecentVisible(show: boolean) {
-  recentVisible = show;
-  if (!show) { clearTimeout(timer); return; }
-  if (dirty || (!recentChats.peek().length && !recentLoading.peek())) refreshRecentSoon(0);
+let inFlight = false;
+let expanded = false;
+
+export function requestAllRecent(): void {
+  expanded = true;
+  if (recentHasMore.peek() && !inFlight) refreshRecentSoon(0);
 }
 
-export async function loadRecentChats(): Promise<void> {
+export function setRecentVisible(show: boolean, searching = false) {
+  recentVisible = show;
+  if (!show) { clearTimeout(timer); return; }
+  if (searching) expanded = true;
+  if (!inFlight && (dirty || (expanded && recentHasMore.peek()))) refreshRecentSoon(0);
+}
+
+export async function loadRecentChats(retry = false): Promise<void> {
+  if (inFlight) return;
+  inFlight = true;
   const request = ++revision;
+  const max = expanded ? 200 : RECENT_PAGE + 1;
   dirty = false;
   const c = ctx();
   recentLoading.value = true;
@@ -195,34 +214,48 @@ export async function loadRecentChats(): Promise<void> {
     const res = await fetch('/api/chats/recent', {
       method: 'POST',
       headers: c.getRequestHeaders(),
-      body: JSON.stringify({ max: 200, pinned: Object.values(pins) }),
+      body: JSON.stringify({ max, pinned: Object.values(pins) }),
       cache: 'no-cache',
     });
     if (!res.ok) throw new Error(String(res.status));
     const data: Any[] = await res.json();
     if (request !== revision || !shellActive.peek()) return;
     lastRawRecentItems = Array.isArray(data) ? data : [];
+    recentHasMore.value = max < 200 && lastRawRecentItems.length >= max;
+    if (expanded && recentHasMore.peek()) dirty = true;
     const catalogCount = (c.characters?.length ?? 0) + (c.groups?.length ?? 0);
     const out = buildRecentChatsFromRaw(lastRawRecentItems, {
       characters: c.characters ?? [],
       groups: c.groups ?? [],
-      pins,
+      pins: pinnedState(),
       getThumbnailUrl: (type, file) => c.getThumbnailUrl(type, file),
     });
     if (lastRawRecentItems.length > 0 && out.length === 0 && catalogCount === 0) {
       pendingCatalogHydration = true;
       deferredToCatalog = true;
       startPendingCatalogPoll();
-      return;
+    } else {
+      pendingCatalogHydration = false;
+      stopPendingCatalogPoll();
+      recentChats.value = out;
     }
-    pendingCatalogHydration = false;
-    stopPendingCatalogPoll();
-    recentChats.value = out;
   } catch (e) {
     console.warn('[StarMap] loading recent chats failed', e);
+    if (request === revision) {
+      dirty = true;
+      // 宿主可能已发完就绪事件。首屏失败时只自动补一次，关栏会取消。
+      if (!retry && !lastRawRecentItems && recentVisible) {
+        timer = setTimeout(() => { void loadRecentChats(true); }, 1200);
+      }
+    }
+    return;
   } finally {
-    if (request === revision && !deferredToCatalog) recentLoading.value = false;
+    if (request === revision) {
+      inFlight = false;
+      if (!deferredToCatalog) recentLoading.value = false;
+    }
   }
+  if (dirty) refreshRecentSoon(0);
 }
 
 /** Which chat is open: chat id + whose it is. Read once per list render. */
@@ -374,7 +407,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 export function refreshRecentSoon(delay = 1200): void {
   clearTimeout(timer);
   dirty = true;
-  if (!shellActive.peek() || !recentVisible) return;
+  if (!shellActive.peek() || !recentVisible || inFlight) return;
   timer = setTimeout(() => { void loadRecentChats(); }, delay);
 }
 
@@ -392,35 +425,32 @@ export function installRecentWatch(): void {
     }
   });
   // 角色列表在插件挂载后才异步拉完；之前先到的 /api/chats/recent 原件缓存在 lastRawRecentItems 里，角色一到立刻原地回填
-  let lastStartup = { at: 0, chars: -1 };
-  const startupLoad = () => {
+  const onReady = (catalogChanged: boolean) => {
     if (!shellActive.peek()) return;
-    if (rehydrateRecentChatsIfReady()) return;
-    const chars = (ctx().characters?.length ?? 0) + (ctx().groups?.length ?? 0);
-    if (Date.now() - lastStartup.at < 5000 && chars === lastStartup.chars && recentChats.value.length > 0) return;
-    lastStartup = { at: Date.now(), chars };
-    refreshRecentSoon(300);
+    if (!dirty) rehydrateRecentChatsIfReady(catalogChanged);
+    else if (!lastRawRecentItems && !inFlight) refreshRecentSoon(0);
   };
   for (const ev of [et.APP_READY, et.CHARACTER_PAGE_LOADED, et.GROUP_UPDATED]) {
-    if (ev) es.on(ev, startupLoad);
+    if (ev) es.on(ev, () => onReady(true));
   }
   let patchTimer: ReturnType<typeof setTimeout> | undefined;
   if (et.CHAT_CHANGED) {
     es.on(et.CHAT_CHANGED, () => {
       clearTimeout(patchTimer);
-      if (!shellActive.peek()) return;
-      if (rehydrateRecentChatsIfReady()) return;
-      if (!recentChats.value.length && !recentLoading.value) refreshRecentSoon(250);
+      onReady(false);
     });
   }
   // 打开一个聊天不会改变列表内容（当前高亮由界面自己算），所以列表已有内容时换聊天不再重新下载；新建、删除、改名才拉
-  for (const ev of [et.CHAT_CREATED, et.CHAT_RENAMED, et.CHAT_DELETED, et.GROUP_CHAT_DELETED, et.CHARACTER_RENAMED, et.CHARACTER_DELETED]) {
+  for (const ev of [et.CHAT_CREATED, et.GROUP_CHAT_CREATED, et.CHAT_RENAMED, et.CHAT_DELETED, et.GROUP_CHAT_DELETED, et.CHARACTER_RENAMED, et.CHARACTER_DELETED]) {
     if (ev) es.on(ev, () => refreshRecentSoon(300));
   }
   shellActive.subscribe(on => {
-    if (on) refreshRecentSoon(250);
+    if (on) setRecentVisible(recentVisible);
     else {
       ++revision;
+      inFlight = false;
+      expanded = false;
+      recentHasMore.value = false;
       dirty = true;
       recentLoading.value = false;
       pendingCatalogHydration = false;

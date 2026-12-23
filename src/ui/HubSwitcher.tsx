@@ -26,7 +26,6 @@ import {
   sheetStandaloneOrbit,
   sheetStandaloneVoice,
   sheetStandaloneWriter,
-  shellActive,
 } from './views';
 
 export type HubTargetId = 'hub' | 'writer' | 'paint' | 'voice' | 'memory' | 'orbit' | 'chat';
@@ -83,7 +82,7 @@ const HUB_ITEMS: ReadonlyArray<{
 
 export function switchStarPortHub(target: HubTargetId, from?: HubTargetId | 'home'): void {
   const closeDock = target === 'orbit' || target === 'writer' ? (window.innerWidth || 1280) <= 1000
-    : target === 'hub' ? !sheetOpen.peek() && shellActive.peek() && compactViewport()
+    : target === 'hub' ? !sheetOpen.peek() && compactViewport()
     : target !== 'chat' && compactViewport();
   if (closeDock) closePanelThen(() => enterHub(target, from));
   else enterHub(target, from);

@@ -11,7 +11,7 @@ import { regexHubTick } from '../tools/studio/regexHub';
 import { chatNotesTick, getChatAlias } from '../tools/chatNotes';
 import { showSeg } from '../ui/pages/scope';
 import { GLOBAL_TAB_LABELS, GLOBAL_TABS, openDetail, openGlobal, openStarPortPreset, openStarPortWorldbook, requestedDrawerRow, requestedRegex } from '../ui/views';
-import { recentChats, openRecentChat, prettyChatName, refreshRecentSoon } from './recent';
+import { recentChats, openRecentChat, prettyChatName } from './recent';
 import { charsTick } from './characters';
 
 const icons: Record<Kind, string> = {
@@ -273,7 +273,6 @@ export default function DrawerSearch({ query, onDone }: { query: string; onDone:
   const details = useDetails(query, deep);
   useEffect(() => {
     active.current = true;
-    if (!recentChats.peek().length) refreshRecentSoon(100);
     return () => { active.current = false; };
   }, []);
   useLayoutEffect(() => { setFilter(''); setBodyQuery(''); setLimit(35); }, [query]);

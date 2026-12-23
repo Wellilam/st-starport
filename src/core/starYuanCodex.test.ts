@@ -45,6 +45,32 @@ describe('星渊收藏和回传', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('保留原图须逐次选择，取消和重试不会影响下一次纯净分享', async () => {
+    session.value = 'mock-only';
+    const image = new Blob(['artist:private'], { type: 'image/webp' });
+    const fields = { title: '', prompt: 'edited', negativePrompt: '', model: '', sampler: '', seed: '', steps: '', cfgScale: '' };
+    const clean = vi.mocked(stripImageMetadataToCleanPngBlob).mockResolvedValue(new Blob(['clean']));
+    const send = vi.fn(async (url: string, init: RequestInit) => {
+      const form = init.body as FormData;
+      const original = url.endsWith('/works/original');
+      expect(form.get('prompt')).toBe('edited');
+      expect(await (form.get('image') as Blob).text()).toBe(original ? 'artist:private' : 'clean');
+      return Response.json({ ok: true, work: { webPath: '/#works/1', originalUrl: original ? '/api/works/1/original' : undefined } });
+    });
+    vi.stubGlobal('fetch', send);
+    const stop = new AbortController();
+    const cancelled = publishWork(image, fields, { signal: stop.signal });
+    stop.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(send).not.toHaveBeenCalled();
+    send.mockRejectedValueOnce(new Error('断线'));
+    await expect(publishWork(image, fields, { keepMetadata: true })).rejects.toThrow('断线');
+    await publishWork(image, fields, { keepMetadata: true });
+    await publishWork(image, fields);
+    expect(send.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/api/works/original', '/api/works/original', '/api/works']);
+    expect(clean).toHaveBeenCalledTimes(2);
+  });
+
   it('登录过期只清会话，不自动重发或回传配方', async () => {
     const send = vi.fn(async () => Response.json({ error: '重新登录' }, { status: 401 }));
     vi.stubGlobal('fetch', send);

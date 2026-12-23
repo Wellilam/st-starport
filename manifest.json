@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.22.js",
-  "css": "dist/style-3.7.22.css",
+  "js": "dist/entry-3.7.23.js",
+  "css": "dist/style-3.7.23.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.22",
+  "version": "3.7.23",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘试串显示画师串名，分享星渊前在本机清除图片生成信息，星声支持播放队列，星撰兼容新版世界书筛选。"
+  "stn_whats_new": "星绘试串支持对比和收藏，星渊分享可选保留原图，完善快捷回复与面板布局，加快最近聊天加载。"
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   closeSheet,
+  openGlobal, openDetail, goBack, shellActive,
   globalTab,
   openStarPortPreset,
   openStarPortPresetParams,
@@ -12,11 +13,32 @@ import {
 } from './views';
 
 afterEach(() => {
+  shellActive.value = false;
   closeSheet();
   setGlobalTab('personas');
 });
 
 describe('星航台工作台跳转', () => {
+  it.each([false, true])('星航台和详情使用同一工作台，三栏开关 %s', shell => {
+    shellActive.value = shell;
+    openGlobal('settings');
+    expect(sheetOpen.value).toBe(true);
+    openDetail({ kind: 'world', name: '图鉴' }, '返回');
+    goBack();
+    expect(sheetOpen.value).toBe(true);
+    expect(globalTab.value).toBe('settings');
+    closeSheet();
+    openDetail({ kind: 'card', avatar: 'a.png' }, '返回');
+    expect(sheetOpen.value).toBe(true);
+    goBack();
+    expect(sheetOpen.value).toBe(false);
+  });
+
+  it('原生模式保留显式停靠入口', () => {
+    openGlobal('cards', { asSheet: false });
+    expect(sheetOpen.value).toBe(false);
+  });
+
   it('同时传递预设名称和目标页签', () => {
     openStarPortPreset(' 角色专用预设 ', { asSheet: true, tab: 'convert' });
 

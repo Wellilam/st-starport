@@ -5,7 +5,7 @@ import { installFloatingQr } from './tools/floatingQr';
  * 星港 — SillyTavern extension entry.
  *
  * Views (see ui/views.ts): 信息流 / 变量 live in the right-side dock; 这张卡 / 全局 / 维护 open as
- * large overlays when the three-column shell is active, and as dock tabs otherwise.
+ * the same workbench in both native and three-column layouts.
  */
 import { installOrbit, readOrbit, stamp as orbitStamp } from './tools/orbit';
 import { playerMemories, surfacedFloors } from './core/playerClues';

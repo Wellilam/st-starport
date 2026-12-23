@@ -670,7 +670,7 @@ function IllustCard({
         {verCount > 1 && (
           <div class="stm-ver-overlay" onClick={(e) => e.stopPropagation()} role="group" aria-label="切换重绘版本">
             <button type="button" class="stm-ver-btn" title="上一版重绘结果" aria-label="上一版" onClick={() => switchIllustrationVersion(messageId, item.id, -1)}>‹</button>
-            <VersionCompare key={verIdx} versions={item.versions!} active={verIdx}
+            <VersionCompare key={verIdx} item={item} active={verIdx}
               onLoad={cardBusy || rewriting ? undefined : version => {
                 loadFields({ ...version.plan, anchorText: item.plan.anchorText, captionZh: item.plan.captionZh,
                   orientation: version.plan.orientation ?? (version.width > version.height ? 'landscape' : 'portrait') });
@@ -1240,7 +1240,7 @@ export function IllustLightbox() {
           {verCount > 1 && (
             <div class="stm-ver-overlay" role="group" aria-label="切换重绘版本">
               {lbCtx && <button type="button" class="stm-ver-btn" title="上一版 (←)" aria-label="上一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, -1)}>‹</button>}
-              <VersionCompare key={verIdx} versions={liveItem.versions!} active={verIdx} />
+              <VersionCompare key={verIdx} item={liveItem} active={verIdx} />
               {lbCtx && <button type="button" class="stm-ver-btn" title="下一版 (→)" aria-label="下一版" onClick={() => switchIllustrationVersion(lbCtx.messageId, lbCtx.illustId, 1)}>›</button>}
             </div>
           )}

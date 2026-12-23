@@ -30,6 +30,7 @@ export type Reply = { image?: string; id: string; group: string; label: string; 
 type Link = { isVisible: boolean; set: { name: string; qrList: { label: string; isHidden?: boolean }[] } };
 type Task = { disabled?: boolean; name: string; buttonActivated: boolean };
 type Sources = {
+  document?: Document;
   quickReplyApi?: {
     settings: { isEnabled?: boolean; chatConfig?: { setList: Link[] }; charConfig?: { setList: Link[] }; config?: { setList: Link[] } };
     executeQuickReply: (set: string, label: string) => unknown;
@@ -56,9 +57,11 @@ export function collectReplies(host: Sources, emit: (id: string) => unknown, box
       }
     }
   }
+  let hasLauncher = false;
   for (const buttons of Object.values(host.TavernHelper?.getAllEnabledScriptButtons?.() ?? {})) {
     for (const { button_id, button_name } of buttons) {
       if (!button_id || !button_name?.trim()) continue;
+      if (button_name === '⚙ 双马尾插件' || button_name === '⚙ 流式抗截断') hasLauncher = true;
       const id = 'script:' + button_id;
       replies.set(id, { id, group: '酒馆助手', label: button_name, run: () => emit(button_id) });
     }
@@ -73,11 +76,21 @@ export function collectReplies(host: Sources, emit: (id: string) => unknown, box
       }
     }
   }
+  const doc = host.document ?? globalThis.document;
   for (const entry of host.qrAssistantExtensionApi ?? []) {
-    const el = document.getElementById(entry.dom_id);
+    const el = doc.getElementById(entry.dom_id);
     if (!el) continue;
     const id = 'dom:' + entry.dom_id;
     replies.set(id, { id, group: entry.group_name || '扩展', label: entry.button_name || el.title || el.innerText || entry.dom_id, run: () => el.click() });
+  }
+  // 双马尾也能脱离酒馆助手的按钮列表，直挂原生 QR 栏或自建输入条。
+  const launcher = doc?.getElementById('tt-qr-bar-btn');
+  if (!hasLauncher && launcher && !replies.has('dom:' + launcher.id) &&
+      launcher.matches('#qr--bar .qr--button, #tt-custom-qr-strip .qr--button') &&
+      !launcher.matches('[hidden], [aria-hidden="true"], [aria-disabled="true"], :disabled') &&
+      launcher.style.display !== 'none') {
+    const id = 'dom:' + launcher.id;
+    replies.set(id, { id, group: '酒馆助手', label: '⚙ 双马尾插件', run: () => launcher.click() });
   }
   return [...replies.values()];
 }

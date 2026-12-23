@@ -208,6 +208,14 @@ it('垫图请求断线后不得转为文生图再次提交',async()=>{
  }finally{vi.restoreAllMocks()}
 });
 
+it('批量收藏画风去重，保留已有收藏、最近使用和分组', () => {
+  settings().styleShortcuts = { favorites: ['a'], recent: ['c'], groups: [{name: '常用', ids: ['a']}] };
+  engine.setStyleFavorites(['a', 'b', 'b'], true);
+  expect(settings().styleShortcuts?.favorites).toEqual(['a', 'b']);
+  engine.setStyleFavorites(['a'], false);
+  expect(settings().styleShortcuts).toEqual({ favorites: ['b'], recent: ['c'], groups: [{name: '常用', ids: ['a']}] });
+});
+
 const trials = ['gpt-ink', 'gpt-rule', 'gpt-oil'];
 async function prepareTrial(seed: number) {
   const original = await engine.generateIllustrationForMessage(0, {overridePlan: plan});
@@ -230,6 +238,9 @@ it.each([0, -1])('queues styles in click order on the primary line and preserves
   const versions = result!.versions!;
   expect(versions).toHaveLength(3);
   expect(versions[0].imageUrl).toContain('1.png');
+  expect(versions[0].assembled.trialBatchId).toBeUndefined();
+  expect(versions[1].assembled.trialBatchId).toBeTruthy();
+  expect(versions[2].assembled.trialBatchId).toBe(versions[1].assembled.trialBatchId);
   expect(versions.slice(1).map(v => v.assembled.sceneChoice?.styleName)).toEqual(['gpt-ink', 'Rule style']);
   expect(versions[1].seed).toBe(seed === 0 ? 0 : versions[2].seed);
   expect(versions[2].seed).toBe(versions[1].seed);

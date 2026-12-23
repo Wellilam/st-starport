@@ -8,9 +8,9 @@ import { createStyleThumbnail } from '../../tools/illust/naiInspect';
 import { BUILTIN_STYLE_PRESETS, resolveStylePresetSource } from '../../core/illust';
 import { shortList } from '../../core/styleShortcuts';
 import { styleModelVersion, styleTopicTags } from '../../core/styleLibrary';
-import { settings, saveSettings, toast, type StylePreset } from '../../st/st';
+import { settings, toast, type StylePreset } from '../../st/st';
 import { IllustMobileSheet, IllustSheetConfirm } from '../IllustMobileSheet';
-import { activateStylePreset, deleteStylePreset, exportSelectedStylePresetsToFile, illustTick, saveStylePreset } from '../../tools/illust/engine';
+import { activateStylePreset, deleteStylePreset, exportSelectedStylePresetsToFile, illustTick, saveStylePreset, setStyleFavorites } from '../../tools/illust/engine';
 import { IllustStudioIcon } from './IllustStudioIcon';
 import './mobileStyles.css';
 
@@ -71,13 +71,7 @@ export function MobileStyles({presets, current, fields, natural, onInspect, cove
   const background = (p: StylePreset) => ({
     backgroundImage: 'linear-gradient(135deg,' + colors[(indexes.get(p.id) ?? 0) % colors.length] + ')',
   });
-  const toggle = (id: string) => {
-    if (favorites.has(id)) favorites.delete(id);
-    else favorites.add(id);
-    settings().styleShortcuts = { ...prefs, favorites: [...favorites] };
-    saveSettings();
-    illustTick.value++;
-  };
+  const toggle = (id: string) => setStyleFavorites([id], !favorites.has(id));
   const [draft, setDraft] = useState<StyleDraft>();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');

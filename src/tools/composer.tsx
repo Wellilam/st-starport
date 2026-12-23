@@ -1,7 +1,7 @@
 import { shellActive } from '../ui/views';
 import { FloatingQrSettings, floatingReplies, syncFloatingBalls } from './floatingQr';
 import { render } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { ctx, settings, saveSettings, toast } from '../st/st';
 import { collectReplies, defaultComposer, insertion, type KeyItem, type Reply } from '../core/composer';
 import { ApiDialog, ApiSearch } from '../ui/pages/ApiV5Parts';
@@ -132,6 +132,18 @@ function Composer({ initial }: { initial: Tab }) {
   const [draft, setDraft] = useState<KeyItem>({ label: '', before: '', after: '' });
   const [error, setError] = useState('');
   const [, refresh] = useState(0);
+  useEffect(() => {
+    const form = document.getElementById('send_form') ?? document.getElementById('form_sheld');
+    if (!form || tab === '输入助手') return;
+    const observer = new MutationObserver(changes => {
+      if (changes.some(change => [...change.addedNodes, ...change.removedNodes].some(node =>
+        node instanceof Element && (node.matches('.qr--button') || node.querySelector('.qr--button'))))) {
+        refresh(n => n + 1);
+      }
+    });
+    observer.observe(form, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [tab]);
   function save() { settings().composer = { ...p, configured: true }; saveSettings(); sync(); refresh(n => n + 1); }
   const c = ctx();
   const replies = tab === '输入助手' ? [] : collectReplies(window as Parameters<typeof collectReplies>[0],

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { session, publishWork } from '../core/starYuanCodex';
 import { inspectImageBlob } from '../tools/illust/naiInspect';
-import { ActionFeedback, TextField } from './common';
+import { ActionFeedback, CheckRow, TextField } from './common';
 import { IllustMobileSheet } from './IllustMobileSheet';
 import { readGalleryOriginal, workFields, type Shot } from './galleryRecord';
 import { Catalog } from './pages/StarYuanCodexAction';
@@ -15,7 +15,8 @@ export default function ShareWork({ url, shot, close }: { url: string; shot?: Sh
   const [error, setError] = useState('');
   const [result, setResult] = useState<Awaited<ReturnType<typeof publishWork>>>();
   const [busy, setBusy] = useState(false);
-  const sending = useRef(false);
+  const [keepMetadata, setKeepMetadata] = useState(false);
+  const sending = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     let preview: string;
@@ -31,23 +32,28 @@ export default function ShareWork({ url, shot, close }: { url: string; shot?: Sh
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => {
       controller.abort();
+      sending.current?.abort();
       if (preview) URL.revokeObjectURL(preview);
     };
   }, [url]);
 
   async function submit() {
     if (!picture || !fields || sending.current || result) return;
-    sending.current = true;
+    const controller = new AbortController();
+    sending.current = controller;
     setBusy(true);
     setError('');
     try {
-      setResult(await publishWork(picture.blob, fields));
+      const published = await publishWork(picture.blob, fields, { keepMetadata, signal: controller.signal });
+      if (!controller.signal.aborted) setResult(published);
     } catch (e) {
+      if (controller.signal.aborted) return;
+      if (!session.value) setKeepMetadata(false);
       const reason = (e as Error).message;
-      setError((e as Error).name === 'TimeoutError' ? '上传超时，保留原参数重试不会重复发布。' :
+      setError((e as Error).name === 'TimeoutError' ? '上传超时，请先查看「我的发布」。保持分享方式和参数不变可重试。' :
         reason + '。如已发布，请到星渊「我的发布」核对。');
     } finally {
-      sending.current = false;
+      sending.current = null;
       setBusy(false);
     }
   }
@@ -61,18 +67,24 @@ export default function ShareWork({ url, shot, close }: { url: string; shot?: Sh
     {error && <ActionFeedback text={error} tone="error" />}
     {result ? <a class="sp-im-btn primary" href={result.href} target="_blank" rel="noopener noreferrer">查看作品</a> :
       <button type="button" class="sp-im-btn primary" disabled={!fields?.prompt.trim() || busy} onClick={submit}>
-        {busy ? '正在发布…' : '确认发布这张图'}
+        {busy ? '正在发布…' : keepMetadata ? '确认发布含元数据的原图' : '确认发布纯净图'}
       </button>}
   </>}>
     {picture && <img src={picture.preview} alt="本次分享的原图" style={{ width: '100%', maxHeight: '34dvh', objectFit: 'contain' }} />}
     {result ? <ActionFeedback tone="success" text={(result.duplicate ? '这张作品已发布，无需重复提交。' : '已发布到星渊文生图专区。') + '网页端需单独登录。'} /> :
       fields ? <fieldset data-stn-part="card" class="sp-im-card" disabled={busy} style={{ margin: 0, border: 0, minWidth: 0 }}>
         <strong>星渊登录成员可见</strong>
-        <p>上传前会在本机清除图片元数据和 NovelAI 隐写信息。请检查画面和下方内容有没有泄露隐私。</p>
+        <CheckRow label="本次保留原图元数据" checked={keepMetadata} onChange={checked => {
+          setKeepMetadata(checked);
+          setError('');
+        }} />
+        {keepMetadata
+          ? <p role="alert">成员可下载原图，读取其中的原始提示词、画师串、种子及其他隐私信息。修改下方展示内容不会改动原图里的信息。</p>
+          : <p>上传前会在本机清除图片元数据和 NovelAI 隐写信息。请检查画面和下方内容有没有泄露隐私。</p>}
         <TextField label="作品名（可选）" value={fields.title} onInput={change('title')} />
         <TextField label="正向提示词（必填）" rows={5} value={fields.prompt} onInput={change('prompt')} />
         <TextField label="负向提示词" rows={3} value={fields.negativePrompt} onInput={change('negativePrompt')} />
-        <small>只分享框内的提示词。未记录的参数可留空。</small>
+        <small>作品页展示框内的提示词。未记录的参数可留空。</small>
         {(Object.keys(params) as (keyof typeof params)[]).map(key =>
           <TextField key={key} label={params[key]} value={fields[key]} onInput={change(key)} />)}
       </fieldset> : !error && <ActionFeedback tone="loading" text="正在读取原图…" />}

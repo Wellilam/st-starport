@@ -1001,6 +1001,19 @@ export function syncCurrentCardIllustOverride(): void {
   illustTick.value++;
 }
 
+export function setStyleFavorites(ids: string[], favorite: boolean) {
+  const s = settings();
+  const prefs = s.styleShortcuts ??= { favorites: [], recent: [] };
+  const next = new Set(prefs.favorites);
+  for (const id of ids) {
+    if (favorite) next.add(id);
+    else next.delete(id);
+  }
+  prefs.favorites = [...next];
+  saveSettings();
+  illustTick.value++;
+}
+
 export function allStylePresets(): StylePreset[] {
   const custom = Object.values(settings().stylePresets ?? {}).map((item) => ({
     ...item,
@@ -7093,6 +7106,7 @@ async function generateIllustrationForMessageInternal(
       : undefined;
 
     const trial = opts.trialStyleIds;
+    const trialBatchId = trial ? Date.now().toString(36) + Math.random().toString(36).slice(2) : undefined;
     const originalSeed = existingReplacingTarget?.seed;
     const sharedSeed = trial
       ? (originalSeed != null && originalSeed >= 0 ? originalSeed : Math.floor(Math.random() * 2147483647))
@@ -7247,6 +7261,7 @@ async function generateIllustrationForMessageInternal(
         ...(isFullAnimalBonus ? { defaultActorForm: 'full_animal' as const } : {}),
       });
 
+      if (trialBatchId) assembled.trialBatchId = trialBatchId;
       if (trial || cfg.sceneSettings) assembled.sceneChoice = {...sceneChoice({...sceneResult,cfg,style}), ...(routeNote && {line:routeNote})};
       if (bTheme && !opts.overridePlan && !opts.overridePlans?.length &&
           !bonusOutputMatches(bTheme,plan,assembled,cfg.backend==='novelai')) {

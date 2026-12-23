@@ -67,7 +67,9 @@ import {
   deleteRecentChat,
   isCurrentChat,
   openRecentChat,
-  refreshRecentSoon,
+  RECENT_PAGE,
+  recentHasMore,
+  requestAllRecent,
   setRecentVisible,
   rehydrateRecentChatsIfReady,
   prettyChatName,
@@ -143,6 +145,7 @@ function applyBodyClasses(): void {
   compact.value = compactViewport();
   if (!compact.value || !shellOn.value) navOpen.value = false;
   b.toggle('stn-compact', shellOn.value && compact.value);
+  b.toggle('stn-compact-controls', compact.value);
   b.toggle('stn-nav-open', navOpen.value);
   b.toggle('stn-shell-lcollapsed', shellOn.value && leftCollapsed.value && !compact.value);
   const c = ctx();
@@ -302,8 +305,6 @@ function RecentRow({ r, current }: { r: RecentChat; current: boolean }) {
 }
 
 /** 不搜索时先画这么多行，往下有「显示更多」。几百个聊天全画出来，手机上开关侧边栏会卡。 */
-const RECENT_PAGE = 40;
-
 function ChatList({ q, position }: { q: string; position: {limit: number; top: number} }) {
   void chatTick.value; // re-render current-chat highlight
   void chatNotesTick.value;
@@ -316,8 +317,7 @@ function ChatList({ q, position }: { q: string; position: {limit: number; top: n
   useEffect(() => { position.limit = limit; }, [limit]);
   useEffect(() => {
     if (recentChats.value.length) return;
-    if (rehydrateRecentChatsIfReady()) return;
-    if (!recentLoading.value) refreshRecentSoon(200);
+    rehydrateRecentChatsIfReady();
   }, [charsTick.value]);
   const query = q.trim().toLowerCase();
   const matched = useMemo(
@@ -349,7 +349,12 @@ function ChatList({ q, position }: { q: string; position: {limit: number; top: n
           {g.items.map((r) => <RecentRow key={r.key} r={r} current={isCurrentChat(r, cur)} />)}
         </section>
       ))}
-      {more > 0 && <button type="button" class="stn-recent-showmore" onClick={() => setLimit((n) => n + RECENT_PAGE * 2)}>显示更多（还有 {more} 个）</button>}
+      {recentHasMore.value ? (
+        <button type="button" class="stn-recent-showmore" disabled={recentLoading.value} onClick={() => {
+          requestAllRecent();
+          setLimit(RECENT_PAGE * 3);
+        }}>{recentLoading.value ? '读取中…' : '显示更多'}</button>
+      ) : more > 0 && <button type="button" class="stn-recent-showmore" onClick={() => setLimit((n) => n + RECENT_PAGE * 2)}>显示更多（还有 {more} 个）</button>}
       {!groups.length && <div class="stn-recent-empty">{recentLoading.value ? '读取中…' : q ? '没有符合的聊天' : '还没有聊天'}</div>}
     </div>
   );
@@ -755,9 +760,9 @@ function LeftColumn() {
   const searching = !!query && visible;
   const needsRecent = visible && (searching || leftMode.value === 'chats');
   useLayoutEffect(() => {
-    setRecentVisible(needsRecent);
+    setRecentVisible(needsRecent, searching);
     return () => setRecentVisible(false);
-  }, [needsRecent]);
+  }, [needsRecent, searching]);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
     if (!visible || warm || searching) return;

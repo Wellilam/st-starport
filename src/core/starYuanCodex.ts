@@ -49,14 +49,18 @@ export async function request(path: string, body?: object, signal?: AbortSignal)
 export async function publishWork(image: Blob, fields: {
   title: string; prompt: string; negativePrompt: string; model: string; sampler: string;
   seed: string; steps: string; cfgScale: string;
-}) {
-  if (!session.value) throw new Error('请先登录星渊法典');
+}, { keepMetadata = false, signal }: { keepMetadata?: boolean; signal?: AbortSignal } = {}) {
+  const token = session.value;
+  if (!token) throw new Error('请先登录星渊法典');
   if (!fields.prompt.trim()) throw new Error('请填写正向提示词');
   if (image.size >= 32 * 1024 ** 2) throw new Error('图片过大，请选择小于 32 MiB 的图片');
-  const clean = await stripImageMetadataToCleanPngBlob(image);
-  if (clean.size >= 32 * 1024 ** 2) throw new Error('清理后的 PNG 超出上传限制，请缩小图片后重试');
+  signal?.throwIfAborted();
+  const upload = keepMetadata ? image : await stripImageMetadataToCleanPngBlob(image);
+  signal?.throwIfAborted();
+  if (token !== session.value) throw new Error('登录已变更，请重新确认分享');
+  if (upload.size >= 32 * 1024 ** 2) throw new Error('清理后的 PNG 超出上传限制，请缩小图片后重试');
   const body = new FormData();
-  body.append('image', clean, 'work.png');
+  body.append('image', upload, keepMetadata ? 'work' : 'work.png');
   const limits = { title: 100, prompt: 16000, negativePrompt: 16000, model: 100, sampler: 100, seed: 32, steps: 5, cfgScale: 16 };
   for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
     const value = fields[key].trim();
@@ -64,9 +68,12 @@ export async function publishWork(image: Blob, fields: {
     if (value.length > limits[key]) throw new Error(key + ' 最多 ' + limits[key] + ' 个字符');
     body.append(key, value);
   }
-  const res = await request('/api/works', body, AbortSignal.timeout(60000));
+  const timeout = AbortSignal.timeout(60000);
+  const res = await request(keepMetadata ? '/api/works/original' : '/api/works', body,
+    signal ? AbortSignal.any([signal, timeout]) : timeout);
   const data = await res.json();
   if (!data.ok || !/^\/#works\/\d+$/.test(data.work?.webPath)) throw new Error(data.error || '未收到作品链接，请原样重试');
+  if (keepMetadata && !data.work.originalUrl) throw new Error('星渊未确认原图可下载');
   return { href: origin + data.work.webPath, duplicate: Boolean(data.duplicate) };
 }
 

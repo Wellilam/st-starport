@@ -2,7 +2,7 @@
  * 工具箱的所有视图和"在哪里打开"的唯一规则：
  * - 聊天工具箱（右侧）= 当前这个聊天和这张卡：角色档案、信息流、变量（边玩边看）；
  * - 全局工具箱 = 按酒馆自己的东西分：预设、世界书、正则、插件、美化，加一个备份。
- *   三栏外壳开着时是居中的大 overlay；没有外壳（手机、或关掉了外壳）时是聊天工具箱里的一个标签。
+ *   三栏与原生界面默认共用星航台工作台，显式指定停靠时仍可进入侧栏。
  * - 在全局工具箱里点一张卡 / 一个预设 / 一本世界书：就地打开详情，带「‹ 返回」，不跳到别处。
  */
 import { batch, computed, signal } from '@preact/signals';
@@ -96,7 +96,7 @@ export const GLOBAL_TAB_ICONS: Record<GlobalTab, string> = {
 
 export type IllustStudioTab = 'conn' | 'styles' | 'director' | 'roster' | 'gallery' | 'delivery';
 
-/** Whether the 全局工具箱 overlay is shown (shell mode, or standalone 星绘 on any screen). */
+/** 星航台、独立工作台与详情共用的面板。 */
 export const sheetOpen = signal(false);
 /** 为 true 时以无侧栏独立大面板打开「星绘」，免绕道先进星航台再切页。 */
 export const sheetStandaloneIllust = signal(false);
@@ -279,7 +279,7 @@ function clearWorkbenchRequests(): void {
 
 export function openGlobal(
   tab?: GlobalTab,
-  { asSheet = false, wardrobeAvatarId, personaTab, weaverMode }: GlobalOpenOptions = {},
+  { asSheet = true, wardrobeAvatarId, personaTab, weaverMode }: GlobalOpenOptions = {},
 ): void {
   clearWorkbenchRequests();
   requestedWardrobeTarget.value =
@@ -456,15 +456,10 @@ export function currentDetail(): DetailEntry | null {
 export function openDetail(d: Detail, back: string, focus?: string, onBack?: () => void): void {
   clearWorkbenchRequests();
   focusSection.value = focus ?? null;
-  let closeSheetOnBack = false;
-  if (shellActive.value || sheetOpen.value) {
-    if (!sheetOpen.value) {
-      beforeSheet();
-      sheetOpen.value = true;
-      closeSheetOnBack = detailStack.value.length === 0;
-    }
-  } else {
-    openInDock('global');
+  const closeSheetOnBack = !sheetOpen.value && detailStack.value.length === 0;
+  if (!sheetOpen.value) {
+    beforeSheet();
+    sheetOpen.value = true;
   }
   detailStack.value = [...detailStack.value, { d, back, closeSheetOnBack, onBack }];
 }
