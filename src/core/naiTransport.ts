@@ -1,11 +1,13 @@
 import { ImageOrderPending } from './imageOrder';
-import { readLukerNaiProtocol, type LukerProtocol } from './lukerNaiCapabilities';
+import { lastLukerStatusSecretId, readLukerNaiProtocol, type LukerProtocol } from './lukerNaiCapabilities';
 import { signal } from '@preact/signals';
 import { compareVersion } from './version';
 
 // The same /version response supplies the shell footer and protocol probe.
 export const hostPackageVersion = signal('');
 export const lukerNaiV5 = signal(false);
+// Luker 9722c8f9a+ supports strict per-request secret_id on POST /api/novelai/status.
+export const lukerNaiStatusSecretId = signal(false);
 export function supportsLukerV5(info:{lukerVersion?:string; gitRevision?:string}) {
   const version = String(info?.lukerVersion || '').replace(/^v/,'');
   if (!/^\d+\.\d+\.\d+/.test(version)) return false;
@@ -52,6 +54,9 @@ async function runLukerCheck() {
     const protocol = version ? await readLukerNaiProtocol() : 'unknown';
     if (id !== checkId) return;
     lukerNaiV5.value = protocol==='full' || (protocol==='unknown' && supportsLukerV5({lukerVersion:version,gitRevision:revision}));
+    lukerNaiStatusSecretId.value = Boolean(version && (lastLukerStatusSecretId()
+      || (protocol==='unknown' && (compareVersion(version.split(/[+-]/)[0],'2.11.0') > 0
+        || /^2\.11\.0(?:$|\+|-rc\.|-beta\.(?:[2-9]|\d{2,})\b)/.test(version)))));
     naiHostCheck.value = version ? {state:'luker',version,revision:revision.slice(0,9),protocol} : {state:'other'};
   } catch {
     if (id === checkId) naiHostCheck.value = {state:'failed'};

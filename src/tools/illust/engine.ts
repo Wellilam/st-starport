@@ -4397,14 +4397,17 @@ export async function fetchNaiSubscriptionQuota(
     if (next !== 'login') trace.push(quotaStages[next]);
   };
   try {
-    const { cfg: connection, assertCurrent } = await resolveNaiQuotaAccess(cfg, ctrl.signal);
+    if (cfg.naiTransport !== 'direct' && !usesAstraNai(cfg)) await waitForLukerCheck();
+    ctrl.signal.throwIfAborted();
+    const { cfg: connection, secretId, assertCurrent } = await resolveNaiQuotaAccess(cfg, ctrl.signal);
     let res: Response;
-    if (usesAstraNai(connection) || connection.naiApiKey.trim()) {
+    if (usesAstraNai(connection) || (!secretId && connection.naiApiKey.trim())) {
       res = (await requestNai(connection, '额度查询', baseHost + '/user/subscription', () => undefined, ctrl.signal, record)).response;
     } else {
       record('native');
       res = await requestNativeNai('额度查询', '/api/novelai/status', {
-        method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ novel_url: baseHost }),
+        method: 'POST', headers: ctx().getRequestHeaders(),
+        body: JSON.stringify({ novel_url: baseHost, ...(secretId ? { secret_id: secretId } : {}) }),
       }, ctrl.signal);
     }
     const data = await res.json();

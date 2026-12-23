@@ -4,9 +4,18 @@ type Protocol = {
   supportsStyleReference?:boolean; maxStyleReferences?:number;
   supportsCharacterReference?:boolean; maxPreciseReferences?:number;
   sharedPreciseReferenceSlots?:boolean;
+  sizingProfile?:unknown;
 };
 type Compute = (settings:{source:'novel'; model:string})=>Protocol;
 export type LukerProtocol = 'full' | 'cached' | 'unknown';
+
+let detectedStatusSecretId = false;
+export function lastLukerStatusSecretId():boolean { return detectedStatusSecretId; }
+
+export function supportsLukerStatusSecretId(compute:Compute):boolean {
+  const v5=compute({source:'novel', model:'nai-diffusion-5-full'});
+  return Boolean(v5 && typeof v5.sizingProfile==='object' && v5.sizingProfile!==null);
+}
 
 export function classifyLukerNai(compute:Compute):LukerProtocol {
   const v45=compute({source:'novel', model:'nai-diffusion-4-5-full'});
@@ -20,6 +29,7 @@ export function classifyLukerNai(compute:Compute):LukerProtocol {
 }
 
 export async function readLukerNaiProtocol():Promise<LukerProtocol> {
+  detectedStatusSecretId = false;
   if (typeof window==='undefined' || !window.location?.origin) return 'unknown';
   const path='/scripts/extensions/stable-diffusion/capabilities.js?stn_check='+Date.now();
   let timer:number|undefined;
@@ -28,8 +38,10 @@ export async function readLukerNaiProtocol():Promise<LukerProtocol> {
       import(/* @vite-ignore */ path),
       new Promise<null>(resolve=>{timer=window.setTimeout(()=>resolve(null),3500);}),
     ]);
-    if (typeof module?.computeProtocolCapabilities==='function')
+    if (typeof module?.computeProtocolCapabilities==='function') {
+      detectedStatusSecretId = supportsLukerStatusSecretId(module.computeProtocolCapabilities);
       return classifyLukerNai(module.computeProtocolCapabilities);
+    }
   } catch { /* Missing or blocked host module. Use the version fallback. */ }
   finally { window.clearTimeout(timer); }
   return 'unknown';

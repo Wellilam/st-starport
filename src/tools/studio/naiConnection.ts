@@ -1,4 +1,5 @@
-import { lukerNaiV5, lukerCachedVibeOnly, usesAstraNai, naiOfficial } from '../../core/naiTransport';
+import { lukerNaiV5, lukerNaiStatusSecretId, lukerCachedVibeOnly, usesAstraNai, naiOfficial } from '../../core/naiTransport';
+import { proxyLoginConflict } from '../../core/tavernProxyAuth';
 import { buildNaiEndpointUrl, buildNaiRootUrl } from '../../core/illust';
 import { ctx, type IllustConfig } from '../../st/st';
 import { bindIndependentNaiKey, ensureLukerNaiUrlMirrored, naiConnectionUrl, matchesActiveNaiSecret, NAI_OFFICIAL_URL, isLukerApiHost, verifyApiSecretBinding, type ApiVaultEntry } from './apiVault';
@@ -25,12 +26,50 @@ export function supportsNaiSecretId(): boolean {
     || globalThis.document?.querySelector?.('script[src*="luker-toast"],link[href*="luker-"]'));
 }
 
-// /status only knows the active NovelAI account. Never use it with a relay
-// or an unrelated key, even if an independent connection has the same URL.
+// /status only knows the active NovelAI account on legacy hosts, while Luker 9722c8f9a+
+// accepts explicit secret_id + custom novel_url (mirrored in extension_settings.sd).
 export async function resolveNaiQuotaAccess<T extends NaiConfig>(cfg:T, signal:AbortSignal) {
-  if (usesAstraNai(cfg) || cfg.naiTransport === 'direct' || buildNaiRootUrl(cfg.naiApiUrl) !== NAI_OFFICIAL_URL
+  const rootUrl = buildNaiRootUrl(cfg.naiApiUrl);
+  const statusWithId = !usesAstraNai(cfg) && cfg.naiTransport !== 'direct' && lukerNaiStatusSecretId.value
+    && !!naiConnectionUrl(cfg.naiApiUrl || NAI_OFFICIAL_URL);
+  if (statusWithId && cfg.naiApiRef) {
+    const owner = ctx().extensionSettings;
+    const version = naiCredentialVersion(cfg.naiApiRef);
+    const selected = await resolveSharedApi(cfg.naiApiRef, 'nai', true, signal);
+    if (selected.url !== cfg.naiApiUrl) throw new Error('NAI 连接地址已变化，请重新选择后再试。');
+    const secretId = (!selected.temporary || selected.stored) ? selected.entry.secretId || '' : '';
+    if (secretId) {
+      await verifyApiSecretBinding(selected.entry.source, secretId, signal);
+      if (!naiOfficial({ naiApiUrl: selected.url })) {
+        await ensureLukerNaiUrlMirrored(selected.url, signal);
+      }
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        if (owner !== ctx().extensionSettings || naiCredentialVersion(cfg.naiApiRef) !== version)
+          throw new Error('NAI 连接已更换，请重新查询。');
+      };
+      assertCurrent();
+      return { cfg: { ...cfg, naiApiUrl: selected.url, naiApiKey: '' }, secretId, assertCurrent };
+    }
+  }
+  if (usesAstraNai(cfg) || cfg.naiTransport === 'direct' || rootUrl !== NAI_OFFICIAL_URL
       || (!cfg.naiApiRef && !cfg.naiApiKey.trim())) {
-    return resolveNaiAccess(cfg, false, signal);
+    if (statusWithId && !cfg.naiApiRef && cfg.naiApiKey.trim()) {
+      const needNative = cfg.naiTransport === 'server' || Boolean(await proxyLoginConflict());
+      if (needNative) {
+        const owner = ctx().extensionSettings;
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          if (owner !== ctx().extensionSettings) throw new Error('酒馆账号已切换，请重新查询。');
+        };
+        const secretId = await bindIndependentNaiKey(rootUrl, cfg.naiApiKey, assertCurrent, signal);
+        if (rootUrl !== NAI_OFFICIAL_URL) await ensureLukerNaiUrlMirrored(rootUrl, signal);
+        assertCurrent();
+        return { cfg: { ...cfg, naiApiKey: '' }, secretId, assertCurrent };
+      }
+    }
+    const base = await resolveNaiAccess(cfg, false, signal);
+    return { ...base, secretId: '' };
   }
   const owner = ctx().extensionSettings;
   const version = naiCredentialVersion(cfg.naiApiRef);
@@ -46,8 +85,13 @@ export async function resolveNaiQuotaAccess<T extends NaiConfig>(cfg:T, signal:A
       throw new Error('NAI 连接已更换，请重新查询。');
   };
   assertCurrent();
+  if (!native && statusWithId && !cfg.naiApiRef && token && (cfg.naiTransport === 'server' || Boolean(await proxyLoginConflict()))) {
+    const secretId = await bindIndependentNaiKey(rootUrl, token, assertCurrent, signal);
+    assertCurrent();
+    return { cfg: { ...cfg, naiApiKey: '' }, secretId, assertCurrent };
+  }
   if (!native && !token) throw new Error(naiKeyHint);
-  return { cfg:{...cfg, naiApiKey:native ? '' : token}, assertCurrent };
+  return { cfg:{...cfg, naiApiKey:native ? '' : token}, secretId: '', assertCurrent };
 }
 
 export function canUseLukerImageKey(cfg:Pick<NaiConfig,'naiTransport'|'naiApiUrl'>, cachedVibe=false) {

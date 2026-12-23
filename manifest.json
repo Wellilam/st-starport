@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.25.js",
-  "css": "dist/style-3.7.25.css",
+  "js": "dist/entry-3.7.26.js",
+  "css": "dist/style-3.7.26.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.25",
+  "version": "3.7.26",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "兼容最新版 Luker 服务端代发生图（非官方地址免开明文密钥直通、NAI 连接库自动同步白名单）；原生三栏左右栏支持点击小铅笔自由增删和排序模块。"
+  "stn_whats_new": "新版 Luker 环境下 NAI 额度查询（含 HTTP 登录弹窗、非官方站与连接库）自动改走酒馆原生 /api/novelai/status 代发，不再受通用代理与登录方式限制。"
 }

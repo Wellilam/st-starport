@@ -532,6 +532,53 @@ it('explains opaque native failures without claiming an invalid key or retrying 
   expect(f).toHaveBeenCalledTimes(1);
 });
 
+it('queries non-official Luker quota via /api/novelai/status with secret_id for both library and independent server-only connections', async () => {
+  const { lukerNaiStatusSecretId, lukerNaiV5 } = await import('../../core/naiTransport');
+  lukerNaiV5.value = true;
+  lukerNaiStatusSecretId.value = true;
+  try {
+    // 1) Independent custom URL + key + server-only mode (even when Basic Auth blocks /proxy/)
+    const slots: Array<{ id: string; active: boolean }> = [{ id: 'original', active: true }];
+    settings().illust = { ...defaultIllustConfig(), naiApiUrl: api, naiApiKey: token, naiTransport: 'server' };
+    const f = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === '/api/secrets/read') return Response.json({ api_key_novel: slots });
+      if (url === '/api/secrets/write') {
+        slots.push({ id: 'quota-slot', active: false });
+        return Response.json({ id: 'quota-slot' });
+      }
+      if (url === '/api/novelai/status') {
+        expect(JSON.parse(String(init.body))).toEqual({ novel_url: api, secret_id: 'quota-slot' });
+        return Response.json({ trainingStepsLeft: { fixedTrainingStepsLeft: 88, purchasedTrainingSteps: 12 } });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', f);
+    const snap = await engine.refreshNaiSubscriptionQuota();
+    expect(snap?.totalAnlas).toBe(100);
+    expect(snap?.routeLabel).toBe('酒馆原生代发');
+    expect(f.mock.calls.some(([u]) => u.startsWith('/proxy/'))).toBe(false);
+    expect(Object.values((room.extensionSettings as Record<string, Record<string, string>>).sd ?? {})).toContain(api);
+
+    // 2) Saved NAI library connection (no plaintext key, allowKeysExposure: false)
+    const { fetcher } = libraryAccount();
+    const prev = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (url, init) => {
+      if (url === '/api/novelai/status') {
+        expect(JSON.parse(String(init.body))).toEqual({ novel_url: api, secret_id: 'dedicated' });
+        return Response.json({ trainingStepsLeft: { fixedTrainingStepsLeft: 55 } });
+      }
+      return prev(url, init);
+    });
+    settings().illust!.naiTransport = 'server';
+    const libSnap = await engine.refreshNaiSubscriptionQuota();
+    expect(libSnap?.totalAnlas).toBe(55);
+    expect(libSnap?.routeLabel).toBe('酒馆原生代发');
+  } finally {
+    lukerNaiStatusSecretId.value = false;
+    lukerNaiV5.value = false;
+  }
+});
+
 it('uses the old Luker V4.5 import path for a compatible cached Vibe without claiming V5 support',async()=>{
   const {naiHostCheck,lukerNaiV5}=await import('../../core/naiTransport');
   const {canImportCachedVibes}=await import('./lukerVibe');
