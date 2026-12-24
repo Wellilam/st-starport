@@ -259,15 +259,8 @@ describe('星忆召回第一批修复（只搜档案、状态栏剥离、预算�
   });
 
   it('外部向量带回的原文切片最多占召回名额三分之一，档案不够时才补满', () => {
-    const archive = buildArchive(0);
-    const memDocs: StarMemVectorDoc[] = Array.from({ length: 6 }, (_, i) => ({
-      docKey: `tl:x${i}`,
-      hash: 500 + i,
-      kind: 'timeline',
-      owner: '',
-      floor: 100 + i,
-      text: `[#${100 + i}] ${FILLER_EVENTS[i]}`,
-    }));
+    const archive = buildArchive(20);
+    const memDocs = collectStarMemVectorDocs(archive).filter(d => d.kind === 'timeline').slice(0, 6);
     const rawDocs: StarMemVectorDoc[] = Array.from({ length: 6 }, (_, i) => ({
       docKey: `raw:${200 + i}:0`,
       hash: 700 + i,
@@ -287,6 +280,7 @@ describe('星忆召回第一批修复（只搜档案、状态栏剥离、预算�
       mainCharName: '林舟',
       latestUserInput: '回忆一下以前',
       latestChatFloor: 600,
+      currentRawDocs: rawDocs,
       semanticDocs: [...memDocs, ...rawDocs],
       semanticScores: scores,
       semanticComplete: true,

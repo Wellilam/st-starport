@@ -1,7 +1,7 @@
 import { chatOption, chatOptionRevision, chooseChatOption } from '../../tools/chatFeatures';
 import { FloatingQrSettings } from '../../tools/floatingQr';
 import { PerformanceTools } from './PerformanceTools';
-import { hostWindow, virtualChat } from '../../tools/hostPerf';
+import { hostWindow, REPLY_START_MANAGED_HINT, virtualChat } from '../../tools/hostPerf';
 /**
  * 星航台 › 常规设置：
  * 收纳酒馆日常高频的对话发送、楼层显示、响应文本清理与星港入口接管开关。
@@ -364,6 +364,12 @@ export function GeneralSettingsPage({
                 saveSettings();
               }}
             />
+            {virtualChat() ? <p>{REPLY_START_MANAGED_HINT}</p> : <CheckRow
+              label="生成后回到本条回复开头"
+              detail="生成时手动翻阅聊天，本次就不跳转。"
+              checked={chatOption('replyStart')}
+              onChange={v => chooseChatOption('replyStart', v)}
+            />}
             {thinkFoldSupported() && (
               <>
                 <CheckRow

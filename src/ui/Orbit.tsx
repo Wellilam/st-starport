@@ -225,8 +225,8 @@ function OrbitFeedSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) =>
   const activeChannel = channels.find((c) => c.id === eff.channel);
   const channelReady = Boolean(activeChannel);
 
-  const offscreen = scene.actors;
-  const allRoster = scene.allRoster ?? offscreen;
+  const allRoster = scene.allRoster ?? scene.actors;
+  const offscreen = allRoster.filter(a => !a.present);
   const schedule = selectOrbitSchedule(scene, {
     interval: eff.interval || 2,
     ensembleEnabled: eff.ensembleEnabled,
@@ -596,7 +596,7 @@ function OrbitFeedSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) =>
                   <p class="orb-person-sub">
                     {latestFact
                       ? `${ORBIT_ACTIVITY_LABELS[latestFact.activity]}：${latestFact.summary}`
-                      : actor.nextPlan || actor.goal}
+                      : actor.nextPlan || actor.goal || actor.mood || actor.identity}
                   </p>
                 </div>
                 <OrbitIcon name="chevron" class="orb-row-arrow" />
@@ -651,8 +651,9 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
     }
     if (query.trim()) {
       const q = query.trim().toLowerCase();
-      const hay = `${a.name} ${a.place} ${a.goal} ${a.identity ?? ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      const fields = [a.name, a.place, a.goal, a.identity, a.mood, a.nextPlan,
+        ...(a.unresolvedItems ?? []), ...(a.recentEvents ?? []).map(event => event.text)];
+      if (!fields.some(value => value?.toLowerCase().includes(q))) return false;
     }
     return true;
   });
@@ -703,6 +704,11 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
             const taskChanged = isEdit && draftTask.trim() !== (task ? [task.title, ...task.stages].join('\n') : '');
             const isOpen = expanded === actor.name;
             const myRelations = (scene.relations ?? []).filter((r) => r.from === actor.name);
+            const plan = actor.nextPlan !== actor.goal && actor.nextPlan !== current ? actor.nextPlan : '';
+            const pending = actor.unresolvedItems?.filter(item => item !== actor.goal && item !== plan && item !== current) ?? [];
+            const preview = current && task
+              ? (task.blockedBy ? '受阻' : (done + 1) + '/' + task.stages.length) + ' · ' + current
+              : plan ? `打算：${plan}` : actor.goal || actor.mood || actor.identity;
             return (
               <div key={actor.name} class={`orb-row orb-roster-item ${isOpen ? 'is-open' : ''}`}>
                 <button
@@ -719,9 +725,7 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
                       {actor.paused && <span data-stn-part="badge" class="orb-mini-tag">已暂停</span>}
                       {!actor.present && (actor.waitFloors ?? 0) > 0 && <span data-stn-part="badge" class="orb-mini-tag">等待中</span>}
                     </div>
-                    <p class="orb-person-sub">{current && task
-                      ? (task.blockedBy ? '受阻' : (done + 1) + '/' + task.stages.length) + ' · ' + current
-                      : actor.nextPlan ? `打算：${actor.nextPlan}` : actor.goal}</p>
+                    {!isOpen && preview && <p class="orb-person-sub">{preview}</p>}
                   </div>
                   <OrbitIcon name="chevron" class={`orb-row-arrow ${isOpen ? 'is-down' : ''}`} />
                 </button>
@@ -731,19 +735,16 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
                     <div class="orb-kv-list">
                       {actor.identity && (
                         <div>
-                          <span>身份姿态</span>
-                          <p>
-                            {actor.identity} · {ORBIT_POSTURE_LABELS[actor.posture ?? 'active']}
-                          </p>
+                          <span>身份 · {ORBIT_POSTURE_LABELS[actor.posture ?? 'active']}</span>
+                          <p>{actor.identity}</p>
                         </div>
                       )}
-                      <div>
-                        <span>目标与动机</span>
-                        <p>{actor.goal}</p>
-                      </div>
+                      {actor.mood && actor.mood !== actor.goal && <div><span>近况</span><p>{actor.mood}</p></div>}
+                      {actor.goal && <div><span>当前目标</span><p>{actor.goal}</p></div>}
+                      {plan && <div><span>下一步</span><p>{plan}</p></div>}
                       {task && (
                         <div>
-                          <span>任务线<br />{!current ? '已完成' : task.blockedBy ? '受阻' : '进行中'}</span>
+                          <span>任务线 · {!current ? '已完成' : task.blockedBy ? '受阻' : '进行中'}</span>
                           <div class="orb-task">
                             <b>{task.title} · {done}/{task.stages.length}</b>
                             {task.stages.map((stage, i) => {
@@ -759,16 +760,26 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
                           </div>
                         </div>
                       )}
-                      {actor.unresolvedItems && actor.unresolvedItems.length > 0 && (
+                      {pending.length > 0 && (
                         <div>
-                          <span>未完成事项 · {actor.unresolvedItems.length}</span>
-                          <div class="orb-task">{actor.unresolvedItems.map(item => <div key={item}>{item}</div>)}</div>
+                          <span>未完成事项 · {pending.length}</span>
+                          <div class="orb-task">{pending.map(item => <div key={item}>{item}</div>)}</div>
+                        </div>
+                      )}
+                      {actor.recentEvents && actor.recentEvents.length > 0 && (
+                        <div>
+                          <span>最近亲历</span>
+                          <div class="orb-task">{actor.recentEvents.map(event => (
+                            <div><b class="orb-num">#{event.floor}</b> {event.text}</div>
+                          ))}</div>
                         </div>
                       )}
                       {myRelations.length > 0 && (
                         <div>
                           <span>人物关系</span>
-                          <p>{myRelations.map((r) => `对${r.to}：${r.attitude}`).join(' · ')}</p>
+                          <div class="orb-task">{myRelations.map(r => (
+                            <div key={r.to}><b>{r.to}</b>　{r.attitude}</div>
+                          ))}</div>
                         </div>
                       )}
                     </div>
@@ -861,7 +872,7 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
                           />
                         </label>
                         <label class="orb-field">
-                          <span>当前目标 / 未完事项</span>
+                          <span>当前目标</span>
                           <textarea
                             class="text_pole"
                             rows={2}
@@ -898,7 +909,8 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
                             disabled={busy || taskInvalid}
                             onClick={() => {
                               updateOrbitActorOverrides(actor.name, {
-                                place: draftPlace, goal: draftGoal,
+                                place: draftPlace,
+                                ...(draftGoal !== actor.goal ? { goal: draftGoal } : {}),
                                 ...(taskChanged ? { task: title ? { title, stages, results: [] } : null } : {}),
                               });
                               setEditingActor('');
@@ -924,7 +936,7 @@ function OrbitActorsSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) 
           aria-expanded={showAddDrawer}
           onClick={() => setShowAddDrawer(!showAddDrawer)}
         >
-          <span>手动补充离场人物（仅在需额外干预时使用）</span>
+          <span>手动补充离场人物</span>
           <OrbitIcon name="chevron" class={`orb-row-arrow ${showAddDrawer ? 'is-down' : ''}`} />
         </button>
         {showAddDrawer && (

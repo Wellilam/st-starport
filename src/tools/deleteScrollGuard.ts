@@ -55,7 +55,7 @@ function currentChatKey(): string {
   }
 }
 
-function clearStabilization(): void {
+export function clearStabilization(): void {
   for (const t of stabilizationTimers) window.clearTimeout(t);
   stabilizationTimers = [];
   for (const id of rafIds) {

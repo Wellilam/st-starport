@@ -88,11 +88,13 @@ it('keeps recall separate from the timeline, and never reintroduces disabled mod
     timeline:{position:'before-chat',depth:0},recall:{position:'fixed-depth',depth:2},
   }};
   const seam=computeStarMemArchiveSeamDepth({messages:Array.from({length:37},()=>({})),lastRecordedFloor:30});
+  const raw={docKey:'raw:4:0',hash:4,kind:'raw' as const,owner:'甲',floor:4,text:'旧桥的风很冷',presentAtTime:['甲']};
   const run=()=>buildStarMemInjectionPrompts(a,{
     config:cfg, userName:'玩家',mainCharName:'甲', latestUserInput:'旧桥',latestChatFloor:36,
     layout:planMemoryLayout(cfg,seam,{coversState:false,coversStatic:false,coversRecall:false}),
+    currentRawDocs:[raw],
     semanticDocs:[
-      {docKey:'raw:4:0',hash:4,kind:'raw',owner:'甲',floor:4,text:'旧桥的风很冷',presentAtTime:['甲']},
+      raw,
       {docKey:'rel:甲:old',hash:2,kind:'rel-change',owner:'甲',floor:4,text:'一度敌对态度',relCertainty:'客观事实'},
     ],
     semanticScores:new Map([['raw:4:0',0.96],['rel:甲:old',0.98]]),

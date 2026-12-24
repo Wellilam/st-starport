@@ -1527,6 +1527,7 @@ export function validateAndAssemblePrompts(opts: {
   naiUcPreset?: NaiUcPresetId;
   extraPositiveTags?: string;
   extraNegativeTags?: string;
+  manualNegative?: string;
   oaiModel?: string;
   oaiPromptMode?: 'auto' | 'natural' | 'tags';
   charName?: string;
@@ -1575,7 +1576,7 @@ export function validateAndAssemblePrompts(opts: {
   const prefix = stripLoraForNai(splitCleanTags(style?.prefixTags ?? ''), backend, warnings);
   const suffix = stripLoraForNai(splitCleanTags(effectiveSuffix), backend, warnings);
   const extraPos = stripLoraForNai(splitCleanTags(opts.extraPositiveTags ?? ''), backend, warnings);
-  const extraNeg = splitCleanTags(opts.extraNegativeTags ?? '');
+  const extraNeg = splitCleanTags([opts.extraNegativeTags, opts.manualNegative].filter(Boolean).join(', '));
   const baseNeg = splitCleanTags([effectiveNeg, ...extraNeg].filter(Boolean).join(', '));
 
   const cleanSlot = (raw: string) =>
@@ -2272,9 +2273,13 @@ export function validateAndAssemblePrompts(opts: {
     };
   }
 
+  // OpenAI 标签模式只发正向文本，单次限制也要写进请求。
+  const avoid = backend === 'openai' && opts.manualNegative
+    ? stripConflictingNegativeTags(splitCleanTags(opts.manualNegative).join(', '), { directorModeId: effectiveModeId, positiveCorpus })
+    : '';
   return {
     basePrompt: appendNl ? `${baseTagStr}. ${nlSentence}` : baseTagStr,
-    fullPrompt: appendNl ? `${fullTagStr}. ${nlSentence}` : fullTagStr,
+    fullPrompt: appendNl ? `${fullTagStr}. ${nlSentence}` : avoid ? `${fullTagStr}\nStrictly avoid: ${avoid}.` : fullTagStr,
     negativePrompt: cleanedNegativePrompt,
     characterPrompts: cleanedCharacterPrompts,
     warnings,

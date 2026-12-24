@@ -564,12 +564,6 @@ export async function ensureLukerNaiUrlMirrored(url: string, signal?: AbortSigna
   const clean = naiConnectionUrl(url);
   if (!clean || clean === NAI_OFFICIAL_URL) return;
   const owner = ctx().extensionSettings;
-  const sd = owner?.sd;
-  if (sd && typeof sd === 'object' && !Array.isArray(sd)) {
-    for (const [key, value] of Object.entries(sd)) {
-      if (!/^horde/i.test(key) && typeof value === 'string' && naiConnectionUrl(value) === clean) return;
-    }
-  }
   await serializeMutation(async () => {
     signal?.throwIfAborted();
     if (ctx().extensionSettings !== owner) return;
@@ -579,22 +573,19 @@ export async function ensureLukerNaiUrlMirrored(url: string, signal?: AbortSigna
         if (!/^horde/i.test(key) && typeof value === 'string' && naiConnectionUrl(value) === clean) return;
       }
     }
+    const host = typeof ctx().saveSettings === 'function' ? ctx() : await stModule('/script.js');
+    signal?.throwIfAborted();
+    if (ctx().extensionSettings !== owner) throw new Error('酒馆账号已切换，请重新打开连接库。');
     const profiles = metadata()?.naiProfiles ?? [];
     const mirrored = syncLukerSdNaiUrlMirror(owner, profiles, { force: true, extraUrl: clean });
     if (!mirrored.changed) return;
+    let saved = false;
     try {
-      const host = typeof ctx().saveSettings === 'function'
-        ? ctx()
-        : ((globalThis as Any).Luker ? await stModule('/script.js').catch(() => undefined) : undefined);
-      signal?.throwIfAborted();
-      if (ctx().extensionSettings !== owner) return;
-      if (typeof host?.saveSettings === 'function') {
-        await host.saveSettings(0);
-      } else {
-        ctx().saveSettingsDebounced?.();
-      }
-    } catch {
-      // 尽量不阻断后续生图（单元测试或离线 mock 环境可能无 saveSettings）。
+      const result = await host.saveSettings(0);
+      if (result === false || result?.ok === false) throw new Error('酒馆未能保存 NAI 地址，请重试。');
+      saved = true;
+    } finally {
+      if (!saved) mirrored.restore();
     }
   });
 }

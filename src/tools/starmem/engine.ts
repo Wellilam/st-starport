@@ -1,3 +1,4 @@
+import { coveredRecall } from './outgoingCoverage';
 import { chatOption } from '../chatFeatures';
 import { fetchDirectApi } from '../../core/tavernProxyAuth';
 import { planMemoryLayout, type PlacedMemory } from '../../core/starmemPlacement';
@@ -93,6 +94,7 @@ import {
   rollbackStarMemToSnapshot,
   runDeterministicStarMemHygiene,
   runStarMemHybridAlgoRecall,
+  switchesStarMemTopic,
   shouldAutoTriggerStarMemDream,
   shouldSkipExternalVectorRecall,
   summarizeStarMemDocPlainText,
@@ -1506,9 +1508,7 @@ function extractRecentAlgoTurnsFromChat(chat: Any[], latestUserInput: string): S
     const m = chat[endIdx];
     if (usable(m) && m.is_user) {
       const cleaned = cleanChatMessageBody(m.mes, true).trim();
-      if (!normLatest || cleaned === normLatest) {
-        endIdx--;
-      }
+      endIdx = !normLatest || cleaned === normLatest ? endIdx - 1 : chat.length - 1;
       break;
     }
     endIdx--;
@@ -1563,11 +1563,8 @@ export function computeCurrentStarMemPreview(latestUserOverride?: string): Assem
   for (let i = 0; i < hostChat.length; i++) {
     if (hostChat[i]?.is_system) hiddenFloors.add(i);
   }
-  const recentTurns = cfg.algoRecallEnabled ? extractRecentAlgoTurnsFromChat(hostChat, latestUserInput) : undefined;
-  const localAlgoDocs =
-    !sem && (cfg.recordEngine === 'classic-summary' || cfg.moduleSend.recall) && cfg.algoRecallEnabled && hasAnyStarMemContent(view) && latestUserInput.trim()
-      ? currentStarMemVectorDocs(view)
-      : undefined;
+  const recentTurns = extractRecentAlgoTurnsFromChat(hostChat, latestUserInput);
+  const currentRawDocs = sem?.docs.some(d => d.kind === 'raw') ? currentStarMemVectorDocs(view) : undefined;
 
   const floor = cfg.directQuote ? requestedQuoteFloor(latestUserInput) : undefined;
   let quote: {floor: number; text: string} | undefined;
@@ -1607,11 +1604,7 @@ export function computeCurrentStarMemPreview(latestUserOverride?: string): Assem
     recentTurns,
     latestChatFloor: currentMaxValidChatFloor(),
     hiddenFloors,
-    ...(sem
-      ? { semanticScores: sem.scores, semanticComplete: sem.complete, semanticDocs: view === archive ? sem.docs : sem.docs.filter(d => !d.docKey.startsWith('tl:tl_horae_')) }
-      : localAlgoDocs
-        ? { semanticDocs: localAlgoDocs }
-        : {}),
+    ...(sem ? { semanticScores: sem.scores, semanticComplete: sem.complete, semanticDocs: sem.docs, currentRawDocs } : {}),
   });
 }
 
@@ -3448,6 +3441,7 @@ export interface StarMemInjectionSnapshot {
 export const starMemRecallDebug = signal<StarMemRecallDebug | null>(null);
 export const starMemInjectionSnapshots = signal<StarMemInjectionSnapshot[]>([]);
 interface RecallReportDraft {
+  built?: AssembledStarMemInjection;
   chatKey: string; epoch: number; expectedBlock: string; beforeReply: string; outgoingChecked?: boolean; debug: StarMemRecallDebug; snapshot: StarMemInjectionSnapshot;
 }
 interface SavedRecallReport { schemaVersion: 1; chatKey: string; debug: StarMemRecallDebug }
@@ -3472,7 +3466,7 @@ const lastRecallStage = (chatKey: string, epoch: number, beforeReply: string, de
   if (!chatKey || chatKey !== currentStarMemChatKey() || epoch !== recallReportEpoch) return;
   const text = built?.recallPrompt || built?.dynamicPrompt || '';
   const expectedBlock = /<相关往事·语义召回>[\s\S]*?<\/相关往事·语义召回>/.exec(text)?.[0]
-    || built?.statePrompt || built?.dynamicPrompt || built?.staticPrompt || '';
+    || built?.recallPrompt || built?.statePrompt || built?.dynamicPrompt || built?.staticPrompt || '';
   const floor = currentMaxValidChatFloor();
   const snapshot: StarMemInjectionSnapshot = {
     id: `inject_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
@@ -3494,7 +3488,7 @@ const lastRecallStage = (chatKey: string, epoch: number, beforeReply: string, de
     injectedRecallKeys: built?.semanticInjectedKeys ?? [],
     allInjectedKeys: built?.allInjectedDocKeys ?? [],
   };
-  recallReportDraft = { chatKey, epoch, expectedBlock, beforeReply, debug: {
+  recallReportDraft = { built, chatKey, epoch, expectedBlock, beforeReply, debug: {
     ...debug, at: new Date().toISOString(), recallBlock: expectedBlock,
     injectedRecallKeys: built?.semanticInjectedKeys ?? [],
     allInjectedKeys: built?.allInjectedDocKeys ?? [],
@@ -3544,8 +3538,20 @@ function commitRecallReport(): void {
   });
 }
 function observeRecallPromptReady(data: Any): void {
-  const draft = recallReportDraft;
+  let draft = recallReportDraft;
   if (!draft?.expectedBlock || data?.dryRun !== false || currentStarMemChatKey() !== draft.chatKey) return;
+  const history = ctx().chat;
+  if (draft.built?.coverage && !draft.outgoingChecked && draft.epoch === recallReportEpoch &&
+      Array.isArray(data.chat) && Array.isArray(history) && draft.snapshot.floor === history.length - 1 &&
+      draft.snapshot.swipe === Number(history.at(-1)?.swipe_id ?? 0) && latestRecallReplySignature() === draft.beforeReply) {
+    const update = coveredRecall(draft.built, history, data.chat);
+    if (update) {
+      const { slot, content, ...prompts } = update;
+      slot.content = content;
+      lastRecallStage(draft.chatKey, draft.epoch, draft.beforeReply, draft.debug, { ...draft.built, ...prompts, coverage: undefined });
+      draft = recallReportDraft!;
+    }
+  }
   const text = typeof data.prompt === 'string' ? data.prompt : Array.isArray(data.chat)
     ? data.chat.map((m: Any) => typeof m?.content === 'string' ? m.content :
       Array.isArray(m?.content) ? m.content.map((item: Any) => typeof item?.text === 'string' ? item.text : '').join('\n') : '').join('\n')
@@ -4177,9 +4183,9 @@ function useSceneVectorFilter(cfg: StarMemConfig): boolean {
 // 同一楼重新生成时，改过档案或在场人物就不能复用上次的候选名单。
 function semanticFilterFingerprint(cfg = getStarMemConfig(), archive = starMemActiveArchive.value): string {
   const filter = activeFilterFingerprint(cfg);
-  if (cfg.strictPov && archive) return JSON.stringify(['pov', filter, archive.revision, archive.updatedAt, archive.stage.present, ctx().name1, currentCardDisplayName()]);
-  if (!archive || !useSceneVectorFilter(cfg)) return filter;
-  return JSON.stringify([filter, archive.updatedAt, archive.stage.present, ctx().name1, currentCardDisplayName()]);
+  if (!archive) return filter;
+  return JSON.stringify([filter, cfg.strictPov, archive.revision, archive.updatedAt, archive.lastRecordedFloor,
+    archive.stage.present, ctx().name1, currentCardDisplayName()]);
 }
 
 /** 从聊天末尾取「上上条玩家 + 上一条 AI + 本轮玩家」三段，作为分段加权查询。 */
@@ -4215,7 +4221,8 @@ function buildSemanticQueryBundle(chat: Any[], archive: StarMemArchive): Semanti
       if (prevUser) break;
     }
   }
-  const segments = [prevUser.slice(-300), aiText.slice(-700), latestUser.slice(-600)].filter(Boolean);
+  const segments = switchesStarMemTopic(latestUser) ? [latestUser.slice(-600)]
+    : [prevUser.slice(-300), aiText.slice(-700), latestUser.slice(-600)].filter(Boolean);
   const situation = cfg.summaryOnlyMode || cfg.strictPov ? '' : archive.stage.situation;
   const rerankQuery = `${latestUser.slice(-400)}${situation ? `\n（当前情境：${situation.slice(0, 120)}）` : ''}`;
   const key = [
@@ -5316,6 +5323,11 @@ export function installStarMemRuntime(): void {
 
   // 玩家对已记录楼层切换 Swipe 或编辑正文时：立即刷新动态召回提示词，并对已入档楼层提示可一键重修同步
   const onMessageContentMutated = (payload: unknown) => {
+    filterEpoch++;
+    activeSemanticResult = null;
+    semanticInflight?.controller.abort();
+    semanticInflight = null;
+    resetRecallReportDraft();
     if (getStarMemConfig().recordEngine === 'classic-summary') {
       void syncCurrentChatClassicSummariesNow();
       syncStarMemExtensionPrompts();

@@ -15,6 +15,7 @@ const room = { extensionSettings: {}, chat: [], chatMetadata: {}, getRequestHead
 let engine: typeof import('./engine');
 beforeEach(async () => {
   room.extensionSettings = {};
+  Object.assign(room, { saveSettings: vi.fn(async () => ({ ok: true })) });
   vi.stubGlobal('document', { addEventListener: vi.fn(), querySelectorAll: () => [], getElementById: () => null });
   vi.stubGlobal('window', { location: { origin: 'https://tavern.invalid' }, addEventListener: vi.fn(), SillyTavern: { getContext: () => room } });
   settings().illust = { ...defaultIllustConfig(), enabled: true, naiApiUrl: api, naiApiKey: token, naiModel: 'nai-diffusion-5-full' };

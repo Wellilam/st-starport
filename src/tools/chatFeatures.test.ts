@@ -29,6 +29,15 @@ it('honors configured auto features without coupling them to the layout or perfo
   expect(chatToolEnabled('tts')).toBe(true);
 });
 
+it('requires explicit opt-in for reply positioning in both layouts', () => {
+  expect(chatOption('replyStart', true)).toBe(false);
+  expect(chatOption('replyStart', false)).toBe(false);
+  chooseChatOption('replyStart', true);
+  expect(chatOption('replyStart', false)).toBe(true);
+  chooseChatOption('replyStart', false);
+  expect(chatOption('replyStart', true)).toBe(false);
+});
+
 it('distinguishes old automatic defaults from an explicit action on the same switch', () => {
   Object.assign(saved, { thinkFold:true, autoImportWorld:true });
   for (const key of ['thinkFold','autoImportWorld'] as const) {

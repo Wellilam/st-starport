@@ -304,8 +304,15 @@ describe('Luker independent image key',()=>{
     expect(Object.values(sd)).toContain(url);
     // Simulate a pre-existing saved profile whose sd mirror was missing before upgrade.
     delete env.host.extensionSettings.sd;
+    const cfg={...defaultIllustConfig(),...v.naiBinding(saved)};
+    env.host.saveSettings.mockResolvedValueOnce({ok:false});
+    await expect(v.resolveNaiAccess(cfg,true)).rejects.toThrow('保存 NAI 地址');
+    expect(env.host.extensionSettings.sd).toBeUndefined();
+    env.host.saveSettings.mockRejectedValueOnce(new Error('save failed'));
+    await expect(v.resolveNaiAccess(cfg,true)).rejects.toThrow('save failed');
+    expect(env.host.extensionSettings.sd).toBeUndefined();
     env.host.saveSettings.mockClear();
-    const access=await v.resolveNaiAccess({...defaultIllustConfig(),...v.naiBinding(saved)},true);
+    const access=await v.resolveNaiAccess(cfg,true);
     expect(access.secretId).toBe(saved.secretId);
     expect(Object.values(env.host.extensionSettings.sd as Record<string,string>)).toContain(url);
     expect(env.host.saveSettings).toHaveBeenCalledTimes(1);

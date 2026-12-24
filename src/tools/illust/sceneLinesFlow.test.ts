@@ -8,7 +8,7 @@ let room:Any,engine:typeof import('./engine');
 const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const mk=(id:string)=>({id,nativeProfileId:id,name:'站点 '+id,mode:'cc' as const,group:'测试',source:'custom',url:'https://'+id+'.invalid/v1',apiKey:'fixture-'+id,model:'gpt-image-2',updatedAt:1});
 const msg=()=>({mes:'岸上有许多船只，天空晴朗，夕阳的光打在船身上。',swipe_id:0,extra:{},is_user:false});
-let requested:{host:string;model:string;auth:string;prompt:string}[],uploads:number,downloads:number;
+let requested:{host:string;model:string;auth:string;prompt:string;negative?:string}[],uploads:number,downloads:number;
 let naiPreviewOrder=false;
 let onGenerate:(request:RequestInit,url:string)=>Promise<Response>;
 beforeEach(async()=>{
@@ -26,7 +26,7 @@ beforeEach(async()=>{
   if(input.startsWith('https://') && input.endsWith('/user/subscription'))return Response.json({});
   if(input.startsWith('https://') && input.endsWith('/ai/generate-image')){
    const b=JSON.parse(init.body as string);
-   requested.push({host:new URL(input).host,model:b.model,auth:new Headers(init.headers).get('Authorization')||'',prompt:b.input});
+   requested.push({host:new URL(input).host,model:b.model,auth:new Headers(init.headers).get('Authorization')||'',prompt:b.input,negative:b.parameters.negative_prompt});
    return naiPreviewOrder?Response.json({state:'running',data:[{b64_json:png}]}):
     new Response(Uint8Array.from(atob(png),c=>c.charCodeAt(0)),{headers:{'Content-Type':'image/png'}});
   }
@@ -42,6 +42,29 @@ beforeEach(async()=>{
  settings().stylePresets={'gpt-rule':{id:'gpt-rule',name:'Rule style',prefixTags:'museum print',negativeTags:'watermark',updatedAt:'2026'}};
 },15000);
 afterEach(()=>{vi.unstubAllGlobals();resetIllustGatesForTest();});
+it.each(['natural','tags'] as const)('manual negatives reach OpenAI %s only for this request',async mode=>{
+ const config=settings().illust!;
+ config.oaiPromptMode=mode;
+ config.extraNegativeTags='red boats';
+ const opts={mode:'en-tags',cast:'scenery'} as const;
+ await engine.generateManualFloorIllustration(0,'harbor',{...opts,negativePrompt:'blue boats，BLUE BOATS'});
+ await engine.generateManualFloorIllustration(1,'harbor',opts);
+ expect(requested[0].prompt.match(/blue boats/gi)).toHaveLength(1);
+ expect(requested[1].prompt).not.toContain('blue boats');
+ if(mode==='natural') expect(requested[1].prompt).toContain('red boats');
+ expect(config.extraNegativeTags).toBe('red boats');
+});
+it('manual NovelAI negatives merge with the preset once',async()=>{
+ const config=settings().illust!;
+ config.sceneSettings=undefined;
+ config.backend='novelai';
+ config.naiTransport='direct';
+ config.naiApiKey='fixture';
+ config.extraNegativeTags='red boats';
+ await engine.generateManualFloorIllustration(0,'harbor',{mode:'en-tags',cast:'scenery',negativePrompt:'RED BOATS, blue boats'});
+ expect(requested[0]?.negative,JSON.stringify(engine.floorErrors.value)).toContain('blue boats');
+ expect(requested[0].negative!.match(/red boats/gi)).toHaveLength(1);
+});
 it('manual same-floor batch reaches two actual transports and persists both results, original keywords, references configuration and independent secrets',async()=>{
  const image=await engine.generateIllustrationForMessage(0,{overridePlans:[plan,plan]});
  expect(image,JSON.stringify(engine.floorErrors.value)).toBeTruthy();const out=engine.readMessageIllustrations(room.chat[0]);

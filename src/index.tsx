@@ -124,7 +124,7 @@ import {
   installPerfPolicy, installPerfEngine, perfEngineOn, perfLoadLimitOn, perfStreamLimitOn,
   setPerfEngineEnabled, setPerfLoadLimitEnabled, setPerfStreamLimitEnabled,
 } from './tools/perfEngine';
-import { hostWindow, virtualChat } from './tools/hostPerf';
+import { hostWindow, REPLY_START_MANAGED_HINT, virtualChat } from './tools/hostPerf';
 import { nativePerfOn, setNativePerfEnabled } from './tools/perfMode';
 import { installDeleteScrollGuard, lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from './tools/deleteScrollGuard';
 import { installChatVision } from './tools/chatVision';
@@ -283,6 +283,7 @@ function addSettingsDrawer(): boolean {
   if (document.getElementById('stm_settings')) return true;
   const wrap = document.createElement('div');
   wrap.id = 'stm_settings';
+  const managedChat = virtualChat();
   const row = (id: string, title: string, desc: string, compact?: string) =>
     `<label class="stn-check-row stn-set-row"><input data-stn-part="check" type="checkbox" class="stn-cb" id="${id}" /><span class="stn-check-text"><span>${title}</span><small>${desc}</small>${compact ? `<small class="stm-plugin-short">${compact}</small>` : ''}</span></label>`;
   wrap.innerHTML = `
@@ -344,6 +345,7 @@ function addSettingsDrawer(): boolean {
               <option value="off">关闭</option>
             </select>
           </div>
+          ${managedChat ? `<p>${REPLY_START_MANAGED_HINT}</p>` : row('stn_reply_start', '生成后回到本条回复开头', '生成时手动翻阅聊天，本次就不跳转。')}
           <div id="stm_think_block">
             ${row('stn_think_fold', '收起回复开头的思考过程', '折叠显示思考过程，历史思考不再重复发给 AI。')}
             <div class="stn-set-item" id="stn_think_tags_row">
@@ -405,6 +407,10 @@ function addSettingsDrawer(): boolean {
   const syncWorldCb = () => { worldCb.checked = chatOption('autoImportWorld'); };
   shellActive.subscribe(syncWorldCb);
   chatOptionRevision.subscribe(syncWorldCb);
+  if (!managedChat) {
+    const replyCb = bind('stn_reply_start', () => chatOption('replyStart'), v => chooseChatOption('replyStart', v));
+    chatOptionRevision.subscribe(() => { replyCb.checked = chatOption('replyStart'); });
+  }
   const perfNative = bind('stn_perf_native', () => nativePerfOn.peek(), setNativePerfEnabled);
   nativePerfOn.subscribe(on => { perfNative.checked = on; });
   const perfEngine = bind('stn_perf_engine', () => perfEngineOn.peek(), setPerfEngineEnabled);
@@ -417,7 +423,7 @@ function addSettingsDrawer(): boolean {
   perfLoadLimitOn.subscribe(on => { perfLoad.checked = on; });
   perfStreamLimitOn.subscribe(on => { perfStream.checked = on; });
   const delLockCb = bind('stn_lock_latest_on_del', () => lockLatestOnDeleteOn.value, (v) => setLockLatestOnDeleteEnabled(v));
-  delLockCb.closest('label')?.toggleAttribute('hidden', virtualChat());
+  delLockCb.closest('label')?.toggleAttribute('hidden', managedChat);
   lockLatestOnDeleteOn.subscribe((v) => { delLockCb.checked = v; });
   bindThinkFold(wrap, bind);
   const ver = wrap.querySelector<HTMLElement>('#stn_version');

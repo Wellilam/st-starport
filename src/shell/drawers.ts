@@ -271,6 +271,8 @@ function syncOpenState(): void {
 export interface ExtDrawer {
   /** 外层 .drawer 的 id（没有的话我们给一个） */
   id: string;
+  /** 侧栏设置跨三栏开关保存，不能使用临时 DOM 序号。 */
+  choiceId: string;
   label: string;
   /** Font Awesome 图标类名（fa-brain…），或者图片地址 */
   icon: string;
@@ -285,15 +287,15 @@ export const openExt = signal<string[]>([]);
 const KNOWN_HOLDERS = new Set(DRAWERS.map((d) => d.holder));
 const FA_SKIP = /^fa-(solid|regular|brands|light|thin|duotone|fw|xs|sm|lg|xl|2xl|\dx|spin|pulse|beat)$/;
 
-function describe(holder: HTMLElement, toggle: HTMLElement): { label: string; icon: string; img?: string } {
+function describe(holder: HTMLElement, toggle: HTMLElement) {
   const iconEl = toggle.querySelector<HTMLElement>('[class*="fa-"]') ?? (toggle.className.includes('fa-') ? toggle : null);
   const icon = iconEl ? [...iconEl.classList].find((c) => c.startsWith('fa-') && !FA_SKIP.test(c)) ?? 'fa-puzzle-piece' : 'fa-puzzle-piece';
   const img = toggle.querySelector('img')?.getAttribute('src') ?? undefined;
-  const raw = (iconEl?.getAttribute('title') || toggle.getAttribute('title') || iconEl?.getAttribute('aria-label') || toggle.textContent?.trim() || holder.id || '插件').trim();
+  const raw = (iconEl?.getAttribute('title') || toggle.getAttribute('title') || iconEl?.getAttribute('aria-label') || toggle.textContent?.trim() || (assignedIds.has(holder) ? '插件' : holder.id)).trim();
   // 若标题形如 "Novel Injector - 小说注入"，优先提取后面的中文简称，避免截成半截英文 "Novel Inject"
   const zhTail = raw.match(/[-—·|]\s*([^\s-—·|]*[\u4e00-\u9fff][^\n]{0,9})$/);
   const label = (zhTail ? zhTail[1].trim() : raw).slice(0, 12);
-  return { label, icon, img };
+  return { raw, label, icon, img };
 }
 
 let extSeq = 0;
@@ -303,6 +305,7 @@ function scanExtDrawers(): void {
   const host = document.getElementById('top-settings-holder');
   if (!host) return;
   const found: ExtDrawer[] = [];
+  const anonymous = new Map<string, number>();
   for (const holder of host.querySelectorAll<HTMLElement>(':scope > .drawer')) {
     if (KNOWN_HOLDERS.has(holder.id)) continue;
     // 插件自己设置成不显示的（比如关掉了某个功能），这里也不显示
@@ -314,7 +317,14 @@ function scanExtDrawers(): void {
       assignedIds.set(holder, holder.id);
     }
     const content = holder.querySelector<HTMLElement>(':scope > .drawer-content');
-    const { label, icon, img } = describe(holder, toggle);
+    const { raw, label, icon, img } = describe(holder, toggle);
+    let choiceId = holder.id;
+    if (assignedIds.get(holder) === holder.id) {
+      const key = toggle.id || content?.id || JSON.stringify([raw, icon]);
+      const index = anonymous.get(key) ?? 0;
+      anonymous.set(key, index + 1);
+      choiceId = `anon:${key}:${index}`;
+    }
     if (content) {
       if (!content.classList.contains('stn-ext-drawer')) {
         content.classList.add('stn-ext-drawer');
@@ -327,10 +337,10 @@ function scanExtDrawers(): void {
       }
       extMo?.observe(content, { attributes: true, attributeFilter: ['class'] });
     }
-    found.push({ id: holder.id, label, icon, img, toggle, content });
+    found.push({ id: holder.id, choiceId, label, icon, img, toggle, content });
   }
   const prev = extDrawers.value;
-  if (found.length !== prev.length || found.some((x, i) => x.id !== prev[i].id || x.label !== prev[i].label || x.icon !== prev[i].icon || x.toggle !== prev[i].toggle || x.content !== prev[i].content)) extDrawers.value = found;
+  if (found.length !== prev.length || found.some((x, i) => x.id !== prev[i].id || x.choiceId !== prev[i].choiceId || x.label !== prev[i].label || x.icon !== prev[i].icon || x.toggle !== prev[i].toggle || x.content !== prev[i].content)) extDrawers.value = found;
   syncOpenState();
 }
 

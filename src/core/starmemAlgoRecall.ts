@@ -279,6 +279,10 @@ export function extractSingleContentWords(normText: string): string[] {
   return [...out];
 }
 
+/** 明确结束前一个话题时，当前输入仍正常检索，不再给前轮打分。 */
+export const switchesStarMemTopic = (input: string) =>
+  /(?:^|[\s，,。！？!?；;])(?:我们|咱们|现在|先|还是|那|不如)*(?:换(?:一?个|个新|一下|个别的)?话题|(?:改|转而|换成)(?:聊|说|谈|问)|另(?:外|起)(?:再)?(?:聊|说|谈|问)|不(?:再)?(?:谈|聊|说|提).{0,12}了)/u.test(input);
+
 /** 明确的中文指代/承接追问线索（触发近 2 轮上下文全权补全） */
 const COREFERENCE_CUE_RE =
   /(那件|那次|那批|那个|那些|那位|那家伙|那件事|那笔账|那封信|那个约定|那份|那人|上次|之前|刚才|后来|之后|当初|那时|那时候|先前|从前|昔日|那场|那晚|那夜|那日|那回|那笔|那桩|当年|还记得|回想起|怎么样了|好了没|好点没|治好了没|查出来|查到|结果呢|下落|解决了吗|还疼吗|还在吗|他呢|她呢|他们呢|它呢|到底怎么样|有没有消息|找到没|找着没|追到没|交货没|谈妥没|人呢)/;
@@ -286,7 +290,7 @@ const COREFERENCE_CUE_RE =
 const PRONOUN_FOLLOWUP_RE = /(?:他|她|它|他们|她们|这人|那人|这家伙)/;
 
 /** 0ms 通用时间回溯 / 前后演变对比线索 */
-const TEMPORAL_RETROSPECTIVE_RE =
+export const TEMPORAL_RETROSPECTIVE_RE =
   /(最早|当初|最初|第一次|起初|从前|以前|过去|初识|初见|前后|对比|变化|演变|改观|回顾|始末|来龙去脉|一路走来|一路以来|早先|起先|从头|昔日|当年|当初那|变化多大|前后对比|最早一次|怎么变成|关系怎么|为什么信任|为什么信|为什么讨厌|为什么恨|为什么防)/;
 
 export type StarMemAlgoQueryIntent =
@@ -687,19 +691,9 @@ function computePoolCacheKey(
   docs: readonly StarMemVectorDoc[],
   excludedNames: readonly string[],
 ): string {
-  let xorHash = docs.length;
-  for (let i = 0; i < docs.length; i += Math.max(1, Math.floor(docs.length / 16))) {
-    xorHash = (xorHash * 31 + (docs[i]!.hash & 0xfffffff)) | 0;
-  }
-  const tailHash = docs.length > 0 ? docs[docs.length - 1]!.hash : 0;
-  // 联想词不进 doc.text / hash，单独纳入缓存键，补写联想词后索引立即刷新
-  let cueHash = 0;
-  for (const d of docs) {
-    if (!d.cues || d.cues.length === 0) continue;
-    const s = `${d.docKey}:${d.cues.join('|')}`;
-    for (let i = 0; i < s.length; i++) cueHash = (cueHash * 31 + s.charCodeAt(i)) | 0;
-  }
-  return `${archive.chatKey}|${archive.updatedAt}|${archive.lastRecordedFloor}|${docs.length}|${xorHash}|${tailHash}|${cueHash}|${excludedNames.join(',')}`;
+  // 同楼重写可能只改变中间的一条，联想词也可能独立于正文更新。
+  return JSON.stringify([archive.chatKey, archive.updatedAt, archive.lastRecordedFloor, excludedNames,
+    docs.map(d => [d.docKey, d.hash, d.cues])]);
 }
 
 function getOrBuildAlgoPool(
@@ -1178,7 +1172,7 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
   };
 
   // 2. 近 2 轮对话指代补全（受 recentScale 与超长 AI 回复开方阻尼双重门控）
-  const recentTurns = (opts.recentTurns ?? []).filter((t) => t && t.text && t.text.trim()).slice(-2);
+  const recentTurns = switchesStarMemTopic(currentInput) ? [] : (opts.recentTurns ?? []).filter((t) => t && t.text && t.text.trim()).slice(-2);
   if (recentTurns.length > 0) {
     const pureCoref = hasCoreference && curEnts.length === 0;
     const baseScales =

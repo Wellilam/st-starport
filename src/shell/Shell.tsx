@@ -644,7 +644,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
           const h = extButtonHandlers(x);
           return (
             <button
-              key={x.id} data-side-id={`ext:${x.id}`}
+              key={x.id} data-side-id={`ext:${x.choiceId}`}
               type="button"
               class={`stm-ext-mini-pill ${active ? 'active' : ''}`}
               title={`打开「${x.label}」`}

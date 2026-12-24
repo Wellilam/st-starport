@@ -702,7 +702,7 @@ export interface StnSettings {
   /** Import a card's embedded lorebook automatically when its bound world file is missing. */
   autoImportWorld: boolean;
   /** Older builds materialized both defaults even if nobody touched the controls. */
-  chosenChatOptions?: Partial<Record<'autoImportWorld' | 'thinkFold', true>>;
+  chosenChatOptions?: Partial<Record<'autoImportWorld' | 'thinkFold' | 'replyStart', true>>;
   /** Author + links per preset name. */
   presetInfo: Record<string, SourceRecord>;
   /** Author + links per plugin folder name (on top of what its manifest says). */
@@ -733,6 +733,7 @@ export interface StnSettings {
   seriesNoSuggest?: Record<string, string[]>;
   /** 收起回复开头的思考过程：只改显示和发给 AI 的那份，消息原文和酒馆设置都不动（见 tools/thinkFold.ts）。 */
   thinkFold: boolean;
+  replyStart?: boolean;
   /** 原版界面也记录每轮用量和提示词分析（默认关闭）。 */
   recordNativeUsage?: boolean;
   /** 点按正文段落局部编辑/AI 重写的触发手势：划选触发 (select，默认最稳) / 双击段落 (dblclick) / 三击段落 (triple) / 关闭 (off)。 */

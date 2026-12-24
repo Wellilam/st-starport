@@ -10,11 +10,12 @@ export function chatToolEnabled(tool: 'illust' | 'tts', shell = shellActive.peek
   return s.tts?.enabled ?? (shell || s.tts?.autoPlay === true);
 }
 
-type ChatOption = 'autoImportWorld' | 'thinkFold';
+type ChatOption = 'autoImportWorld' | 'thinkFold' | 'replyStart';
 export const chatOptionRevision = signal(0);
 
 export function chatOption(key: ChatOption, shell = shellActive.peek()): boolean {
   const prefs = peekSettings();
+  if (key === 'replyStart') return prefs.replyStart === true;
   return prefs[key] !== false && (shell || prefs.chosenChatOptions?.[key] === true ||
     (key === 'thinkFold' && !!prefs.thinkTags?.length));
 }

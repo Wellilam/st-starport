@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyStarMemArchive } from './starmem';
 import { mergeStores, sameStore } from './store';
+import { recordWorld } from './orbitWorld';
 import {
   analyzeForegroundScene,
   applySimulationStep,
@@ -60,6 +61,19 @@ describe('星轨基线兼容性与核心逻辑', () => {
     expect(nextActor({ ...state, actors: [a, { ...b, paused: true }] })).toBe(a);
   });
 
+  it('同区相同现状仅写一次，各自事实、来源和不同现状都保留', () => {
+    const plan = { region: '码头', faction: '', unit: 'reply' as const, interval: 2, destination: '', delay: 0 };
+    const conditions = recordWorld(emptyOrbit(), [a], {
+      floor: 4, stamp: 1, storyTime: '午后', batchId: 'weather', origin: 'orbit',
+    }, ['停航', '停航', '粮价上涨'].map((text, i) => ({
+      root: 'local_' + i, plan: { ...plan, stages: [text] }, step: 0, news: false,
+    })));
+    const view = perspective(conditions, a);
+    expect(view.localConditions).toEqual(['停航', '粮价上涨']);
+    expect(view.known.map(k => k.factId)).toEqual(['local_0', 'local_1', 'local_2']);
+    expect(perspective(conditions, { ...b, place: '京城' }).localConditions).toBeUndefined();
+  });
+
   it('模型不能自行授权公开或更换行动人', () => {
     expect(parseMove(JSON.stringify({ ...move, visible: true }))).toEqual({
       where: move.where,
@@ -98,6 +112,56 @@ describe('双轨零调用自动建档与核心/常驻/边缘分级调度', () =>
     expect(names).not.toContain('茶盏');
     expect(names).not.toContain('白鹤');
     expect(names).not.toContain('状态栏');
+  });
+
+  it('名册将截短的亲历还原为详情，保留独立标题和手改目标，不扩大发送范围', () => {
+    const archive = createEmptyStarMemArchive('roster');
+    const detail = '向导在渡口把丢失的地图交还给船长，又赶在涨潮之前折回旧船坞，找到了遗落在门后的第二把钥匙。';
+    archive.characters['林澄'] = {
+      name: '林澄', identity: '向导', currentMood: '等船', attitudeToUser: '', unresolvedMind: '核对航线',
+      recentAnswered: [], relations: {}, updatedFloor: 10,
+      memories: [
+        { id: 'a', floor: 8, summary: '灯塔之约', detail: '与船长约好明日再见。' },
+        { id: 'b', floor: 10, summary: detail.slice(0, 32), detail },
+      ],
+    };
+    const state = emptyOrbit('roster');
+    const scene = syncOrbitScene(state, archive, '玩家', '船长');
+    const actor = scene.actors[0]!;
+    const view = scene.allRoster![0]!;
+    expect(view.goal).toBe('核对航线');
+    expect(view.recentEvents).toEqual([
+      { floor: 8, text: '灯塔之约：与船长约好明日再见。' },
+      { floor: 10, text: detail },
+    ]);
+    expect(JSON.stringify(perspective(scene, actor))).not.toContain(detail);
+    const prompt = perspective(scene, actor).actor;
+    expect(prompt).toMatchObject({
+      identity: '向导', mood: '等船', unresolvedItems: ['核对航线'],
+      recentSummaries: ['灯塔之约', detail.slice(0, 32)],
+    });
+    expect(prompt).not.toHaveProperty('goal');
+    expect(actor.recentEvents).toBeUndefined();
+    state.actorProfiles = { 林澄: { goal: actor.goal } };
+    const read = () => syncOrbitScene(state, archive, '玩家', '船长').allRoster![0]!;
+    expect(read().goal).toBe('核对航线');
+    expect(state.actorProfiles['林澄']!.goal).toBe(actor.goal);
+    const request = () => {
+      const next = syncOrbitScene(state, archive, '玩家', '船长');
+      return perspective(next, next.actors[0]!).actor;
+    };
+    expect(request()).toEqual(prompt);
+    state.actorProfiles['林澄']!.unresolvedItems = ['核实灯号'];
+    expect(request()).toMatchObject({ goal: actor.goal, unresolvedItems: ['核实灯号'] });
+    state.actorProfiles['林澄']!.goal = '巡夜 · 核对灯号';
+    expect(read().goal).toBe('巡夜 · 核对灯号');
+    expect(request()).toHaveProperty('goal', '巡夜 · 核对灯号');
+    expect(request()).not.toHaveProperty('recentSummaries');
+    archive.characters['林澄']!.memories[0]!.detail = '';
+    expect(read().recentEvents![0]!.text).toBe('灯塔之约');
+    state.actorProfiles = {};
+    archive.characters['林澄']!.currentMood = '犹豫'.repeat(650);
+    expect(JSON.stringify(request())).not.toContain('灯塔之约');
   });
 
   it('按核心 > 常驻 > 边缘分级调度，边缘人物在自动模式下低频休眠，连续受阻触发防停滞提示', () => {

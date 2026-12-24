@@ -68,7 +68,9 @@ export function planOrbitTurn(raw: Orbit, chat: Message[], memory: StarMemArchiv
   // Only confirmed profiles participate when no browser plugins are available.
   const knownRoster = scene.allRoster!.filter(a => a.manual || archive?.characters[a.name]);
   scene.allRoster = knownRoster;
-  scene.actors = knownRoster.filter(a => !a.present);
+  // 保持名册同分时的调度顺序，实际推演用离场视角，避免把展示字段当成目标。
+  const offscreen = new Map(scene.actors.map(a => [a.name, a]));
+  scene.actors = knownRoster.filter(a => !a.present).map(a => offscreen.get(a.name)!);
   const actor = selectOrbitSchedule(scene, { currentFloor: floor, interval, ensembleEnabled: false })?.primary;
   if (!actor) return { clock };
   const system = ORBIT_SOLO_SYSTEM_PROMPT + (realtime

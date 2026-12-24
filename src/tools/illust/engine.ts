@@ -6592,6 +6592,7 @@ async function generateIllustrationForMessageInternal(
   opts: {
     /** 传入自定义分槽计划时跳过导演大模型，直接硬校验并重绘（用于微调 Tag 重绘） */
     overridePlan?: DirectorScenePlan;
+    negativePrompt?: string;
     /** 传入确认好的多张分槽计划（用于划线生词微调弹窗确认出 1~4 张图，无需二次请求导演模型） */
     overridePlans?: DirectorScenePlan[];
     trialStyleIds?: string[];
@@ -7280,6 +7281,7 @@ async function generateIllustrationForMessageInternal(
         naiUcPreset: cfg.naiUcPreset ?? 'heavy',
         extraPositiveTags: cfg.extraPositiveTags,
         extraNegativeTags: cfg.extraNegativeTags,
+        manualNegative: opts.negativePrompt,
         oaiModel: cfg.oaiModel,
         oaiPromptMode: cfg.oaiPromptMode,
         charName,
@@ -7625,7 +7627,7 @@ export async function generateIllustrationForMessage(
 export async function generateManualFloorIllustration(
   messageId: number,
   rawInput: string,
-  opts: { mode: 'zh-director' | 'en-tags'; cast?: 'char' | 'user' | 'both' | 'scenery' },
+  opts: { mode: 'zh-director' | 'en-tags'; negativePrompt?: string; cast?: 'char' | 'user' | 'both' | 'scenery' },
 ): Promise<MessageIllustration | null> {
   const text = rawInput.trim();
   if (!text) {
@@ -7633,7 +7635,7 @@ export async function generateManualFloorIllustration(
     return null;
   }
   if (opts.mode === 'zh-director') {
-    return generateIllustrationForMessage(messageId, { focusPassage: text });
+    return generateIllustrationForMessage(messageId, { focusPassage: text, negativePrompt: opts.negativePrompt });
   }
   const cast = opts.cast ?? 'char';
   const plan: DirectorScenePlan = {
@@ -7647,7 +7649,7 @@ export async function generateManualFloorIllustration(
     sceneTags: cast === 'scenery' ? text : 'detailed background, atmospheric lighting',
     nlSummary: text,
   };
-  return generateIllustrationForMessage(messageId, { overridePlan: plan, forceRandomSeed: true });
+  return generateIllustrationForMessage(messageId, { overridePlan: plan, forceRandomSeed: true, negativePrompt: opts.negativePrompt });
 }
 
 /**

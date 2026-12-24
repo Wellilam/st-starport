@@ -55,7 +55,7 @@ import {
 import { CharacterRosterSection } from './CharacterRosterSection';
 import { IllustGalleryPanel } from './IllustGalleryPanel';
 import { NaiQuotaBar } from './NaiQuotaBar';
-import { Empty, Tag, Toggle } from './common';
+import { Empty, Tag, TextField, Toggle } from './common';
 import { personaTick, watchPersonas } from './pages/parts';
 import { ILLUSTRATION_NAME } from '../core/name';
 import type { IllustStudioTab } from './views';
@@ -297,13 +297,17 @@ export function IllustChatView({ draft, initialTab = 'draw' }: { draft: DrawDraf
                     placeholder={manualMode === 'zh-director' ? '写下你想画的镜头，如：夜雨里他在车窗边替你拂去额前碎发…' : '如 leaning against wall, gentle smile, warm indoor lighting'}
                     onInput={(e) => { draft.manualInput.value = e.currentTarget.value; }}
                   />
+                  <TextField label="本次负面提示词（选填）" rows={2} placeholder="想避开的内容，如 watermark, text, blurry"
+                    value={draft.manualNegative.value} onInput={value => { draft.manualNegative.value = value; }} />
                   <button
                     type="button"
                     class="stn-btn stn-btn-small stn-btn-primary"
                     disabled={activeTargetFloor < 0 || !manualInput.trim() || Boolean(generatingFloors.value[activeTargetFloor])}
                     onClick={() => {
                       if (activeTargetFloor >= 0) {
-                        void generateManualFloorIllustration(activeTargetFloor, manualInput, { mode: manualMode, cast: manualCast });
+                        const negativePrompt = draft.manualNegative.value.trim();
+                        draft.manualNegative.value = '';
+                        void generateManualFloorIllustration(activeTargetFloor, manualInput, { mode: manualMode, cast: manualCast, negativePrompt });
                       }
                     }}
                   >

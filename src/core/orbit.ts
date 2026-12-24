@@ -8,6 +8,7 @@ import {
   cleanCharacterName,
   convertLegacyMemorySourcesToStarMem,
   createEmptyStarMemArchive,
+  hasDistinctMemorySummary,
   normalizeStarMemArchive,
   resolveCanonicalCharacterName,
   type LegacyMemoryRawSources,
@@ -1082,14 +1083,16 @@ export function syncOrbitScene(
         lookupPassiveLoreBio(cname, rec.aliases ?? [], fallback?.loreEntries) ||
         '已登场人物';
 
+      const recent = rec.memories.slice(-2);
       const goalParts = [
         effectiveIdentity,
         rec.currentMood,
         rec.unresolvedMind,
         ...relatedThreads.slice(0, 1),
-        ...rec.memories.slice(-2).map((m) => m.summary),
+        ...recent.map((m) => m.summary),
       ].filter(Boolean);
-      const goal = goalParts.join(' · ').slice(0, 1200) || '按自身身份与既有关系行事';
+      const fullGoal = goalParts.join(' · ');
+      const goal = fullGoal.slice(0, 1200) || '按自身身份与既有关系行事';
 
       for (const [targetRaw, relDesc] of Object.entries(rec.relations ?? {})) {
         const target = canonical(targetRaw);
@@ -1148,8 +1151,22 @@ export function syncOrbitScene(
         archiveNewerThanOrbit,
       );
 
-      allRosterMap.set(cname, actor);
-      if (!isPresent) offscreenActors.push(actor);
+      // 名册从原字段展示，旧检查点只有完整匹配自动拼接值才拆开。
+      allRosterMap.set(cname, {
+        ...actor,
+        goal: actor.goal === goal ? rec.unresolvedMind.trim() : actor.goal,
+        recentEvents: recent.map(({ floor, summary, detail }) => ({
+          floor,
+          text: hasDistinctMemorySummary(summary, detail) ? `${summary}：${detail}` : detail || summary,
+        })),
+      });
+      if (!isPresent) {
+        // 只省掉请求中的重复文本。手改、旧版截断或待办已变的目标保留原文，检查点仍用 goal。
+        if (actor.goal === fullGoal && unresolvedItems.every(item => actor.unresolvedItems!.includes(item))) {
+          actor.recentSummaries = recent.map(m => m.summary).filter(Boolean);
+        }
+        offscreenActors.push(actor);
+      }
     }
 
     // 同步星忆 `knowing` 只读种子至派生视图（不反写星忆，不混入他人秘密）
@@ -1389,7 +1406,7 @@ export function perspective(state: Orbit, actor: Actor) {
       local.set(f.world.root, f.summary);
     }
   }
-  const localWorld = local.size ? { localConditions: [...local.values()] } : {};
+  const localWorld = local.size ? { localConditions: [...new Set(local.values())] } : {};
   const task = actor.task;
   const previous = state.moves.findLast(m => m.who === actor.name);
   const elapsedDays = previous ? orbitElapsedDays(previous.time, state.time) : 0;
@@ -1405,7 +1422,10 @@ export function perspective(state: Orbit, actor: Actor) {
     actor: {
       name: actor.name,
       place: actor.place,
-      goal: actor.goal,
+      ...(actor.recentSummaries ? {
+        ...(actor.mood ? { mood: actor.mood } : {}),
+        ...(actor.recentSummaries.length ? { recentSummaries: actor.recentSummaries } : {}),
+      } : { goal: actor.goal }),
       ...(actor.identity ? { identity: actor.identity } : {}),
       ...(actor.tier ? { tier: actor.tier } : {}),
       ...(actor.posture ? { posture: ORBIT_POSTURE_LABELS[actor.posture] } : {}),
@@ -1852,17 +1872,14 @@ export function parseMove(raw: string): Pick<Move, 'where' | 'action'> {
 }
 
 export const ORBIT_SOLO_SYSTEM_PROMPT = [
-  '你是离场人物行动推演器。输入仅包含该人物自身资料、所处地点、待办心事以及本人亲历或已获知的信息。',
-  '硬性约束：',
-  '1. 知情边界：只能依据 known、localConditions 与 observableTracesHere 推演，绝不能凭空得知他人秘密或玩家私密对话；面对传闻或低可信度消息可保持怀疑或核实。',
-  '2. 自主生活与克制节奏：人物围绕自身职业、身份、日常需求与人际关系行动（work/investigate/travel/wait/plan/social/personal），不要让所有人围着玩家转，也不要每轮强行制造大危机。',
-  '3. 时空与受挫约束：遵守剧情时间与身份能力边界，地点未明时不虚构具名地标；允许行动受阻(interrupted)、失败(failed)、延迟等待(delayed)或改变计划(changed)。',
-  '4. 秘密痕迹分离：若行动隐秘(isSecret:true)，visibleClue 只写留在现场的不含真凶姓名的表面痕迹（无痕迹则省略）。',
-  '没有 actor.task 且自身目标确需多轮行动时，可用 newTask:{"title":"短目标","stages":["先做的事","再做的事"]} 规划未来 2 至 5 个不同阶段，不重复 finishedTask。普通日常无需建任务。',
-  '有 actor.task 时，若本轮实际处理当前阶段，actedStage 必须照抄 task.stage，行动写清结果。仅确实完成该阶段才填 outcome=completed，遇阻可填 failed、delayed 或 interrupted，允许改换办法。每轮最多完成一阶段。无关行动省略 actedStage。不要把计划、私密动机或未发生结果写成公开线索。',
-  '若有 elapsedDays，按离上次行动过去的剧情天数概括期间进展和当前结果，单次推进，不逐日编造。优先延续未完成事项。完成其中一项时 outcome 填 completed，completedItem 原样复制对应事项。',
-  '本人已知的地区变化应影响生活、物资、路线或任务选择，异地传闻需核实。只有公开行动确实引发当地持续变化时才额外返回 world:{"faction":"已知势力名或空串","stages":["眼下公开变化","后续对当地生活的具体影响"],"destination":"有明确传播路径的另一已知地区或空串"}。每两次正文回复推进一阶段，2至5阶段。不要重复已有事件，不可泄密、替玩家决策或把未来阶段写进当前行动。',
-  '只输出一个 JSON 对象：{"where":"地点","activity":"work|investigate|travel|wait|plan|social|personal","outcome":"progress|completed|delayed|interrupted|failed|changed","action":"一句具体行动与结果，80字内","isSecret":false,"visibleClue":"可选表面痕迹","surfacingChannel":"none|encounter|rumor|letter|environment","targetActor":"寄信目标可选","delayFloors":0,"nextPlan":"下一步打算可选","waitFloors":0,"spreads":[{"factId":"仅限known中已有的factId","to":"转述对象","distortedContent":"若夸大或误传可填失真版本"}],"inferred":{"summary":"基于既有线索的推测可选","basisFactIds":["known中的factId"]}}。',
+  '只推演离场人物actor。按身份能力、职业、需求和关系过自己的生活，不围着玩家转，不替玩家决定，不强造危机。守剧情时空，地点未明不编地名。优先续办unresolvedItems，可受挫或改计划。elapsedDays跨天只概括进展和当前结果，不逐日编造。',
+  '外界信息限于known、当地状况localConditions、现场痕迹observableTracesHere和本次可见互动。不得凭空知晓他人秘密或玩家私聊。考虑当地变化对物资、路线和任务的影响，异地传闻或低可信消息先存疑核实。',
+  '只回一个JSON，选项取一。{"where":"地点","activity":"work|investigate|travel|wait|plan|social|personal","outcome":"progress|completed|delayed|interrupted|failed|changed","action":"具体行动及结果，80字内","isSecret":false,"surfacingChannel":"none|encounter|rumor|letter|environment","targetActor":"寄信才填已知收信人姓名","delayFloors":0,"nextPlan":"下一步打算，可选","waitFloors":0}',
+  '受阻如实选延期、中断或失败。delayFloors为事件延迟生效楼数，waitFloors为本人等待楼数。visibleClue只写现场表面痕迹，隐秘行动须匿名，无痕省略。线索不写计划、动机或未发生结果。',
+  '转述和推测仅引用known的factId。可加spreads:[{"factId":"原ID","to":"对象","distortedContent":"仅误传时填"}]、inferred:{"summary":"推测","basisFactIds":["原ID"]}。',
+  '确实完成才用completed，办完待办时completedItem照抄该项。处理当前阶段须用actedStage照抄task.stage，每轮至多完成一阶段，无关省略。',
+  '待办不等于已有任务。没有actor.task且目标确需多轮时，用newTask:{"title":"短目标","stages":["下一步","再下一步"]}规划，只列尚未做的阶段。普通日常不建任务，不重复finishedTask。',
+  '仅公开行动已引起当地持续变化才加world:{"faction":"已知势力或空串","stages":["当前变化","后续影响"],"destination":"有传播路径的已知异地或空串"}，不重复事件。两种stages均2至5个不同阶段，地区每两次正文回复推进一步，当前行动不写未来。',
 ].join('\n');
 
 export function buildEnsembleInitiatorPrompt(
@@ -1876,9 +1893,9 @@ export function buildEnsembleInitiatorPrompt(
   const system = [
     ORBIT_SOLO_SYSTEM_PROMPT,
     mode === 'in_person'
-      ? `当前 ${primary.name} 与离场人物 ${partner.name} 同处相近区域，可自主发生当面交流、合作、试探、冲突，也可选择单向暗中观察(oneWay:true)。`
-      : `当前 ${primary.name} 与 ${partner.name} 分处异地（严禁瞬移碰面），仅可通过书信、传口信或远程安排互动。`,
-    '你只拥有 primary 本人的视角与记忆，不知道 partner 未公开的秘密。如需对 partner 说话、传信或分享自己已知的 factId，请填写 utteranceToPartner 与 spreads。',
+      ? '与interaction.partner同区，可面谈、合作、试探、冲突或单向暗察(oneWay:true)。'
+      : '与interaction.partner异地，仅书信、口信或远程安排，严禁瞬移见面。',
+    '只写actor一方。谈话或传信写utteranceToPartner，分享已知事实另填spreads。',
   ].join('\n');
 
   const user = JSON.stringify({
@@ -1911,10 +1928,8 @@ export function buildEnsembleResponderPrompt(
   const responderView = perspective(state, responder);
   const system = [
     ORBIT_SOLO_SYSTEM_PROMPT,
-    mode === 'in_person'
-      ? `${initiator.name} 刚刚在 ${incomingObservable.where} 与 ${responder.name} 产生了当面交集。`
-      : `${responder.name} 收到了来自异地 ${initiator.name} 的传讯/动向（两人不在同一地点，严禁瞬移当面接触）。`,
-    '你只拥有 responder 本人的记忆与 incoming 中对方公开表现出的言行，绝不知晓对方未说出口的隐秘动机。请推演 responder 的自主回应、合作、拒绝、冲突或后续打算，并可给出 relationDelta:{"target":"对方姓名","attitude":"关系变化简述","trustDelta":-1|0|1}。',
+    mode === 'in_person' ? '对方刚与actor当面接触。' : '收到异地传讯，严禁瞬移见面。',
+    '据自身记忆和incoming可见言行自主回应，可合作、拒绝、冲突或另作打算，不知对方隐情。评估这次互动如何影响关系，若有新态度或信任变化，返回relationDelta:{"target":"对方姓名","attitude":"变化及原因","trustDelta":-1|0|1}。',
   ].join('\n');
 
   const user = JSON.stringify({

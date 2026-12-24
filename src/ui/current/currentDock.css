@@ -45,6 +45,12 @@
     -webkit-tap-highlight-color: transparent;
     transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
   }
+  /* 自选六七项时让短标签先收窄，给三字入口留足宽度。 */
+  .stm-current.is-root > .stm-current-bottom nav:has(> button:nth-of-type(6)) > button {
+    width: 46px;
+    min-width: max-content;
+    padding-inline: 4px;
+  }
   /* 视觉高度 33px，触摸可点到上下内边距；相邻按钮热区不重叠。 */
   .stm-current.is-root > .stm-current-bottom nav > button::after {
     content: '';

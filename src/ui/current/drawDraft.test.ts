@@ -6,6 +6,7 @@ const mixedDraft = () => {
   state.draft.pickedFloor.value = 1;
   state.draft.manualOpen.value = true;
   state.draft.manualInput.value = '待补的场景';
+  state.draft.manualNegative.value = 'fog';
   state.draft.manualCast.value = 'scenery';
   state.draft.manualMode.value = 'en-tags';
   state.draft.expanded.add('director');
@@ -32,6 +33,7 @@ describe('右栏星绘临时草稿', () => {
     expect(next.draft.pickedFloor.value).toBe(-1);
     expect(next.draft.manualOpen.value).toBe(false);
     expect(next.draft.manualInput.value).toBe('');
+    expect(next.draft.manualNegative.value).toBe('');
     expect(next.draft.manualCast.value).toBe('char');
     expect(next.draft.manualMode.value).toBe('zh-director');
     expect(next.draft.expanded.size).toBe(0);

@@ -11,6 +11,20 @@ const answer = JSON.stringify({ action: '私下向船家打听了行踪', where:
   actedStage: '问船家', outcome: 'completed' });
 
 describe('Astra 托管与星轨共用推演规则', () => {
+  it('托管读推演视角，保留心情和摘要，不取名册详情或剧情线索', () => {
+    const memory = createEmptyStarMemArchive(archiveFor(scope).key);
+    memory.characters['船家'] = {
+      name: '船家', identity: '摆渡人', currentMood: '焦急', attitudeToUser: '', unresolvedMind: '等潮退',
+      recentAnswered: [], relations: {}, updatedFloor: 1,
+      memories: [{ id: 'a', floor: 1, summary: '收起船桨', detail: '名册独有详情' }],
+    };
+    memory.threads = [{ id: 't', title: '船家之谜', status: 'active', progress: '隐情', startedFloor: 1, updatedFloor: 1 }];
+    const req = planOrbitTurn(emptyOrbit(), chat, memory, scope, 1, true, 1).request!;
+    expect(req.user).toContain('焦急');
+    expect(req.user).toContain('收起船桨');
+    expect(req.user).not.toMatch(/独有详情|隐情|字条/);
+    expect(req.user.match(/等潮退/g)).toHaveLength(1);
+  });
   it('仅按已知信息推演，保留时间、任务与撤回，不写星忆', () => {
     const memory = createEmptyStarMemArchive(archiveFor(scope).key);
     memory.lastRecordedFloor = 2;

@@ -914,6 +914,7 @@ describe('StarMem reliability, directional relationship evolution, and UX contra
       mainCharName: '林雾',
       latestUserInput: '药房暗格和钥匙串呢',
       latestChatFloor: 102,
+      currentRawDocs: rawDocs,
       semanticDocs: docs,
       semanticScores: scores,
       semanticComplete: true,

@@ -11,6 +11,7 @@ export function createDrawDraft() {
     manualMode: signal<'zh-director' | 'en-tags'>('zh-director'),
     manualCast: signal<CastKind>('char'),
     manualInput: signal(''),
+    manualNegative: signal(''),
     expanded: new Set<DrawFold>(),
   };
 }

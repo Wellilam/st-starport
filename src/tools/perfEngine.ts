@@ -10,6 +10,7 @@ import { installChatResume } from './chatResume';
 import { applyOptions, installControls, syncCooling } from './perfControls';
 import './perf.css';
 import { hostWindow, virtualChat } from './hostPerf';
+import { installReplyStart } from './replyStart';
 import { installChatReading, readingChat, readingRevision } from './chatReading';
 import { batch, computed, effect, signal } from '@preact/signals';
 import { extractSafeStyleCss, partitionChatFloors } from '../core/readingTools';
@@ -344,6 +345,7 @@ export function installPerfEngine(): void {
   installPerfPolicy();
   installChatReading(chat);
   const cancelResume = virtualChat() ? undefined : installChatResume(chat, currentChatIdentity, () => running.peek() && isMobileScreen());
+  if (cancelResume) installReplyStart(chat, currentChatIdentity, cancelResume);
   ensureHibernateCss();
   installControls(false, currentChatIdentity, schedulePerfSync);
   document.addEventListener('visibilitychange', () => {

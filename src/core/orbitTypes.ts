@@ -161,6 +161,10 @@ export interface Actor {
   identity?: string;
   motive?: string;
   mood?: string;
+  /** 仅在推演场景能无损拆开自动目标时提供，和名册详情分离。 */
+  recentSummaries?: string[];
+  /** 仅用于工作台花名册的亲历原文，不进入推演人物或存档。 */
+  recentEvents?: { floor: number; text: string }[];
   posture?: OrbitPosture;
   nextPlan?: string;
   unresolvedItems?: string[];
