@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildZipArchive, defaultIllustConfig } from '../../core/illust';
+import { parseAiImageChunks, readPngMetadataChunks } from '../../core/naiMeta';
+import { crc32Bytes } from '../../core/xingzhuan/pngCardCodec';
 import { resetIllustGatesForTest } from '../../core/illustRateLimit';
 import { settings } from '../../st/st';
 
@@ -161,6 +163,108 @@ it('uses the exact saved secret ID for standard Luker requests and never queries
   expect(JSON.parse(String(sent[0][1].body))).toMatchObject({secret_id:'dedicated',novel_url:api});
   expect(fetcher.mock.calls.some(c=>c[0].endsWith('/write'))).toBe(false);
   expect(JSON.stringify(fetcher.mock.calls)).not.toContain('old-key-should-never-be-used');
+});
+
+it.each([
+  ['nai-diffusion-3', 0.65, 0.65],
+  ['nai-diffusion-4-full', 0.65, 0.65],
+  ['nai-diffusion-4-5-full', 0.65, 0.65],
+  ['nai-diffusion-4-5-full', 0, 0],
+  ['nai-diffusion-5-full', 0.65, 0.65],
+  ['nai-diffusion-5-full-medium', 0.65, 0],
+] as const)('sends CFG Rescale in native Luker requests for %s (%s)', async (model, configured, effective) => {
+  const {lukerNaiV5}=await import('../../core/naiTransport');
+  const {fetcher}=libraryAccount();
+  lukerNaiV5.value=true;
+  try {
+    settings().illust!.naiModel=model;
+    engine.updateIllustConfig({naiCfgRescale: configured, cfgScale: 5.5});
+    expect(engine.getIllustConfig().naiCfgRescale).toBe(configured);
+    expect(settings().illust!.naiCfgRescale).toBe(configured);
+    await engine.generateRawIllustration(sample);
+    const calls=fetcher.mock.calls.filter(([url])=>url==='/api/novelai/generate-image');
+    expect(calls).toHaveLength(1);
+    const body=JSON.parse(String(calls[0][1].body));
+    expect(body).toMatchObject({model, secret_id:'dedicated', scale:5.5, cfg_rescale:effective});
+    if (body.parameters) expect(body.parameters.cfg_rescale).toBe(effective);
+  } finally { lukerNaiV5.value=false; }
+});
+
+it.each(['auto','server','direct'] as const)('preserves a nonzero CFG Rescale on the full request (%s)', async mode => {
+  Object.assign(settings().illust!,{naiModel:'nai-diffusion-4-5-full',naiTransport:mode,naiCfgRescale:0.65,cfgScale:5.5});
+  const f=vi.fn(async (url:string,init:RequestInit)=>{
+    if(init.method==='GET')return Response.json({});
+    expect(url).toBe(mode==='direct'?image:postUrl);
+    expect(JSON.parse(String(init.body)).parameters).toMatchObject({cfg_rescale:0.65,scale:5.5});
+    return new Response(new Uint8Array(zip));
+  });
+  vi.stubGlobal('fetch',f);
+  await engine.generateRawIllustration(sample);
+  expect(f.mock.calls.filter(([,init])=>init.method==='POST')).toHaveLength(1);
+});
+
+it('uses the full protocol rather than silently ignoring nonzero rescale on legacy hosts',async()=>{
+  Object.assign(settings().illust!,{naiApiUrl:'https://image.novelai.net',naiModel:'nai-diffusion-4-5-full',naiTransport:'server',naiMode:'st-proxy',naiCfgRescale:0.65});
+  const f=vi.fn(async(url:string,init:RequestInit)=>{
+    if(init.method==='GET' || url==='/api/novelai/status' || url==='/api/secrets/read')return Response.json({});
+    expect(url).toBe('/proxy/'+encodeURIComponent('https://image.novelai.net/ai/generate-image'));
+    expect(JSON.parse(String(init.body)).parameters.cfg_rescale).toBe(0.65);
+    return new Response(new Uint8Array(zip));
+  });
+  vi.stubGlobal('fetch',f);
+  await engine.generateRawIllustration(sample);
+  expect(f.mock.calls.filter(([url])=>decodeURIComponent(url).endsWith('/generate-image')).map(([url])=>url))
+    .toEqual(['/proxy/'+encodeURIComponent('https://image.novelai.net/ai/generate-image')]);
+});
+
+// Synthetic response from the mocked NAI backend. The extension must preserve
+// those original PNG bytes rather than replacing metadata with its own record.
+it('keeps original response metadata and the actual request value in the sample-image entry point',async()=>{
+  const {lukerNaiV5}=await import('../../core/naiTransport');
+  const {fetcher}=libraryAccount();
+  const prev=fetcher.getMockImplementation()!;
+  const model='nai-diffusion-4-5-full';
+  Object.assign(settings().illust!,{naiModel:model,naiCfgRescale:0.65});
+  const data=new TextEncoder().encode('Comment\0'+JSON.stringify({prompt:'forest',cfg_rescale:0.65,noise_schedule:'karras'}));
+  const chunk=new Uint8Array(data.length+12);
+  const view=new DataView(chunk.buffer);
+  view.setUint32(0,data.length);
+  chunk.set(new TextEncoder().encode('tEXt'),4);
+  chunk.set(data,8);
+  view.setUint32(chunk.length-4,crc32Bytes([chunk.subarray(4,chunk.length-4)]));
+  const original=new Uint8Array(bytes.length+chunk.length);
+  original.set(bytes.subarray(0,bytes.length-12));
+  original.set(chunk,bytes.length-12);
+  original.set(bytes.subarray(bytes.length-12),bytes.length-12+chunk.length);
+  const originalB64=btoa(String.fromCharCode(...original));
+  fetcher.mockImplementation(async(url,init)=>{
+    if(url==='/api/novelai/generate-image'){
+      expect(JSON.parse(String(init.body))).toMatchObject({model,cfg_rescale:0.65});
+      return new Response(originalB64);
+    }
+    if(url==='/api/images/upload'){
+      expect(JSON.parse(String(init.body)).image).toBe(originalB64);
+      return new Response(null,{status:503}); // retain inline original
+    }
+    return prev(url,init);
+  });
+  lukerNaiV5.value=true;
+  try {
+    const result=await engine.generateSampleTestImage('forest');
+    expect(result.naiHistory?.cfgRescale).toBe(0.65);
+    expect(result.imageUrl).toBe('data:image/png;base64,'+originalB64);
+    const {chunks}=await readPngMetadataChunks(Uint8Array.from(atob(result.imageUrl.split(',')[1]),c=>c.charCodeAt(0)));
+    expect(parseAiImageChunks(chunks)?.cfgRescale).toBe(0.65);
+    expect(fetcher.mock.calls.filter(([url])=>url==='/api/novelai/generate-image')).toHaveLength(1);
+  } finally {lukerNaiV5.value=false;}
+});
+
+it('does not spend credits when a legacy native-only connection cannot send nonzero rescale',async()=>{
+  Object.assign(settings().illust!,{naiApiUrl:'https://image.novelai.net',naiApiKey:'',naiModel:'nai-diffusion-4-5-full',naiTransport:'server',naiMode:'st-proxy',naiCfgRescale:0.65});
+  const f=vi.fn();
+  vi.stubGlobal('fetch',f);
+  await expect(engine.generateRawIllustration(sample)).rejects.toThrow(/CFG Rescale/);
+  expect(f).not.toHaveBeenCalled();
 });
 
 it('stops before generation without readable V5 credentials, then uses the page key for all three operations',async()=>{
@@ -423,7 +527,7 @@ it('sends raw and previously encoded V4.5 styles through Luker with normalized s
   });
   const ids=['raw','cached'];
   settings().vibes=Object.fromEntries(ids.map(id=>[id,{id,name:id,dataPath:'/'+id+'.json',strength:0.8,hasImage:id==='raw',modelKeys:[],infoExtracted:id==='raw'?0.35:1,fingerprint:id,updatedAt:'2026-12-17'}]));
-  Object.assign(settings().illust!,{naiModel:model,activeVibeIds:ids,naiNormalizeVibeStrength:true});
+  Object.assign(settings().illust!,{naiModel:model,activeVibeIds:ids,naiNormalizeVibeStrength:true,naiCfgRescale:0.65});
   lukerNaiV5.value=true;
   try {
     await engine.generateRawIllustration({...sample,useActiveStyle:true});
@@ -431,6 +535,7 @@ it('sends raw and previously encoded V4.5 styles through Luker with normalized s
     expect(calls).toHaveLength(1);
     const body=JSON.parse(String(calls[0][1].body));
     expect(body.secret_id).toBe('dedicated');
+    expect(body.cfg_rescale).toBe(0.65);
     expect(body.references).toEqual([
       {role:'style',image:expect.stringMatching(/^iVBOR/),strength:0.5,informationExtracted:0.35},
       {role:'style',imagePath:path,strength:0.5,informationExtracted:1},
@@ -492,7 +597,7 @@ it('binds an official independent key for Luker without activating it',async()=>
 it('uses reverse_proxy for non-official independent native Vibe without writing secrets or browser encoding',async()=>{
   const {lukerNaiV5}=await import('../../core/naiTransport');
   lukerNaiV5.value=true;
-  Object.assign(settings().illust!,{naiModel:'nai-diffusion-4-5-full',naiMode:'direct',naiTransport:'auto',activeVibeIds:['independent']});
+  Object.assign(settings().illust!,{naiModel:'nai-diffusion-4-5-full',naiMode:'direct',naiTransport:'auto',activeVibeIds:['independent'],naiCfgRescale:0.65});
   settings().vibes={independent:{id:'independent',name:'test',dataPath:'/independent.json',strength:0.7,hasImage:true,modelKeys:[],fingerprint:'test',updatedAt:'2026-12-17'}};
   const f=vi.fn(async(url:string,_init:RequestInit)=>{
     if(url==='/independent.json')return Response.json({image:png,encodings:{}});
@@ -504,7 +609,7 @@ it('uses reverse_proxy for non-official independent native Vibe without writing 
     await engine.generateRawIllustration({...sample,useActiveStyle:true});
     const calls=f.mock.calls.filter(([url])=>url==='/api/novelai/generate-image');
     expect(calls).toHaveLength(1);
-    expect(JSON.parse(String(calls[0][1].body))).toMatchObject({reverse_proxy:api,proxy_password:token,references:[{role:'style',strength:0.7}]});
+    expect(JSON.parse(String(calls[0][1].body))).toMatchObject({reverse_proxy:api,proxy_password:token,cfg_rescale:0.65,references:[{role:'style',strength:0.7}]});
     expect(f.mock.calls.some(([url])=>url.includes('encode-vibe')||url.startsWith('/api/secrets/'))).toBe(false);
   } finally {lukerNaiV5.value=false;}
 });

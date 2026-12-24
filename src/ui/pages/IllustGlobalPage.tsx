@@ -1535,8 +1535,8 @@ export function IllustGlobalPage() {
                       </select>
                     </label>
                     <label class="stn-field">
-                      <span class="stn-field-head"><span class="stn-field-label">CFG Rescale</span><small class="stn-field-hint">0 ~ 1</small></span>
-                      <StudioNumber type="number" step={0.05} min={0} max={1} class="text_pole" value={cfg.naiCfgRescale ?? 0} onInput={(e) => updateIllustConfig({ naiCfgRescale: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
+                      <span class="stn-field-head"><span class="stn-field-label">CFG Rescale</span><small class="stn-field-hint">{medium ? "V5 Medium 固定为 0" : "0 ~ 1"}</small></span>
+                      <StudioNumber type="number" step={0.05} min={0} max={1} class="text_pole" value={medium ? 0 : (cfg.naiCfgRescale ?? 0)} disabled={medium} onInput={(e) => updateIllustConfig({ naiCfgRescale: Number((e.currentTarget as HTMLInputElement).value) || 0 })} />
                     </label>
                   </div>
 

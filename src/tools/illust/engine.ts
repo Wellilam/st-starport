@@ -4579,6 +4579,7 @@ async function generateViaNovelAIStProxy(
   const positioned = proxySupportsCharPartitions && usesCharacterPositions(assembled);
   const rootUrl = buildNaiRootUrl(cfg.naiApiUrl);
   const useReverseProxy = Boolean(proxyPassword?.trim());
+  const cfgRescale = isNaiV5Medium(model) ? 0 : (cfg.naiCfgRescale ?? 0);
   const requestBase = {
     prompt: effectiveBasePrompt,
     negative_prompt: assembled.negativePrompt,
@@ -4587,6 +4588,9 @@ async function generateViaNovelAIStProxy(
     height: cfg.height,
     steps: isNaiV5Medium(model) ? 14 : cfg.steps,
     scale: cfg.cfgScale,
+    // Luker reads body.cfg_rescale before body.parameters?.cfg_rescale.
+    // Send it for every native request, including Vibe and ordinary V4/V4.5.
+    cfg_rescale: cfgRescale,
     sampler: resolveNaiSampler(model, cfg.sampler),
     seed,
     sm: cfg.naiSmea,
@@ -4603,7 +4607,7 @@ async function generateViaNovelAIStProxy(
     ? { ...requestBase, reverse_proxy: rootUrl, proxy_password: proxyPassword!.trim() }
     : { ...requestBase, novel_url: rootUrl, ...(secretId ? { secret_id: secretId } : {}) };
   const parameters:Record<string,unknown> = {
-    cfg_rescale:isNaiV5Medium(model) ? 0 : cfg.naiCfgRescale ?? 0,
+    cfg_rescale:cfgRescale,
     noise_schedule:cfg.naiNoiseSchedule || 'karras',
   };
   const refs = await prepareNaiReferences(parameters,cfg,assembled,model,signal);
@@ -4762,7 +4766,14 @@ async function generateViaNovelAI(
         : '当前所选 NovelAI 模型不支持精准参考垫图（需 V4.5 或 V5 Full / Curated），本次已按文字锁脸出图。',
     );
   }
-  const full = (hasActiveVibes && !vibeBundle?.native) || (!lukerNaiV5.peek() && (canUsePreciseRef || isNaiV5(model)));
+  // The upstream ST native endpoint and older Luker builds do not forward
+  // CFG Rescale. Use the full protocol before submitting any billed request.
+  // The verified V5-capable Luker protocol also accepts cfg_rescale on V3/V4.
+  const requiresFullRescale = !lukerNaiV5.peek() && !isNaiV5Medium(model) && (cfg.naiCfgRescale ?? 0) !== 0;
+  const full = requiresFullRescale || (hasActiveVibes && !vibeBundle?.native) || (!lukerNaiV5.peek() && (canUsePreciseRef || isNaiV5(model)));
+  if (requiresFullRescale && !usesAstraNai(cfg) && !cfg.naiApiRef && !cfg.naiApiKey.trim()) {
+    throw new Error('当前酒馆原生代发不支持 CFG Rescale，请补填星绘 NAI 密钥以使用完整协议，或更新 Luker 后重试。');
+  }
   const version = naiCredentialVersion(cfg.naiApiRef);
   const cachedVibe = !!vibeBundle?.cachedOnly && !full;
   const { cfg: connection, secretId, proxyAuth, assertCurrent:assertNai } = await resolveNaiAccess(cfg, cachedVibe ? 'cachedVibe' : !full, signal, () => {
