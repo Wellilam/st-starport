@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.28.js",
-  "css": "dist/style-3.7.28.css",
+  "js": "dist/entry-3.7.29.js",
+  "css": "dist/style-3.7.29.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.28",
+  "version": "3.7.29",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复星绘通过 NovelAI 原生代发生图时遗漏 CFG Rescale 的问题，覆盖普通生图和 Vibe。V5 Medium 明确显示固定值 0，切换模型保留原设置。"
+  "stn_whats_new": "星绘续写保留原图、手动图位和盲盒，减少重复出图，独立穿搭追踪可随续写更新。排队试画师串支持预览尺寸、种子和每串步数，不改全局设置。"
 }

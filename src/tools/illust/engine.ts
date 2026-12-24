@@ -6535,6 +6535,62 @@ export function trialStyles(backend: IllustConfig['backend'], model: string, mod
   return styles.filter(style => natural ? !isNaiArtistOnlyStyle(style) : !isGptNaturalOnlyStyle(style));
 }
 
+// 只借用配方步数，不触发全局画风切换。
+function trialSteps(cfg: IllustConfig, style: StylePreset) {
+  return normalizeStyleBoundRecipe(style.boundRecipe)?.steps ?? cfg.steps;
+}
+
+export function previewTrialParameters(cfg: IllustConfig, plan: DirectorScenePlan, item: MessageIllustration,
+  assembled: AssembledPrompt, styles: StylePreset[]) {
+  const choice = assembled.sceneChoice;
+  const backend = choice?.backend ?? cfg.backend;
+  const size = backend === 'openai' ? resolveOpenAiImageSize(cfg, plan) : resolveGenerationSize(cfg, plan);
+  const diff = (before: string, after: string) => before === after ? after : `${before} → ${after}`;
+  let dimensions = `${size.width}×${size.height}`;
+  let seed = item.seed >= 0 ? String(item.seed) : '开始时随机，整批共用';
+  let steps: string | undefined;
+  if (backend === 'novelai' && isNaiV5Medium(choice?.model ?? cfg.naiModel)) steps = '14（模型固定）';
+  if (backend === 'comfyui') {
+    // 只读 API 节点的直接输入，排除文件名、注释和节点元数据。
+    let graph: Record<string, Any>;
+    try {
+      graph = JSON.parse(cfg.comfyWorkflowJson);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return { size: '工作流 JSON 无效', seed: '无法预览', steps: styles.map(() => '无法预览') };
+    }
+    const inputs = Object.values(graph ?? {}).filter(node => typeof node?.class_type === 'string' && node.inputs).map(node => node.inputs);
+    const w = inputs.some(input => input.width === '%width%') ? size.width : '工作流';
+    const h = inputs.some(input => input.height === '%height%') ? size.height : '工作流';
+    dimensions = `${w}×${h}`;
+    if (!inputs.some(input => input.steps === '%steps%')) steps = '由工作流决定';
+    if (!inputs.some(input => input.seed === '%seed%' || input.noise_seed === '%seed%')) seed = '由工作流决定';
+  }
+  if (backend === 'openai') {
+    steps = '不发送';
+    const model = (choice?.model ?? cfg.oaiModel).trim() || 'image-2';
+    const group = choice && groupFor({ cfg: { ...cfg, backend }, adult: choice.adult });
+    const url = group?.ref ? sceneConnection(group.ref, backend)?.url : cfg.oaiApiUrl;
+    const chat = resolveOpenAiProtocol(url ?? '', model, cfg.oaiProtocol) === 'chat';
+    if (url === undefined && (!cfg.oaiProtocol || cfg.oaiProtocol === 'auto')) {
+      dimensions += '（协议待确认）';
+      seed = '待确认线路';
+    } else {
+      if (chat) dimensions += '（仅提示）';
+      if (chat || !('seed' in buildOpenAiImagesRequestBody({ model, size: dimensions, prompt: '', seed: 0 }))) seed = '不发送';
+      else if (cfg.oaiSendRefImages !== false && assembled.refImages?.length) {
+        seed = typeof ctx()?.getRequestHeaders === 'function' && isLukerServerHost()
+          ? seed + '（由 Luker 转发）' : '垫图编辑时不发送';
+      }
+    }
+  }
+  return {
+    size: diff(`${item.width}×${item.height}`, dimensions),
+    seed: diff(cfg.seed < 0 ? '随机' : String(cfg.seed), seed),
+    steps: styles.map(style => diff(String(cfg.steps), steps ?? String(trialSteps(cfg, style)))),
+  };
+}
+
 let lastRandomStyle = '';
 const previewStyles = new WeakMap<DirectorScenePlan, string>();
 export const previewStyleFor = (plan: DirectorScenePlan) => previewStyles.get(plan);
@@ -7167,7 +7223,7 @@ async function generateIllustrationForMessageInternal(
       scenes = trial.map(id => {
         const style = compatible.get(id);
         if (!style) throw Error('画师串已删除或与当前模型不兼容，请重新选择。');
-        return { ...scene, style, randomized: false };
+        return { ...scene, cfg: { ...scene.cfg, steps: trialSteps(scene.cfg, style) }, style, randomized: false };
       });
       plans = trial.map(() => plans[0]);
     }

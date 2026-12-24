@@ -66,3 +66,10 @@ it('热读后原地调整锚点、相邻段落、Swipe 或正文均立即重新�
   msg.swipe_id = 1;
   expect(resolveSwipeIllustrations(msg)).toHaveLength(0);
 });
+
+it('手动移图的目标段消失后不跳回原锚点', () => {
+  const msg = { mes: [anchor, before, after].join('\n') };
+  applySwipeIllustrationsToMessage(msg, [{ ...picture, placementHint: illustrationHint([anchor, before, after], 2) }]);
+  msg.mes = [anchor, before, rewritten].join('\n');
+  expect(resolveSwipeIllustrations(msg)).toEqual([]);
+});

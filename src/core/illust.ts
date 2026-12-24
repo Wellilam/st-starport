@@ -184,7 +184,7 @@ export interface MessageIllustration {
   /** 生成该插图时所在楼层正文的轻量指纹（防止原地重新生成整楼正文后残留旧图） */
   storyHash?: string;
   /** 插图位置跟随槽位，重绘和切换图片版本不改动。仅保存短片段。 */
-  placementHint?: { index: number; before: string; after: string; text: string };
+  placementHint?: { manual?: boolean; index: number; before: string; after: string; text: string };
   /** 同一槽位重绘产生的多版本历史（支持 ‹ 1/2 › 左右对比回退） */
   versions?: IllustrationVersion[];
   activeVersionIndex?: number;
@@ -3398,7 +3398,7 @@ export function resolveSwipeIllustrations(
       const hint = item.placementHint;
       const last = stamp.placements?.get(item);
       if (last && last.anchor === anchor && !!last.hint === !!hint &&
-          last.hint?.index === hint?.index && last.hint?.text === hint?.text &&
+          last.hint?.manual === hint?.manual && last.hint?.index === hint?.index && last.hint?.text === hint?.text &&
           last.hint?.before === hint?.before && last.hint?.after === hint?.after) return last.found;
       const found = findIllustrationParagraph(getParas(), item) >= 0;
       if (stamp.paragraphs && (anchor?.length ?? 0) <= 2048) {
@@ -4039,7 +4039,7 @@ export function applySwipeIllustrationsToMessage(
     if (!item.placementHint && !item.storyHash && !item.bonusMeta && item.plan?.anchorText) {
       paragraphs ??= extractStoryBodyForDirector(String(message.mes ?? ''), extraThinkTags).split(/\n+/).map(s => s.trim()).filter(Boolean);
       const index = findIllustrationParagraph(paragraphs, item);
-      if (index >= 0) item = { ...item, placementHint: illustrationHint(paragraphs, index) };
+      if (index >= 0) item = { ...item, placementHint: illustrationHint(paragraphs, index, false) };
     }
     return {
       ...item,
@@ -4182,8 +4182,9 @@ export function syncMessageIllustOnSwipeOrRegen(
   }
 }
 
-export function illustrationHint(paragraphs: string[], index: number) {
+export function illustrationHint(paragraphs: string[], index: number, manual = true) {
   return {
+    ...(manual ? { manual } : {}),
     index,
     text: normalizeForMatch(paragraphs[index]).slice(0, 64),
     before: normalizeForMatch(paragraphs[index - 1]).slice(-24),
@@ -4194,7 +4195,8 @@ export function illustrationHint(paragraphs: string[], index: number) {
 /** 正文筛选与 DOM 挂载使用同一判定。仅两侧都唯一锁定中间一段时，允许整句重写。 */
 export function findIllustrationParagraph(paragraphs: string[], item: MessageIllustration): number {
   const hint = item.placementHint;
-  const anchor = normalizeForMatch(item.plan?.anchorText);
+  // 手动定位后，原画面锚点仅保留给画面计划，不能把图片拉回旧段。
+  const anchor = hint?.manual ? '' : normalizeForMatch(item.plan?.anchorText);
   const texts = paragraphs.map(normalizeForMatch);
   let best = -1;
   let score = 0;
@@ -6263,6 +6265,52 @@ export interface LiveAutoIllustSession {
   minExpectedFloor: number;
 }
 
+/** 只用仍在当前消息上的图位修复续写丢失的另一份记录。两处都删除时不回填。 */
+export function reconcileContinuedIllustrations(
+  message: Record<string, unknown>, session: LiveAutoIllustSession & { images: Map<string, string> }, tags?: string[],
+): void {
+  const swipe = session.preExistingTailSwipeId;
+  if (message !== session.preExistingTailMsgRef || (message.swipe_id ?? 0) !== swipe ||
+      typeof message.mes !== 'string' || !stripBaiBaiImageLines(message.mes).trim().startsWith(session.preExistingTailText)) return;
+
+  const info = Array.isArray(message.swipe_info) ? message.swipe_info : [];
+  const slot: MessageIllustration[] | undefined = info[swipe]?.extra?.[ILLUST_EXTRA_KEY];
+  const top = message.extra as Record<string, unknown> | undefined;
+  const mirror = top?.[ILLUST_EXTRA_KEY];
+  // 盲盒没有段落锚点。每段流式续写都只更新开局可见且仍留在原 Swipe 的盲盒指纹。
+  let nextHash: string | undefined;
+  for (const records of [slot, top?.[ILLUST_EXTRA_SWIPE_KEY] === swipe ? mirror : undefined]) {
+    if (!Array.isArray(records)) continue;
+    for (const item of records) {
+      if (!item?.bonusMeta || item.swipeId !== swipe || session.images.get(item.id) !== item.imageUrl) continue;
+      nextHash ??= computeStoryFingerprint(message.mes, tags);
+      item.storyHash = nextHash;
+    }
+  }
+  if (mirror === undefined && slot?.length && resolveSwipeIllustrations(message, tags).length) {
+    message.extra = { ...top, [ILLUST_EXTRA_KEY]: slot, [ILLUST_EXTRA_SWIPE_KEY]: swipe };
+    return;
+  }
+  if (top?.[ILLUST_EXTRA_SWIPE_KEY] !== swipe || !Array.isArray(mirror) ||
+      (slot !== undefined && (!slot.length || slot.length >= mirror.length))) return;
+
+  // 仅补开局已有且另一份仍能定位的图。现存图位优先，不能覆盖中途的手动移动或重绘。
+  const candidate = info.slice();
+  candidate[swipe] = { extra: top };
+  const valid = resolveSwipeIllustrations({ ...message, swipe_info: candidate }, tags);
+  const existing = new Map(slot && resolveSwipeIllustrations(message, tags, true).map(item => [item.id, item]));
+  if (existing.size !== (slot?.length ?? 0)) return;
+  const missing = new Map(session.images);
+  const restored: MessageIllustration[] = [];
+  for (const item of valid) {
+    if (item.swipeId !== swipe || missing.get(item.id) !== item.imageUrl) continue;
+    missing.delete(item.id);
+    restored.push(existing.get(item.id) ?? item);
+    existing.delete(item.id);
+  }
+  if (!existing.size && restored.length > (slot?.length ?? 0)) applySwipeIllustrationsToMessage(message, restored, tags);
+}
+
 function isNonDialogueSystemNotice(message: unknown): boolean {
   if (!message || typeof message !== 'object') return true;
   const m = message as Record<string, unknown>;
@@ -6421,7 +6469,7 @@ export function resolveAutoIllustTargetFloor(opts: {
           return null;
         }
       } else if (gt === 'continue' || gt === 'append' || gt === 'appendfinal') {
-        if (rawText === activeSession.preExistingTailText) {
+        if (curSwipe !== activeSession.preExistingTailSwipeId || rawText === activeSession.preExistingTailText) {
           return null;
         }
       } else {

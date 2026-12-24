@@ -26,6 +26,7 @@ import {
   extractStoryBodyForDirector,
   findBestParagraphIndex,
   findIllustrationParagraph,
+  findLatestConversationalFloorIndex,
   fmtPct1,
   formatNaiSpendCompact,
   formatNaiSpendShort,
@@ -40,6 +41,7 @@ import {
   normalizeBonusSettings,
   normalizeDirectorPresets,
   OAI_IMAGE_MODELS,
+  reconcileContinuedIllustrations,
   resolveAutoIllustTargetFloor,
   resolveSwipeIllustrations,
   shouldTriggerAutoBonusOnFloor,
@@ -80,6 +82,7 @@ import {
   naiQuotaSnap,
   openBonusBoxDialog,
   previewAssembledPromptForPlan,
+  previewTrialParameters,
   pruneChatIllustrationsByImagePaths,
   pruneChatTimelineForCurrentFloors,
   readMessageIllustrations,
@@ -131,7 +134,8 @@ const CAST_LABELS: Record<CastKind, string> = {
   scenery: '空镜',
 };
 
-function StyleTrial({ styles, busy, start }: {
+function StyleTrial({ styles, busy, start, preview }: {
+  preview: (styles: ReturnType<typeof trialStyles>) => ReturnType<typeof previewTrialParameters>;
   styles: ReturnType<typeof trialStyles>;
   busy: boolean;
   start: (ids: string[]) => void;
@@ -139,13 +143,18 @@ function StyleTrial({ styles, busy, start }: {
   const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState('');
   const shown = styles.filter(style => matchStylePreset(style, query));
+  const queue = selected.map(id => styles.find(style => style.id === id)).filter(style => !!style);
+  const params = preview(queue);
   return (
     <StudioFold mobile embedded title="排队试画师串" meta={`已选 ${selected.length} 组`}>
       <div class="stm-trial-controls">
         <SearchBox compact value={query} onSearch={setQuery} placeholder="搜索画师串" />
-        <span>按勾选顺序每串出一张，沿用当前画面和原种子。缺少种子时整批共用一个随机值，部分模型或工作流会忽略种子。</span>
+        <span>每串按顺序出一张，支持种子时整批共用。尺寸对照原图，步数和种子对照当前设置，箭头右侧为本次值。</span>
+        <span>尺寸 {params.size} · 种子 {params.seed}</span>
+        {queue.map((style, i) => <span key={style.id}>{i + 1} · {style.name} · 步数 {params.steps[i]}</span>)}
+        {queue.length !== selected.length && <span>有画师串已失效，请关闭重绘后重新选择。</span>}
         <strong>共 {selected.length} 张，可能逐张扣费。停止后已提交的请求仍可能计费。</strong>
-        <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={busy || !selected.length}
+        <button type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={busy || !selected.length || queue.length !== selected.length}
           onClick={() => start(selected)}>开始试串（{selected.length} 张）</button>
         {shown.length === 0 && <span>{styles.length ? '没有匹配的画师串' : '当前模型没有兼容的画师串'}</span>}
         {shown.map(style => {
@@ -1072,6 +1081,7 @@ function IllustCard({
             styles={trialStyles(liveAssembledPreview.sceneChoice?.backend ?? cfg.backend,
               liveAssembledPreview.sceneChoice?.model ?? cfg.oaiModel, cfg.oaiPromptMode)}
             busy={!!cardBusy || rewriting || !!instruction.trim()}
+            preview={styles => previewTrialParameters(cfg, buildCurrentPlan(), item, liveAssembledPreview, styles)}
             start={ids => submitRedraw(buildCurrentPlan(), ids)} />}
           {instruction.trim() && <small>试串前请先完成 AI 重写或清空改词要求。</small>}
           <div class="stm-illust-editor-foot">
@@ -1721,6 +1731,21 @@ export function installIllustChatIntegration(): void {
   // 记录本轮真实对话生成生命周期（含开局基准楼层与快照）与已触发过自动生图的 (chatId, mesId, swipeId)，
   // 杜绝开局玩家消息尚未推入 chat[] 时渲染钩子误把上一轮旧 AI 楼层（如 #988）抢跑生图，同时兼容 TRT / Luker / 原版酒馆流式与非流式
   let activeAutoSession: LiveAutoIllustSession | null = null;
+  // 停止后仍可能收到迟到的完成通知。保图只跟随原消息，直到下一轮开始。
+  let continued: (LiveAutoIllustSession & { hadImages: boolean; images: Map<string, string> }) | null = null;
+  const preserveContinued = () => {
+    if (!continued) return false;
+    const live = ctx();
+    if (findLatestConversationalFloorIndex(live.chat) !== continued.preExistingTailIndex) return false;
+    const msg = live.chat[continued.preExistingTailIndex];
+    if (continued.chatScopeKey !== currentAutoChatScopeKey(live)) return false;
+    if (msg !== continued.preExistingTailMsgRef) return true;
+    // 无图时只让仍在进行的原续写进入自动配图校验。停止后不接受同楼迟到通知。
+    if (!continued.images.size) return continued.hadImages || !activeAutoSession;
+    reconcileContinuedIllustrations(msg, continued, settings().thinkTags);
+    syncFloorsSoon(0, continued.preExistingTailIndex);
+    return true;
+  };
   let outfitJob: AbortController | undefined;
   let lastGenerationStoppedAt = 0;
   const autoTriggeredSwipeKeys = new Set<string>();
@@ -1754,6 +1779,7 @@ export function installIllustChatIntegration(): void {
       es?.on(et[k], (arg1?: unknown, arg2?: unknown) => {
         if (k === 'CHAT_CHANGED' || k === 'MESSAGE_UPDATED') detachMovedIllustrationJobs();
         if (k === 'CHAT_CHANGED') {
+          continued = null;
           activeAutoSession = null;
           outfitJob?.abort();
           pendingAuto = null;
@@ -1807,6 +1833,7 @@ export function installIllustChatIntegration(): void {
       const id = typeof mesId === 'number' || (typeof mesId === 'string' && /^\d+$/.test(mesId)) ? Number(mesId) : NaN;
       if (Number.isSafeInteger(id) && id >= 0) {
         if (meta?.pendingGeneration) {
+          continued = null;
           pendingAuto = null;
           lastGenerationStoppedAt = 0;
           const liveCtx = ctx();
@@ -1817,6 +1844,7 @@ export function installIllustChatIntegration(): void {
             chat: liveChat,
           });
         }
+        if (continued?.preExistingTailIndex === id) preserveContinued();
         handleMessageSwipedOrRegenerated(id, {
           previousSwipeId: typeof meta?.previousSwipeId === 'number' ? meta.previousSwipeId : undefined,
           pendingGeneration: Boolean(meta?.pendingGeneration),
@@ -1842,6 +1870,18 @@ export function installIllustChatIntegration(): void {
           genType,
           chat: liveChat,
         });
+        continued = null;
+        if (['continue', 'append', 'appendfinal'].includes(activeAutoSession.genType)) {
+          const tail = liveChat[activeAutoSession.preExistingTailIndex];
+          const tags = settings().thinkTags;
+          const visible = resolveSwipeIllustrations(tail, tags);
+          continued = {
+            ...activeAutoSession,
+            // 隐藏的旧图只用来阻止重复下单，不能用它恢复图位。
+            hadImages: visible.length > 0 || resolveSwipeIllustrations(tail, tags, true).length > 0,
+            images: new Map(visible.map(item => [item.id, item.imageUrl])),
+          };
+        }
       }
       if (genType === 'regenerate' || genType === 'swipe') {
         const lastIdx = liveChat.length - 1;
@@ -1869,6 +1909,7 @@ export function installIllustChatIntegration(): void {
 
   if (et.GENERATION_STOPPED) {
     es?.on(et.GENERATION_STOPPED, () => {
+      preserveContinued();
       outfitJob?.abort();
       activeAutoSession = null;
       pendingAuto = null;
@@ -1884,11 +1925,14 @@ export function installIllustChatIntegration(): void {
     rawType: unknown,
     source: 'received' | 'rendered' | 'ended',
   ): void {
-    const evtType = typeof rawType === 'string' ? rawType : '';
+    const evtType = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
     if (evtType === 'first_message' || evtType === 'impersonate' || evtType === 'quiet') return;
+    const keepImages = preserveContinued();
     if (Date.now() - lastGenerationStoppedAt < 1200) return;
 
     const cfg = getIllustConfig();
+    // 原图跟随楼层，独立穿搭跟随每次有效续写。结束后不接同楼的重放通知。
+    if (keepImages && (!activeAutoSession || !cfg.trackOutfits)) return;
     const wantAutoStory = Boolean(cfg.autoGenerate);
     const wantAutoBonus = Boolean(cfg.bonus && cfg.bonus.triggerMode !== 'off');
     if (!cfg.enabled || cfg.autoGeneratePaused || (!wantAutoStory && !wantAutoBonus && !cfg.trackOutfits)) {
@@ -1918,7 +1962,13 @@ export function installIllustChatIntegration(): void {
     const m: Any = liveChat[id];
     const swipeId = typeof m?.swipe_id === 'number' ? m.swipe_id : 0;
     const runKey = `${scopeKey}::${id}::${swipeId}`;
-    if (autoTriggeredSwipeKeys.has(runKey)) return;
+    if (keepImages && m !== activeAutoSession?.preExistingTailMsgRef) return;
+    if (!keepImages && autoTriggeredSwipeKeys.has(runKey)) return;
+    if (!activeAutoSession && ['continue', 'append', 'appendfinal'].includes(evtType) &&
+        resolveSwipeIllustrations(m, settings().thinkTags, true).length) {
+      autoTriggeredSwipeKeys.add(runKey);
+      return;
+    }
     if (pendingAuto?.floor === id && stillOnIllustrationTarget(liveCtx, pendingAuto)) return;
     const target = captureIllustrationTarget(liveCtx, id);
     const session = activeAutoSession;
@@ -1959,7 +2009,7 @@ export function installIllustChatIntegration(): void {
       if (!isAiStoryChatMessage(liveMsg)) return;
       const nowSwipeId = typeof liveMsg?.swipe_id === 'number' ? liveMsg.swipe_id : 0;
       const nowKey = `${nowScopeKey}::${id}::${nowSwipeId}`;
-      if (autoTriggeredSwipeKeys.has(nowKey)) return;
+      if (!keepImages && autoTriggeredSwipeKeys.has(nowKey)) return;
 
       const existingStoryIllusts = readMessageIllustrations(liveMsg).filter((it) => !it.bonusMeta);
       if (existingStoryIllusts.length > 0 && nowWantStory && !nowWantBonus && !nowCfg.trackOutfits) {
@@ -1989,6 +2039,7 @@ export function installIllustChatIntegration(): void {
           if (!latest.enabled || latest.autoGeneratePaused || (!latest.autoGenerate && !nowWantBonus)) return;
           if (latest.autoGenerate !== nowWantStory || latest.bonus?.triggerMode !== nowCfg.bonus?.triggerMode) return;
         }
+        if (keepImages) return;
         const bonusCfg = normalizeBonusSettings(nowCfg.bonus);
         const triggerBonusNow = shouldTriggerAutoBonusOnFloor(bonusCfg);
         const activeMode = normalizeDirectorPresets(nowCfg.directorPresets).activeModeId;

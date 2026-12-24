@@ -254,7 +254,17 @@ async function prepareTrial(seed: number) {
 it.each([0, -1])('queues styles in click order on the primary line and preserves the original, seed %i', async seed => {
   const options = await prepareTrial(seed);
   const before = JSON.stringify(settings().illust);
+  const payloads: Any[] = [];
+  onGenerate = async init => {
+    payloads.push(JSON.parse(String(init.body)));
+    return Response.json({data:[{b64_json:png}]});
+  };
   const result = await engine.generateIllustrationForMessage(0, {...options, trialStyleIds: trials.slice(0, 2)});
+  for (const payload of payloads) {
+    expect(payload.size).toBe('1024x1024');
+    expect(payload).not.toHaveProperty('seed');
+    expect(payload).not.toHaveProperty('steps');
+  }
   expect(requested.map(r => r.host)).toEqual(['a.invalid', 'a.invalid']);
   expect(requested[0].prompt).toContain('gpt-ink painting');
   expect(requested[1].prompt).toContain('museum print');
@@ -275,6 +285,7 @@ it.each([0, -1])('queues styles in click order on the primary line and preserves
 
 it.each(['pending', 'disconnect', 'stop'])('keeps completed trial results and stops after %s', async outcome => {
   const options = await prepareTrial(42);
+  const before = JSON.stringify([settings().illust, settings().stylePresets]);
   onGenerate = async () => {
     if (requested.length === 1) return Response.json({data:[{b64_json:png}]});
     if (outcome === 'stop') engine.cancelIllustCardGeneration(options.replaceIllustId);
@@ -283,6 +294,7 @@ it.each(['pending', 'disconnect', 'stop'])('keeps completed trial results and st
   };
   await engine.generateIllustrationForMessage(0, options);
   expect(requested).toHaveLength(2);
+  expect(JSON.stringify([settings().illust, settings().stylePresets])).toBe(before);
   expect(engine.readMessageIllustrations(room.chat[0])[0].versions).toHaveLength(2);
   if (outcome !== 'stop') expect(engine.illustErrors.value[options.replaceIllustId]).toContain('1/3');
 }, 15000);
@@ -317,13 +329,111 @@ it('sends identical SD parameters including seed zero, changing only the style',
   expect(result!.versions!.slice(1).map(v => v.assembled.sceneChoice?.styleId)).toEqual(ids);
 }, 15000);
 
+it('previews only effective trial fields without a request or seed draw', async () => {
+  await prepareTrial(-1);
+  const item = engine.readMessageIllustrations(room.chat[0])[0];
+  const cfg = {...engine.getIllustConfig(), seed: 12, steps: 28, oaiSizeMode: 'auto-gpt' as const};
+  const styles = engine.trialStyles('openai', cfg.oaiModel, 'auto').slice(0, 1);
+  const assembled = engine.previewAssembledPromptForPlan(0, plan);
+  vi.mocked(fetch).mockClear();
+  const random = vi.spyOn(Math, 'random');
+  try {
+    const preview = engine.previewTrialParameters(cfg, plan, item, assembled, styles);
+    expect(preview).toEqual({size: '1024×1024 → 1536×1024', seed: '12 → 不发送', steps: ['28 → 不发送']});
+    const plain = {...assembled, sceneChoice: undefined};
+    const chat = engine.previewTrialParameters({...cfg, oaiProtocol:'chat'}, plan, item, plain, styles);
+    expect(chat.size).toContain('仅提示');
+    const comfy = engine.previewTrialParameters({...cfg, backend:'comfyui'}, plan, item, plain, styles);
+    expect(comfy.steps).toEqual(['28 → 由工作流决定']);
+    expect(comfy.seed).toBe('12 → 开始时随机，整批共用');
+    const fixed = engine.previewTrialParameters({...cfg, backend:'comfyui', comfyWorkflowJson: JSON.stringify({
+      '1': {class_type:'KSampler', inputs:{seed:71, steps:26}, _meta:{seed:'%seed%',steps:'%steps%',width:'%width%',height:'%height%'}},
+      '2': {class_type:'SaveImage', inputs:{filename_prefix:'test_%seed%_%steps%'}},
+    })}, plan, item, plain, styles);
+    expect(fixed.seed).toBe('12 → 由工作流决定');
+    expect(fixed.steps).toEqual(['28 → 由工作流决定']);
+    expect(fixed.size).not.toMatch(/→ \d/);
+    const bound = engine.previewTrialParameters({...cfg, backend:'comfyui', comfyWorkflowJson: JSON.stringify({
+      '1': {class_type:'KSamplerAdvanced', inputs:{noise_seed:'%seed%', steps:'%steps%'}},
+    })}, plan, item, plain, styles);
+    expect(bound.seed).toBe(comfy.seed);
+    expect(bound.steps).toEqual(['28']);
+    const broken = engine.previewTrialParameters({...cfg, backend:'comfyui', comfyWorkflowJson:'{'}, plan, item, plain, styles);
+    expect(broken.size).toBe('工作流 JSON 无效');
+    const flux = {...cfg, oaiModel:'flux', oaiProtocol:'images' as const, oaiSendRefImages:true};
+    const refs = {...plain, refImages:[{name:'fixture', imageUrl:'fixture.png'}]};
+    expect(engine.previewTrialParameters(flux, plan, item, refs, styles).seed).toBe('12 → 垫图编辑时不发送');
+    expect(engine.previewTrialParameters({...flux, oaiSendRefImages:false}, plan, item, refs, styles).seed).toBe('12 → 开始时随机，整批共用');
+    expect(random).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    random.mockRestore();
+  }
+});
+
+it('isolates bound steps in click order and ignores unrelated recipe fields', async () => {
+  const options = await prepareTrial(0);
+  const cfg = settings().illust!;
+  Object.assign(cfg, {sceneSettings: undefined, backend:'sdwebui', sdMode:'st-proxy', concurrency:4,
+    steps:28, seed:77, landscapeWidth:1152, landscapeHeight:768, sdApiUrl:'https://sd.invalid', sdAuth:'fixture'});
+  const styles = engine.trialStyles('sdwebui', '', 'auto').slice(0, 2);
+  const recipe = {steps:17.6, seed:998, width:64, sdApiUrl:'https://other.invalid', sdAuth:'other', concurrency:1};
+  settings().stylePresets![styles[0].id] = styles[0] = {...styles[0], boundRecipe:recipe};
+  const before = JSON.stringify([cfg, settings().stylePresets]);
+  const item = engine.readMessageIllustrations(room.chat[0])[0];
+  const assembled = engine.previewAssembledPromptForPlan(0, plan);
+  const current = engine.getIllustConfig();
+  expect(engine.previewTrialParameters(current, plan, item, assembled, [...styles].reverse()).steps).toEqual(['28', '28 → 18']);
+  expect(engine.previewTrialParameters(current, plan, item, assembled, styles)).toEqual({
+    size:'1024×1024 → 1152×768', seed:'77 → 0', steps:['28 → 18','28'],
+  });
+  const bodies: Any[] = [];
+  const uploadsAtSubmit: number[] = [];
+  vi.stubGlobal('fetch', async (url:string, init:RequestInit) => {
+    if (url === '/api/images/upload') return Response.json({path:'/user/images/fixture/'+(++uploads)+'.png'});
+    if (url !== '/api/sd/generate') throw Error(url);
+    uploadsAtSubmit.push(uploads);
+    bodies.push(JSON.parse(init.body as string));
+    return Response.json({images:[png]});
+  });
+  await engine.generateIllustrationForMessage(0, {...options, trialStyleIds:styles.map(s => s.id)});
+  expect(uploadsAtSubmit).toEqual([1, 2]);
+  expect(bodies).toEqual([18,28].map(steps => expect.objectContaining({
+    steps, width:1152, height:768, seed:0, url:'https://sd.invalid', auth:'fixture',
+  })));
+  expect(JSON.stringify([cfg, settings().stylePresets])).toBe(before);
+}, 15000);
+
+it('shows and sends fixed V5 Medium steps with zero rescale for a bound style', async () => {
+  const options = await prepareTrial(42);
+  const cfg = settings().illust!;
+  Object.assign(cfg, {sceneSettings: undefined, backend:'novelai', naiTransport:'direct', naiApiKey:'fixture',
+    naiModel:'nai-diffusion-5-full-medium', steps:28, naiCfgRescale:0.65});
+  const style = {...engine.trialStyles('novelai', '', 'auto')[0], boundRecipe:{steps:32}};
+  settings().stylePresets![style.id] = style;
+  const item = engine.readMessageIllustrations(room.chat[0])[0];
+  const assembled = engine.previewAssembledPromptForPlan(0, plan);
+  expect(engine.previewTrialParameters(engine.getIllustConfig(), plan, item, assembled, [style]).steps).toEqual(['28 → 14（模型固定）']);
+  await engine.generateIllustrationForMessage(0, {...options, trialStyleIds:[style.id]});
+  const calls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/ai/generate-image'));
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(String(calls[0][1]?.body)).parameters).toMatchObject({steps:14, seed:42, cfg_rescale:0});
+  expect(cfg.naiCfgRescale).toBe(0.65);
+});
+
 it('does not submit directly after losing a ComfyUI proxy receipt', async () => {
   const options = await prepareTrial(7);
   Object.assign(settings().illust!, {sceneSettings: undefined, backend:'comfyui'});
   const ids = engine.trialStyles('comfyui', '', 'auto').slice(0, 2).map(s => s.id);
   const calls: string[] = [];
-  vi.stubGlobal('fetch', async (url:string) => { calls.push(url); throw new TypeError('lost'); });
+  const graphs: Any[] = [];
+  vi.stubGlobal('fetch', async (url:string, init:RequestInit) => {
+    calls.push(url);
+    graphs.push(JSON.parse(JSON.parse(String(init.body)).prompt));
+    throw new TypeError('lost');
+  });
   await engine.generateIllustrationForMessage(0, {...options, trialStyleIds:ids});
   expect(calls).toEqual(['/api/sd/comfy/generate']);
+  expect(graphs[0]['3'].inputs).toMatchObject({seed:7, steps:24});
   expect(engine.illustErrors.value[options.replaceIllustId]).toContain('0/2');
 });

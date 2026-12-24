@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defaultBonusSettings, defaultIllustConfig } from '../../core/illust';
+import { applySwipeIllustrationsToMessage, findIllustrationParagraph, resolveSwipeIllustrations, type MessageIllustration, defaultBonusSettings, defaultIllustConfig } from '../../core/illust';
 import { settings } from '../../st/st';
 
 // 走实际宿主事件绑定和目标校验，只截断付费的生成调用。
 const generate = vi.hoisted(() => vi.fn(async () => null));
+const bonus = vi.hoisted(() => vi.fn(async () => null));
 const track = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('./engine', async importOriginal => ({
   ...await importOriginal<typeof import('./engine')>(),
   generateIllustrationForMessage: generate,
+  generateBonusBlindBoxForMessage: bonus,
   trackReplyOutfits: track,
 }));
 
@@ -40,6 +42,8 @@ beforeEach(async () => {
   vi.resetModules();
   events.clear();
   generate.mockClear();
+  bonus.mockClear();
+  room.chatMetadata = {};
   track.mockClear();
   room.chat = [reply('继续', true)];
   room.chatId = 'sample::room';
@@ -161,4 +165,204 @@ it('回复中虚拟列表换楼及停止后只调度挂载',async()=>{
  await tick(2000);
  expect(scan).toHaveBeenCalledWith('#chat > .mes');
  expect(generate).not.toHaveBeenCalled();
+});
+
+describe('同楼续写保图', () => {
+  const lines = [story, '她撑开一把淡绿色的纸伞。', '屋檐下有人向她挥手。'];
+  const original = lines.join('\n');
+  const pictures = lines.slice(0, 2).map((anchorText, n) => ({
+    id: String(n), imageUrl: n + '.png', plan: { anchorText },
+  } as MessageIllustration));
+  const box = { id: 'box', imageUrl: 'box.png', plan: { anchorText: '' }, bonusMeta: { categoryId: 'gift' } } as MessageIllustration;
+  const setup = () => {
+    const msg = { ...reply(original), swipe_info: [{ extra: {} }, { extra: {} }] };
+    room.chat.push(msg);
+    applySwipeIllustrationsToMessage(msg, pictures);
+    settings().illust!.bonus!.triggerMode = 'always';
+    return msg;
+  };
+  const finish = async () => {
+    emit('MESSAGE_RECEIVED', 1, 'continue');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'continue');
+    emit('GENERATION_ENDED', 2);
+    await tick(1500);
+    emit('MESSAGE_RECEIVED', 1);
+    await tick(300);
+    expect(generate).not.toHaveBeenCalled();
+    expect(bonus).not.toHaveBeenCalled();
+  };
+
+  it.each(['intact', 'slot', 'top', 'partial', 'info', 'stop'])('手动移动后续写，保留原图、顺序及位置 %s', async mode => {
+    const msg = setup();
+    const { galleryPlacement } = await import('./engine');
+    galleryPlacement(1, pictures[0])!.select(2);
+    const saved = structuredClone(resolveSwipeIllustrations(msg));
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    if (mode === 'slot' || mode === 'stop') msg.swipe_info[0].extra = {};
+    if (mode === 'info') msg.swipe_info = [];
+    if (mode === 'top') msg.extra = {};
+    if (mode === 'partial') msg.swipe_info[0].extra = { starmap_illust: saved.slice(1) };
+    msg.mes += '\n雨停了。';
+    if (mode === 'stop') {
+      emit('GENERATION_STOPPED');
+      expect(resolveSwipeIllustrations(msg)).toEqual(saved);
+    }
+    await finish();
+    expect(resolveSwipeIllustrations(msg)).toEqual(saved);
+    expect(msg.extra).toMatchObject({ starmap_illust: saved });
+    expect(msg.swipe_info[0].extra).toMatchObject({ starmap_illust: saved });
+    expect(resolveSwipeIllustrations(msg).map(it => findIllustrationParagraph(msg.mes.split('\n'), it))).toEqual([2, 1]);
+  });
+
+  it('续写中切换到同文空分支，完成通知不为它绘图，切回恢复双图', async () => {
+    const msg = setup();
+    const saved = structuredClone(resolveSwipeIllustrations(msg));
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    msg.swipe_id = 1;
+    msg.mes += '\n另一条分支。';
+    emit('MESSAGE_SWIPED', 1, { previousSwipeId: 0 });
+    expect(resolveSwipeIllustrations(msg, [], true)).toEqual([]);
+    await finish();
+    msg.swipe_id = 0;
+    msg.mes = original + '\n真正的续写。';
+    emit('MESSAGE_SWIPED', 1, { previousSwipeId: 1 });
+    await finish();
+    expect(resolveSwipeIllustrations(msg)).toEqual(saved);
+  });
+
+  it('保图不拦截后来单独推送的新回复', async () => {
+    const msg = setup();
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    msg.mes += '雨停了。';
+    await finish();
+    settings().illust!.bonus!.triggerMode = 'off';
+    room.chat.push(reply('新的旅客走进车站，登上了去往北方的列车。'));
+    emit('MESSAGE_RECEIVED', 2, 'normal');
+    await tick(300);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(2, { isAutoTrigger: true });
+  });
+
+  it('无图续写切到另一分支后停止，迟到的通知不能给新分支下单', async () => {
+    const msg = reply();
+    room.chat.push(msg);
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    msg.swipe_id = 1;
+    msg.mes += '另一条分支。';
+    emit('MESSAGE_SWIPED', 1, { previousSwipeId: 0 });
+    emit('GENERATION_STOPPED');
+    await tick(1500);
+    await finish();
+  });
+
+  it.each(['continue', 'appendFinal', 'appendfinal'])('宿主只通知续写完成 %s 时，重放无类型通知也不追加盲盒', async type => {
+    setup().mes += '雨停了。';
+    emit('MESSAGE_RECEIVED', 1, type);
+    await tick(300);
+    emit('MESSAGE_RECEIVED', 1);
+    await tick(300);
+    expect(generate).not.toHaveBeenCalled();
+    expect(bonus).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('有图续写每轮单独跟踪一次穿搭，不追加正文图或盲盒，自动出图 %s', async auto => {
+    const msg = setup();
+    Object.assign(settings().illust!, {autoGenerate:auto, trackOutfits:true});
+    if (!auto) settings().illust!.bonus!.triggerMode = 'off';
+    for (const line of ['她换了大衣。', '她取下围巾。']) {
+      emit('GENERATION_STARTED', 'continue', {}, false);
+      msg.mes += line;
+      emit('MESSAGE_RECEIVED', 1, 'appendFinal');
+      await finish();
+    }
+    expect(track).toHaveBeenCalledTimes(2);
+    expect(track).toHaveBeenNthCalledWith(1, expect.objectContaining({text:original + '她换了大衣。'}), expect.anything());
+    expect(track).toHaveBeenNthCalledWith(2, expect.objectContaining({text:msg.mes}), expect.anything());
+  });
+
+  it.each(['stop', 'swipe', 'replace'])('有图续写中断后不触发穿搭或生图 %s', async mode => {
+    const msg = setup();
+    settings().illust!.trackOutfits = true;
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    msg.mes += '她换上了大衣。';
+    if (mode === 'stop') emit('GENERATION_STOPPED');
+    if (mode === 'swipe') msg.swipe_id = 1;
+    if (mode === 'replace') room.chat[1] = reply(msg.mes);
+    await finish();
+    expect(track).not.toHaveBeenCalled();
+  });
+
+  it.each(['intact', 'slot', 'top', 'only', 'stream'])('无锚点盲盒跟随原分支续写，保留同楼图序 %s', async mode => {
+    const msg = setup();
+    const list = mode === 'only' ? [box] : [...pictures, box];
+    applySwipeIllustrationsToMessage(msg, list);
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    if (mode === 'slot') msg.swipe_info[0].extra = {};
+    if (mode === 'top') msg.extra = {};
+    if (mode === 'stream') {
+      msg.mes += '\n她朝窗外望去。';
+      emit('CHARACTER_MESSAGE_RENDERED', 1, 'continue');
+    }
+    msg.mes += '\n雨停了。';
+    await finish();
+    expect(resolveSwipeIllustrations(msg).map(it => it.id)).toEqual(list.map(it => it.id));
+    expect(msg.extra).toEqual(expect.objectContaining({ starmap_illust: resolveSwipeIllustrations(msg) }));
+    msg.mes = '远方的海面有一艘帆船驶过。';
+    expect(resolveSwipeIllustrations(msg)).toEqual([]);
+  });
+
+  it('续写不让原地重生成前的隐藏盲盒重新出现', async () => {
+    const msg = setup();
+    applySwipeIllustrationsToMessage(msg, [box]);
+    msg.mes = '另一座城市的夜色里，陌生人缓缓推开了一扇大门。';
+    expect(resolveSwipeIllustrations(msg)).toEqual([]);
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    msg.mes += '远处响起了钟声。';
+    await finish();
+    expect(resolveSwipeIllustrations(msg)).toEqual([]);
+  });
+
+  it('无图续写仍可自动配图，切到其他 Swipe 时不接单', async () => {
+    const msg = reply();
+    room.chat.push(msg);
+    emit('GENERATION_STARTED', 'appendfinal', {}, false);
+    msg.swipe_id = 1;
+    msg.mes += '另一条分支。';
+    emit('GENERATION_ENDED', 2);
+    await tick(300);
+    expect(generate).not.toHaveBeenCalled();
+    msg.swipe_id = 0;
+    msg.mes = story + '雨停了。';
+    emit('MESSAGE_RECEIVED', 1, 'appendfinal');
+    await tick(300);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+
+  it('镜像出现重复项和陌生图片时只补回原有两张', async () => {
+    const msg = setup();
+    const saved = resolveSwipeIllustrations(msg);
+    emit('GENERATION_STARTED', 'continue', {}, false);
+    msg.swipe_info[0].extra = {};
+    Object.assign(msg.extra, { starmap_illust: [...saved, saved[0], { ...saved[1], id: 'foreign' }] });
+    msg.mes += '雨停了。';
+    await finish();
+    expect(resolveSwipeIllustrations(msg)).toEqual(saved);
+  });
+
+  it.each(['delete', 'rewrite', 'lost', 'replace'])('不能从旧快照复活图片或重新下单 %s', async mode => {
+    const msg = setup();
+    emit('GENERATION_STARTED', 'append', {}, false);
+    msg.mes += '\n雨停了。';
+    if (mode === 'replace') {
+      room.chat[1] = reply(msg.mes);
+    } else if (mode === 'delete') {
+      const { deleteMessageIllustration } = await import('./engine');
+      for (const pic of pictures) deleteMessageIllustration(1, pic.id);
+    } else {
+      msg.swipe_info[0].extra = {};
+      if (mode === 'rewrite') msg.mes = '空旷的沙漠里只有风。';
+      else msg.extra = {};
+    }
+    await finish();
+    expect(resolveSwipeIllustrations(room.chat[1], [], true)).toEqual([]);
+  });
 });
