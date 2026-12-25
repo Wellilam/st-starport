@@ -7,6 +7,7 @@
  * 5. 多信号在场角色识别（导演指认 `presentCharacters` + 原文/锚点/摘要姓名与别名硬匹配）+ GPT 高权重自然语言锁脸肖像合成。
  */
 import type { AppearanceAnchor } from '../st/st';
+import { splitNaiTags, filterNaiTags, mapNaiTags, appearanceAxes } from './naiTags';
 import { extractDirectorJsonValue } from './directorTransport';
 
 export type CharRosterField = 'fandom' | 'sex' | 'hair' | 'eyes' | 'skin' | 'body' | 'extra' | 'outfit';
@@ -185,7 +186,7 @@ function splitCommaClean(raw: string): string[] {
   if (!raw) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of raw.replace(/[，、；;\r\n]+/g, ',').split(',')) {
+  for (const part of splitNaiTags(raw)) {
     const t = part.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
     if (!t) continue;
     const low = t.toLowerCase();
@@ -270,6 +271,8 @@ export function normalizeSubjectSex(raw: unknown, fallback: '1girl' | '1boy' | '
 function reinforceHairLengthTags(hairRaw: string): string {
   const s = hairRaw.trim();
   if (!s) return '';
+  // Explicit weights are authored by the user; don't inject an extra unweighted tag.
+  if (/::|[{}\[\]]/.test(s)) return s;
   const low = s.toLowerCase();
   const extras: string[] = [];
   if (/\bvery\s+long\b/.test(low) && !/\bvery\s+long\s+hair\b/.test(low)) {
@@ -544,6 +547,33 @@ export function composeAdaptiveRosterStaticTags(
   }
 
   const dynamicOverridesHair = EXPLICIT_HAIRSTYLE_OVERRIDE_RE.test(dynamicTags);
+  // An explicit hairstyle/dye change replaces only the affected hair axes.
+  // Apply to both structured fields and raw fallback (including weighted groups).
+  if (formMode === 'outfit_hair') {
+    const changeAxes = new Set<string>();
+    mapNaiTags(dynamicTags, tag => {
+      for (const axis of appearanceAxes(tag)) if (axis.startsWith('hair-') || axis === 'bangs-style' || axis === 'sidelocks') changeAxes.add(axis);
+      return tag;
+    });
+    if (dynamicOverridesHair && !changeAxes.size) {
+      changeAxes.add('hair-length');
+      changeAxes.add('hair-arrangement');
+    }
+    if (changeAxes.size) {
+      const adapted = mapNaiTags(composeRosterStaticTags(entry), tag => {
+        const axes = appearanceAxes(tag);
+        if (!axes.some(axis => changeAxes.has(axis))) return tag;
+        // A combined length/color tag can retain the unchanged color at its original weight.
+        if (axes.includes('hair-color') && !changeAxes.has('hair-color')) {
+          const color = extractPrimaryHairColorWord(tag);
+          return color ? color + ' hair' : undefined;
+        }
+        return undefined;
+      });
+      return splitCommaClean(adapted).join(', ');
+    }
+  }
+
   const dynamicHasHairColor = splitCommaClean(dynamicTags).some(
     (t) => HAIR_COLOR_WORD_RE.test(t) && /\bhair\b/i.test(t) && !/\b(?:ribbon|ornament|clip|pin|band)\b/i.test(t),
   );
@@ -584,15 +614,15 @@ export function composeAdaptiveRosterStaticTags(
   if (entry.fields.eyes?.trim()) parts.push(entry.fields.eyes.trim());
   if (entry.fields.skin?.trim()) parts.push(entry.fields.skin.trim());
   if (!stripAdultBody && entry.fields.body?.trim()) {
-    const cleanBody = splitCommaClean(entry.fields.body).filter(filterTagByForm).join(', ');
+    const cleanBody = filterNaiTags(entry.fields.body, filterTagByForm);
     if (cleanBody) parts.push(cleanBody);
   }
   if (entry.fields.extra?.trim()) {
-    const cleanExtra = splitCommaClean(entry.fields.extra).filter(filterTagByForm).join(', ');
+    const cleanExtra = filterNaiTags(entry.fields.extra, filterTagByForm);
     if (cleanExtra) parts.push(cleanExtra);
   }
   const filteredRaw = entry.rawTags
-    ? splitCommaClean(entry.rawTags).filter(filterTagByForm).join(', ')
+    ? filterNaiTags(entry.rawTags, filterTagByForm)
     : '';
   const merged = parts.length > 0
     ? [...parts, ...(filteredRaw ? [filteredRaw] : [])].join(', ')
@@ -1079,6 +1109,7 @@ export function mergeEffectiveRoster(opts: {
 export function formatRosterForDirectorPrompt(
   entries: RosterCharacterEntry[],
   lockedGlobalNames?: ReadonlySet<string>,
+  naiPartition = false,
 ): string {
   if (!entries.length) {
     return '【角色固定外貌锁脸库】（当前尚无已建档角色；若正文中出现具名人物，请在顶层 newCharacters 中为其提取固定发色发型、瞳色眼型与外貌锚点建档）';
@@ -1093,12 +1124,12 @@ export function formatRosterForDirectorPrompt(
       const val = e.fields[f]?.trim();
       if (val) details.push(`${CHAR_ROSTER_FIELD_LABELS[f]}=${val}`);
     }
-    if (!details.length && e.rawTags.trim()) details.push(`外貌Tag=${e.rawTags.trim()}`);
+    if ((naiPartition || !details.length) && e.rawTags.trim()) details.push(`外貌Tag=${e.rawTags.trim()}`);
     if (e.nlLock.trim()) details.push(`锁脸肖像=${e.nlLock.trim()}`);
     return `- ${e.name}${aliasText}${lockBadge}：${details.join('；') || '已建档'}`;
   });
   return [
-    '【角色固定外貌锁脸库（铁律：凡是下方已建档角色出镜，nlSummary 与提示词中的发色、发型、瞳色、体型、泪痣/眼镜等标志特征必须 100% 严格照搬库内设定，绝不允许换色或随机发挥！）】',
+    naiPartition ? '【角色固定外貌锁脸库：已有外貌 Tag 由合成器自动注入，仅供导演核对；常态 dynamicTags、charDynamicTags、userDynamicTags 和 nl 禁止复述已绑定的固定特征，只写当前穿搭、动作、神态、视线与临时状态。没有外貌 Tag 的角色仍需补足外貌；真实形态变化才写变更特征及 form。】' : '【角色固定外貌锁脸库（铁律：凡是下方已建档角色出镜，nlSummary 与提示词中的发色、发型、瞳色、体型、泪痣/眼镜等标志特征必须 100% 严格照搬库内设定，绝不允许换色或随机发挥！）】',
     ...lines,
   ].join('\n');
 }

@@ -1,3 +1,4 @@
+import { filterNaiTags } from './naiTags';
 /**
  * 星港 · 多导演分镜模式、绑定思维链库、构图防重复洗牌与冲突负面词自动剥离纯逻辑（零 DOM 依赖，可独立单测）：
  * 1. 五套内置导演模式（默认叙事 / 漫画分镜 / 张力凝视·通用 / 第一视角·凝视角色 / 第一视角·凝视主控）+ 自定义导演模式扩展；
@@ -141,7 +142,7 @@ export const STARPORT_NAI_BASE_SKELETON = `[NovelAI V4.5 / V5 分区提示词规
    - 显式亲密或 NSFW 场景须直白写出框内实际可见的互动与具体解剖器官词（不用 \`nsfw, nude, sex\` 泛化敷衍，也不写衣物完全遮挡或框外不可见部位）：多人共担的性行为与整体接触写进全局 \`interactionTags\`，所有具体解剖器官与穿戴道具（\`breasts, nipples, penis, erection, testicles, pussy, anus, strap-on\` 等）100% 严格锁进拥有者自己的 \`presentCharacters[].dynamicTags\`！
 4. 角色原名逐字对齐、固定特征保真与【物理形态切换按需重写】规则：
    - \`presentCharacters[].name\` 与 \`newCharacters[].name\`（以及任何自然语言句中提到该角色时）必须与【可用角色与外貌锁脸库】或正文原名逐字一致（中文名保持中文，严禁翻译、音译或拼音化，否则锁脸锚定会彻底断开）。
-   - 角色的固定事实（性别、发色发型、瞳色、体型、既有物理标志）严格按角色库与设定原样照抄（\`1girl/1boy\` 转为 \`girl/boy\`），不发挥、不脑补设定未提及的特征；常态场景直接省略 \`"form"\` 字段，文学修辞比喻始终按常态人形处理。
+   - 角色固定外貌由合成器注入；已有固定 Tag 只供核对，不得在 dynamicTags、charDynamicTags、userDynamicTags 或 nl 复述、换同义词或补写相冲突的外貌。未绑定文字外貌的角色才按设定补足基础外貌（单数主体 girl/boy），不脑补设定未提及的特征；常态场景直接省略 \`"form"\` 字段，文学修辞比喻始终按常态人形处理。
    - 仅当剧情真实发生物理形态变化或伪装改发型时，才在 \`presentCharacters[]\` 对应项按需填写可选字段 \`"form"\`，按当前真实形态重写提示词：
      • \`"outfit_hair"\`（明确剪发 / 盘发散发切换 / 戴假发伪装）：应用当幕新发型与新服饰，不叠写旧发长或旧常服；
      • \`"age_shift"\`（真实年龄变化）与 \`"chibi"\`（Q版演出）：保留瞳色、发色与面部识别点，移除冲突的成人身高胸围等体态词与旧常服；
@@ -227,7 +228,7 @@ export const INJECTOR_MODE_GAZE_C = `[当前导演分镜模式：第一视角·�
      • **档位 C —— 女上骑乘 / BL或GL互压 / 四爱pegging / 后入等复杂全身交合**：\`cast\` 填 \`"both"\`；**不硬写易被底模翻成男上的 \`female pov + female out of frame\`**，改用电影级斜俯/斜仰机位锁死 \`presentCharacters[0]\` 角色正脸，主控以**不露脸背影、长发边缘或跨坐腰臀大腿**（\`faceless, from behind\` 或 \`head out of frame\`）占前景边缘！
      • **凡主控任何部位入画（档位 B 与档位 C），必须在 \`presentCharacters[1]\` 为主控建立【无脸局部特征隔离块】**（若主控尚未建档且人设有外貌线索，先在 \`newCharacters\` 为主控建完整档案）：
        - 写明主控准确性别（\`girl\` 或 \`boy\`）+ \`faceless female\` / \`faceless male, head out of frame\`（豁免常规表情视线要求：头完全在画外时严禁写主控的眼睛、瞳色、面部表情与发色；仅当低头埋颈等发丝/后脑边缘入画时才写主控真实发色）；
-       - 仅如实照抄主控档案与当楼状态中属于入镜部位的既有特征：真实肤色（\`pale skin / fair skin / tan / dark skin\`）、手型体态（\`slender hands / thighs\`）、当前可见袖口或下装视觉指纹（仅当档案或正文明确写有该部位的印记或饰物时才一并写出，未提及则绝不编造），以及 NSFW 下属于主控自己的可见解剖特征 + \`source# / target#\` 标签！
+       - 仅如实写出属于入镜部位的必要特征（若使用 NovelAI 固定 Tag 自动注入，已绑定外貌不复述）：真实肤色（\`pale skin / fair skin / tan / dark skin\`）、手型体态（\`slender hands / thighs\`）、当前可见袖口或下装视觉指纹（仅当档案或正文明确写有该部位的印记或饰物时才一并写出，未提及则绝不编造），以及 NSFW 下属于主控自己的可见解剖特征 + \`source# / target#\` 标签！
    - 画幅方向（orientation）：第一视角近中景凝视优先填 \`portrait\`；仅宽幅横躺且需横向容纳前景局部时填 \`landscape\`（拿不准一律填 \`portrait\`）。
 
 ${GAZE_SHARED_ENGINE}`;
@@ -241,7 +242,7 @@ export const INJECTOR_MODE_GAZE_U = `[当前导演分镜模式：第一视角·�
      • **档位 C —— 骑乘跨坐 / BL或GL互压 / 四爱pegging / 后入等复杂全身交合**：\`cast\` 填 \`"both"\`；**不硬拗 \`pov + out of frame\`**，改用电影级斜俯/斜仰机位锁死 \`presentCharacters[0]\` 主控正脸，角色以**不露脸背影、宽肩小臂或腰臀大腿**（\`faceless, from behind\` 或 \`head out of frame\`）占前景边缘！
      • **凡角色任何部位入画（档位 B 与档位 C），必须在 \`presentCharacters[1]\` 为该角色建立【无脸局部特征隔离块】**：
        - 写明角色准确性别（\`boy\` 或 \`girl\`）+ \`faceless male\` / \`faceless female, head out of frame\`（头完全在画外时严禁写角色的眼睛、瞳色、面部表情与发色；仅当俯身埋颈等发丝边缘入画时才写角色真实发色）；
-       - 仅如实照抄该角色档案与当楼状态中属于入镜部位的既有特征：真实肤色（\`pale skin / tan / dark skin\`）、手部与小臂线条（\`large hands, forearm\`）、当前可见衣袖或下装视觉指纹（仅当档案或正文明确写有该部位的印记或饰物时才一并写出，未提及则绝不编造），以及 NSFW 下属于该角色自己的可见解剖特征 + \`source# / target#\` 标签！
+       - 仅如实写出属于入镜部位的必要特征（若使用 NovelAI 固定 Tag 自动注入，已绑定外貌不复述）：真实肤色（\`pale skin / tan / dark skin\`）、手部与小臂线条（\`large hands, forearm\`）、当前可见衣袖或下装视觉指纹（仅当档案或正文明确写有该部位的印记或饰物时才一并写出，未提及则绝不编造），以及 NSFW 下属于该角色自己的可见解剖特征 + \`source# / target#\` 标签！
    - 画幅方向（orientation）：第一视角近中景凝视优先填 \`portrait\`；仅宽幅横躺且需横向容纳前景局部时填 \`landscape\`（拿不准一律填 \`portrait\`）。
 
 ${GAZE_SHARED_ENGINE}`;
@@ -1576,13 +1577,8 @@ export function stripConflictingNegativeTags(
   if (wantChibiStrip) activePatterns.push(...CHIBI_CONFLICT_NEGATIVE_PATTERNS);
   if (wantNsfwStrip) activePatterns.push(...NSFW_CONFLICT_NEGATIVE_PATTERNS);
 
-  return negativePrompt
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => {
-      if (!part) return false;
-      const clean = unwrapTagDecorators(part);
-      return !activePatterns.some((re) => re.test(clean));
-    })
-    .join(', ');
+  return filterNaiTags(negativePrompt, part => {
+    const clean = unwrapTagDecorators(part);
+    return !activePatterns.some(re => re.test(clean));
+  });
 }

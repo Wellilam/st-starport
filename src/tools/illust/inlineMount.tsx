@@ -46,6 +46,7 @@ import {
   resolveSwipeIllustrations,
   shouldTriggerAutoBonusOnFloor,
   syncPlanSlotsFromPresentCharacters,
+  toNaiCharCaptionPrompt,
   type CastKind,
   type DirectorScenePlan,
   type LiveAutoIllustSession,
@@ -1061,7 +1062,7 @@ function IllustCard({
                     {liveAssembledPreview.characterPrompts.map((cp, idx) => (
                       <div key={idx}>
                         <b>角色分区 {idx + 1}：</b>
-                        <code>{cp.prompt}{cfg.naiNaturalLanguage && cp.nl ? `. ${cp.nl}` : ''}</code>
+                        <code>{toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined)}</code>
                       </div>
                     ))}
                   </div>
