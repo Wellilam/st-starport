@@ -421,3 +421,14 @@ export function RspBatchCheck({checked,label,onChange}: {
     <span data-stn-part="check-indicator" aria-hidden="true">{checked ? '✓' : ''}</span>
   </button>;
 }
+
+export function RspSortPair({ upDisabled, downDisabled, onMove }: {
+  upDisabled: boolean; downDisabled: boolean; onMove: (dir: -1 | 1) => void;
+}) {
+  return <span class="stm-rsp-sort-pair">
+    <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool" type="button"
+      class="stm-rsp-sort-btn" aria-label="上移" disabled={upDisabled} onClick={() => onMove(-1)}>↑</button>
+    <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool" type="button"
+      class="stm-rsp-sort-btn" aria-label="下移" disabled={downDisabled} onClick={() => onMove(1)}>↓</button>
+  </span>;
+}

@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.30.js",
-  "css": "dist/style-3.7.30.css",
+  "js": "dist/entry-3.7.31.js",
+  "css": "dist/style-3.7.31.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.30",
+  "version": "3.7.31",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘按回复隔离穿搭，修复旧楼重画选错人和切换回复挂错图，支持 Astra 后台生图与画廊领取。新增预设条目收藏和正则作用范围设置，改善聊天滚动及 NovelAI 世界书导入。"
+  "stn_whats_new": "同名预设和角色卡支持对比后按项更新。优化设置同步和面板加载，修复聊天保存误报。新增 TauriTavern 原生跳楼和许愿池环境预览。星绘改进 NovelAI 加权标签和多人外貌保持。"
 }

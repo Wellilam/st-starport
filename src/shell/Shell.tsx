@@ -15,7 +15,7 @@ import { getCompatStorage } from '../core/legacyCompat';
 import { installMobileViewportGuard, observeViewportWidth, scheduleAfterKeyboardSettle } from '../core/mobileViewportGuard';
 import { matchSearch } from '../core/text';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Menu } from '../ui/Menu';
+import { Menu, useAnchoredMenu } from '../ui/Menu';
 import { askUpdate, checkForUpdate, checkingUpdate, installedVersion, newVersion, noteLayoutChange } from '../tools/update';
 import { APP_NAME, ILLUSTRATION_NAME, MEMORY_NAME, WRITER_NAME } from '../core/name';
 import { ctx, currentCharacter, peekSettings, saveSettings, settings, confirmText, toast } from '../st/st';
@@ -664,17 +664,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
 
 /** 左栏底部的 ⋯：低频的「响应格式（格式化）」与酒馆文档、版本信息。 */
 function FootMore({ version }: { version: string }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => { const t = e.target as Node; if (!ref.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('pointerdown', away, true);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); };
-  }, [open]);
+  const { open, setOpen, ref, menuRef } = useAnchoredMenu();
   const link = (href: string, icon: string, label: string) => (
     <a role="menuitem" href={href} target="_blank" rel="noopener" onClick={() => setOpen(false)}><i class={`${icon} fa-fw`} /> {label}</a>
   );

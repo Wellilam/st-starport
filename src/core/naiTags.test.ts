@@ -15,6 +15,26 @@ const plan: DirectorScenePlan = {
 const style = { id: 'test', name: 'test', updatedAt: '2026', prefixTags: '1.3::visual novel cg, otome game cg::', suffixTags: 'masterpiece, visual novel cg', negativeTags: '' };
 
 describe('weighted NovelAI scopes and fixed identity', () => {
+  it.each([
+    ['black hair', '1.3::long hair::', 'white hair'],
+    ['short hair', '1.3::white hair::', 'long hair'],
+  ])('只改变 %s 时，另一项保留原权重', (change, keep, drop) => {
+    const roster = [normalizeRosterEntry({ name: 'Alice', sex: '1girl', hair: '1.3::long white hair::' })!];
+    const result = validateAndAssemblePrompts({
+      plan: { ...plan, charDynamicTags: change, presentCharacters: [{ name: 'Alice', dynamicTags: change, form: 'outfit_hair' }] },
+      roster, charName: 'Alice', backend: 'novelai',
+    }).characterPrompts[0].prompt;
+    expect(result).toContain(keep);
+    expect(result).toContain(change);
+    expect(result).not.toContain(drop);
+  });
+
+  it('分离复合发色和发长，负权重仅排除指定特征', () => {
+    expect(removeLockedNaiTags('1.2::long white hair, smile::', 'white hair', true)).toBe('1.2::long hair, smile::');
+    expect(removeLockedNaiTags('dark blue very long hair', 'short hair', true)).toBe('dark blue hair');
+    expect(removeLockedNaiTags('white hair, black hair, smile', '-1::black hair::', true)).toBe('white hair, smile');
+  });
+
   it('keeps grouped weights intact, even when a member appeared earlier', () => {
     const group = '1.3::white hair, 0.7::blue eyes, smile::, black ribbon::';
     expect(splitNaiTags('white hair, ' + group + ', [soft light, bokeh]')).toEqual(['white hair', group, '[soft light, bokeh]']);

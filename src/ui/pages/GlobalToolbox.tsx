@@ -122,7 +122,6 @@ import { GeneralSettingsPage } from './GeneralSettingsPage';
 import { PresetParamsView } from './PresetParamsView';
 import { getBoundScriptsForTheme, getPrunedThemeBindMap, listGlobalScriptOptions, themeBindTick, toggleThemeScriptBinding } from '../../tools/studio/themeBind';
 import { thInstalled, thTick } from '../../tools/scripts/th';
-import { ApiModelsPage } from './ApiModelsPage';
 import { apiLiveTick, apiVaultEntries, apiVaultLoaded, ensureApiVaultLoaded } from '../../tools/studio/apiVault';
 import { studioTick, themeModsMap, updateThemePalette, currentPaperSwatches, currentTypography } from '../../tools/studio/themeStudio';
 import { RegexHubSection, SubRegexManagerModal } from './RegexHubSection';
@@ -147,7 +146,7 @@ import { openFloorCatalog, tapPureReadingOn, setTapPureReadingEnabled } from '..
 import { chatVisionOn, setChatVisionEnabled } from '../../tools/chatVision';
 import { DropHint, ImportButton, installWindowDrop, openImport, useDropImport, windowDrag } from '../quickImport';
 import { getCompatStorage, STN_LOOK } from '../../core/legacyCompat';
-import { CardPage } from './CardPage';
+import { ApiModelsPage, CardPage, IllustGlobalPage, NotebookView, VoiceStudioPage } from './lazyPages';
 import { ItemRow, SubItemList } from './GlobalPage';
 import { trash, TRASH_LABEL, type TrashKind } from '../../tools/trash';
 import { isBuiltinOnlyTheme } from '../../tools/nativeThemeTrash';
@@ -169,9 +168,7 @@ import { CompanionTakeoverBanner, EmbeddedStitcherView, EmbeddedWardrobeView } f
 import { mesLayoutOn, setMesLayout } from '../../shell/mesActions';
 import { compact, shellOn } from '../../shell/Shell';
 import { PresetScriptsSection, ScriptsPage } from './ScriptsPage';
-import { IllustGlobalPage } from './IllustGlobalPage';
 import { PersonaWeaverPage } from './PersonaWeaverPage';
-import { VoiceStudioPage } from './VoiceStudioPage';
 import { LazyErrorFallback, useLazyState, ViewErrorBoundary } from '../LazyMount';
 
 const loadStarMemoryPage = () => import('./StarMemoryPage');
@@ -203,7 +200,6 @@ function LazyGlobalXingZhuanPage() {
   return <ActionFeedback tone="loading" text="正在载入星撰…" />;
 }
 import { WishPoolPage } from './WishPoolPage';
-import { NotebookView } from '../NotebookView';
 import { AvatarRotationPage, AvatarRotationWorkspace } from './AvatarRotationPage';
 import { MenuHead, MenuOpt, ModelForm, PickRow, Popup, type Opt } from './setupParts';
 import { MoreMenu } from '../Menu';
@@ -3434,6 +3430,18 @@ export function GlobalTabs({
       )}
       {custOpen && <GlobalTabsCustomizeModal onClose={() => setCustOpen(false)} />}
     </>
+  );
+}
+
+/** 全局工具箱 inside the dock (phones / no shell): module tabs and drop-to-import. */
+export function DockGlobal() {
+  const drop = useDropImport();
+  return (
+    <div class="stn-dock-global" {...drop.handlers}>
+      <div class="stn-dock-subtabs"><GlobalTabs /></div>
+      <GlobalToolbox />
+      {drop.dragging !== null && <DropHint count={drop.dragging} />}
+    </div>
   );
 }
 

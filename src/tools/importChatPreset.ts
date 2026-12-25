@@ -35,6 +35,20 @@ export async function importChatPreset(
   const pm = host.getPresetManager('openai');
   const select = document.querySelector<HTMLSelectElement>('#settings_preset_openai');
   if (host.mainApi !== 'openai' || !pm || !select) throw new Error('请先在 API 设置里选择聊天补全。');
+  if (Array.isArray(body.prompts)) {
+    const names = pm.getPresetList().preset_names;
+    const target = resolvePresetName(requested, names);
+    if (Object.hasOwn(names, target)) {
+      const { reviewPresetImport } = await import('../bundled/stitcher');
+      const result = await reviewPresetImport(target, body.prompts);
+      if (result === 'cancel') return false;
+      if (result === 'updated') {
+        onSaved?.(target);
+        return true;
+      }
+      // 整套导入继续走原有连接字段检查和二次覆盖确认。
+    }
+  }
   const fields = connectionFields.filter(key => body[key]);
   if (fields.length) {
     const keep = await chooseText('保留预设里的连接设置？', '包含 ' + fields.join('、') + '。不保留时可以选择移除后导入。', '保留', '不保留', host);

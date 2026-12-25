@@ -12,19 +12,19 @@ import { personaIds, personaName, personaThumb, personaTitle } from '../../st/pe
 import { archiveVersion, setCardTheme, type CardInfo } from '../../tools/cards/cards';
 import { cardGroup, currentGroups, presetGroup, thInstalled } from '../../tools/scripts/th';
 import { illustStudioTab, voiceStudioTab } from '../views';
-import { ApiModelsPage } from './ApiModelsPage';
 import { ApiSearch } from './ApiV5Parts';
 import { AvatarRotationWorkspace } from './AvatarRotationPage';
 import { BackgroundGalleryPanel } from './BackgroundGalleryPanel';
 import { CardLocalNav, CardPickerField, type CardLocalView, type LocalNavigation } from './CardLocalNav';
 import { CardLocalWorkbench, localPresetName } from './CardLocalWorkbench';
-import { PersonaNew } from './GlobalToolbox';
-import { IllustGlobalPage } from './IllustGlobalPage';
+import { lazyView } from '../LazyMount';
+import { ApiModelsPage, IllustGlobalPage, VoiceStudioPage } from './lazyPages';
 import { PluginsPage } from './PluginsPage';
 import { RegexHubSection, SubRegexManagerModal } from './RegexHubSection';
 import { NodeRows, ScriptsMainCard } from './ScriptsPage';
-import { VoiceStudioPage } from './VoiceStudioPage';
 import './cardLocalViews.css';
+
+const PersonaNew = lazyView(async () => (await import('./GlobalToolbox')).PersonaNew);
 
 export function CardLocalPicker({ field, onBack, children }: { field: string; onBack: () => void; children: ComponentChildren }) {
   return <CardPickerField.Provider value={{ field, onBack }}>{children}</CardPickerField.Provider>;

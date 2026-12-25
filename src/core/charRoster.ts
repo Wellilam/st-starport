@@ -7,7 +7,7 @@
  * 5. 多信号在场角色识别（导演指认 `presentCharacters` + 原文/锚点/摘要姓名与别名硬匹配）+ GPT 高权重自然语言锁脸肖像合成。
  */
 import type { AppearanceAnchor } from '../st/st';
-import { splitNaiTags, filterNaiTags, mapNaiTags, appearanceAxes } from './naiTags';
+import { splitNaiTags, filterNaiTags, mapNaiTags, appearanceAxes, remainingAppearanceTag } from './naiTags';
 import { extractDirectorJsonValue } from './directorTransport';
 
 export type CharRosterField = 'fandom' | 'sex' | 'hair' | 'eyes' | 'skin' | 'body' | 'extra' | 'outfit';
@@ -513,6 +513,7 @@ export function composeAdaptiveRosterStaticTags(
   entry: Pick<RosterCharacterEntry, 'fields' | 'rawTags'>,
   formMode: CharacterFormMode,
   dynamicTags = '',
+  nai = false,
 ): string {
   if (formMode === 'normal') {
     return composeRosterStaticTags(entry);
@@ -549,7 +550,7 @@ export function composeAdaptiveRosterStaticTags(
   const dynamicOverridesHair = EXPLICIT_HAIRSTYLE_OVERRIDE_RE.test(dynamicTags);
   // An explicit hairstyle/dye change replaces only the affected hair axes.
   // Apply to both structured fields and raw fallback (including weighted groups).
-  if (formMode === 'outfit_hair') {
+  if (nai && formMode === 'outfit_hair') {
     const changeAxes = new Set<string>();
     mapNaiTags(dynamicTags, tag => {
       for (const axis of appearanceAxes(tag)) if (axis.startsWith('hair-') || axis === 'bangs-style' || axis === 'sidelocks') changeAxes.add(axis);
@@ -560,16 +561,7 @@ export function composeAdaptiveRosterStaticTags(
       changeAxes.add('hair-arrangement');
     }
     if (changeAxes.size) {
-      const adapted = mapNaiTags(composeRosterStaticTags(entry), tag => {
-        const axes = appearanceAxes(tag);
-        if (!axes.some(axis => changeAxes.has(axis))) return tag;
-        // A combined length/color tag can retain the unchanged color at its original weight.
-        if (axes.includes('hair-color') && !changeAxes.has('hair-color')) {
-          const color = extractPrimaryHairColorWord(tag);
-          return color ? color + ' hair' : undefined;
-        }
-        return undefined;
-      });
+      const adapted = mapNaiTags(composeRosterStaticTags(entry), tag => remainingAppearanceTag(tag, changeAxes));
       return splitCommaClean(adapted).join(', ');
     }
   }

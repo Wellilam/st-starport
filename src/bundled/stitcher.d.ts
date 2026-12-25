@@ -1,4 +1,5 @@
 export function ensureBundledStitcherInitialized(): Promise<void>;
+export function reviewPresetImport(name: string, prompts: unknown[]): Promise<'cancel' | 'updated' | 'replace'>;
 export function mountInlineStitcher(
   hostEl: HTMLElement,
   initialMode?: 'manage' | 'manage_preset' | 'manage_wb' | 'preset' | 'worldbook' | 'convert',

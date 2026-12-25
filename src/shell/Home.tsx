@@ -23,7 +23,7 @@ import {
   setCardsFolderMembership,
 } from '../tools/cards/charFolders';
 import { CompanionTakeoverBanner } from '../ui/EmbeddedWorkbenches';
-import { Menu } from '../ui/Menu';
+import { Menu, useAnchoredMenu } from '../ui/Menu';
 import { ctx, settings } from '../st/st';
 import { compact } from './Shell';
 import { Popup } from '../ui/pages/setupParts';
@@ -131,17 +131,7 @@ function useCardImage(it: CharItem, paperGrid: boolean, covers: ShelfCovers) {
 
 /** 「＋ 新建」：新建角色、新建群组收在一个次要按钮里。 */
 function NewMenu() {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => { const t = e.target as Node; if (!ref.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('pointerdown', away, true);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); };
-  }, [open]);
+  const { open, setOpen, ref, menuRef } = useAnchoredMenu();
   const run = (fn: () => void) => () => { setOpen(false); fn(); };
   return (
     <div class="stn-home-new" ref={ref}>

@@ -4,15 +4,16 @@
  * 只看这几个地址，其他请求原样放行；检查本身出错也原样放行，不挡正常使用。
  */
 import { messagesIn, readOk, sameChat, shouldBlockGroupSave, shouldBlockSave, worthChecking, describeSave } from '../core/chatGuard';
-import { ctx, toast } from './st';
+import { ctx } from './st';
 
 let installed = false;
-/** 正在打开、但没读出来的存档（文件名）、角色卡（头像文件名）、群聊（id）。重新读成功后去掉。 */
+/** 单聊在角色自己的目录下，同名文件不能共用保护状态。 */
+const chatKey = (avatar: string, file: string) => JSON.stringify([avatar, file]);
 const failedChats = new Set<string>();
 const failedCards = new Set<string>();
 const failedGroups = new Set<string>();
-/** 上次提示的时间：同一个存档 15 秒内只提示一次 */
-const lastWarned = new Map<string, number>();
+const latestRead = new Map<string, symbol>();
+const warnings = new Map<string, { at: number; handle: unknown }>();
 
 const CHAT_GET = /\/api\/chats\/get(?:[?#]|$)/;
 const CHAR_GET = /\/api\/characters\/get(?:[?#]|$)/;
@@ -23,13 +24,18 @@ const GROUP_SAVE = /\/api\/chats\/group\/save(?:[?#]|$)/;
 type Kind = 'chat' | 'card' | 'group';
 
 /** 这个请求读的是不是正在打开的那个存档 / 那张卡 / 那个群聊（读别的存档的请求，比如存档搜索，不算）。 */
-function isCurrent(kind: Kind, key: string): boolean {
+function currentKey(kind: Kind, body: Record<string, unknown>): string {
   const c = ctx();
-  // 群聊读、存都用聊天的 id（不是群的 id）；酒馆的 getCurrentChatId 在群聊里返回的就是它
-  if (kind === 'group') return !!c.groupId && String(c.getCurrentChatId?.() ?? '') === key;
+  if (kind === 'group') {
+    const id = String(body.id ?? '');
+    return c.groupId && String(c.getCurrentChatId?.() ?? '') === id ? id : '';
+  }
   const ch = c.characters?.[Number(c.characterId)];
-  if (!ch) return false;
-  return kind === 'chat' ? String(ch.chat ?? '') === key : String(ch.avatar ?? '') === key;
+  if (c.groupId || !ch || ch.avatar !== body.avatar_url) return '';
+  if (kind === 'card') return ch.avatar;
+  // 楼层统计、衣柜等允许找不到文件的探测不能设置或清除读档保护。
+  if (body.allow_not_found === true || !body.file_name || body.file_name !== ch.chat) return '';
+  return chatKey(ch.avatar, ch.chat);
 }
 
 function urlOf(input: RequestInfo | URL): string {
@@ -44,91 +50,118 @@ export function installChatGuard(): void {
     const url = urlOf(input);
     const kind: Kind | null = CHAT_GET.test(url) ? 'chat' : CHAR_GET.test(url) ? 'card' : GROUP_GET.test(url) ? 'group' : null;
     if (kind) return watchRead(orig, kind, input, init);
+    let decision: Response | string | null = null;
     try {
-      if (CHAT_SAVE.test(url)) { const r = await checkChatSave(orig, init); if (r) return r; }
-      else if (GROUP_SAVE.test(url)) { const r = await checkGroupSave(orig, init); if (r) return r; }
+      if (CHAT_SAVE.test(url)) decision = await checkChatSave(orig, init);
+      else if (GROUP_SAVE.test(url)) decision = await checkGroupSave(orig, init);
     } catch (e) {
       console.warn('[StarMap] 检查保存请求时出错，照常保存', e);
     }
-    return orig(input, init);
+    if (decision instanceof Response) return decision;
+    const result = await orig(input, init);
+    if (decision && result.ok) clearWarning(decision);
+    return result;
   };
 }
 
 /** 读聊天 / 角色卡 / 群聊：记下正在打开的那个成没成功（返回 200 但内容读不懂也算失败）。 */
 async function watchRead(orig: typeof fetch, kind: Kind, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  let key = '';
+  if (typeof init?.body !== 'string') return orig(input, init);
+  let key: string;
   try {
-    const b = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
-    key = String((kind === 'chat' ? b.file_name : kind === 'card' ? b.avatar_url : b.id) ?? '');
-  } catch { /* 读不到就不记 */ }
-  const track = !!key && isCurrent(kind, key);
+    key = currentKey(kind, JSON.parse(init.body));
+  } catch (error) {
+    console.warn('[StarMap] 无法确定读档目标', error);
+    return orig(input, init);
+  }
+  if (!key) return orig(input, init);
+  const id = kind + ':' + key;
+  const token = Symbol();
+  latestRead.set(id, token);
   const set = kind === 'chat' ? failedChats : kind === 'card' ? failedCards : failedGroups;
-  // 记一笔到控制台：以后有人反馈被拦，能看出是哪一次读取、为什么算失败
-  const fail = (why: string) => { set.add(key); console.warn(`[StarMap] 读取正在打开的${kind === 'card' ? '角色卡' : '聊天'}没成功（${why}），在重新读成功之前会核对这个存档的保存`, key); };
+  // 同一存档并发打开时，旧请求晚到不能推翻后一次的结果。
+  function finish(failure?: string) {
+    if (latestRead.get(id) !== token) return;
+    latestRead.delete(id);
+    if (!failure) { set.delete(key); return; }
+    set.add(key);
+    console.warn(`[StarMap] 读取正在打开的${kind === 'card' ? '角色卡' : '聊天'}没成功（${failure}），保存前将重新核对。`);
+  }
   let res: Response;
   try {
     res = await orig(input, init);
   } catch (e) {
-    if (track) fail(String(e));
+    finish(String(e));
     throw e;
   }
-  if (!track) return res;
-  if (!res.ok) { fail(`HTTP ${res.status}`); return res; }
-  if (kind === 'card') { set.delete(key); return res; }
+  if (latestRead.get(id) !== token) return res;
+  if (!res.ok) { finish(`HTTP ${res.status}`); return res; }
+  if (kind === 'card') { finish(); return res; }
   // 聊天、群聊：内容要能读懂才算读成功（大存档下载到一半断线、代理返回网页时，酒馆也会当成空聊天）
   try {
     const parsed = await res.clone().json();
     // 群聊回空数组可能是文件读坏了：记成可疑，保存时再去磁盘核对（真正的新群聊磁盘上没有，会放行）
-    if (!readOk(parsed) || (kind === 'group' && Array.isArray(parsed) && !parsed.length)) fail('内容读不懂');
-    else set.delete(key);
-  } catch {
-    fail('内容读不懂');
+    if (!readOk(parsed) || (kind === 'group' && Array.isArray(parsed) && !parsed.length)) finish('内容读不懂');
+    else finish();
+  } catch (error) {
+    finish(error instanceof Error ? error.name : '内容读不懂');
   }
   return res;
 }
 
-async function checkChatSave(orig: typeof fetch, init?: RequestInit): Promise<Response | null> {
+async function checkChatSave(orig: typeof fetch, init?: RequestInit): Promise<Response | string | null> {
   const text = await bodyText(init);
   if (!text) return null;
   const body = JSON.parse(text);
   const name = String(body?.file_name ?? '');
   const avatar = String(body?.avatar_url ?? '');
-  const check = { chat: body?.chat, loadFailed: failedChats.has(name) || failedCards.has(avatar) };
-  if (!worthChecking(check)) return null;
+  const key = chatKey(avatar, name);
+  const check = { chat: body?.chat, loadFailed: failedChats.has(key) || failedCards.has(avatar) };
+  if (!worthChecking(check)) return key;
   const disk = await readDisk(orig, '/api/chats/get', { ch_name: body.ch_name, file_name: body.file_name, avatar_url: body.avatar_url });
   // 聊天好好的（读失败的是别的地方对这个存档的读取）：不用再核对了
-  if (sameChat(body.chat, disk)) { failedChats.delete(name); failedCards.delete(avatar); }
-  if (!shouldBlockSave(check, disk)) return null;
-  return blocked(name, String(body?.ch_name ?? ''), messagesIn(disk), describeSave(body.chat).messages);
+  if (!shouldBlockSave(check, disk)) {
+    if (sameChat(body.chat, disk)) { failedChats.delete(key); failedCards.delete(avatar); }
+    return key;
+  }
+  failedChats.add(key);
+  return blocked(key, String(body?.ch_name ?? ''), messagesIn(disk), describeSave(body.chat).messages);
 }
 
-async function checkGroupSave(orig: typeof fetch, init?: RequestInit): Promise<Response | null> {
+async function checkGroupSave(orig: typeof fetch, init?: RequestInit): Promise<Response | string | null> {
   const text = await bodyText(init);
   if (!text) return null;
   const body = JSON.parse(text);
   const id = String(body?.id ?? '');
-  if (!failedGroups.has(id)) return null;
+  const key = 'group:' + id;
+  if (!failedGroups.has(id)) return key;
   const disk = await readDisk(orig, '/api/chats/group/get', { id });
   if (sameChat(body.chat, disk)) failedGroups.delete(id);
-  if (!shouldBlockGroupSave(true, body.chat, disk)) return null;
+  if (!shouldBlockGroupSave(true, body.chat, disk)) return key;
   const group = (ctx().groups ?? []).find((g: { chats?: string[] }) => g.chats?.includes(id));
-  return blocked(id, String(group?.name ?? ''), messagesIn(disk), describeSave(body.chat).messages);
+  return blocked(key, String(group?.name ?? ''), messagesIn(disk), describeSave(body.chat).messages);
 }
 
-/**
- * 拦下这次保存：磁盘上的存档保持原样，告诉酒馆「存好了」（免得它反复报错），
- * 并提示玩家刷新（同一个存档 15 秒内只提示一次；之后每次被拦都会再提示，直到刷新）。
- * 提示可能在首页、别的卡上弹出，所以写明是哪张卡（群聊写群名）的聊天，先说原来的记录还在。
- */
-function blocked(name: string, who: string, onDisk: number | null, saving: number): Response {
-  console.warn(`[StarMap] 拦下了一次会覆盖存档的保存：「${name}」磁盘上有 ${onDisk ?? '?'} 条，要存的有 ${saving} 条（这个存档没有正常读出来）`);
+/** 只撤下这份聊天的提示。不给 toastr.clear 传空句柄，以免清掉其他插件的提示。 */
+function clearWarning(key: string) {
+  const notice = warnings.get(key);
+  if (!notice) return;
+  warnings.delete(key);
+  if (notice.handle) window.toastr?.clear?.(notice.handle, { force: true });
+}
+
+function blocked(key: string, who: string, onDisk: number | null, saving: number): Response {
+  console.warn(`[StarMap] 已暂停保存，磁盘消息数 ${onDisk ?? '无法核对'}，本次消息数 ${saving}。`);
   const now = Date.now();
-  if (now - (lastWarned.get(name) ?? 0) > 15000) {
-    lastWarned.set(name, now);
-    toast('error', '原来的聊天记录还在。现在发的消息不会保存，请先刷新页面，再打开这个聊天。',
-      who ? `「${who}」的聊天没有读出来` : '有一个聊天没有读出来', { timeOut: 0, extendedTimeOut: 0 });
+  const last = warnings.get(key);
+  if (!last || now - last.at > 15000) {
+    clearWarning(key);
+    const reason = onDisk === null ? '暂时无法核对原存档。' : `原存档有 ${onDisk} 条消息，本次有 ${saving} 条，无法确认是同一段聊天。`;
+    const handle = window.toastr?.error?.(reason + '本次未保存。请先复制未保存的内容，再重新打开聊天。',
+      who ? `「${who}」已暂停保存` : '聊天已暂停保存', { closeButton: true, escapeHtml: true, timeOut: 0, extendedTimeOut: 0 });
+    warnings.set(key, { at: now, handle });
   }
-  return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  return new Response(JSON.stringify({ error: 'starport_save_blocked' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
 }
 
 /** 保存请求的正文：一般是字符串；酒馆开了请求压缩时是 gzip，要先解开。 */
@@ -145,8 +178,11 @@ async function bodyText(init?: RequestInit): Promise<string | null> {
 async function readDisk(orig: typeof fetch, url: string, payload: Record<string, unknown>): Promise<unknown> {
   try {
     const res = await orig(url, { method: 'POST', headers: ctx().getRequestHeaders(), cache: 'no-cache', body: JSON.stringify(payload) });
-    return res.ok ? await res.json() : null;
-  } catch {
+    if (res.ok) return await res.json();
+    console.warn('[StarMap] 复核存档失败，HTTP', res.status);
+    return null;
+  } catch (error) {
+    console.warn('[StarMap] 复核存档失败', error instanceof Error ? error.name : '网络异常');
     return null;
   }
 }

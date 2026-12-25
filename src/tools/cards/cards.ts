@@ -997,9 +997,8 @@ export async function importArchive(text: string, mode: 'merge' | 'overwrite'): 
   s.pluginInfo = mergeRecords(s.pluginInfo, inc.pluginInfo ?? {}, mode, (v) => v.updatedAt ?? '');
   s.worldSources = mergeRecords(s.worldSources, inc.worldSources ?? {}, mode, (v) => v.updatedAt ?? '');
   s.themeInfo = mergeRecords(s.themeInfo, inc.themeInfo ?? {}, mode, (v) => v.updatedAt ?? '');
+  if (mode === 'overwrite') void syncStore(true);
   saveSettings();
-  // 覆盖导入：文件里的就是全部，直接写进工具箱自己的存档，不和旧的合并
-  if (mode === 'overwrite') { s.deleted = {}; void syncStore(true); }
   refreshEnv();
   bump();
   toast('success', `已导入 ${Object.keys(inc.cards).length} 张卡的档案（${mode === 'merge' ? '合并' : '覆盖'}）。`, '角色档案');

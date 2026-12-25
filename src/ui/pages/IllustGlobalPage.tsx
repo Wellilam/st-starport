@@ -58,7 +58,6 @@ import {
   findDuplicatePersonaAnchorKeys,
   formatStyleBoundRecipeSummary,
   hasStyleBoundRecipe,
-  ILLUST_WIDE_FIT_OPTIONS,
   isBuiltinDirectorModeId,
   isValidDirectorThinkingId,
   listBonusCategories,
@@ -182,6 +181,7 @@ import { CharacterRosterSection } from '../CharacterRosterSection';
 import { LegacyRosterCard } from '../RosterGalleryStudio';
 import { IllustGalleryPanel } from '../IllustGalleryPanel';
 import { NaiQuotaBar } from '../NaiQuotaBar';
+import { IllustWideFitSelect } from '../IllustWideFitSelect';
 import { SwitchRow, TabStrip, Tag, Toggle } from '../common';
 import { TitleBar } from '../TitleBar';
 import { Section } from './parts';
@@ -3005,21 +3005,7 @@ export function IllustGlobalPage() {
               <span class="stn-field-head">
                 <span class="stn-field-label">宽屏楼层插图排布与填满方式（消除竖图右侧留空）</span>
               </span>
-              <select
-                class="text_pole stn-select"
-                value={cfg.wideFitMode ?? 'compact'}
-                onChange={(e) =>
-                  updateIllustConfig({
-                    wideFitMode: (e.currentTarget as HTMLSelectElement).value as NonNullable<typeof cfg.wideFitMode>,
-                  })
-                }
-              >
-                {ILLUST_WIDE_FIT_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              <IllustWideFitSelect value={cfg.wideFitMode} />
             </label>
 
             {!isGptMode && !(mobile && isNaiMode) && (

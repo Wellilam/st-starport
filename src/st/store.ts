@@ -8,7 +8,7 @@
  */
 import { mergeStores, sameStore, STORE_SECTIONS, type StoreSection, type StoreSnapshot } from '../core/store';
 import { toBase64Utf8 } from '../tools/diag';
-import { ctx, onSaveSettings, settings } from './st';
+import { ctx, onSaveSettings, settings, toast } from './st';
 
 const FILE = 'starmap-tools.json';
 const FORMAT = 'starmap-tools-store';
@@ -111,39 +111,34 @@ function applySnapshot(snap: StoreSnapshot): void {
   settings().deleted = snap.deleted as Record<string, Record<string, string>>;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 async function readFile(): Promise<StoreSnapshot | null> {
-  try {
-    const res = await fetch(`/user/files/${FILE}?t=${Date.now()}`, { cache: 'no-store', signal: deadline() });
-    if (!res.ok) return null;
-    const j = await res.json();
-    if (j?.format !== FORMAT) return null;
-    const illust = j.illust && typeof j.illust === 'object' && Object.keys(j.illust).length > 0 ? j.illust : undefined;
-    const tts = j.tts && typeof j.tts === 'object' && Object.keys(j.tts).length > 0 ? j.tts : undefined;
-    const themeStudioSync = j.themeStudioSync && typeof j.themeStudioSync === 'object' && Object.keys(j.themeStudioSync).length > 0
-      ? j.themeStudioSync
-      : undefined;
-    const personaWeaver = j.personaWeaver && typeof j.personaWeaver === 'object' && Object.keys(j.personaWeaver).length > 0
-      ? j.personaWeaver
-      : undefined;
-    const starMem = j.starMem && typeof j.starMem === 'object' && Object.keys(j.starMem).length > 0
-      ? j.starMem
-      : undefined;
-    const orbit = j.orbit && typeof j.orbit === 'object' && Object.keys(j.orbit).length > 0
-      ? j.orbit
-      : undefined;
-    return {
-      data: j.data ?? {},
-      deleted: j.deleted ?? {},
-      ...(illust ? { illust } : {}),
-      ...(tts ? { tts } : {}),
-      ...(themeStudioSync ? { themeStudioSync } : {}),
-      ...(personaWeaver ? { personaWeaver } : {}),
-      ...(starMem ? { starMem } : {}),
-      ...(orbit ? { orbit } : {}),
-    };
-  } catch {
-    return null;
+  const res = await fetch(`/user/files/${FILE}?t=${Date.now()}`, { cache: 'no-store', signal: deadline() });
+  if (res.status === 404 && !res.redirected) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const j = await res.json();
+  if (j?.format !== FORMAT || (j.version !== undefined && j.version !== 1)) throw new Error('Unsupported store format');
+
+  // 旧文件可以少分类，但不能把无法合并的内容当空档写回。
+  const { data, deleted = {} } = j;
+  for (const [kind, sections] of Object.entries({ data, deleted })) {
+    if (!isRecord(sections)) throw new Error('Invalid store sections');
+    for (const [key, records] of Object.entries(sections)) {
+      if (!STORE_SECTIONS.includes(key as StoreSection) || !isRecord(records)) throw new Error('Invalid store section');
+      for (const value of Object.values(records)) {
+        if (kind === 'data' ? !isRecord(value) : typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
+          throw new Error('Invalid store record');
+        }
+      }
+    }
   }
+  for (const key of ['illust', 'tts', 'themeStudioSync', 'personaWeaver', 'starMem', 'orbit']) {
+    if (j[key] !== undefined && !isRecord(j[key])) throw new Error(`Invalid store setting: ${key}`);
+  }
+  return { ...j, deleted };
 }
 
 async function writeFile(snap: StoreSnapshot): Promise<void> {
@@ -153,22 +148,43 @@ async function writeFile(snap: StoreSnapshot): Promise<void> {
 }
 
 let running: Promise<void> | null = null;
-let again = false;
+let pending = false;
+let overwriteArchive = false;
+const archiveSections = ['cards', 'profiles', 'regexOwners', 'presetInfo', 'pluginInfo', 'worldSources', 'themeInfo'] as const;
 /** What the file held after the last sync; a save that did not touch any of it needs no request. */
 let lastSynced = '';
 
 /**
  * Read the file, merge it with what this page has, keep the result here and write it back.
- * `authoritative`: this page's data replaces the file (after 导入并覆盖).
+ * 覆盖导入仅替换角色档案文件包含的七类，其他记录仍须和远端合并。
  */
 export async function syncStore(authoritative = false): Promise<boolean> {
-  if (running) { again = true; await running; return false; }
+  if (authoritative) {
+    overwriteArchive = true;
+    const deleted = settings().deleted;
+    for (const section of archiveSections) delete deleted[section];
+  }
+  if (running) {
+    pending = true;
+    await running;
+    return false;
+  }
   let changed = false;
   running = (async () => {
+    let replacing = false;
     try {
-      const remote = authoritative ? null : await readFile();
+      const remote = await readFile();
+      // 读完再取本地快照，包含读取期间确认的导入。上传期间的新请求仍排到下一轮。
+      replacing = overwriteArchive;
+      if (replacing) pending = overwriteArchive = false;
       const local = localSnapshot();
       const merged = remote ? mergeStores(local, remote) : local;
+      if (replacing && remote) {
+        for (const section of archiveSections) {
+          merged.data[section] = local.data[section];
+          merged.deleted[section] = local.deleted[section] ?? {};
+        }
+      }
       if (!sameStore(merged, local)) {
         applySnapshot(merged);
         changed = true;
@@ -180,12 +196,18 @@ export async function syncStore(authoritative = false): Promise<boolean> {
       // 和 scheduleSync 比的是本页的快照，所以这里也记本页的（merged 里的 deleted 总是七类都在，和本页的永远不相等）
       lastSynced = syncedSnapshot;
     } catch (e) {
+      if (replacing) overwriteArchive = true;
+      lastSynced = '';
+      toast('warning', '星港设置同步失败，请稍后再保存。');
       console.warn('[StarMap] could not sync starmap-tools.json', e);
     }
   })();
   await running;
   running = null;
-  if (again) { again = false; await syncStore(); }
+  if (pending) {
+    pending = false;
+    await syncStore();
+  }
   return changed;
 }
 

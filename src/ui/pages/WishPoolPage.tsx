@@ -14,11 +14,12 @@ import {
   WISH_CATEGORIES,
   type WishCategory,
   type WishImagePayload,
-  type WishSubmissionPayload,
 } from '../../core/wishPool';
 import { IS_PRIVATE_EDITION } from '../../privateSlot';
 import { APP_NAME, confirmText, settings, toast } from '../../st/st';
+import { copyTextToClipboard } from '../../tools/notebook';
 import {
+  buildWishPayload,
   clearWishHistory,
   collectSafeWishClientEnv,
   compressWishImageFile,
@@ -63,6 +64,15 @@ export function WishPoolPage() {
   const [author, setAuthor] = useState(initialDraft.author);
   const [contact, setContact] = useState(initialDraft.contact);
   const [includeEnv, setIncludeEnv] = useState(initialDraft.includeEnv);
+  // 打开页面时取一次，避免键盘弹出或旋转屏幕后投递内容和预览不一致。
+  const [clientEnv] = useState(collectSafeWishClientEnv);
+  const envText = [
+    `星港 ${clientEnv.starportVersion === 'unknown' ? '版本未知' : clientEnv.starportVersion}`,
+    clientEnv.edition === 'private' ? '私享版' : '公开版',
+    clientEnv.mobile ? '移动端' : '桌面端',
+    clientEnv.viewport === 'unknown' ? '窗口尺寸未知' : clientEnv.viewport,
+    clientEnv.browser === 'Browser' ? '浏览器未知' : clientEnv.browser,
+  ].join(' · ');
   const [images, setImages] = useState<AttachedWishImage[]>([]);
   const [compressing, setCompressing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -76,9 +86,8 @@ export function WishPoolPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    writeWishDraft({ category, title, content, author, contact, includeEnv });
-  }, [category, title, content, author, contact, includeEnv]);
+  const draft = { category, title, content, author, contact, includeEnv };
+  useEffect(() => writeWishDraft(draft), [category, title, content, author, contact, includeEnv]);
 
   const catMeta = getWishCategoryMeta(category);
   const history = readWishHistory();
@@ -136,23 +145,6 @@ export function WishPoolPage() {
     }
   };
 
-  const buildPayload = (): WishSubmissionPayload => ({
-    category,
-    title: title.trim(),
-    content: content.trim(),
-    author: author.trim(),
-    contact: contact.trim(),
-    images: images.map(({ name, mime, base64, width, height, sizeBytes }) => ({
-      name,
-      mime,
-      base64,
-      width,
-      height,
-      sizeBytes,
-    })),
-    ...(includeEnv ? { clientEnv: collectSafeWishClientEnv() } : {}),
-  });
-
   const resetFormAfterSend = (sentTitle: string, wishId: string) => {
     setTitle('');
     setContent('');
@@ -162,7 +154,7 @@ export function WishPoolPage() {
 
   const onSubmitCloud = async () => {
     if (submitting || compressing) return;
-    const payload = buildPayload();
+    const payload = buildWishPayload(draft, images, clientEnv);
     if (!payload.content && payload.images.length === 0) {
       toast('warning', '请先写点内容或附上一张截图再投递哦');
       return;
@@ -182,7 +174,7 @@ export function WishPoolPage() {
 
   const onExportZip = () => {
     try {
-      const payload = buildPayload();
+      const payload = buildWishPayload(draft, images, clientEnv);
       const res = exportWishAsOfflineZipDownload(payload);
       toast('success', `已打包下载「${res.zipFileName}」`);
     } catch (e) {
@@ -357,12 +349,19 @@ export function WishPoolPage() {
         </div>
 
         </details>
-        <div class="stn-switch-row">
-          <div class="stn-switch-text">
-            <span>附带基础环境信息</span>
-            <small>仅发送版本号、屏幕尺寸和浏览器类型</small>
+        <div class="stn-field">
+          <div class="stn-switch-row">
+            <div class="stn-switch-text">
+              <span>附带基础环境信息</span>
+              <small>{includeEnv ? '投递和 ZIP 都会附带以下信息' : '仅供本机查看和复制，投递和 ZIP 均不附带'}</small>
+            </div>
+            <Toggle title="附带基础环境信息" checked={includeEnv} onChange={setIncludeEnv} disabled={submitting} />
           </div>
-          <Toggle checked={includeEnv} onChange={setIncludeEnv} />
+          <div class="stn-field-head">
+            <small style={{ fontVariantNumeric: 'tabular-nums', textWrap: 'balance', wordBreak: 'keep-all', overflowWrap: 'anywhere', userSelect: 'text' }}>{envText}</small>
+            <button type="button" class="stn-btn stn-btn-small stn-btn-ghost" data-stn-intent="copy"
+              onClick={() => { void copyTextToClipboard(envText, '已复制环境信息'); }}>复制环境信息</button>
+          </div>
         </div>
 
         <small class="stm-wish-note"><i class="fa-solid fa-pen-to-square" /> 草稿自动保存在本机，投递后作者可见</small>

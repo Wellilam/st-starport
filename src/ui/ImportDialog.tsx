@@ -21,12 +21,15 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { normalizeUrl } from '../core/cards';
 import { charaFileName, ctx, loaded, settings, stModule, toast } from '../st/st';
 import { setStGlobalWorldBook } from '../st/worldInfoGlobal';
-import { skipWorldPrompt, setCardTheme, setRecommendedPreset, switchPreset, updateRecord, worldNames, archiveVersion } from '../tools/cards/cards';
+import { skipWorldPrompt, setCardTheme, setRecommendedPreset, switchPreset, updateRecord, worldNames, archiveVersion, thumbnailUrl, ensureFullCharacter } from '../tools/cards/cards';
 import { KIND_LABEL, KIND_TAB, markSameName, prepareImport, runImport, type ImportItem } from '../tools/importer';
 import { updateSource } from '../tools/sources';
 import { refreshStatus } from '../shell/EnvStatus';
 import { importCharacterUrl, lastChatText, listCharacters } from '../shell/characters';
-import { CheckRow } from './common';
+import { CheckRow, SegmentChoices } from './common';
+import { previewCardUpdate } from '../tools/importCardUpdate';
+import { exportCharacterCard } from '../st/charActions';
+import { chooseUpdates } from './ImportUpdates';
 import { TitleBar } from './TitleBar';
 import { syncThemeCatalogue, useStTheme } from '../look/look';
 import { setGlobalTab, sheetOpen } from './views';
@@ -88,7 +91,7 @@ async function addFiles(files: File[]): Promise<void> {
       ...(p.forTheme === it.forTheme ? { activate: p.activate } : {}),
       ...(p.dupOf === it.dupOf ? { skip: p.skip } : {}),
       ...(p.toCard !== undefined && it.toCard !== undefined ? { toCard: p.toCard } : {}),
-      ...(p.sameName ? { replace: p.replace } : {}),
+      ...(p.sameName ? { replace: p.replace, selective: p.selective, cardUpdate: p.cardUpdate } : {}),
     };
   });
 }
@@ -343,21 +346,52 @@ function Item({ it, onChange, cardName, nested, children }: {
   );
 }
 
-/** 酒馆里已经有同名的卡：默认更新它（聊天记录都保留），不勾就另存一张。有好几张同名的，选更新哪一张。 */
+/** 已选内容留在本次导入草稿中。切换目标或方式后必须重新对比。 */
 function SameName({ it, onChange }: { it: ImportItem; onChange: (patch: Partial<ImportItem>) => void }) {
   const list = it.sameName!;
+  const [reading, setReading] = useState(false);
+  const thumb = useThumb(it);
+  const compare = async () => {
+    const avatar = it.replace!;
+    setReading(true);
+    try {
+      const update = await previewCardUpdate(it.file, avatar);
+      const selected = await chooseUpdates({
+        title: '按项更新角色卡', target: avatar, rows: update.rows,
+        hint: '只改勾选项。保留聊天、收藏、正则、脚本及外部世界书。备选开场白和卡内书只追加新增内容。',
+        images: thumb ? [thumbnailUrl(avatar), thumb] : undefined,
+        selected: it.cardUpdate?.original === update.original ? it.cardUpdate.selected : undefined,
+        backup: () => exportCharacterCard(avatar, 'png'), action: '选好',
+      });
+      if (selected instanceof Set) onChange({ cardUpdate: { ...update, selected } });
+    } catch (error) { toast('error', '无法对比角色卡，' + String(error)); }
+    finally { setReading(false); }
+  };
   return (
     <div class="stn-imp-alert">
       <i class="fa-solid fa-circle-exclamation" />
       <div>
         <p>酒馆里已经有「{it.card?.name}」了</p>
-        <CheckRow label="更新原来那张卡" detail="聊天记录都保留。你在酒馆里改过的卡内容会被新卡盖掉。不勾就另存一张。"
-          checked={!!it.replace} onChange={(v) => onChange({ replace: v ? list[0].avatar : '' })} />
-        {it.replace && list.length > 1 && (
-          <select data-stn-part="field" class="text_pole stn-input stn-imp-which" aria-label="更新哪一张" value={it.replace} onChange={(e) => onChange({ replace: (e.currentTarget as HTMLSelectElement).value })}>
-            {list.map((c) => <option key={c.avatar} value={c.avatar}>{c.label || c.avatar}</option>)}
-          </select>
-        )}
+        <div class="stm-update-mode">
+          <SegmentChoices label="同名角色卡处理方式" options={[['new', '另存新卡'], ['parts', '按项更新'], ['all', '整卡替换']] as const}
+            value={!it.replace ? 'new' : it.selective ? 'parts' : 'all'}
+            onSelect={mode => {
+              const replace = mode === 'new' ? '' : it.replace || list[0].avatar;
+              if (it.replace !== replace || !!it.selective !== (mode === 'parts')) onChange({ replace, selective: mode === 'parts', cardUpdate: undefined });
+            }} />
+          {it.replace && list.length > 1 && (
+            <select data-stn-part="field" class="text_pole stn-input stn-imp-which" aria-label="更新哪一张" value={it.replace} onChange={e => onChange({ replace: e.currentTarget.value, cardUpdate: undefined })}>
+              {list.map(c => <option key={c.avatar} value={c.avatar}>{[c.avatar, c.label].filter(Boolean).join(' · ')}</option>)}
+            </select>
+          )}
+          {it.selective && <>
+            <button type="button" class="stn-btn stn-btn-small" disabled={reading} onClick={compare}>
+              {reading ? '正在读取…' : it.cardUpdate ? `已选 ${it.cardUpdate.selected.size} 项 · 重新对比` : '对比并选择更新项'}
+            </button>
+            <small>导入时只写所选内容。同批文件单独导入，保留原有绑定。</small>
+          </>}
+          {it.replace && !it.selective && <small>保留聊天记录，整张卡的内容和封面会被新版覆盖。</small>}
+        </div>
       </div>
     </div>
   );
@@ -405,8 +439,11 @@ export function ImportDialog() {
   const usable = items.filter((i) => i.kind !== 'unknown' && i.kind !== 'nai_image' && !i.skip);
   const naiItems = items.filter((i) => i.kind === 'nai_image' && !i.skip);
   const theCard = items.filter((i) => i.kind === 'character' && !i.skip);
-  const cardName = theCard.length === 1 ? theCard[0].card?.name : undefined;
-  const set = (it: ImportItem, patch: Partial<ImportItem>) => { draft.value = items.map((x) => (x === it ? { ...x, ...patch } : x)); };
+  const cardName = theCard.length === 1 && !theCard[0].selective ? theCard[0].card?.name : undefined;
+  const incomplete = theCard.some(i => i.selective && !i.cardUpdate?.selected.size);
+  const set = (it: ImportItem, patch: Partial<ImportItem>) => {
+    if (draft.value?.includes(it)) draft.value = draft.value.map(x => x === it ? { ...x, ...patch } : x);
+  };
   // 一起发布的：一张卡 + 和它有关的文件（绑上去的世界书 / 预设、重复的 JSON、卡里自带的那本世界书）
   const main = theCard.length === 1 && theCard[0].card ? theCard[0] : null;
   const related = (it: ImportItem) => it !== main && (it.toCard !== undefined || (!!it.dupOf && (it.kind === 'character' ? it.card?.name === main?.card?.name : true)));
@@ -417,13 +454,24 @@ export function ImportDialog() {
   const go = async () => {
     setBusy(true);
     try {
-      const script = usable.some((i) => i.replace) ? await stModule('/script.js') : null;
+      const script = usable.some((i) => i.replace && !i.selective) ? await stModule('/script.js') : null;
+      const start = ctx();
+      const startAvatar = start.characters?.[start.characterId]?.avatar;
+      const startChat = start.getCurrentChatId?.();
+      const startGroup = start.groupId;
+      const loadStarted = script?.watchChatLoads?.();
+      const sameChat = () => {
+        const current = ctx();
+        return !loadStarted?.() && current.groupId === startGroup &&
+          current.characters?.[current.characterId]?.avatar === startAvatar && current.getCurrentChatId?.() === startChat;
+      };
+      let reopen: string | undefined;
       const done = await runImport(usable.map((it) => ({ ...it, ...src })), {
         worldNames,
+        ensureFullCharacter,
         characterAvatars: () => (ctx().characters ?? []).map((c: { avatar: string }) => c.avatar),
         switchPreset,
         setWorldGlobal: async (n) => { await setStGlobalWorldBook(n, true); },
-        openCharacter: async (avatar) => { const i = characterIndex(ctx(), avatar); if (i >= 0) await ctx().selectCharacterById(i); },
         onThemeImported: (name, importedAt) => updateSource('theme', name, { importedAt }),
         saveSource: (kind, name, rec) => updateSource(kind, name, { author: rec.author, links: rec.links, notes: rec.notes }),
         saveCardRecord: (avatar, rec) => {
@@ -469,17 +517,22 @@ export function ImportDialog() {
           if (typeof script?.processDroppedFiles !== 'function') return Promise.reject(new Error('没找到酒馆的替换角色卡功能'));
           const c = ctx();
           const old = (c.characters ?? []).find((x: { avatar: string }) => x.avatar === avatar);
+          if (!old || old.shallow) return Promise.reject(new Error('无法确认原卡的聊天和收藏，已停止替换。'));
           // 新卡文件会把「上次打开的聊天」换成一段不存在的新聊天、把置顶换成卡作者的，这两样是玩家自己的，换完写回去
           const keep = { chat: old?.chat, fav: old?.fav, data: { extensions: { fav: old?.data?.extensions?.fav ?? old?.fav } } };
-          // 正在聊的就是这张卡：和酒馆自己替换卡一样，换完重新打开这段聊天
-          const open = c.characters?.[c.characterId]?.avatar === avatar ? c.characters[c.characterId].chat : null;
+          const restoreChat = () => {
+            const current = ctx();
+            return current.characters?.[current.characterId]?.avatar !== avatar || sameChat();
+          };
           return script.processDroppedFiles([file], new Map([[file, avatar]])).then(async () => {
-            if (keep.chat) {
-              const res = await fetch('/api/characters/merge-attributes', { method: 'POST', headers: c.getRequestHeaders(), body: characterMergeBody(avatar, keep.data, { fav: keep.fav }, keep.chat) });
+            const chat = restoreChat() ? keep.chat : undefined;
+            if (chat || keep.data.extensions.fav !== undefined) {
+              const res = await fetch('/api/characters/merge-attributes', { method: 'POST', headers: c.getRequestHeaders(), body: characterMergeBody(avatar, keep.data, { fav: keep.fav }, chat) });
+              if (!res.ok) throw new Error('整卡已替换，聊天和收藏未能恢复，请核对原卡备份。');
               const now = (ctx().characters ?? []).find((x: { avatar: string }) => x.avatar === avatar);
-              if (res.ok && now) { now.chat = keep.chat; now.fav = keep.fav; now.data ??= {}; now.data.extensions = { ...now.data.extensions, fav: keep.data.extensions.fav }; }
+              if (now) { if (chat && restoreChat()) now.chat = chat; now.fav = keep.fav; now.data ??= {}; now.data.extensions = { ...now.data.extensions, fav: keep.data.extensions.fav }; }
             }
-            if (open && typeof script.openCharacterChat === 'function') await script.openCharacterChat(open);
+            if (!startGroup && startAvatar === avatar && chat === startChat) reopen = chat;
           });
         },
         skipWorldPrompt: settings().autoImportWorld ? skipWorldPrompt : undefined,
@@ -492,6 +545,14 @@ export function ImportDialog() {
           setRecommendedPreset(avatar, ch?.name ?? avatar, preset);
         },
       });
+      // openCharacterChat 作用于当前角色。整批结束后只在用户仍停留在原聊天时导航一次。
+      if (!script || sameChat()) {
+        const activate = [...done].reverse().find(({ item, name }) => name && item.kind === 'character' && item.activate)?.name;
+        if (activate && (!reopen || activate !== startAvatar)) {
+          const i = characterIndex(ctx(), activate);
+          if (i >= 0) void ctx().selectCharacterById(i);
+        } else if (reopen) await script?.openCharacterChat?.(reopen);
+      }
       for(const {item,name,failed} of done){
         if(!name || failed || ['__proto__','prototype','constructor'].includes(name))continue;
         const groups=groupsOf(item.file);
@@ -514,6 +575,8 @@ export function ImportDialog() {
       if (usable.some((i) => i.kind === 'theme')) void syncThemeCatalogue();
       refreshStatus();
       closeImport();
+    } catch (error) {
+      toast('error', '导入未完成，请检查已导入的文件。' + String(error));
     } finally {
       setBusy(false);
     }
@@ -543,7 +606,7 @@ export function ImportDialog() {
           <small class="stn-muted">
             {!usable.length && naiItems.length > 0
               ? '检测到 NovelAI 生图原图：可一键提取画师串预设、角色外貌锚点或同步采样参数。'
-              : '用的是酒馆自己的导入。预设、世界书重名时，酒馆会问要不要覆盖。'}
+              : incomplete ? '请先选择角色卡更新项。' : '同名预设可逐项对比，重名世界书会询问是否覆盖。'}
           </small>
           <button type="button" class="stn-btn" disabled={busy} onClick={closeImport}>取消</button>
           {!usable.length && naiItems.length > 0 ? (
@@ -559,7 +622,7 @@ export function ImportDialog() {
               解析这张 NAI 原图
             </button>
           ) : (
-            <button data-stn-intent="import" type="button" class="stn-btn stn-btn-primary" disabled={busy || !usable.length} onClick={go}>{busy ? '正在导入…' : `导入 ${usable.length} 个`}</button>
+            <button data-stn-intent="import" type="button" class="stn-btn stn-btn-primary" disabled={busy || !usable.length || incomplete} onClick={go}>{busy ? '正在导入…' : `导入 ${usable.length} 个`}</button>
           )}
         </footer>
       </section>

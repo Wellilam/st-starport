@@ -9,7 +9,6 @@ import { naiReady } from '../core/naiTransport';
  */
 import { useEffect, useState } from 'preact/hooks';
 import {
-  ILLUST_WIDE_FIT_OPTIONS,
   isStoryChatMessage,
   listDirectorModeOptions,
   NAI_MODELS,
@@ -55,6 +54,7 @@ import {
 import { CharacterRosterSection } from './CharacterRosterSection';
 import { IllustGalleryPanel } from './IllustGalleryPanel';
 import { NaiQuotaBar } from './NaiQuotaBar';
+import { IllustWideFitSelect } from './IllustWideFitSelect';
 import { Empty, Tag, TextField, Toggle } from './common';
 import { personaTick, watchPersonas } from './pages/parts';
 import { ILLUSTRATION_NAME } from '../core/name';
@@ -687,21 +687,7 @@ export function IllustChatView({ draft, initialTab = 'draw' }: { draft: DrawDraf
                     </div>
                     <label class="stn-field" style={{ marginTop: '4px', marginBottom: 0 }}>
                       <span class="stn-field-label">宽屏插图排布 / 填满方式</span>
-                      <select
-                        class="text_pole stn-select"
-                        value={cfg.wideFitMode ?? 'compact'}
-                        onChange={(e) =>
-                          updateIllustConfig({
-                            wideFitMode: (e.currentTarget as HTMLSelectElement).value as NonNullable<typeof cfg.wideFitMode>,
-                          })
-                        }
-                      >
-                        {ILLUST_WIDE_FIT_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+                      <IllustWideFitSelect value={cfg.wideFitMode} />
                     </label>
                   </div>
                 </div>

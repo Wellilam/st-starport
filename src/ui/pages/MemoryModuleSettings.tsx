@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import type { StarMemConfig, StarMemPresetInspection, StarMemSeamPlacement } from '../../core/starmem';
 import { placementKeys, placementNames, type ModuleSlot, type PlacementKey } from '../../core/starmemPlacement';
 import { updateStarMemConfig } from '../../tools/starmem/engine';
+import { Toggle } from '../common';
 import { MemoryIcon } from './MemoryLesson';
 import { StarMemNumInput } from './StarMemNumInput';
 
@@ -88,12 +89,10 @@ export function MemoryModuleSettings({cfg, placement, seam}: {
               onClick={()=>setEditing(editing===key?null:key)}>{label}<MemoryIcon name="right"/></button>
               : <small>{!enabled ? paused?'已暂停':'不发送' : locked?'按宏位置':'聊天记录前'}</small>)}
             {key==='knowing' ? <small>常开</small> :
-              <label class="stn-switch"><input data-stn-part="switch" type="checkbox" role="switch" aria-label={name}
-                disabled={paused} checked={enabled} onChange={e=>{
-                  const send=e.currentTarget.checked;
-                  if (editing===key) setEditing(null);
-                  updateStarMemConfig(p=>({...p,moduleSend:{...p.moduleSend,[key]:send}}),{flush:true});
-                }}/><span data-stn-part="switch-track"/></label>}
+              <Toggle title={name} disabled={paused} checked={enabled} onChange={send=>{
+                if (editing===key) setEditing(null);
+                updateStarMemConfig(p=>({...p,moduleSend:{...p.moduleSend,[key]:send}}),{flush:true});
+              }}/>}
           </div>
           {adjustable && editing===key && <div data-stn-part="options" class="mem-position-list" role="group" aria-label={name+'的位置'}>
             {choices.map(([position,title,hint])=><button data-stn-part="option" key={position} type="button" aria-pressed={slot.position===position}

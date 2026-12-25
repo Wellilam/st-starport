@@ -68,9 +68,11 @@ export function filterNaiTags(raw: string, keep: (tag: string) => boolean): stri
 
 const key = (tag: string) => tag.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
 const COLORS = '(?:black|white|silver|grey|gray|blond|blonde|golden|gold|yellow|brown|red|orange|pink|purple|violet|blue|green|teal|cyan|aqua|amber|hazel|chestnut|auburn|platinum|multicolored|gradient)';
-const colorHair = new RegExp('^(?:(?:pure|light|dark|pale|deep|bright|natural) )?' + COLORS + '(?: (?:very )?(?:long|short|medium))? hair$');
-const lengthColorHair = new RegExp('^(?:very |extremely )?(?:short|long|medium|waist-length|hip-length|ankle-length|shoulder-length) ' + COLORS + ' hair$');
-const colorLengthHair = new RegExp('^' + COLORS + ' (?:very )?(?:long|short|medium) hair$');
+const hairColor = '(?:(?:pure|light|dark|pale|deep|bright|natural) )?' + COLORS;
+const hairLength = '(?:very |extremely )?(?:short|long|medium|waist-length|hip-length|ankle-length|shoulder-length)';
+const colorHair = new RegExp('^' + hairColor + ' hair$');
+const lengthColorHair = new RegExp('^(?<length>' + hairLength + ') (?<color>' + hairColor + ') hair$');
+const colorLengthHair = new RegExp('^(?<color>' + hairColor + ') (?<length>' + hairLength + ') hair$');
 const colorEyes = new RegExp('^(?:(?:light|dark|pale|deep|bright|pure) )?' + COLORS + ' eyes$');
 
 /** Narrow conflict axes, not a substring blacklist: dynamic eye expressions,
@@ -78,8 +80,9 @@ const colorEyes = new RegExp('^(?:(?:light|dark|pale|deep|bright|pure) )?' + COL
 export function appearanceAxes(raw: string): string[] {
   const t = key(raw);
   const axes: string[] = [];
-  if (colorHair.test(t) || lengthColorHair.test(t) || /^(?:two-tone|multicolored|gradient|streaked) hair$/.test(t)) axes.push('hair-color');
-  if (lengthColorHair.test(t) || colorLengthHair.test(t) || /^(?:(?:very |extremely |flowing )?(?:short|long|medium)(?: length)?|(?:waist|hip|ankle|shoulder)[ -]length(?: long)?|floor-length) hair$/.test(t) ||
+  if (lengthColorHair.test(t) || colorLengthHair.test(t)) return ['hair-color', 'hair-length'];
+  if (colorHair.test(t) || /^(?:two-tone|multicolored|gradient|streaked) hair$/.test(t)) axes.push('hair-color');
+  if (/^(?:(?:very |extremely |flowing )?(?:short|long|medium)(?: length)?|(?:waist|hip|ankle|shoulder)[ -]length(?: long)?|floor-length) hair$/.test(t) ||
       /^(?:bald|shaved head|buzz cut|pixie cut|bob cut)$/.test(t)) axes.push('hair-length');
   if (/^(?:half crown braid|crown braid|twin braids|single braid|braid|braided hair|french braid|side braid)$/.test(t)) axes.push('hair-braid');
   if (/^(?:twintails|(?:high |low |side )?ponytail|hair bun|single bun|double bun)$/.test(t)) axes.push('hair-tie');
@@ -95,6 +98,21 @@ export function appearanceAxes(raw: string): string[] {
   return axes;
 }
 
+/** 染发和剪发可分别发生。只移除冲突部分，让外层权重继续作用于保留的特征。 */
+export function remainingAppearanceTag(tag: string, replaced: Set<string>): string | undefined {
+  const axes = appearanceAxes(tag);
+  if (!axes.some(axis => replaced.has(axis))) return tag;
+  if (axes.length === 1 || axes.every(axis => replaced.has(axis))) return undefined;
+  const t = key(tag);
+  const { length, color } = (t.match(lengthColorHair) ?? t.match(colorLengthHair))!.groups!;
+  return (replaced.has('hair-color') ? length : color) + ' hair';
+}
+
+function positiveLeaves(unit: TagUnit): string[] {
+  if (unit.open?.startsWith('-')) return [];
+  return unit.children ? unit.children.flatMap(positiveLeaves) : [unit.text];
+}
+
 function equivalentKey(raw: string): string {
   return key(raw).replace(/\bhair (?:bows?|ribbons?)$/, 'hair ribbon')
     .replace(/^(?:droopy|downturned) eyes$/, 'tareme');
@@ -103,11 +121,10 @@ function equivalentKey(raw: string): string {
 /** Fixed tags win even over differently weighted director duplicates. Preserve
  * the user's full scopes; prune individual leaves of generated weight groups. */
 export function removeLockedNaiTags(dynamic: string, fixed: string, normalForm: boolean): string {
-  const fixedTags = readUnits(fixed).flatMap(leaves);
-  const keys = new Set(fixedTags.map(equivalentKey));
-  const axes = new Set(fixedTags.flatMap(appearanceAxes));
-  return filterNaiTags(dynamic, tag => !keys.has(equivalentKey(tag)) &&
-    (!normalForm || !appearanceAxes(tag).some(axis => axes.has(axis))));
+  const units = readUnits(fixed);
+  const keys = new Set(units.flatMap(leaves).map(equivalentKey));
+  const axes = new Set(normalForm ? units.flatMap(positiveLeaves).flatMap(appearanceAxes) : []);
+  return mapNaiTags(dynamic, tag => keys.has(equivalentKey(tag)) ? undefined : axes.size ? remainingAppearanceTag(tag, axes) : tag);
 }
 
 /** Global layers may contain both a deliberate weighted style group and its

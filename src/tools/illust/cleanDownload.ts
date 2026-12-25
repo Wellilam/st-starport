@@ -7,7 +7,6 @@
  */
 
 import { originalImageName, sanitizeDownloadStem } from '../../core/downloadName';
-import { stripPngMetadataChunks, wipeStealthFromRgbaInPlace } from '../../core/naiMeta';
 import { saveSingleBlob } from '../../st/saveFile';
 import { toast } from '../../st/st';
 
@@ -73,6 +72,7 @@ async function loadDrawableImage(source: string | Blob): Promise<{
  * 将图片源洗净为不含任何文件头元数据与 Alpha/RGB 隐写水印的纯净无损 PNG Blob。
  */
 export async function stripImageMetadataToCleanPngBlob(source: string | Blob): Promise<Blob> {
+  const { stripPngMetadataChunks, wipeStealthFromRgbaInPlace } = await import('../../core/naiMeta');
   const loaded = await loadDrawableImage(source);
   try {
     const { width, height } = loaded;

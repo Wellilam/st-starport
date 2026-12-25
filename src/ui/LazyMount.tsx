@@ -1,6 +1,6 @@
 import { Component, type ComponentChildren, type ComponentType } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
-import { RetryButton } from './common';
+import { ActionFeedback, RetryButton } from './common';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const resolvedCache = new Map<() => Promise<{ default: ComponentType<any> }>, ComponentType<any>>();
@@ -62,6 +62,17 @@ export function useLazyState<P = Record<string, never>>(
   }, []);
 
   return { Comp, error, retry };
+}
+
+/** 在模块顶层创建，保持加载器和已载入组件的身份稳定。 */
+export function lazyView<P>(load: () => Promise<(props: P) => preact.JSX.Element>) {
+  const loader = async () => ({ default: await load() });
+  return function LazyView(props: P & object) {
+    const { Comp, error, retry } = useLazyState<P>(true, loader);
+    if (Comp) return <Comp {...props} />;
+    if (error) return <LazyErrorFallback detail={error} onRetry={retry} />;
+    return <ActionFeedback tone="loading" text="正在载入…" />;
+  };
 }
 
 /**

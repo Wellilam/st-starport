@@ -11,7 +11,7 @@ import { paperRules } from './scripts/paperRules';
 import { paperGrain } from './scripts/paperGrain';
 
 const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
-const isPublicEdition = env?.STARMAP_EDITION === 'public';
+const isPublicEdition = env?.STARMAP_EDITION === 'public' || ('starportEdition' in pkg && pkg.starportEdition === 'public');
 // swap-dist writes this version after Vite runs. The manifest on disk may
 // still point at the previous release during the build.
 const buildVersion = (env?.STARMAP_PUBLIC_VERSION || pkg.version).trim();

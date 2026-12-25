@@ -8,7 +8,7 @@ import { globalValue, heldByCard, presetModel, setCardItem, setGlobalModel, setP
 import { stModelList, currentModel, modelsApply, presetBindsConnection, sameModel, withoutModelGuard, type ModelChoice } from '../../tools/model';
 import { apiLiveTick, apiModelHistory, ensureApiVaultLoaded, getActiveApiEntry, getLiveApiState, matchesLiveConnection, probeChatConfiguration } from '../../tools/studio/apiVault';
 import { getApiSourceMeta, getAvailableApiSources } from '../../tools/studio/apiSources';
-import { MvuApiConfigCard } from '../MvuApiConfigCard';
+import { MvuApiConfigCard } from './lazyPages';
 import { openNativeDrawerFromSheet } from '../../shell/drawers';
 import { requestedModelsTab } from '../views';
 import { ApiVaultSection } from './ApiVaultSection';

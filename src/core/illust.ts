@@ -1653,7 +1653,7 @@ export function validateAndAssemblePrompts(opts: {
         (role === 'char' ? opts.charName : opts.userName) || role,
       );
       const adapted = tempEntry
-        ? cleanSlot(composeAdaptiveRosterStaticTags(tempEntry, formMode, rawDyn))
+        ? cleanSlot(composeAdaptiveRosterStaticTags(tempEntry, formMode, rawDyn, backend === 'novelai'))
         : [];
       if (
         formMode !== 'chibi' ||
@@ -1853,7 +1853,7 @@ export function validateAndAssemblePrompts(opts: {
       (isMainChar && charHasInnateHorns);
     if (entryHasHorns) anyActorHasInnateHorns = true;
     const rawActorDyn = entryHasHorns ? rawActorDynOrig : sanitizeHumanDynamicHornTriggers(rawActorDynOrig);
-    const staticRaw = composeAdaptiveRosterStaticTags(sc.entry, formMode, rawActorDyn);
+    const staticRaw = composeAdaptiveRosterStaticTags(sc.entry, formMode, rawActorDyn, backend === 'novelai');
     const facelessObserver = isFacelessObserverTags(rawActorDyn);
     const allowObserverHair = /\bhair\b/i.test(rawActorDyn);
     const rawStaticPart = cleanSlot(staticRaw);

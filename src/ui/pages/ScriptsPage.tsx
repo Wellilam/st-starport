@@ -62,6 +62,7 @@ import {
   type GroupOption,
   type RspToggleFeedback,
   RspBatchCheck,
+  RspSortPair,
 } from './rspShared';
 
 const KIND_TITLE = (g: ThGroup) =>
@@ -506,26 +507,9 @@ function ScriptCompactRow({
         {sub && <div class="stm-rsp-row-sub">{sub}</div>}
       </div>
       {batchMode ? (
-        <span class="stm-rsp-sort-pair">
-          <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool"
-            type="button"
-            class="stm-rsp-sort-btn"
-            aria-label="上移"
-            disabled={busy || !group.editable || siblingIdx <= 0}
-            onClick={() => onMove(-1)}
-          >
-            ↑
-          </button>
-          <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool"
-            type="button"
-            class="stm-rsp-sort-btn"
-            aria-label="下移"
-            disabled={busy || !group.editable || siblingIdx >= siblingTotal - 1}
-            onClick={() => onMove(1)}
-          >
-            ↓
-          </button>
-        </span>
+        <RspSortPair upDisabled={busy || !group.editable || siblingIdx <= 0}
+          downDisabled={busy || !group.editable || siblingIdx >= siblingTotal - 1}
+          onMove={onMove} />
       ) : (
         <Toggle
           checked={change?.checked ?? script.enabled}

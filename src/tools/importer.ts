@@ -6,6 +6,7 @@ import { groupsOf } from '../core/archiveGroups';
  * 插件用 Git 链接安装，走酒馆自己的安装流程（会先弹酒馆的第三方插件提醒）。
  */
 import { importChatPreset } from './importChatPreset';
+import { applyCardUpdate, type CardUpdate } from './importCardUpdate';
 import { ctx, loaded, toast } from '../st/st';
 import { confirmedWorldImport } from './worldImport';
 import { refreshEnv } from './env/env';
@@ -105,18 +106,21 @@ export interface ImportItem {
   sameName?: { avatar: string; label: string }[];
   /** Character cards: update this card in ST with the file (ST's own Replace: chats stay). Empty: add a new card. */
   replace?: string;
+  selective?: boolean;
+  cardUpdate?: CardUpdate;
   /** NovelAI / AI 生图原图：识别到的画师串、角色分区与采样参数。 */
   naiMeta?: ParsedAiImageMeta;
 }
 
-/** 酒馆里已经有同名的卡：默认更新最近聊过的那张（聊天记录都在它上面）。`existing` 要按最近聊天排好。 */
+/** 单张同名卡先选更新项，多张同名卡不替玩家挑选写入目标。 */
 export function markSameName(items: ImportItem[], existing: { avatar: string; name: string; label: string }[]): ImportItem[] {
   for (const it of items) {
     if (it.kind !== 'character' || !it.card) continue;
     const same = existing.filter((e) => e.name === it.card!.name).map(({ avatar, label }) => ({ avatar, label }));
     if (!same.length) continue;
     it.sameName = same;
-    it.replace = same[0].avatar;
+    it.replace = same.length === 1 ? same[0].avatar : '';
+    it.selective = !!it.replace;
   }
   return items;
 }
@@ -279,7 +283,6 @@ export async function runImport(items: ImportItem[], hooks: {
   characterAvatars: () => string[];
   switchPreset: (n: string) => Promise<unknown>;
   setWorldGlobal: (n: string) => Promise<void>;
-  openCharacter: (avatar: string) => Promise<void>;
   saveSource: (kind: 'preset' | 'world' | 'theme', name: string, rec: { author: string; links: { label: string; url: string }[]; notes: string }) => void;
   saveCardRecord: (avatar: string, rec: { links: { label: string; url: string }[]; notes: string }) => void;
   /** `extra`: the card already carries a book, so add this one as an extra book. */
@@ -297,6 +300,7 @@ export async function runImport(items: ImportItem[], hooks: {
   /** Switch ST's UI theme to this one (and turn the toolbox's own look off). */
   useTheme: (name: string) => Promise<void>;
   /** 用这个文件更新酒馆里已有的卡 `avatar`（酒馆的替换角色卡）。等酒馆把角色列表也刷新完才返回。 */
+  ensureFullCharacter: (avatar: string) => Promise<void>;
   replaceCharacter: (file: File, avatar: string) => Promise<void>;
   /** 酒馆助手脚本：放进全局脚本。`run`：导入后马上运行。返回脚本名，没导进去返回 null。 */
   importScript: (data: unknown, run: boolean) => Promise<string | null>;
@@ -407,8 +411,30 @@ export async function runImport(items: ImportItem[], hooks: {
   const rx = items.filter((i) => i.kind === 'regex' && !groupsOf(i.file).length);
   if (rx.length) { feed('import_regex_file', rx.map((i) => i.file), 'change'); for (const it of rx) done.push({ item: it, name: baseName(it.file) }); }
   // Character cards one at a time, so each new card can be matched to its file.
-  let lastCard: string | null = null;
   for (const it of items.filter((i) => i.kind === 'character')) {
+    if (it.selective) {
+      const avatar = it.replace;
+      try {
+        if (!avatar || !it.cardUpdate) throw new Error('请选择要更新的角色卡和内容。');
+        await applyCardUpdate(it.file, avatar, it.cardUpdate);
+        if (linksOf(it).length || it.notes.trim()) hooks.saveCardRecord(avatar, { links: linksOf(it), notes: it.notes.trim() });
+        done.push({ item: it, name: avatar });
+        toast('success', `「${it.title}」已更新 ${it.cardUpdate.selected.size} 项`);
+      } catch (error) {
+        toast('error', `「${it.title}」按项更新未完成，${String(error)}`);
+        done.push({ item: it, name: null, failed: true });
+      }
+      continue;
+    }
+    // 每次替换都可能刷新整个角色列表，轮到这一张时再加载详情。
+    if (it.replace) {
+      try { await hooks.ensureFullCharacter(it.replace); }
+      catch (error) {
+        toast('error', `「${it.title}」原卡读取失败，已跳过替换。${String(error)}`);
+        done.push({ item: it, name: null, failed: true });
+        continue;
+      }
+    }
     const before = new Set(hooks.characterAvatars());
     // 更新已有的卡：用酒馆自己的「替换角色卡」，文件名不变，聊天记录还在
     let replacing: Promise<unknown> | undefined;
@@ -426,7 +452,6 @@ export async function runImport(items: ImportItem[], hooks: {
       ? await waitForNew(hooks.characterAvatars, before, '', 15000)
       : await waitFor(() => hooks.characterAvatars().includes(`${file}.png`), 15000) ? `${file}.png` : null;
     if (avatar && (linksOf(it).length || it.notes.trim())) hooks.saveCardRecord(avatar, { links: linksOf(it), notes: it.notes.trim() });
-    if (avatar && it.activate) lastCard = avatar;
     // 一起发布的世界书 / 预设：绑到这张卡上
     if (avatar) {
       if (it.card?.bookEntries) hooks.skipWorldPrompt?.(avatar);
@@ -436,8 +461,6 @@ export async function runImport(items: ImportItem[], hooks: {
     }
     done.push({ item: it, name: avatar });
   }
-  // 不等卡打开：卡一进列表就算导完（和酒馆自己导入一样），导入窗口马上关
-  if (lastCard) void hooks.openCharacter(lastCard);
   setTimeout(() => refreshEnv(), 1500);
   return done;
 }

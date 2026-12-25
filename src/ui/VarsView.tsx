@@ -60,8 +60,8 @@ import {
   wholeTreeReaders,
   type TextSource,
 } from '../tools/vars/vars';
-import { Empty } from './common';
-import { MvuApiConfigCard } from './MvuApiConfigCard';
+import { Empty, TabStrip } from './common';
+import { MvuApiConfigCard } from './pages/lazyPages';
 
 interface Row {
   path: string;
@@ -653,10 +653,8 @@ function Ledger({ book, acu, floorPicker }: {
       : { ...table, rows: table.rows.filter(row => matchSearch(q, ...row)) }
   ).filter(table => table.rows.length > 0);
   return <div class="stm-data stn-vars">
-    {book && acu && <div data-stn-part="segments" class="stm-data-seg" role="tablist" aria-label="台账来源">
-      <button type="button" role="tab" aria-selected={mode === 'book'} onClick={() => setMode('book')}>柏宝书</button>
-      <button type="button" role="tab" aria-selected={mode === 'acu'} onClick={() => setMode('acu')}>龙血玄黄</button>
-    </div>}
+    {book && acu && <TabStrip class="stm-data-seg" label="台账来源" value={mode} onSelect={setMode}
+      items={[{ id: 'book', title: '柏宝书' }, { id: 'acu', title: '龙血玄黄' }]} />}
     <div class="stm-current-section"><b>{source ? '柏宝书' : '龙血玄黄 · 实时数据库'}</b>
       {(db || !acu) && launch}
     </div>

@@ -1,13 +1,6 @@
-import { FlowView, PreviewButton, ShowInChat } from './FlowView';
-import { IllustChatView } from './IllustChatView';
-import { NotebookView, NotebookBackup } from './NotebookView';
-import { CardPage } from './pages/CardPage';
-import { GlobalTabs, GlobalToolbox } from './pages/GlobalToolbox';
-import { VibeSection } from './pages/VibeSection';
-import { GreetingsView } from './pages/GreetingsView';
-import { LazyErrorFallback, useLazyState, ViewErrorBoundary } from './LazyMount';
+import { lazyView, LazyErrorFallback, useLazyState, ViewErrorBoundary } from './LazyMount';
 import { ActionFeedback } from './common';
-import { DropHint, useDropImport } from './quickImport';
+import { CardPage, NotebookView, VoiceStudioPage } from './pages/lazyPages';
 
 const loadStarMemoryPage = () => import('./pages/StarMemoryPage');
 
@@ -23,29 +16,25 @@ function LazyChatStarMemoryPage() {
   if (error) return <LazyErrorFallback detail={error} onRetry={retry} />;
   return <ActionFeedback tone="loading" text="正在载入星忆…" />;
 }
-import { VarsView } from './VarsView';
-import { VoiceStudioPage } from './pages/VoiceStudioPage';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { currentCharacter, ctx } from '../st/st';
 import { charsTick } from '../shell/characters';
 import { drawSession, type DrawSession } from './current/drawDraft';
 import { notebookSubTab } from '../tools/notebook';
-import { Finder } from './current/Finder';
 import { backCurrent, openCardLocal, openCurrent, type CurrentPage } from './current/navigation';
 import { CardLocalNav } from './pages/CardLocalNav';
 import { sheetOpen, voiceStudioTab, type ViewId } from './views';
 
-/** 全局工具箱 inside the dock (phones / no shell): module tabs and drop-to-import. */
-function DockGlobal() {
-  const drop = useDropImport();
-  return (
-    <div class="stn-dock-global" {...drop.handlers}>
-      <div class="stn-dock-subtabs"><GlobalTabs /></div>
-      <GlobalToolbox />
-      {drop.dragging !== null && <DropHint count={drop.dragging} />}
-    </div>
-  );
-}
+const DockGlobal = lazyView(async () => (await import('./pages/GlobalToolbox')).DockGlobal);
+const Finder = lazyView(async () => (await import('./current/Finder')).Finder);
+const FlowView = lazyView(async () => (await import('./FlowView')).FlowView);
+const PreviewButton = lazyView(async () => (await import('./FlowView')).PreviewButton);
+const ShowInChat = lazyView(async () => (await import('./FlowView')).ShowInChat);
+const VarsView = lazyView(async () => (await import('./VarsView')).VarsView);
+const NotebookBackup = lazyView(async () => (await import('./NotebookView')).NotebookBackup);
+const GreetingsView = lazyView(async () => (await import('./pages/GreetingsView')).GreetingsView);
+const IllustChatView = lazyView(async () => (await import('./IllustChatView')).IllustChatView);
+const VibeSection = lazyView(async () => (await import('./pages/VibeSection')).VibeSection);
 
 type Route = { tab: ViewId; page?: CurrentPage };
 const navigation = { onOpen: openCardLocal, onBack: backCurrent };

@@ -10,6 +10,7 @@ import {
   DEFAULT_WISH_ENDPOINT,
   deriveWishTitle,
   estimateBase64Bytes,
+  extForImageMime,
   MAX_WISH_IMAGE_BYTES,
   normalizeWishEndpointUrl,
   validateWishSubmission,
@@ -127,7 +128,7 @@ export function setCustomWishEndpoint(rawUrl: string): string {
 }
 
 export function collectSafeWishClientEnv(): WishClientEnv {
-  const ver = installedVersion() || (IS_PRIVATE_EDITION ? '3.3.x' : '3.1.x');
+  const ver = installedVersion();
   const w = typeof window !== 'undefined' ? window.innerWidth : 0;
   const h = typeof window !== 'undefined' ? window.innerHeight : 0;
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -138,11 +139,32 @@ export function collectSafeWishClientEnv(): WishClientEnv {
   else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
   else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
   return {
-    starportVersion: ver,
+    // 宿主提供的清单可能带自定义文本，仅保留星港正式版与测试版的版本格式。
+    starportVersion: /^\d+\.\d+\.\d+(?:-test\.\d+)?$/.test(ver) ? ver : 'unknown',
     edition: IS_PRIVATE_EDITION ? 'private' : 'public',
-    viewport: w && h ? `${w}×${h}` : 'unknown',
+    viewport: Number.isSafeInteger(w) && w > 0 && Number.isSafeInteger(h) && h > 0 ? `${w}×${h}` : 'unknown',
     mobile,
     browser,
+  };
+}
+
+/** 投递与离线包共用预览时的快照。截图原名可能含有角色或聊天名。 */
+export function buildWishPayload(
+  draft: WishDraftState,
+  images: WishImagePayload[],
+  clientEnv: WishClientEnv,
+): WishSubmissionPayload {
+  return {
+    category: draft.category,
+    title: draft.title.trim(),
+    content: draft.content.trim(),
+    author: draft.author.trim(),
+    contact: draft.contact.trim(),
+    images: images.map(({ mime, base64, width, height, sizeBytes }, i) => ({
+      name: `image-${i + 1}.${extForImageMime(mime)}`,
+      mime, base64, width, height, sizeBytes,
+    })),
+    ...(draft.includeEnv ? { clientEnv } : {}),
   };
 }
 
@@ -261,6 +283,7 @@ export async function submitWishToCloud(
 
   const res = await fetch(endpoint, {
     method: 'POST',
+    referrerPolicy: 'no-referrer',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       ...payload,

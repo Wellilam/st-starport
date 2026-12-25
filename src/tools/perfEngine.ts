@@ -125,7 +125,7 @@ function ensureHibernateCss(): void {
   0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--stnd-accent, #5b8def) 72%, transparent); }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
-#chat > .mes.stm-catalog-target {
+#chat .mes.stm-catalog-target {
   animation: stm-catalog-flash 1.6s ease-out;
 }
 `;
@@ -296,31 +296,60 @@ export function invalidatePerfFloorHeights(defaultFloorHeight = 260): void {
   }
 }
 
-/**
- * 供「楼层剧情目录」跳楼调用：若目标楼层在折叠区外，自动分步展开历史楼层再平滑定位高亮。
- */
-export async function jumpToChatFloor(targetMesId: number): Promise<boolean> {
-  const chat = document.getElementById('chat');
-  if (!chat) return false;
+let jumpRevision = 0;
 
+/** 剧情目录、星绘和用量明细共用。TT 托管时由宿主挂载并居中，普通酒馆逐页展开历史。 */
+export async function jumpToChatFloor(targetMesId: number): Promise<boolean> {
+  const revision = ++jumpRevision;
+  const chat = document.getElementById('chat');
+  if (!chat || !Number.isSafeInteger(targetMesId) || targetMesId < 0) return false;
+  const key = currentChatIdentity();
+  const current = () => revision === jumpRevision && chat === document.getElementById('chat') && key === currentChatIdentity();
+
+  // TT 2.5.1 的 chatSurface API 只报告托管状态，跳转和当前视图判断由 /script.js 导出。
+  const managed = virtualChat();
+  const message = managed && ctx().chat[targetMesId];
+  const tt = managed ? await stModule('/script.js') : null;
+  if (!current()) return false;
+  const native = typeof tt?.jumpBoundedChatSurfaceToMessage === 'function' && tt.isBoundedChatSurfaceView?.() !== false;
+  if (native) {
+    // 过期或越界的下标可能让宿主整段虚拟列表停止工作。
+    if (!message || ctx().chat[targetMesId] !== message) return false;
+    try {
+      await tt.jumpBoundedChatSurfaceToMessage(targetMesId);
+    } catch (error) {
+      console.warn('[StarPort] TT 无法跳转到目标楼层', error);
+      return false;
+    }
+  }
+
+  const selector = `${native ? '' : ':scope > '}.mes[mesid="${targetMesId}"]`;
+  const deadline = Date.now() + 1000;
   let guard = 0;
-  while (guard < 25) {
-    guard++;
-    const found = chat.querySelector<HTMLElement>(`:scope > .mes[mesid="${targetMesId}"]`);
+  while (current()) {
+    if (native && ctx().chat[targetMesId] !== message) return false;
+    const found = chat.querySelector<HTMLElement>(selector);
     if (found) {
       if (found.classList.contains('stm-mes-hibernate')) releaseFloor(found);
-      found.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (!native) found.scrollIntoView({ behavior: 'smooth', block: 'center' });
       found.classList.remove('stm-catalog-target');
       void found.offsetWidth;
       found.classList.add('stm-catalog-target');
       return true;
     }
+    if (native) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 32));
+      continue;
+    }
+    if (++guard > 25) break;
     const firstMes = chat.querySelector<HTMLElement>(':scope > .mes');
     const firstId = firstMes ? Number(firstMes.getAttribute('mesid')) : 0;
     if (!Number.isFinite(firstId) || firstId <= 0 || targetMesId > firstId) break;
 
     const showMoreBtn = chat.querySelector<HTMLElement>(':scope > #show_more_messages');
     const coreMod = await stModule('/script.js');
+    if (!current()) return false;
     if (typeof coreMod?.showMoreMessages === 'function') {
       await coreMod.showMoreMessages();
     } else if (showMoreBtn) {
@@ -343,6 +372,8 @@ export function installPerfEngine(): void {
   installed = true;
 
   installPerfPolicy();
+  const { eventSource, eventTypes } = ctx();
+  eventSource.on(eventTypes.CHAT_CHANGED, () => { jumpRevision++; });
   installChatReading(chat);
   const cancelResume = virtualChat() ? undefined : installChatResume(chat, currentChatIdentity, () => running.peek() && isMobileScreen());
   if (cancelResume) installReplyStart(chat, currentChatIdentity, cancelResume);

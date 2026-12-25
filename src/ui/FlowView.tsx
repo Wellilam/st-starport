@@ -59,7 +59,7 @@ export function PreviewButton({ onDone, row }: { onDone: () => void; row?: boole
     </button>
   );
 }
-import { CheckRow, Chip } from './common';
+import { CheckRow, Chip, TabStrip } from './common';
 import { saveSingleBlob } from '../st/saveFile';
 import { roundReport } from '../tools/flow/roundReport';
 
@@ -262,10 +262,8 @@ function ChatUsage() {
   const [metric, setMetric] = useState<'input' | 'cost' | 'time'>('input');
   const canShow = floors.some(f => metric === 'input' ? f.input > 0 : metric === 'cost' ? f.cost != null : !!f.timing);
   return <div class="stm-data stn-flow">
-    <div data-stn-part="segments" class="stm-data-seg" role="tablist" aria-label="趋势类型">
-      {([['input', '输入 Token'], ['cost', '花费'], ['time', '耗时']] as const).map(([key, title]) =>
-        <button type="button" role="tab" key={key} aria-selected={metric === key} onClick={() => setMetric(key)}>{title}</button>)}
-    </div>
+    <TabStrip class="stm-data-seg" label="趋势类型" value={metric} onSelect={setMetric}
+      items={[{ id: 'input', title: '输入 Token' }, { id: 'cost', title: '花费' }, { id: 'time', title: '耗时' }]} />
     <WholeChatGroup />
     {canShow && floors.length > 1
       ? <WholeChatPage metric={metric} />

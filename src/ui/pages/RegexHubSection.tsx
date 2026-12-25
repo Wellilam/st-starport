@@ -62,6 +62,7 @@ import {
   useRspToggleFeedback,
   type GroupOption,
   RspBatchCheck,
+  RspSortPair,
 } from './rspShared';
 
 const SCOPE_BADGE: Record<RegexScope, string> = {
@@ -594,26 +595,9 @@ export function SubRegexManagerModal({
                     </div>
                   </div>
                   {sortMode ? (
-                    <span class="stm-rsp-sort-pair">
-                      <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool"
-                        type="button"
-                        class="stm-rsp-sort-btn"
-                        aria-label="上移"
-                        disabled={busy || realIdx <= 0}
-                        onClick={() => moveOne(it.id, -1)}
-                      >
-                        ↑
-                      </button>
-                      <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool"
-                        type="button"
-                        class="stm-rsp-sort-btn"
-                        aria-label="下移"
-                        disabled={busy || realIdx < 0 || realIdx >= items.length - 1}
-                        onClick={() => moveOne(it.id, 1)}
-                      >
-                        ↓
-                      </button>
-                    </span>
+                    <RspSortPair upDisabled={busy || realIdx <= 0}
+                      downDisabled={busy || realIdx < 0 || realIdx >= items.length - 1}
+                      onMove={dir => moveOne(it.id, dir)} />
                   ) : (
                     <Toggle checked={it.enabled} disabled={busy} onChange={(on) => toggleOne(it, on)} title={`开 / 关「${it.name}」`} />
                   )}
@@ -1046,26 +1030,9 @@ export function RegexHubSection({ initialScope, initialId, globalOnly }: { initi
           </div>
         </div>
         {batchMode ? (
-          <span class="stm-rsp-sort-pair">
-            <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool"
-              type="button"
-              class="stm-rsp-sort-btn"
-              aria-label="上移"
-              disabled={batchBusy || scopeIdx <= 0}
-              onClick={() => void moveWithinScope(it, -1)}
-            >
-              ↑
-            </button>
-            <button data-stn-intent="move" data-stn-part="icon" data-stn-action="tool"
-              type="button"
-              class="stm-rsp-sort-btn"
-              aria-label="下移"
-              disabled={batchBusy || scopeIdx < 0 || scopeIdx >= sameScope.length - 1}
-              onClick={() => void moveWithinScope(it, 1)}
-            >
-              ↓
-            </button>
-          </span>
+          <RspSortPair upDisabled={batchBusy || scopeIdx <= 0}
+            downDisabled={batchBusy || scopeIdx < 0 || scopeIdx >= sameScope.length - 1}
+            onMove={dir => void moveWithinScope(it, dir)} />
         ) : (
           <Toggle checked={change?.checked ?? it.enabled} onChange={(on) => void toggleOne(it, on)} title={`开 / 关「${it.name}」`} />
         )}

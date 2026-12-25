@@ -4,6 +4,9 @@ import { splitWorldKeys } from '../core/worldbookKeys';
 import { bindSearchInput } from '../core/searchInput';
 import { applyPresetSwitches, capturePresetSwitches, presetSwitchProfileKey } from '../core/presetSwitchProfiles';
 import { activateChatPreset } from '../st/presetSwitch';
+import { ensurePresetReady } from '../st/presetSlots';
+import { applyPresetChanges, presetChanges, reconcilePresetSwitches } from '../core/presetUpdate';
+import { chatPresetName } from '../tools/importChatPreset';
 import { saveSingleBlob } from '../st/saveFile';
 import { confirmText } from '../st/st';
 import { syncWorldInfoSelectElement } from '../st/worldInfoGlobal';
@@ -1196,26 +1199,7 @@ function readLivePanelOpenAiPresetIfActive(name) {
       };
       merged.extensions = deepClone(mergedExt);
 
-      // 确保 100001（酒馆 OpenAI 实时激活桶）中的开关状态同步覆盖到 100000 备用桶
-      const normalized = ensureValidOpenAiPresetStructure(merged);
-      const bucket100001 = normalized.prompt_order?.find(
-        (b) => Number(b?.character_id) === 100001
-      );
-      const bucket100000 = normalized.prompt_order?.find(
-        (b) => Number(b?.character_id) === 100000
-      );
-      if (Array.isArray(bucket100001?.order) && Array.isArray(bucket100000?.order)) {
-        const liveEnableMap = new Map(
-          bucket100001.order.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-        );
-        for (const item of bucket100000.order) {
-          const id = String(item?.identifier || '');
-          if (liveEnableMap.has(id)) {
-            item.enabled = liveEnableMap.get(id);
-          }
-        }
-      }
-      return normalized;
+      return ensureValidOpenAiPresetStructure(merged);
     }
   } catch (_e) {}
 
@@ -1570,7 +1554,8 @@ async function saveHostOpenAiPreset(
   presetData,
   { switchActive = true, silentDiskAndMemoryOnly = false, expectedTarget, normalize = true, activeEditBase = null } = {}
 ) {
-  const cleanName = state.hostPresetNames.includes(targetName) || targetName === getActiveOpenAiPresetName() ? targetName : sanitizeFileStem(targetName, '缝合预设');
+  const cleanName = state.hostPresetNames.includes(targetName) || targetName === getActiveOpenAiPresetName() ? targetName : chatPresetName(targetName);
+  if (!cleanName) throw new Error('预设文件名不可用，请重命名后再保存。');
   const payload = deepClone(presetData);
   if (normalize) ensureValidOpenAiPresetStructure(payload);
   const pm = getOpenAiPresetManager();
@@ -4118,33 +4103,7 @@ function reconcilePresetDraftWithLiveHost() {
     return dp;
   });
 
-  const snapPrimary = getPrimaryOrderListFromPreset(draft.baseSnapshot) || [];
-  const draftPrimary = getPrimaryOrderListFromPreset(draft.data) || [];
-  const livePrimary = getPrimaryOrderListFromPreset(latest) || [];
-  const snapEnabledMap = new Map(
-    snapPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-  );
-  const draftEnabledMap = new Map(
-    draftPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-  );
-  const liveEnabledMap = new Map(
-    livePrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-  );
-
-  for (const bucket of draft.data.prompt_order || []) {
-    if (!Array.isArray(bucket?.order)) continue;
-    for (const item of bucket.order) {
-      const id = String(item?.identifier || '');
-      if (!id || draft.stagedMeta?.has(id)) continue;
-      if (
-        snapEnabledMap.has(id) &&
-        draftEnabledMap.get(id) === snapEnabledMap.get(id) &&
-        liveEnabledMap.has(id)
-      ) {
-        item.enabled = liveEnabledMap.get(id);
-      }
-    }
-  }
+  reconcilePresetSwitches(draft.data.prompt_order, draft.baseSnapshot, latest, draft.stagedMeta);
 
   draft.baseSnapshot = deepClone(latest);
 }
@@ -6365,10 +6324,12 @@ function parseExternalJsonPayload(fileName, rawText) {
 
   // 1) Chat Completion 预设 JSON
   if (Array.isArray(parsed.prompts)) {
+    const sourcePrompts = parsed.prompts.slice();
     const presetData = ensureValidOpenAiPresetStructure(parsed);
     return {
       kind: 'preset',
       subKind: 'openai_preset',
+      sourcePrompts,
       sourceTitle: baseTitle,
       presetData,
     };
@@ -9051,13 +9012,14 @@ function renderStitchInsertionStrip({ position, edgeLabel, positionAction, inser
 }
 
 // B 的预览工具与保存操作分开；不重复显示上方已有的操作说明。
-function renderTargetTools({ preset, showHistory, count, dirty, canBackup, viewActions = '' }) {
+function renderTargetTools({ preset, showHistory, count, dirty, canBackup, viewActions = '', compare = false }) {
   const kind = preset ? 'preset' : 'wb';
   return `<div class="st-ps-target-tools" role="group" aria-label="${preset ? '目标 B' : '目标书 B'} 排序预览">
     <div class="st-ps-target-view">
       ${viewActions || `<strong><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 5h9M3 10h7M3 15h5M15 4v12m-3-3 3 3 3-3"/></svg>排序预览</strong>`}
     </div>
     <div class="st-ps-target-acts">
+      ${compare ? '<button type="button" class="st-ps-meta-link" data-action="compare-preset-update" title="将源 A 作为新版，逐项更新目标 B">对比更新</button>' : ''}
       <button type="button" class="st-ps-meta-link" data-action="toggle-${kind}-history-drawer" aria-expanded="${showHistory}">
         <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 4 3 8l4 4M3 8h9a5 5 0 0 1 0 10h-2"/></svg>拆回${count ? `<small>${count}</small>` : ''}
       </button>
@@ -9552,6 +9514,8 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
       <div class="st-ps-flat-controls">
         ${renderTargetTools({
           preset: true, showHistory: state.presetShowHistoryDrawer,
+          compare: !fromWorldbookConvert && draft && state.presetSourceKey && state.presetSourceType !== 'favorites' &&
+            (state.presetSourceType !== 'external' || state.externalFiles.get(state.presetSourceKey)?.sourcePrompts),
           count: totalUnsewBadgeCount, dirty: draft?.dirty, canBackup: true,
           viewActions: tgtGroupModel.hasGroups ? `
             <button type="button" class="st-ps-meta-link" aria-pressed="${useTargetGroupedView}" data-action="toggle-target-group-mode" title="切换分组和平铺">
@@ -12061,6 +12025,114 @@ async function handleExternalJsonFilesSelected(fileList, expectedKind) {
   renderWorkbenchModal();
 }
 
+function promptRevision(data) {
+  return JSON.stringify([data.prompts, data.prompt_order]);
+}
+
+async function pickPresetChanges(name, local, prompts, original, baseline, source) {
+  const { chooseUpdates } = await import('../ui/ImportUpdates');
+  const rows = presetChanges(local, prompts, baseline);
+  const picked = await chooseUpdates({
+    title: '预设对比更新', target: source ? `源 A「${source}」 → 目标 B「${name}」` : `同名预设「${name}」`,
+    hint: '只更新所选提示词，保留本地顺序、开关、生成参数、连接、正则和脚本。' +
+      (baseline ? '冲突项请先核对原文。' : '没有旧版基线，请核对本地修改。'),
+    rows, allowReplace: !source, action: source ? '放入草稿' : '更新',
+    backup: () => {
+      if (!original) throw new Error('未能读取原件，请刷新后再备份。');
+      const { proxy_password, custom_include_headers, ...copy } = original;
+      return exportDraftJson(name + '_更新前备份', copy);
+    },
+  });
+  return { rows, picked };
+}
+
+// 导入针对已保存的全局预设。原生面板未保存的改动只留在面板，不随更新写进磁盘。
+export async function reviewPresetImport(name, prompts) {
+  const pm = getOpenAiPresetManager();
+  await ensurePresetReady(pm, name);
+  const checkTarget = () => {
+    assertPresetTarget(name, null);
+    if (state.isSavingPreset || switchingManagedPreset || pendingInlineStitcherTarget('preset') !== null) {
+      throw new Error('缝合台还有未完成的操作。请先保存草稿，或将新版作为源 A 对比。');
+    }
+    const current = getOpenAiPresetManager();
+    if (getContext().mainApi !== 'openai' || !current?.savePreset) throw new Error('请先选择聊天补全连接。');
+    const { preset_names } = current.getPresetList();
+    const matches = (Array.isArray(preset_names) ? preset_names : Object.keys(preset_names))
+      .filter(n => n.toLowerCase() === name.toLowerCase());
+    if (matches.length !== 1 || matches[0] !== name) throw new Error('找不到唯一同名预设，请刷新后核对。');
+  };
+  checkTarget();
+  const stored = readStoredOpenAiPresetFromManager(name);
+  if (!Array.isArray(stored?.prompts) || !Array.isArray(stored.prompt_order)) {
+    throw new Error('未能读取完整的本地预设，已停止更新。');
+  }
+  const active = getActiveOpenAiPresetName() === name;
+  const live = active ? getContext().chatCompletionSettings : null;
+  const local = Array.isArray(live?.prompts) && Array.isArray(live.prompt_order)
+    ? { ...stored, prompts: live.prompts, prompt_order: live.prompt_order } : stored;
+  const revision = promptRevision(local);
+  const { rows, picked } = await pickPresetChanges(name, local, prompts, stored,
+    local !== stored && revision !== promptRevision(stored) ? stored.prompts : undefined);
+  if (!picked) return 'cancel';
+  checkTarget();
+  const samePanel = () => (getActiveOpenAiPresetName() === name) === active &&
+    (local === stored || (getContext().chatCompletionSettings === live && promptRevision(live) === revision));
+  if (!samePanel() || JSON.stringify(readStoredOpenAiPresetFromManager(name)) !== JSON.stringify(stored)) {
+    throw new Error('对比期间预设已变化，请重新导入。');
+  }
+  if (picked === 'replace') return picked;
+  if (![...picked].some(i => rows[i].patch)) return 'cancel';
+  const payload = applyPresetChanges(stored, rows, picked);
+  const panel = local !== stored ? applyPresetChanges(local, rows, picked) : null;
+  await saveHostOpenAiPreset(name, payload, {
+    switchActive: false, silentDiskAndMemoryOnly: true, normalize: false, expectedTarget: null,
+  });
+  if (panel) {
+    if (!samePanel() || cardPresetTarget(name)) throw new Error('预设已保存，面板有新改动，请核对后手动切换。');
+    const c = getContext();
+    const manager = c.openai?.promptManager ?? c.promptManager;
+    for (const settings of new Set([live, manager?.serviceSettings])) {
+      if (!settings) continue;
+      settings.prompts = deepClone(panel.prompts);
+      settings.prompt_order = deepClone(panel.prompt_order);
+    }
+    c.saveSettingsDebounced();
+    await manager?.render?.(false);
+  }
+  if (state.presetDraft?.baseName === name && !state.presetDraft.dirty) {
+    resetPresetDraftFromHost(true);
+    if (state.modalOpen) renderWorkbenchModal();
+  }
+  notifyToast('success', `预设已更新 ${picked.size} 项`);
+  return 'updated';
+}
+
+async function comparePresetDraft() {
+  const draft = state.presetDraft;
+  const name = state.presetTargetName;
+  const source = getActivePresetSourceTitle();
+  const prompts = state.presetSourceType === 'external'
+    ? state.externalFiles.get(state.presetSourceKey).sourcePrompts : getActivePresetSourceData()?.prompts;
+  if (!draft || !prompts || state.isSavingPreset || switchingManagedPreset) return;
+  if (state.selectedPresetItemIds.size || state.selectedPresetRegexIds.size || state.selectedPresetScriptIds.size) {
+    throw new Error('左栏还有待插入的条目，请先插入或取消勾选，再对比更新。');
+  }
+  assertPresetTarget(name, draft.targetRef);
+  const revision = promptRevision(draft.data);
+  const original = draft.targetRef ? draft.baseSnapshot : readStoredOpenAiPresetFromManager(name);
+  const { rows, picked } = await pickPresetChanges(name, draft.data, prompts, original, draft.baseSnapshot.prompts, source);
+  if (!(picked instanceof Set)) return;
+  assertPresetTarget(name, draft.targetRef);
+  if (state.presetDraft !== draft || state.presetTargetName !== name || promptRevision(draft.data) !== revision ||
+      state.isSavingPreset || switchingManagedPreset) throw new Error('草稿已变化，请重新对比。');
+  draft.data = applyPresetChanges(draft.data, rows, picked);
+  draft.updateBase = promptRevision(draft.baseSnapshot);
+  draft.dirty = true;
+  notifyToast('success', `已放入草稿 ${picked.size} 项，保存预设后生效。`);
+  renderWorkbenchModal();
+}
+
 async function handleDirectHostImportFilesSelected(fileList, expectedDomain = 'preset') {
   if (!fileList || fileList.length === 0) return;
   const files = Array.from(fileList);
@@ -12128,11 +12200,19 @@ async function handleDirectHostImportFilesSelected(fileList, expectedDomain = 'p
           continue;
         }
 
-        const cleanName = sanitizeFileStem(info.sourceTitle || file.name, '导入预设');
-        const existingHit = state.hostPresetNames.find(
-          (n) => n.toLowerCase() === cleanName.toLowerCase()
-        );
+        const cleanName = chatPresetName(file.name.replace(/\.json$/i, ''));
+        if (!cleanName) throw new Error('预设文件名不可用，请重命名后再导入。');
+        const matches = state.hostPresetNames.filter(n => n.toLowerCase() === cleanName.toLowerCase());
+        if (matches.length > 1) throw new Error('有多份仅大小写不同的预设，请先核对目标名称。');
+        const existingHit = matches[0];
         if (existingHit) {
+          const answer = await reviewPresetImport(existingHit, info.sourcePrompts);
+          if (answer === 'cancel') continue;
+          if (answer === 'updated') {
+            lastImportedPreset = existingHit;
+            importedPresetCount += 1;
+            continue;
+          }
           const ok = await confirmUserAction(
             '覆盖同名预设？',
             `酒馆里已存在同名预设「<b>${escapeHtml(existingHit)}</b>」。<br>确认将继续覆盖导入；点取消则跳过此文件。`,
@@ -12846,6 +12926,9 @@ function executeInsertAtPickedPosition(targetVal, posVal) {
 }
 
 function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
+  if (draft.updateBase && (!latestBase || promptRevision(latestBase) !== draft.updateBase)) {
+    throw new Error('对比后酒馆预设已变化，已保留草稿。请核对原预设后重新对比。');
+  }
   if (!latestBase) {
     return ensureValidOpenAiPresetStructure(deepClone(draft.data));
   }
@@ -12879,50 +12962,9 @@ function mergeStitchedDraftOntoLatestBase(latestBase, draft) {
   }
   merged.prompts = finalPrompts;
 
-  // 2) 三路合并 prompt_order（核心：保护用户在酒馆里已打开/关闭的所有条目开关，如第二人称→第三人称切换！）
-  const snapPrimary = getPrimaryOrderListFromPreset(draft.baseSnapshot) || [];
-  const draftPrimary = getPrimaryOrderListFromPreset(draft.data) || [];
-  const livePrimary = getPrimaryOrderListFromPreset(merged) || [];
-
-  const snapEnabledMap = new Map(
-    snapPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-  );
-  const draftEnabledMap = new Map(
-    draftPrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-  );
-  const liveEnabledMap = new Map(
-    livePrimary.map((o) => [String(o?.identifier || ''), Boolean(o?.enabled)])
-  );
-
-  const resolveItemEnabled = (id, fallbackEnabled) => {
-    if (!id) return Boolean(fallbackEnabled);
-    if (draft.stagedMeta?.has(id)) {
-      return draftEnabledMap.has(id) ? draftEnabledMap.get(id) : Boolean(fallbackEnabled);
-    }
-    const hasSnap = snapEnabledMap.has(id);
-    const hasDraft = draftEnabledMap.has(id);
-    // 只有当用户在缝合台内主动拨动过该条目开关（draft !== snap）时才采用 draft 值；否则一律保留宿主最新 live 开关！
-    if (hasSnap && hasDraft && draftEnabledMap.get(id) !== snapEnabledMap.get(id)) {
-      return draftEnabledMap.get(id);
-    }
-    if (liveEnabledMap.has(id)) {
-      return liveEnabledMap.get(id);
-    }
-    return hasDraft ? draftEnabledMap.get(id) : Boolean(fallbackEnabled);
-  };
-
-  const baseOrderBuckets = deepClone(draft.data?.prompt_order || merged.prompt_order || []);
-  for (const bucket of baseOrderBuckets) {
-    if (!Array.isArray(bucket?.order)) continue;
-    bucket.order = bucket.order.map((item) => {
-      const id = String(item?.identifier || '');
-      return {
-        ...item,
-        enabled: resolveItemEnabled(id, item?.enabled),
-      };
-    });
-  }
-  merged.prompt_order = baseOrderBuckets;
+  const order = deepClone(draft.data?.prompt_order || merged.prompt_order || []);
+  if (!draft.updateBase) reconcilePresetSwitches(order, draft.baseSnapshot, merged, draft.stagedMeta);
+  merged.prompt_order = order;
 
   // 3) 三路合并 extensions.regex_scripts（保留用户在酒馆正则面板开关过的预设绑定正则状态）
   const snapRxMap = new Map(
@@ -13113,6 +13155,9 @@ async function commitPresetDraftSave({
     );
 
     if (!sameDraft()) return;
+    if (submitted.updateBase && (!latestBase || promptRevision(latestBase) !== submitted.updateBase)) {
+      throw new Error('对比后酒馆预设已变化，已保留草稿。请核对原预设后重新对比。');
+    }
     // 若选择「另存为新预设」，先静默把原预设 B 的实时面板改动落盘（不触发多余 UI change 竞态）
     if (
       saveMode === 'save_as' &&
@@ -16322,6 +16367,11 @@ function bindModalDelegatedEvents(modal) {
       renderWorkbenchModal();
       return;
     }
+    if (action === 'compare-preset-update') {
+      try { await comparePresetDraft(); }
+      catch (error) { notifyToast('error', error.message); }
+      return;
+    }
     if (action === 'reset-preset-draft') {
       state.justInsertedPresetIds.clear();
       state.justInsertedRegexIds.clear();
@@ -16586,8 +16636,11 @@ function bindModalDelegatedEvents(modal) {
       return;
     }
     if (action === 'backup-base-preset') {
-      const data = readHostOpenAiPreset(state.presetTargetName);
-      if (data) downloadJsonFile(`${state.presetTargetName}_备份.json`, data);
+      const name = state.presetTargetName;
+      const data = cardPresetTarget(name) ? state.presetDraft.baseSnapshot : readStoredOpenAiPresetFromManager(name);
+      if (!data) throw new Error('未能读取预设原件，请刷新后再备份。');
+      const { proxy_password, custom_include_headers, ...copy } = data;
+      await exportDraftJson(name + '_备份', copy);
       return;
     }
     if (action === 'backup-base-wb') {

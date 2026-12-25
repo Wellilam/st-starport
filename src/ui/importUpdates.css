@@ -1,0 +1,23 @@
+.stm-import-review .stm-api-v5-dialog-body {
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.stm-update-note, .stm-update-row { padding-block: 8px; }
+.stm-update-note strong { white-space: pre-wrap; }
+.stm-update-note small { display: block; margin-top: 4px; }
+.stm-update-row { border-top: 1px solid var(--stnd-hairline); }
+.stm-update-head { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.stm-update-head .stn-check-row { flex: 1; min-width: 0; margin-block: -8px; align-items: center; min-height: 44px; }
+.stm-update-head button { flex: none; min-height: 36px; }
+.stm-update-text, .stm-update-images {
+  padding: 8px 12px;
+  margin-top: 8px;
+}
+.stm-update-text > div { white-space: pre-wrap; user-select: text; }
+.stm-update-images { display: flex; justify-content: space-evenly; gap: 12px; text-align: center; }
+.stm-update-images img { display: block; width: 88px; max-width: 100%; height: 112px; object-fit: contain; }
+.stm-import-review .stn-dialog-actions { flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.stn-imp .stm-update-mode { margin: 8px 0; display: grid; gap: 8px; }
+.stn-imp .stm-update-mode .stm-segment-choices { display: flex; flex-wrap: wrap; }
+.stn-imp .stm-update-mode .stm-segment-choices button { flex: 1 1 auto; min-width: max-content; }
