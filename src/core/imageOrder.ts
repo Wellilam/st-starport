@@ -2,8 +2,8 @@
  * or polling URL, persist it, retry it, or promote this receipt to a plain image response. */
 export const imageOrderPendingHint = '线路已接单，尚未返回成品。不会重新提交或换线，请查看该站的生图记录。';
 export class ImageOrderPending extends Error {
-  constructor() {
-    super(imageOrderPendingHint);
+  constructor(message = imageOrderPendingHint, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'ImageOrderPending';
   }
 }

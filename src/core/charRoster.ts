@@ -48,6 +48,9 @@ export type RosterEntrySource = 'manual' | 'ai' | 'baibai' | 'chatu8' | 'card';
 
 /** 按楼层演进的角色穿搭与外貌增量快照（绑定具体聊天存档楼层，重绘早期楼层时自动回溯至 `<= targetFloor` 的状态） */
 export interface CharacterFloorSnapshot {
+  swipeId?: number;
+  /** 记录时的有效正文长度，续写时只核对原先那一段。旧快照没有此字段。 */
+  storyLength?: number;
   storyHash?: string;
   /** 生效起始消息楼层号（0-based `mesId`） */
   mesId: number;
@@ -1224,7 +1227,7 @@ export function normalizePresentCharacters(raw: unknown): SceneCharacterAppearan
   return out;
 }
 
-function findEntryByNameOrAlias(roster: RosterCharacterEntry[], queryName: string): RosterCharacterEntry | null {
+export function findEntryByNameOrAlias(roster: RosterCharacterEntry[], queryName: string): RosterCharacterEntry | null {
   const q = normalizeRosterKeyName(queryName);
   if (!q) return null;
   for (const e of roster) {
@@ -1584,7 +1587,7 @@ export const MAX_FLOOR_SNAPSHOTS_PER_CHAR = 24;
 
 export function normalizeFloorSnapshots(raw: unknown): CharacterFloorSnapshot[] {
   if (!Array.isArray(raw)) return [];
-  const byFloor = new Map<number, CharacterFloorSnapshot>();
+  const byFloor = new Map<string, CharacterFloorSnapshot>();
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const o = item as Record<string, unknown>;
@@ -1595,8 +1598,11 @@ export function normalizeFloorSnapshots(raw: unknown): CharacterFloorSnapshot[] 
     const extra = splitCommaClean(cleanSingleLine(o.extra)).join(', ') || undefined;
     const note = cleanSingleLine(o.note ?? o.stateSummary) || undefined;
     if (!outfit && !hair && !extra) continue;
-    byFloor.set(mesId, {
+    const swipeId = typeof o.swipeId === 'number' && Number.isInteger(o.swipeId) && o.swipeId >= 0 ? o.swipeId : undefined;
+    byFloor.set(`${mesId}:${swipeId ?? 'legacy'}`, {
       mesId,
+      ...(swipeId !== undefined ? { swipeId } : {}),
+      ...(typeof o.storyLength === 'number' && o.storyLength >= 0 ? { storyLength: o.storyLength } : {}),
       ...(typeof o.storyHash === 'string' ? {storyHash:o.storyHash} : {}),
       outfit,
       ...(hair ? { hair } : {}),
@@ -1612,8 +1618,8 @@ export function normalizeFloorSnapshots(raw: unknown): CharacterFloorSnapshot[] 
 
 /**
  * 向聊天时间线字典写入某角色在 `mesId` 楼的穿搭/外貌变化快照：
- * - 同楼层重复记录原地更新；
- * - 若与紧邻的前序快照穿搭/发型完全一致（无实际变化），自动去重不堆垃圾记录；
+ * - 同楼同一回复原地更新，其他 Swipe 保留；
+ * - 未绑定回复的旧式记录沿用相邻楼去重。其他分支的衣服不能阻止本条写入；
  * - 单角色最多保留最近 24 条变化节点。
  */
 export function recordFloorSnapshotInTimeline(
@@ -1636,8 +1642,9 @@ export function recordFloorSnapshotInTimeline(
   }
 
   const prevList = normalizeFloorSnapshots(base[key]);
-  const withoutSameFloor = prevList.filter((s) => s.mesId !== snap.mesId);
-  const immediatePrev = [...withoutSameFloor].reverse().find((s) => s.mesId < snap.mesId);
+  const others = prevList.filter(s => s.mesId !== snap.mesId || s.swipeId !== snap.swipeId);
+  const immediatePrev = snap.swipeId === undefined && others.length === prevList.length &&
+    [...others].reverse().find(s => s.mesId < snap.mesId);
   if (
     immediatePrev &&
     immediatePrev.outfit.toLowerCase() === cleanOutfit.toLowerCase() &&
@@ -1649,6 +1656,8 @@ export function recordFloorSnapshotInTimeline(
 
   const record: CharacterFloorSnapshot = {
     mesId: snap.mesId,
+    ...(snap.swipeId !== undefined ? { swipeId: snap.swipeId } : {}),
+    ...(snap.storyLength !== undefined ? { storyLength: snap.storyLength } : {}),
     ...(snap.storyHash ? {storyHash:snap.storyHash} : {}),
     outfit: cleanOutfit,
     ...(cleanHair ? { hair: cleanHair } : {}),
@@ -1656,9 +1665,10 @@ export function recordFloorSnapshotInTimeline(
     ...(cleanNote ? { note: cleanNote.slice(0, 48) } : {}),
     updatedAt: snap.updatedAt || new Date().toISOString(),
   };
-  const merged = [...withoutSameFloor, record]
-    .sort((a, b) => a.mesId - b.mesId)
-    .slice(-Math.max(1, maxPerChar));
+  const merged = [record, ...others]
+    .sort((a, b) => b.mesId - a.mesId)
+    .slice(0, Math.max(1, maxPerChar))
+    .sort((a, b) => a.mesId - b.mesId);
 
   return {
     next: { ...base, [key]: merged },
@@ -1716,7 +1726,7 @@ export function resolveRosterForTargetFloor(
       return entry;
     }
 
-    const activeSnap = typeof targetMesId === 'number' && targetMesId >= 0
+    const activeSnap = typeof targetMesId === 'number'
       ? [...allSnaps].reverse().find((s) => s.mesId <= targetMesId)
       : allSnaps[allSnaps.length - 1];
 

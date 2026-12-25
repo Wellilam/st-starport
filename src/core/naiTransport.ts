@@ -203,8 +203,17 @@ export async function requestNativeNai(operation: Operation, endpoint: string, i
   return (await request(operation, 'native', endpoint, () => init, signal)).response;
 }
 
+type NaiRequestConfig = Pick<Connection, 'naiTransport' | 'naiApiKey'> & { naiRelayAuth?: { provider: string; secretId: string } };
+
+export function naiRelayRequest(cfg: NaiRequestConfig, endpoint: string, body: string | FormData | undefined) {
+  return {
+    apiUrl: endpoint, ...cfg.naiRelayAuth, apiKey: cfg.naiApiKey.trim() || undefined,
+    payload: typeof body === 'string' ? JSON.parse(body) : body,
+  };
+}
+
 export async function requestNai(
-  cfg: Pick<Connection, 'naiTransport' | 'naiApiKey'> & { naiRelayAuth?: { provider: string; secretId: string } }, operation: Operation, endpoint: string,
+  cfg: NaiRequestConfig, operation: Operation, endpoint: string,
   makeBody: (direct: boolean) => string | FormData | undefined, signal?: AbortSignal, onRoute?: RouteObserver,
 ) {
   const token = cfg.naiApiKey.trim();
@@ -212,9 +221,8 @@ export async function requestNai(
     onRoute?.('astra');
     const body = makeBody(true);
     const response = await astraRelay('novelai', {
-      apiUrl: endpoint, ...cfg.naiRelayAuth, apiKey: token || undefined,
+      ...naiRelayRequest(cfg, endpoint, body),
       action: operation === '额度查询' ? 'subscription' : operation === 'Vibe 编码' ? 'encode-vibe' : undefined,
-      payload: typeof body === 'string' ? JSON.parse(body) : body,
     }, signal).catch(err => {
       if (signal?.aborted || isAbortError(err)) throw err;
       if (operation === '生图') throw new NaiImageUnconfirmed();

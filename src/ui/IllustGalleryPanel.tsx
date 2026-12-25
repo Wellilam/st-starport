@@ -42,9 +42,69 @@ import { Section } from './pages/parts';
 import { closeSheet } from './views';
 import { MoreMenu, type MoreItem } from './Menu';
 import { RosterGalleryCard, RosterGalleryTabs, type RosterTabChange } from './RosterGalleryStudio';
+import { StudioFold } from './pages/StudioFold';
+import { acknowledgeImageTask, imageTaskHost, imageTasksAvailable, listImageTasks, type ImageTask } from '../tools/illust/astraImageTasks';
 
 function downloadGalleryImage(url: string, name: string): void {
   downloadOriginalImage(url, name);
+}
+
+function ImageTaskInbox({ inspect }: { inspect: (url: string, name: string) => Promise<void> }) {
+  const [inbox, setInbox] = useState<Awaited<ReturnType<typeof listImageTasks>>>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refresh, reload] = useState(0);
+  const [preview, setPreview] = useState('');
+  useEffect(() => {
+    const job = new AbortController();
+    setError('');
+    setInbox(undefined);
+    imageTasksAvailable().then(ready => ready && !job.signal.aborted ? listImageTasks(job.signal) : undefined).then(result => {
+      if (!job.signal.aborted) setInbox(result);
+    }, err => {
+      if (!job.signal.aborted) setError(err.message);
+    });
+    return () => job.abort();
+  }, [refresh]);
+
+  const confirmTask = async (task: ImageTask) => {
+    if (!inbox || busy) return;
+    const ready = task.state === 'ready';
+    const action = ready ? '确认已领取' : '解除保护';
+    if (!await confirmText(action, ready
+      ? '请先预览并保存图片，或确认原对话已保存。确认后将从待领取列表移除，不会自动挂到当前聊天。'
+      : '请先核对服务商订单。原请求可能已扣费，解除保护不会取消原单，再次生图可能重复扣费。', action)) return;
+    setBusy(true);
+    try {
+      await acknowledgeImageTask({ account: inbox.account, id: task.id });
+      reload(n => n + 1);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!inbox && !error && !imageTaskHost()?.hasCapability('image-tasks')) return null;
+  const tasks = inbox?.tasks ?? [];
+  const labels = { running:'生成中', ready:'待领取', pending:'已接单，等待成品', uncertain:'结果不明，可能已扣费', failed:'生成失败' };
+  const file = galleryFileName(preview);
+  return <StudioFold mobile title="后台生图" meta={error ? '请检查' : inbox ? tasks.length + ' 笔' : '读取中'}>
+    <ToolButton data-stn-intent="refresh" disabled={busy} onClick={() => reload(n => n + 1)}>刷新订单</ToolButton>
+    {error && <p role="alert">{error}</p>}
+    {inbox && !tasks.length && <p>暂无待处理订单</p>}
+    {tasks.map(task => <div key={task.id} class="stm-trial-controls">
+      <strong>{labels[task.state]}</strong>
+      <span>{task.kind === 'novelai' ? 'NovelAI' : '图像接口'} · {new Date(task.createdAt).toLocaleString()} · {task.id.slice(0, 8)}</span>
+      {task.state === 'ready' && <ToolButton onClick={() => setPreview(task.url!)}>预览与下载</ToolButton>}
+      {task.state !== 'running' && <ToolButton disabled={busy} onClick={() => void confirmTask(task)}>
+        {task.state === 'ready' ? '确认已领取' : '解除保护'}
+      </ToolButton>}
+    </div>)}
+    {preview && <MobileGalleryLightbox url={preview} fileName={file} title="后台生图" folder="Astra"
+      count={1} index={0} onStep={() => setPreview(preview)} onClose={() => setPreview('')}
+      onInspect={() => void inspect(preview, file)} />}
+  </StudioFold>;
 }
 
 export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'global'; onStudioTab?: RosterTabChange }) {
@@ -364,8 +424,10 @@ export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'glob
         </div>
       );
 
+  const inbox = imageTaskHost() && <ImageTaskInbox inspect={onInspectUrl} />;
   if (drawer) return <>
     {onStudioTab && <RosterGalleryTabs tab="gallery" count={chatItems.length} onChange={onStudioTab} />}
+    {inbox}
     <DrawGallery key={JSON.stringify([char?.avatar, c.groupId, c.getCurrentChatId?.(), c.chatId])}
       current={reversedChatItems} busy={deletingBusy} onDelete={handleBatchDelete}
       onInspect={onInspectUrl} onJump={jumpToFloor}
@@ -400,6 +462,7 @@ export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'glob
 
     return <>
       <RosterGalleryTabs tab="gallery" count={chatItems.length} onChange={onStudioTab} />
+      {inbox}
       <RosterGalleryCard title="插图画廊" collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)}
         summary={loading ? '读取中…' : `${totalCurrentKeys.length} 张插图`}
         actions={<>
@@ -470,6 +533,7 @@ export function IllustGalleryPanel({ mode, onStudioTab }: { mode: 'chat' | 'glob
 
   return (
     <div class="stm-gallery-panel">
+      {inbox}
       <div class="stm-gallery-source-bar">
         <div data-stn-part="segments" class="stm-style-view-seg" role="tablist" aria-label="画廊范围">
           <button

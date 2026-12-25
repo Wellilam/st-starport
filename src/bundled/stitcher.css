@@ -3568,9 +3568,8 @@ dialog.st-ps-async-dialog.st-ps-preset-content-dialog {
   gap: 2px;
 }
 
-/* The inline preset editor has two groups of three actions. At narrow
-   widths keep whole labels and leave a gutter after the last action. */
-.st-ps-flat-editor-actions:has(> [data-action="duplicate-draft-preset-item"]) {
+/* 收藏和编辑动作在窄栏可换行，保持完整标签。 */
+.st-ps-flat-editor-actions:has(> [data-action="favorite-prompt"]) {
   flex-wrap: wrap;
 }
 
@@ -4897,8 +4896,19 @@ html[data-stm-surface="dark"]:not(.stn-look) .st-ps-flat-stitch-window {
 
 :where(.st-ps-flat-stitch-window) .st-ps-ed-foot-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+}
+
+:where(.st-ps-flat-stitch-window) .st-ps-ed-link.st-ps-favorite {
+  min-width: 32px;
+  min-height: 32px;
+  font-size: 15px;
+}
+
+:where(.st-ps-flat-stitch-window) .st-ps-favorite[aria-pressed="true"] {
+  color: var(--stm-gold, var(--psf-accent));
 }
 
 :where(.st-ps-flat-stitch-window) .st-ps-ed-link {

@@ -1,6 +1,9 @@
 // A scroll event alone may come from streaming or the host opening a chat.
 // Only extend a pause that began with user input. No DOM reads on scroll.
 const quietMs = 200;
+export function chatAtBottom(chat: HTMLElement) {
+  return chat.clientHeight > 0 && chat.scrollHeight - chat.clientHeight - chat.scrollTop <= 8;
+}
 export function trackReading(chat: HTMLElement, now = () => performance.now()) {
   let until = 0;
   let revision = 0;
@@ -9,6 +12,7 @@ export function trackReading(chat: HTMLElement, now = () => performance.now()) {
     revision++;
   };
   const options = { passive: true, capture: true };
+  chat.addEventListener('pointerdown', pause, options);
   chat.addEventListener('touchstart', pause, options);
   chat.addEventListener('touchmove', pause, options);
   chat.addEventListener('wheel', pause, options);

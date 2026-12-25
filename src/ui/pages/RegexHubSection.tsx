@@ -1,6 +1,6 @@
 import { groupsOf, attachGroups } from '../../core/archiveGroups';
 import { exportBatch } from '../../tools/batchArchive';
-import { toNativeRegexPayload } from '../../tools/studio/regexHub';
+import { regexPlacements, toNativeRegexPayload } from '../../tools/studio/regexHub';
 import { RuleImportButton, type ImportTarget } from './RuleImportButton';
 import { requestedDrawerRow } from '../views';
 import { drawerRowRef } from '../drawerRowRef';
@@ -48,7 +48,7 @@ import {
   type UnifiedRegexItem,
 } from '../../tools/studio/regexHub';
 import { trash } from '../../tools/trash';
-import { ActionFeedback, Toggle } from '../common';
+import { ActionFeedback, CheckRow, Toggle } from '../common';
 import { requestedRegex } from '../views';
 import { ImeSearchInput } from './LibraryWorkbench';
 import {
@@ -121,22 +121,21 @@ function RegexEditModal({
   const [group, setGroup] = useState(item.scope === 'global' ? item.group : '');
   const [findRegex, setFindRegex] = useState(item.findRegex);
   const [replaceString, setReplaceString] = useState(item.replaceString);
+  const [options, setOptions] = useState(() => toNativeRegexPayload(item));
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const isGlobal = item.scope === 'global';
+  const placements = regexPlacements();
+  const draft = {
+    ...item, name: name.trim() || '未命名正则', group: isGlobal ? group.trim() : '',
+    findRegex, replaceString, raw: options,
+  };
 
   const submit = async () => {
-    const cleanName = name.trim() || '未命名正则';
     setSaving(true);
     try {
-      await onSave({
-        ...item,
-        name: cleanName,
-        group: isGlobal ? group.trim() : '',
-        findRegex,
-        replaceString,
-      });
+      await onSave(draft);
     } finally {
       setSaving(false);
     }
@@ -155,7 +154,7 @@ function RegexEditModal({
                   type="button"
                   class="stm-rsp-btn soft"
                   disabled={saving}
-                  onClick={() => void onDuplicate({ ...item, name: name.trim() || item.name, group: isGlobal ? group.trim() : '', findRegex, replaceString })}
+                  onClick={() => void onDuplicate(draft)}
                 >
                   复制
                 </button>
@@ -214,6 +213,28 @@ function RegexEditModal({
             onInput={(e) => setReplaceString((e.currentTarget as HTMLTextAreaElement).value)}
           />
         </label>
+        <div class="stm-rsp-field">
+          <span>作用范围</span>
+          <div class="stm-rsp-choices">
+            {placements.map(({ id, key, label }) => (
+              <CheckRow key={key} label={label} checked={options.placement.includes(id)}
+                onChange={on => setOptions({ ...options, placement: on
+                  ? [...options.placement, id] : options.placement.filter((value: number) => value !== id) })} />
+            ))}
+          </div>
+          {!options.placement.length && <small>未选范围，这条正则不会运行。</small>}
+        </div>
+        <div class="stm-rsp-field">
+          <span>生效方式</span>
+          <div class="stm-rsp-choices">
+            <CheckRow label="仅显示" checked={options.markdownOnly} onChange={markdownOnly => setOptions({ ...options, markdownOnly })} />
+            <CheckRow label="仅提示词" checked={options.promptOnly} onChange={promptOnly => setOptions({ ...options, promptOnly })} />
+            <CheckRow label="编辑时运行" checked={options.runOnEdit} onChange={runOnEdit => setOptions({ ...options, runOnEdit })} />
+          </div>
+          {!options.markdownOnly && !options.promptOnly && <small>显示和提示词都不选时，正则可能直接改写聊天正文。</small>}
+          {!options.promptOnly && placements.some(p => p.key === 'world_info' && options.placement.includes(p.id)) &&
+            <small>世界书条目要在发送时替换，请勾选「仅提示词」。</small>}
+        </div>
       </RspModal>
 
       {groupPickerOpen && (

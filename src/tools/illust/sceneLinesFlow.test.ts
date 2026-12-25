@@ -1,8 +1,11 @@
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
-import {defaultIllustConfig,BUILTIN_BONUS_THEMES,type DirectorScenePlan} from '../../core/illust';
+import {computeStoryFingerprint,defaultIllustConfig,BUILTIN_BONUS_THEMES,type DirectorScenePlan} from '../../core/illust';
 import {resetIllustGatesForTest} from '../../core/illustRateLimit';
 import {settings,type Any} from '../../st/st';
 import {apiVaultEntries,ensureApiVaultLoaded} from '../studio/apiVault';
+import {listImageTasks,acknowledgeImageTask,floorImageTask} from './astraImageTasks';
+import {captureIllustrationTarget} from './bonusRun';
+import {emptyRosterFields} from '../../core/charRoster';
 const plan:DirectorScenePlan={cast:'scenery',anchorText:'岸上',captionZh:'港口',sceneTags:'harbor, blue sky, rain, boats',interactionTags:'',charDynamicTags:'',userDynamicTags:''};
 let room:Any,engine:typeof import('./engine');
 const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -42,6 +45,145 @@ beforeEach(async()=>{
  settings().stylePresets={'gpt-rule':{id:'gpt-rule',name:'Rule style',prefixTags:'museum print',negativeTags:'watermark',updatedAt:'2026'}};
 },15000);
 afterEach(()=>{vi.unstubAllGlobals();resetIllustGatesForTest();});
+const taskPath = '/api/astra/image-tasks';
+const hostedUrl = '/user/images/astra-illust/550e8400-e29b-41d4-a716-446655440000.png';
+function mockTasks(respond: (path:string, order:Any) => Response | Promise<Response>) {
+  const host = {isAstraHost:true, hasCapability:(key:string)=>['image-tasks','secret-relay-image','secret-relay-novelai'].includes(key),
+    fetchCapabilities:async()=>({userHandle:'测试'}),orbitView:async()=>({account:'测试'})};
+  vi.stubGlobal('__ASTRA_HOST__',host);
+  room.getRequestHeaders=()=>({'X-CSRF-Token':'fixture','Content-Type':'application/json'});
+  room.saveChat=vi.fn(async()=>true);
+  const posts:Any[]=[],paths:string[]=[],extra:string[]=[];
+  const headers: Headers[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init:RequestInit={})=>{
+    if(url==='/api/astra/relay/novelai' && JSON.parse(String(init.body)).action==='subscription')
+      return Response.json({trainingStepsLeft:{fixedTrainingStepsLeft:100}});
+    if(!url.startsWith(taskPath)) {extra.push(url);throw Error('unexpected '+url);}
+    const path=url.slice(taskPath.length);
+    headers.push(new Headers(init.headers));
+    paths.push((init.method || 'GET')+path);
+    if(!path && init.method==='POST')posts.push(JSON.parse(String(init.body)));
+    if(path.endsWith('/ack'))return new Response(null,{status:204});
+    return respond(path, posts.at(-1));
+  }));
+  return {posts,paths,extra,host,headers};
+}
+const ready=(order:Any)=>Response.json({id:order.id,kind:order.kind,target:order.target,state:'ready',url:hostedUrl,createdAt:123});
+
+it.each(['image','novelai'])('Astra %s 托管原请求，落盘后确认，不下载或再上传',async kind=>{
+  const {posts,paths,extra,headers}=mockTasks((_,order)=>ready(order));
+  if(kind==='novelai')Object.assign(settings().illust!,{sceneSettings:undefined,backend:'novelai',naiTransport:'auto',naiApiKey:'fixture-nai',naiModel:'nai-diffusion-4-5-full'});
+  let beforeAck:string[]=[];
+  room.saveChat=vi.fn(async()=>{beforeAck=paths.slice();return true});
+  const result=await engine.generateManualFloorIllustration(0,'boats, sea',{mode:'en-tags',cast:'scenery'});
+  expect(extra).toEqual([]);
+  expect(posts).toHaveLength(1);
+  const order=posts[0];
+  expect(order.kind).toBe(kind);
+  expect(order.id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(order.target).toMatch(/^[a-f0-9]{64}$/);
+  expect(order.request.apiKey).toBe(kind==='novelai'?'fixture-nai':'fixture-a');
+  expect(order.request.payload[kind==='novelai'?'input':'prompt']).toContain('boats');
+  expect(result?.imageUrl).toBe(hostedUrl);
+  expect(beforeAck).toEqual(['POST']);
+  expect(paths).toEqual(['POST','POST/'+order.id+'/ack']);
+  for(const h of headers){
+    expect(h.get('X-Astra-Account')).toBe(encodeURIComponent('测试'));
+    expect(h.get('X-CSRF-Token')).toBe('fixture');
+  }
+});
+
+it.each(['image','novelai'])('Astra %s 冷启动等能力确认，旧单冲突时不走旧接口',async kind=>{
+  const {host,posts,extra,paths}=mockTasks(()=>new Response(null,{status:409}));
+  if(kind==='novelai')Object.assign(settings().illust!,{sceneSettings:undefined,backend:'novelai',naiTransport:'auto',naiApiKey:'fixture-nai',naiModel:'nai-diffusion-4-5-full'});
+  let discovered=false;
+  host.hasCapability=key=>key==='image-tasks'?discovered:key.startsWith('secret-relay-');
+  host.fetchCapabilities=async()=>{await Promise.resolve();discovered=true;return {userHandle:'测试'}};
+  await engine.generateManualFloorIllustration(0,'boats, sea',{mode:'en-tags',cast:'scenery'});
+  expect(posts.map(p=>p.kind)).toEqual([kind]);
+  expect(paths).toEqual(['POST']);
+  expect(extra).toEqual([]);
+});
+
+it('Astra 已接单后重新打开页面，探测失败不发新单也不换线',async()=>{
+  const {host,paths,extra}=mockTasks((_,order)=>Response.json({...order,state:'pending',createdAt:123}));
+  await engine.generateManualFloorIllustration(0,'boats, sea',{mode:'en-tags',cast:'scenery'});
+  resetIllustGatesForTest();
+  host.hasCapability=key=>key==='secret-relay-image';
+  host.fetchCapabilities=vi.fn(async()=>{throw Error('offline')});
+  await engine.generateManualFloorIllustration(0,'boats, sea',{mode:'en-tags',cast:'scenery'});
+  expect(host.fetchCapabilities).toHaveBeenCalledTimes(1);
+  expect(paths).toEqual(['POST']);
+  expect(extra).toEqual([]);
+});
+
+it.each(['running','disconnect'])('Astra %s 后只用原 id 查询',async mode=>{
+  const {posts,paths,extra}=mockTasks((path,order)=>{
+    if(path)return ready(order);
+    if(mode==='disconnect')throw new TypeError('lost receipt');
+    return Response.json({...order,state:'running',url:hostedUrl});
+  });
+  const result=await engine.generateIllustrationForMessage(0,{overridePlan:plan});
+  expect(result?.imageUrl).toBe(hostedUrl);
+  expect(posts).toHaveLength(1);
+  expect(paths).toEqual(['POST','GET/'+posts[0].id,'POST/'+posts[0].id+'/ack']);
+  expect(extra).toEqual([]);
+},10000);
+
+it.each(['pending','uncertain','failed','other','external',409,429,502])('Astra %s 不换线、重发、挂图或确认',async state=>{
+  const {posts,paths,extra}=mockTasks((_,order)=>Response.json({...order,
+    state:state==='other'||state==='external'||typeof state==='number'?'ready':state,
+    id:state==='other'||state===409?'550e8400-e29b-41d4-a716-446655440000':order.id,
+    url:state==='external'?'https://example.invalid/a.png':hostedUrl
+  },{status:typeof state==='number'?state:200}));
+  expect(await engine.generateIllustrationForMessage(0,{overridePlan:plan})).toBeNull();
+  expect(posts).toHaveLength(1);
+  expect(paths).toEqual(['POST']);
+  expect(extra).toEqual([]);
+  expect(engine.readMessageIllustrations(room.chat[0])).toHaveLength(0);
+  expect(room.saveChat).not.toHaveBeenCalled();
+});
+
+it.each(['chat','swipe','edit','account','saveFalse','saveThrow','saveSwitch'])('Astra %s 不误挂、未确认成品可手动领取',async mode=>{
+  const {host,paths,posts,extra}=mockTasks((path,order)=>{
+    if(order && paths.length>1) return Response.json({tasks:[{...order,state:'ready',url:hostedUrl}]});
+    if(mode==='chat')room.chatId='other';
+    if(mode==='swipe')room.chat[0].swipe_id++;
+    if(mode==='edit')room.chat[0].mes+='修改';
+    if(mode==='account')host.orbitView=async()=>({account:'other'});
+    return ready(order);
+  });
+  room.saveChat=vi.fn(async()=>{
+    if(mode==='saveThrow')throw Error('save failed');
+    if(mode==='saveSwitch')room.chatId='other';
+    return mode!=='saveFalse';
+  });
+  await engine.generateIllustrationForMessage(0,{overridePlan:plan});
+  expect(paths).toEqual(['POST']);
+  expect(extra).toEqual([]);
+  expect(engine.readMessageIllustrations(room.chat[0])).toHaveLength(mode.startsWith('save')?1:0);
+  if(mode==='account')await expect(listImageTasks(new AbortController().signal)).rejects.toThrow('账户');
+  host.orbitView=async()=>({account:'测试'});
+  const {tasks,account}=await listImageTasks(new AbortController().signal);
+  expect(tasks[0].url).toBe(hostedUrl);
+  await acknowledgeImageTask({id:tasks[0].id,account});
+  expect(paths).toEqual(['POST','GET','POST/'+posts[0].id+'/ack']);
+});
+
+it('垫图沿用 relay 文件格式，目标按原档、楼层、Swipe 与重绘 ID 隔离',async()=>{
+  const {posts}=mockTasks((_,order)=>ready(order));
+  const form=new FormData();
+  form.append('image',new Blob(['hello'],{type:'image/png'}),'ref.png');
+  form.append('prompt','fixture');
+  for(const [chat,floor,swipe,id] of [['a',0,0,''],['a',0,0,''],['b',0,0,''],['a',1,0,''],['a',0,1,''],['a',0,0,'x']] as const){
+    room.chatId=chat;room.chat[floor].swipe_id=swipe;
+    const submit=floorImageTask(captureIllustrationTarget(room,floor),'avatar:test',id,new AbortController().signal,vi.fn(),vi.fn());
+    await submit('image',{apiUrl:'https://fixture.invalid/images/edits',payload:form});
+  }
+  expect(posts[0].request).toMatchObject({files:[{name:'image',type:'image/png',data:btoa('hello')}],payload:{prompt:'fixture'}});
+  expect(posts[0].target).toBe(posts[1].target);
+  expect(new Set(posts.map(o=>o.target)).size).toBe(5);
+});
 it.each(['natural','tags'] as const)('manual negatives reach OpenAI %s only for this request',async mode=>{
  const config=settings().illust!;
  config.oaiPromptMode=mode;
@@ -196,6 +338,107 @@ it('无 Web Locks 时非活动标签不重复自动提交',async()=>{
  expect(requested).toHaveLength(0);
 });
 
+it.each(['swipe','text','chat','replace'])('点击后到获锁前变更 %s，取消原任务且不下单',async change=>{
+ vi.stubGlobal('navigator',{locks:{request:async(_key:string,_opts:unknown,run:(lock:unknown)=>Promise<unknown>)=>{
+  await Promise.resolve();
+  if(change==='swipe')room.chat[0].swipe_id=1;
+  if(change==='text')room.chat[0].mes+='改了正文';
+  if(change==='chat')room.chatId='another';
+  if(change==='replace')room.chat[0]=msg();
+  return run({});
+ }}});
+ expect(await engine.generateIllustrationForMessage(0,{overridePlan:plan})).toBeNull();
+ expect(requested).toHaveLength(0);
+ expect(uploads).toBe(0);
+});
+
+it('同楼同文不同回复独立记衣，重读和删除单条都保留其他回复',()=>{
+ const floor=room.chat[1];
+ const put=(outfit:string)=>engine.recordChatFloorSnapshots([{name:'苏晚',snap:{mesId:1,outfit}}]);
+ const visible=()=>engine.getCharacterTimelineSnapshots('苏晚').map(s=>s.outfit);
+ put('red dress');
+ floor.swipe_id=1;
+ expect(visible()).toEqual([]);
+ put('black coat');
+ room.chatMetadata=structuredClone(room.chatMetadata);
+ expect(visible()).toEqual(['black coat']);
+ floor.swipe_id=0;
+ expect(visible()).toEqual(['red dress']);
+ engine.deleteChatCharacterSnapshot('苏晚',1);
+ expect(visible()).toEqual([]);
+ floor.swipe_id=1;
+ expect(visible()).toEqual(['black coat']);
+});
+
+it('同一回复允许续写，修改长段中间后旧记录失效，删楼也清掉不可见的记录',()=>{
+ const floor=room.chat[2];
+ floor.mes='开头'.repeat(36)+'红裙'+'结尾'.repeat(36);
+ engine.recordChatFloorSnapshots([{name:'苏晚',snap:{mesId:2,outfit:'red dress'}}]);
+ floor.mes+='走到岸边。';
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toHaveLength(1);
+ floor.mes=floor.mes.replace('红裙','黑衣');
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toEqual([]);
+ room.chat.pop();
+ expect(engine.pruneChatTimelineForCurrentFloors()).toBe(1);
+ expect(room.chatMetadata.starmap_char_timeline_v1).toBeUndefined();
+});
+
+it('旧版时间线的指纹仍能校验，读取时不改原记录',()=>{
+ const legacy={mesId:0,outfit:'jacket',storyHash:computeStoryFingerprint(room.chat[0].mes)};
+ room.chatMetadata.starmap_char_timeline_v1={'苏晚':[legacy]};
+ expect(engine.getCharacterTimelineSnapshots('苏晚')[0]).toMatchObject(legacy);
+ room.chat[0].mes='完全改写到另一处场景。';
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toEqual([]);
+ expect(room.chatMetadata.starmap_char_timeline_v1['苏晚'][0]).toBe(legacy);
+});
+
+it('旧指纹只匹配第二条，重存、删除第一条都不影响第二条',()=>{
+ const floor=room.chat[1], a=floor.mes, b='黑色外套沾满了露水，她停在书店的门口。';
+ Object.assign(floor,{swipes:[a,b],swipe_id:1,mes:b});
+ const legacy={mesId:1,storyHash:computeStoryFingerprint(b),outfit:'black coat'};
+ room.chatMetadata.starmap_char_timeline_v1={'苏晚':[legacy]};
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toMatchObject([{swipeId:1,outfit:'black coat'}]);
+ expect(legacy).not.toHaveProperty('swipeId');
+ Object.assign(floor,{swipe_id:0,mes:a});
+ engine.recordChatFloorSnapshots([{name:'苏晚',snap:{mesId:1,outfit:'red dress'}}]);
+ room.chatMetadata=structuredClone(room.chatMetadata);
+ engine.deleteChatCharacterSnapshot('苏晚',1);
+ Object.assign(floor,{swipe_id:1,mes:b});
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toMatchObject([{outfit:'black coat'}]);
+});
+
+it.each(['same','unknown'])('旧档 %s 无法确认回复时保留原记录，不覆盖或混穿',mode=>{
+ const floor=room.chat[1];
+ floor.swipes=[floor.mes,floor.mes];
+ const legacy={mesId:1,outfit:'jacket',storyHash:mode==='same'?computeStoryFingerprint(floor.mes):undefined};
+ room.chatMetadata.starmap_char_timeline_v1={'苏晚':[legacy]};
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toEqual([]);
+ engine.recordChatFloorSnapshots([{name:'苏晚',snap:{mesId:1,outfit:'red dress'}}]);
+ expect(engine.getCharacterTimelineSnapshots('苏晚')).toMatchObject([{outfit:'red dress'}]);
+ engine.deleteChatCharacterSnapshot('苏晚',1);
+ expect(room.chatMetadata.starmap_char_timeline_v1['苏晚']).toMatchObject([{outfit:'jacket'}]);
+});
+
+it.each([
+ ['晚晚独自走到岸边望向远处的灯塔，天已黑了。',['柳青'],['苏晚']],
+ ['苏晚的妹妹，独自走到岸边望向远处的灯塔。',['柳青'],['柳青']],
+ ['晚晚身旁的旅人，独自走到岸边望向远处的灯塔。',['柳青'],['柳青']],
+ ['她独自走到岸边望向远处的灯塔，天已黑了。',['柳青'],['柳青']],
+ ['苏晚独自走到岸边，柳青在灯塔旁向她挥手。',['柳青','晚晚'],['柳青','晚晚']],
+ ['苏晚望着柳青独自走到岸边，天已经黑了。',['柳青'],['柳青']],
+] as const)('只纠正正文明确指名独处者的单人分镜 %s',async (text,actors,expected)=>{
+ room.chat[1].mes=text;
+ room.generateRaw=async()=>JSON.stringify({scenes:[{...plan,cast:'char',anchorText:'岸边',
+  presentCharacters:actors.map(name=>({name,dynamicTags:'standing'}))}]});
+ engine.saveChatRosterEntries(['苏晚','柳青'].map((name,i)=>({
+  id:name,name,aliases:i?[]:['晚晚'],fields:{...emptyRosterFields(),sex:'1girl',hair:i?'blue hair':'pink hair'},
+  rawTags:'',nlLock:'',source:'manual',enabled:true,updatedAt:'2026-01-01',
+ })));
+ const image=await engine.generateIllustrationForMessage(1);
+ expect(image?.plan?.presentCharacters?.map(actor=>actor.name)).toEqual(expected);
+ expect(requested).toHaveLength(1);
+});
+
 it('同楼跨标签有锁时自动正文和盲盒无法并发抢占',async()=>{
  const held=new Set<string>();
  vi.stubGlobal('navigator',{locks:{request:async(key:string,_opts:unknown,run:(lock:unknown)=>Promise<unknown>)=>{
@@ -214,7 +457,7 @@ it('同楼跨标签有锁时自动正文和盲盒无法并发抢占',async()=>{
  }finally{release();await task}
  expect(requested).toHaveLength(1);
 });
-it('垫图请求断线后不得转为文生图再次提交',async()=>{
+it.each([true,false])('垫图请求断线后不得转为文生图再次提交，托管 %s',async managed=>{
  settings().illust!.sceneSettings!.lines=undefined;
  settings().illust!.oaiSendRefImages=true;
  const core=await import('../../core/illust');
@@ -225,10 +468,51 @@ it('垫图请求断线后不得转为文生图再次提交',async()=>{
  vi.spyOn(vibe,'buildCompositeRefSheetBlob').mockResolvedValue(new Blob(['png']));
  const post=vi.fn(async(_url:string)=>{throw new TypeError('lost response')});
  vi.stubGlobal('fetch',post);
+ const tasks=managed?mockTasks((path,order)=>{
+   if (!path) throw new TypeError('lost');
+   return ready(order);
+ }):undefined;
  try{
   await engine.generateIllustrationForMessage(0,{overridePlan:plan});
-  expect(post.mock.calls.map(([url])=>url)).toEqual(['https://global.invalid/v1/images/edits']);
+  if(tasks){
+    expect(tasks.extra).toEqual([]);
+    expect(tasks.posts).toHaveLength(1);
+    const order=tasks.posts[0];
+    expect(order.request.apiUrl).toBe('https://global.invalid/v1/images/edits');
+    expect(order.request.files[0].name).toBe('image');
+    expect(tasks.paths).toEqual(['POST','GET/'+order.id,'POST/'+order.id+'/ack']);
+  }else expect(post.mock.calls.map(([url])=>url)).toEqual(['https://global.invalid/v1/images/edits']);
  }finally{vi.restoreAllMocks()}
+});
+
+it.each(['legacy','noProbe','chat','multi','trial'])('Astra %s 保留原有 relay 路径',async mode=>{
+  const original=mode==='trial'?await prepareTrial(42):undefined;
+  const {host}=mockTasks(()=>{throw Error('unexpected task')});
+  if(mode==='legacy'||mode==='noProbe')host.hasCapability=(key:string)=>key==='secret-relay-image';
+  if(mode==='noProbe')Reflect.deleteProperty(host,'fetchCapabilities');
+  if(mode==='chat')settings().illust!.oaiProtocol='chat';
+  const paths:string[]=[];
+  vi.stubGlobal('fetch',async (url:string,init:RequestInit)=>{
+    paths.push(url);
+    if(url==='/api/images/upload')return Response.json({path:'/user/images/fixture/'+(++uploads)+'.png'});
+    if(url!=='/api/astra/relay/image')throw Error('unexpected '+url);
+    const body=JSON.parse(String(init.body));
+    if(mode==='chat' && body.mode!=='chat')throw Error('chat mode lost');
+    return Response.json({data:[{b64_json:png}]});
+  });
+  await engine.generateIllustrationForMessage(0,original??(mode==='multi'?{overridePlans:[plan,plan]}:{overridePlan:plan}));
+  const n=mode==='multi'?2:mode==='trial'?3:1;
+  expect(paths.filter(p=>p==='/api/astra/relay/image')).toHaveLength(n);
+  expect(paths.filter(p=>p==='/api/images/upload')).toHaveLength(n);
+  expect(paths).toHaveLength(2*n);
+},15000);
+
+it('Astra 登录账户与当前页面不一致时不发生成请求',async()=>{
+  const {host,paths,extra}=mockTasks((_,order)=>ready(order));
+  host.orbitView=async()=>({account:'other'});
+  expect(await engine.generateIllustrationForMessage(0,{overridePlan:plan})).toBeNull();
+  expect(paths).toEqual([]);
+  expect(extra).toEqual([]);
 });
 
 it('批量收藏画风去重，保留已有收藏、最近使用和分组', () => {

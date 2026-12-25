@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loaded } from '../../st/st';
 import { presetsWithRegexCounts } from '../cards/cards';
 import { presetsWithScripts } from '../scripts/th';
-import { importedRegexes, loadPresetRegexes, saveRegexBatch, loadAllScopedRegexes, readGlobalRegexGroups, setRegexGroupsBatch, suggestRegexGroup } from './regexHub';
+import { importedRegexes, loadPresetRegexes, saveRegexBatch, loadAllScopedRegexes, readGlobalRegexGroups, setRegexGroupsBatch, suggestRegexGroup, toNativeRegexPayload } from './regexHub';
 
 function host(context: object, getTavernRegexes: ReturnType<typeof vi.fn>) {
   vi.stubGlobal('window', { SillyTavern: { getContext: () => context }, TavernHelper: { getTavernRegexes } });
@@ -95,6 +95,38 @@ it('persists each selected scope once and refreshes the native list only after a
 });
 
 describe('regex destinations', () => {
+  it('助手规则读回全部勾选项，保留深度与修剪内容，编辑后经助手保存', async () => {
+    const save = vi.fn();
+    const original = { id:'a', script_name:'规则', find_regex:'x', enabled:true,
+      source:{ user_input:true, ai_output:false, slash_command:true, world_info:true, reasoning:true, custom:true },
+      destination:{ display:false, prompt:true, custom2:true }, run_on_edit:false,
+      min_depth:0, max_depth:4, trim_strings:['a'] };
+    host({extensionSettings:{regex:[]}, saveSettingsDebounced:vi.fn()}, vi.fn(() => [original]));
+    Object.assign((window as any).TavernHelper, { replaceTavernRegexes:save });
+    const [item] = await loadAllScopedRegexes();
+    const native = toNativeRegexPayload(item);
+    expect(native).toMatchObject({placement:[1,3,5,6], markdownOnly:false, promptOnly:true, runOnEdit:false,
+      minDepth:0,maxDepth:4,trimStrings:['a']});
+    item.raw = {...native, placement:[2,5], markdownOnly:true};
+    expect(await saveRegexBatch(['preset'], [item], () => false)).toBe(true);
+    expect(save.mock.calls[0][0][0]).toMatchObject({
+      source:{user_input:false, ai_output:true, slash_command:false, world_info:true, reasoning:false, custom:true},
+      destination:{display:true,prompt:true,custom2:true},run_on_edit:false,min_depth:0,max_depth:4,trim_strings:['a'],
+    });
+    expect(original.source.ai_output).toBe(false);
+  });
+
+  it('新增遵循宿主范围，复制保留空范围、未知值及 Luker 附加字段', () => {
+    loaded.regexEngine = { regex_placement:{ AI_OUTPUT:12 } };
+    const [item] = importedRegexes([{scriptName:'测试',findRegex:'x'}], 'global');
+    expect(toNativeRegexPayload(item).placement).toEqual([12]);
+    const [legacy] = importedRegexes([{scriptName:'旧规则',findRegex:'x',placement:null}], 'global');
+    expect(toNativeRegexPayload(legacy).placement).toEqual([12]);
+    for (const placement of [[],[1,12,97]]) {
+      const raw = { placement, pluginLanes:['reply'], markdownOnly:false, promptOnly:false, substituteRegex:2, runOnEdit:false };
+      expect(toNativeRegexPayload({...item, id:'copy',raw})).toMatchObject({id:'copy', ...raw});
+    }
+  });
   it.each([undefined, { GLOBAL: 10, SCOPED: 22, PRESET: 33 }])('keeps card rules separate from preset rules (%j)', async SCRIPT_TYPES => {
     const writes = vi.fn();
     loaded.regexEngine = { SCRIPT_TYPES, saveScriptsByType: writes };

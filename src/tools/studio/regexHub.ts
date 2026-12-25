@@ -188,14 +188,27 @@ export function normalizeRegexItem(
   };
 }
 
+export function regexPlacements() {
+  const ids = loaded.regexEngine?.regex_placement;
+  return [
+    { id: ids?.USER_INPUT ?? 1, key: 'user_input', label: '用户输入' },
+    { id: ids?.AI_OUTPUT ?? 2, key: 'ai_output', label: 'AI 输出' },
+    { id: ids?.SLASH_COMMAND ?? 3, key: 'slash_command', label: '斜杠命令' },
+    { id: ids?.WORLD_INFO ?? 5, key: 'world_info', label: '世界书' },
+    { id: ids?.REASONING ?? 6, key: 'reasoning', label: '推理' },
+  ];
+}
+
 function toHelperPayload(it: UnifiedRegexItem): Any {
-  const base = it.raw && typeof it.raw === 'object' ? { ...it.raw } : {};
+  const native = toNativeRegexPayload(it);
   return {
-    source: { user_input: false, ai_output: true, slash_command: false, world_info: false },
-    destination: { display: true, prompt: false },
-    min_depth: null,
-    max_depth: null,
-    ...base,
+    ...it.raw,
+    source: { ...it.raw.source, ...Object.fromEntries(regexPlacements().map(({id, key}) => [key, native.placement.includes(id)])) },
+    destination: { ...it.raw.destination, display: native.markdownOnly, prompt: native.promptOnly },
+    run_on_edit: native.runOnEdit,
+    min_depth: native.minDepth,
+    max_depth: native.maxDepth,
+    trim_strings: native.trimStrings,
     id: it.id,
     script_name: it.name,
     find_regex: it.findRegex,
@@ -207,21 +220,34 @@ function toHelperPayload(it: UnifiedRegexItem): Any {
 
 export function toNativeRegexPayload(it: UnifiedRegexItem): Any {
   const base = it.raw && typeof it.raw === 'object' ? { ...it.raw } : {};
-  delete base.script_name;
-  delete base.find_regex;
-  delete base.replace_string;
-  delete base.enabled;
-  delete base.scope;
+  const { source, destination, placement, run_on_edit, min_depth, max_depth, trim_strings, ...native } = base;
+  // 助手已知选项由原生字段接管，保留其他插件加在同一对象上的字段。
+  if (source) {
+    const extra = { ...source };
+    for (const { key } of regexPlacements()) delete extra[key];
+    if (Object.keys(extra).length) native.source = extra;
+  }
+  if (destination) {
+    const { display, prompt, ...extra } = destination;
+    if (Object.keys(extra).length) native.destination = extra;
+  }
+  delete native.script_name;
+  delete native.find_regex;
+  delete native.replace_string;
+  delete native.enabled;
+  delete native.scope;
   return {
-    placement: [2],
-    markdownOnly: true,
-    promptOnly: false,
-    runOnEdit: true,
+    placement: Array.isArray(placement) ? placement
+      : source ? regexPlacements().filter(({key}) => source[key]).map(({id}) => id)
+      : [loaded.regexEngine?.regex_placement?.AI_OUTPUT ?? 2],
+    markdownOnly: destination?.display ?? true,
+    promptOnly: destination?.prompt ?? false,
+    runOnEdit: run_on_edit ?? true,
     substituteRegex: 0,
-    minDepth: null,
-    maxDepth: null,
-    trimStrings: [],
-    ...base,
+    minDepth: min_depth ?? null,
+    maxDepth: max_depth ?? null,
+    trimStrings: trim_strings ?? [],
+    ...native,
     id: it.id,
     scriptName: it.name,
     findRegex: it.findRegex,
@@ -281,7 +307,7 @@ export async function loadAllScopedRegexes(): Promise<UnifiedRegexItem[]> {
 export function regexAffectsDisplay(item: Pick<UnifiedRegexItem, 'raw'>): boolean {
   const r = item.raw;
   if (!r || typeof r !== 'object') return true;
-  if (r.destination && typeof r.destination === 'object') {
+  if (typeof r.destination?.display === 'boolean') {
     return r.destination.display !== false;
   }
   if (r.promptOnly && !r.markdownOnly) return false;

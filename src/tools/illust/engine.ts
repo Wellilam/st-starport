@@ -4,14 +4,17 @@ import { ImageOrderPending } from '../../core/imageOrder';
 import { canImportCachedVibes, lukerStyles, lukerVibeMode, type VibeBundle } from './lukerVibe';
 import { fetchDirectApi, proxyLoginConflict } from '../../core/tavernProxyAuth';
 import { canUseLukerImageKey, naiKeyHint, projectNaiConnection, resolveNaiAccess, resolveNaiQuotaAccess } from '../studio/naiConnection';
-import { waitForLukerCheck, lukerNaiV5, usesAstraNai, NaiImageUnconfirmed, NativeNaiUnavailable, naiGenerationBody, naiNativeGeneration, canQueryNaiQuota, requestNai, requestNaiImage, requestNativeNai } from '../../core/naiTransport';
+import { waitForLukerCheck, lukerNaiV5, usesAstraNai, NaiImageUnconfirmed, NativeNaiUnavailable, naiGenerationBody, naiNativeGeneration, naiRelayRequest, canQueryNaiQuota, requestNai, requestNaiImage, requestNativeNai } from '../../core/naiTransport';
+import { verifyTaskAccount, acknowledgeImageTask, floorImageTask, imageTaskHost, imageTasksAvailable, type SubmitImageTask, type TaskReceipt } from './astraImageTasks';
 import { resolveScene } from '../../core/sceneRules';
 import { groupFor, planLines, rateKey, SceneAdmission, type LineProfile, type SceneLineGroup } from '../../core/sceneLines';
 import { sceneConnection } from './sceneConnections';
 const sceneAdmission = new SceneAdmission();
 // A per-generation flag; never serialized, never changes a global setting.
 const strictScene = Symbol('bound image line');
-type GenerationConfig = IllustConfig & {readonly [strictScene]?:()=>void};
+const hosted = Symbol('Astra floor image task');
+type GenerationConfig = IllustConfig & {readonly [strictScene]?:()=>void; [hosted]?: SubmitImageTask};
+type GeneratedImage = { base64?: string; remoteUrl?: string; mime: string; model: string; receipt?: TaskReceipt; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend };
 import { BonusBatch, captureIllustrationTarget, stillOnIllustrationTarget, type BonusResult, type IllustrationTarget } from './bonusRun';
 import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
 import { snapshotNaiRequest, type NaiGenerationRecord } from '../../core/naiHistory';
@@ -194,6 +197,7 @@ import {
   extractBaiBaiRosterEntries,
   extractChatu8RosterEntries,
   extractDirectorFloorSnapshots,
+  findEntryByNameOrAlias,
   inferCharacterNameFromFileName,
   looksLikeBookOrCardTitle,
   makeCardRosterKey,
@@ -2228,20 +2232,61 @@ export function copyGlobalEntryToChat(entry: RosterCharacterEntry): RosterCharac
 
 const CHAT_TIMELINE_KEY = 'starmap_char_timeline_v1';
 
-/** 读取当前聊天存档记录的按楼层角色外貌/穿搭演进时间线字典 */
-export function getChatCharacterTimelineMap(): Record<string, CharacterFloorSnapshot[]> {
-  const c = ctx();
-  const raw = c.chatMetadata?.[CHAT_TIMELINE_KEY];
+/** 写入和删楼必须保留当前未选中的回复。 */
+function storedChatTimeline(): Record<string, CharacterFloorSnapshot[]> {
+  const { chat, chatMetadata } = ctx();
+  const raw = chatMetadata?.[CHAT_TIMELINE_KEY];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, CharacterFloorSnapshot[]> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const normKey = normalizeRosterKeyName(k);
     if (!normKey) continue;
-    const snaps = normalizeFloorSnapshots(v).filter(s => !s.storyHash ||
-      s.storyHash === computeStoryFingerprint(String(c.chat?.[s.mesId]?.mes ?? ''), settings().thinkTags));
+    const snaps = normalizeFloorSnapshots(v);
+    // 旧版只记楼号。只在副本上绑定能唯一定位的回复，其余记录保留且不参与当前穿搭。
+    for (const snap of snaps) {
+      if (snap.swipeId !== undefined) continue;
+      const message = chat[snap.mesId];
+      if (!message) continue;
+      const active = message.swipe_id ?? 0;
+      const replies: string[] = message.swipes?.slice() ?? [];
+      replies[active] = message.mes;
+      const matches: number[] = [];
+      replies.forEach((text, i) => {
+        if (snap.storyHash ? computeStoryFingerprint(text, settings().thinkTags) === snap.storyHash
+                           : replies.length === 1) matches.push(i);
+      });
+      if (matches.length === 1 && !snaps.some(s => s.mesId === snap.mesId && s.swipeId === matches[0])) {
+        snap.swipeId = matches[0];
+      }
+    }
     if (snaps.length > 0) out[normKey] = snaps;
   }
   return out;
+}
+
+export function getChatCharacterTimelineMap(): Record<string, CharacterFloorSnapshot[]> {
+  const { chat } = ctx();
+  const map = storedChatTimeline();
+  const bodies = new Map<number, string>();
+  for (const [key, snapshots] of Object.entries(map)) {
+    const visible = snapshots.filter(s => {
+      const message = chat?.[s.mesId];
+      if (!message || s.swipeId !== (message.swipe_id ?? 0)) return false;
+      if (s.storyLength === undefined) {
+        return !s.storyHash || s.storyHash === computeStoryFingerprint(message.mes, settings().thinkTags);
+      }
+      let body = bodies.get(s.mesId);
+      if (body === undefined) {
+        body = extractStoryBodyForDirector(message.mes, settings().thinkTags);
+        bodies.set(s.mesId, body);
+      }
+      if (!s.storyLength) return !body;
+      return body.length >= s.storyLength && fingerprintApiKey(body.slice(0, s.storyLength)) === s.storyHash;
+    });
+    if (visible.length) map[key] = visible;
+    else delete map[key];
+  }
+  return map;
 }
 
 function saveChatCharacterTimelineMap(nextMap: Record<string, CharacterFloorSnapshot[]>): void {
@@ -2281,10 +2326,15 @@ export function recordChatFloorSnapshots(
   if (!updates.length) return 0;
   const c = ctx();
   if (!c.chatMetadata || typeof c.chatMetadata !== 'object') return 0;
-  let map = getChatCharacterTimelineMap();
+  let map = storedChatTimeline();
   let count = 0;
   for (const item of updates) {
-    const res = recordFloorSnapshotInTimeline(map, item.name, item.snap);
+    const message = c.chat?.[item.snap.mesId];
+    if (!message) continue;
+    const body = extractStoryBodyForDirector(message.mes, settings().thinkTags);
+    const res = recordFloorSnapshotInTimeline(map, item.name, {
+      ...item.snap, swipeId: message.swipe_id ?? 0, storyLength: body.length, storyHash: fingerprintApiKey(body),
+    });
     if (res.changed) {
       map = res.next;
       count++;
@@ -2298,13 +2348,14 @@ export function recordChatFloorSnapshots(
 export function deleteChatCharacterSnapshot(charName: string, mesId?: number): void {
   const key = normalizeRosterKeyName(charName);
   if (!key) return;
-  const map = getChatCharacterTimelineMap();
+  const map = storedChatTimeline();
   const prev = map[key];
   if (!prev) return;
   if (typeof mesId !== 'number' || mesId < 0) {
     delete map[key];
   } else {
-    const rest = prev.filter((s) => s.mesId !== mesId);
+    const swipeId = ctx().chat[mesId]?.swipe_id ?? 0;
+    const rest = prev.filter(s => s.mesId !== mesId || s.swipeId !== swipeId);
     if (rest.length > 0) map[key] = rest;
     else delete map[key];
   }
@@ -2315,7 +2366,7 @@ export function deleteChatCharacterSnapshot(charName: string, mesId?: number): v
 export function pruneChatTimelineForCurrentFloors(): number {
   const c = ctx();
   const chatLen = Array.isArray(c.chat) ? c.chat.length : 0;
-  const map = getChatCharacterTimelineMap();
+  const map = storedChatTimeline();
   if (Object.keys(map).length === 0) return 0;
   const { next, prunedCount } = pruneTimelineSnapshotsAfterFloor(map, chatLen - 1);
   if (prunedCount > 0) {
@@ -2394,8 +2445,7 @@ export async function trackReplyOutfits(target: IllustrationTarget, signal: Abor
     return {name:change.name, outfit:change.outfit, note:change.note};
   });
   const updates = extractDirectorFloorSnapshots({outfitChanges:changes}, [], live.entries, target.floor, live.lockedGlobalNames);
-  const storyHash = computeStoryFingerprint(String(target.text), settings().thinkTags);
-  recordChatFloorSnapshots(updates.map(({name,snap})=>({name,snap:{...snap,storyHash}})));
+  recordChatFloorSnapshots(updates);
 }
 
 /** 一键将当前穿戴的 User 人设描述提炼为标准角色锁脸卡片（存入全局库或本卡库，与柏宝绘角色管理完全统一） */
@@ -3287,7 +3337,7 @@ export function galleryPlacement(floor: number, item: MessageIllustration) {
   };
 }
 
-export function writeMessageIllustrations(messageId: number, list: MessageIllustration[]): void {
+export function writeMessageIllustrations(messageId: number, list: MessageIllustration[], saveNow = false): void {
   const c = ctx();
   const message = c.chat?.[messageId];
   if (!message) return;
@@ -3302,8 +3352,10 @@ export function writeMessageIllustrations(messageId: number, list: MessageIllust
     );
     writeChatGalleryArchiveRaw(c, nextArchive);
   }
-  if (typeof c.saveChatDebounced === 'function') c.saveChatDebounced();
-  else void c.saveChat?.();
+  if (!saveNow) {
+    if (typeof c.saveChatDebounced === 'function') c.saveChatDebounced();
+    else void c.saveChat?.();
+  }
   notifyIllustWrite(messageId);
 }
 
@@ -4647,7 +4699,7 @@ async function generateViaNovelAIFull(
   vibeBundle?: { vibes: VibeItem[]; dataById: ReadonlyMap<string, NaiVibeData> },
   signal?: AbortSignal,
   assertCurrent?: () => void,
-): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord }> {
+): Promise<GeneratedImage> {
   const token = cfg.naiApiKey.trim();
   if (!token && !usesAstraNai(cfg)) throw new Error('请在「星绘 › 生图接口」填写当前接入点的 NovelAI 密钥。');
   const endpointUrl = buildNaiEndpointUrl(cfg.naiApiUrl, 'generate-image');
@@ -4731,17 +4783,16 @@ async function generateViaNovelAIFull(
     }).applied
     : [];
   const body = { input: assembled.basePrompt, model, action: 'generate', parameters };
-  const { base64, mime, route } = await requestNaiImage(
-    ctx().extensionSettings, cfg, endpointUrl,
-    direct => {
-      assertCurrent?.();
-      return naiGenerationBody(direct, body, prResult.pngBase64s, token);
-    },
-    signal, Boolean(cfg[strictScene]),
-  );
+  const makeBody = (direct: boolean) => {
+    assertCurrent?.();
+    return naiGenerationBody(direct, body, prResult.pngBase64s, token);
+  };
+  const { route, ...image } = cfg[hosted] && usesAstraNai(cfg) && await imageTasksAvailable()
+    ? { ...await cfg[hosted]('novelai', naiRelayRequest(cfg, endpointUrl, makeBody(true))), route: 'astra' }
+    : await requestNaiImage(ctx().extensionSettings, cfg, endpointUrl, makeBody, signal, Boolean(cfg[strictScene]));
   const naiHistory = snapshotNaiRequest(route === 'direct' ? 'direct' : 'proxy',
     model, parameters, applied, vibeBundle?.dataById, prResult.applied);
-  return { base64, mime, model, naiHistory };
+  return { ...image, model, naiHistory };
 }
 
 async function generateViaNovelAI(
@@ -4750,7 +4801,7 @@ async function generateViaNovelAI(
   seed: number,
   vibeBundle?: VibeBundle,
   signal?: AbortSignal,
-): Promise<{ base64: string; mime: string; model: string; naiHistory: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }> {
+): Promise<GeneratedImage> {
   const model = cfg.naiModel || 'nai-diffusion-4-5-full';
   if (cfg.naiTransport !== 'direct' && !usesAstraNai(cfg)) await waitForLukerCheck();
   signal?.throwIfAborted();
@@ -5738,7 +5789,7 @@ async function generateViaOpenAIImage(
   seed: number,
   sizeStr = `${cfg.width}x${cfg.height}`,
   signal?: AbortSignal,
-): Promise<{ base64?: string; remoteUrl?: string; mime: string; model: string }> {
+): Promise<GeneratedImage> {
   const strict = !!cfg[strictScene];
   const check=cfg[strictScene];
   const response=async (pending:Promise<Response>) => {
@@ -6082,6 +6133,7 @@ async function generateViaOpenAIImage(
   if (!key && !relay) {
     throw new Error('此副 API 的密钥不可读取，请重新选择并补填密钥或更换连接。');
   }
+  const submitTask = relay && cfg[hosted] && await imageTasksAvailable() ? cfg[hosted] : undefined;
   if (resolvedRefs.length > 0 && !isDalleLegacy && (relay || !isInternalUrl)) {
     if (!unsupportedEditsEndpoints.has(editsCacheKey)) {
       const refBlob = await buildCompositeRefSheetBlob(resolvedRefs, 1280);
@@ -6097,6 +6149,7 @@ async function generateViaOpenAIImage(
         }
         form.append('image', refBlob, 'character_reference.jpg');
 
+        if (submitTask) return { ...await submitTask('image', { ...imageAuth, apiUrl: editsEndpoint, payload: form }), model };
         const editsRes = relay ? await bridge('image', { ...imageAuth, apiUrl: editsEndpoint, payload: form }, signal) : await direct(editsEndpoint, {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}` },
@@ -6130,6 +6183,7 @@ async function generateViaOpenAIImage(
   }
 
   if (strict && resolvedRefs.length) throw noRefs();
+  if (submitTask) return { ...await submitTask('image', { ...imageAuth, apiUrl: endpoint, payload: reqBody }), model };
   const postImagesBody = async (payload: Record<string, unknown>) => {
     if (relay) {
       const res = await bridge('image', { ...imageAuth, apiUrl: endpoint, payload }, signal);
@@ -7096,6 +7150,8 @@ async function generateIllustrationForMessageInternal(
         }
       }
 
+      const storyParagraphs = isBonusDraw || focusPassage || isMultiFocus ? []
+        : extractStoryBodyForDirector(effectiveStoryText, extraThinkTags).split(/\n+/);
       plans = rawParsedPlans.map((p, idx) => {
         const bTheme = isBonusDraw ? bonusById.get(p.bonusPresetId!)! : null;
         planBonusThemes.push(bTheme);
@@ -7114,6 +7170,23 @@ async function generateIllustrationForMessageInternal(
           ...(bTheme && bTheme.orientation !== 'auto' ? { orientation: bTheme.orientation } : {}),
           directorModeId: isBonusDraw && !opts.directorModeId ? 'default' : (p.directorModeId || effectiveDirectorModeId),
         };
+        // 仅纠正正文明确写出独处者的单人分镜。隐称、群像、划线和手改名单沿用原选择。
+        if (p.cast === 'char' && p.presentCharacters?.length === 1 && p.anchorText) {
+          const matches = storyParagraphs.filter(line => line.includes(p.anchorText));
+          const paragraph = matches.length === 1 ? matches[0].trim() : '';
+          const solo = /^([^。！？，“”]+?)(?:(?:换上|穿着)[^。！？，“”]+，|，?)(?:独自|只身|独处|独行)/u.exec(paragraph);
+          if (solo) {
+            const actors = rosterState.entries.filter(entry => entry.enabled !== false &&
+              [entry.name, ...entry.aliases].some(name => name.length >= 2 && paragraph.includes(name)));
+            const named = p.presentCharacters[0];
+            const selected = findEntryByNameOrAlias(rosterState.entries, named.name);
+            const subject = actors.length === 1 ? actors[0] : undefined;
+            if (subject && selected && selected.id !== subject.id &&
+                [subject.name, ...subject.aliases].some(name => name.length >= 2 && solo[1] === name)) {
+              rawNormalizedPlan.presentCharacters = [{ ...named, name: subject.name }];
+            }
+          }
+        }
         const segStory = isBonusDraw
           ? [bTheme?.name, bTheme?.prompt, opts.bonusDraw?.customNote, useBonusStoryMood ? effectiveStoryText : '']
               .filter(Boolean)
@@ -7370,6 +7443,10 @@ async function generateIllustrationForMessageInternal(
         ? { width: oaiResolved.width, height: oaiResolved.height }
         : resolveGenerationSize(cfg, plan);
       const runCfg: GenerationConfig = { ...cfg, width: genSize.width, height: genSize.height, ...((trial || routed) && {[strictScene]:checkLine}) };
+      if (!trial && plans.length === 1 && imageTaskHost()) {
+        const owner = c.groupId != null ? 'group:' + c.groupId : 'avatar:' + char?.avatar;
+        runCfg[hosted] = floorImageTask(target, owner, targetIllustId, signal, checkLine, setStatus);
+      }
       const progressPrefix = trial ? `试串 ${i + 1}/${plans.length} · ${styleName} · ` : plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
       const prevReplacingSeed = targetIllustId
         ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)?.seed
@@ -7384,7 +7461,7 @@ async function generateIllustrationForMessageInternal(
       const bundleKey = JSON.stringify([cfg.backend,cfg.naiModel,cfg.naiApiRef,cfg.naiApiUrl,cfg.naiTransport,cfg.activeVibeIds,preferPrecise(cfg,assembled)]);
       if (!bundles.has(bundleKey)) bundles.set(bundleKey,prepareVibes(cfg,assembled,signal));
       const naiVibeBundle = await bundles.get(bundleKey);
-      const result = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend }>(
+      const result = await runWithIllustRateLimit<GeneratedImage>(
         gateKey,
         async () => {
           checkLive();
@@ -7412,6 +7489,9 @@ async function generateIllustrationForMessageInternal(
       // Already submitted: keep the result under the original owner, never write
       // it into whichever chat/swipe happens to occupy this index now.
       const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime, imageOwner);
+      const receipt = result.receipt;
+      if (receipt) await verifyTaskAccount(receipt.account);
+      const saveNow = !!receipt && typeof c.saveChat === 'function';
       if (!live() || (targetIllustId && !readMessageIllustrations(message).some(x => x.id === targetIllustId))) {
         reportDetachedImage(imageUrl);
         throw makeUserAbortError();
@@ -7464,7 +7544,7 @@ async function generateIllustrationForMessageInternal(
           lastRecord = updated;
           return updated;
         });
-        writeMessageIllustrations(messageId, next);
+        writeMessageIllustrations(messageId, next, saveNow);
       } else {
         const existingFirstBonusBoxStyle = existing.find((it) => it.bonusMeta?.boxStyle)?.bonusMeta?.boxStyle;
         const resolvedCastNames =
@@ -7495,8 +7575,20 @@ async function generateIllustrationForMessageInternal(
           ...(bonusMeta ? { bonusMeta } : {}),
         };
         lastRecord = created;
-        writeMessageIllustrations(messageId, [...existing, created]);
+        writeMessageIllustrations(messageId, [...existing, created], saveNow);
         if (bonusMeta) batch?.record(bonusMeta.themeId, bonusMeta);
+      }
+      // 仅在原档保存成功后确认。断线、切档或保存失败都保留服务器成品，不重跑生成。
+      if (receipt && saveNow && live()) {
+        try {
+          const saved = await c.saveChat();
+          if (saved === true && live()) await acknowledgeImageTask(receipt, () =>
+            live() && readMessageIllustrations(message).some(item => item.imageUrl === imageUrl));
+          else if (live()) toast('warning', '未确认聊天已保存，成品仍可在星绘画廊的「后台生图」领取。');
+        } catch (error) {
+          toast('warning', '图片已生成，保存或确认未完成，请检查星绘画廊的「后台生图」。');
+          console.warn('[StarPort] 后台生图保存或确认未完成', error);
+        }
       }
       const localRef = parseLocalUserImageRef(
         imageUrl,
@@ -7682,6 +7774,7 @@ export async function generateIllustrationForMessage(
       toast('info', '这个楼层正在另一个标签页生成插图，请稍候…');
       return null;
     }
+    if (!stillOnIllustrationTarget(ctx(), target)) return null;
     return generateIllustrationForMessageInternal(messageId, opts);
   });
 }

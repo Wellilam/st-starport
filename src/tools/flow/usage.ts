@@ -1,7 +1,8 @@
 import { shellActive } from '../../ui/views';
 import { isBackgroundRequest } from './requestKind';
 import { tuneThinking, thinkingResult, type ThinkingPlan } from '../../core/geminiThinking';
-import { readingChat } from '../chatReading';
+import { chatAtBottom, readingChat } from '../chatReading';
+import { virtualChat } from '../hostPerf';
 import { updateStatusText } from '../../look/paperMotion';
 import { paperStats, paperProfile } from '../../look/paperLayout';
 import { renderPaperFloor } from './paperFloor';
@@ -626,7 +627,8 @@ function paintRow(): void {
   while (lastMes && !lastMes.classList.contains('mes')) lastMes = lastMes.previousElementSibling ?? undefined;
   if (chat && (lastMes ? row.previousElementSibling !== lastMes : row.parentElement !== chat)) {
     // 本来就看着最底下的话，挪完也滚到底，不然它在输入框下面看不到
-    const atBottom = !readingChat() && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 160;
+    const atBottom = !document.hidden && !virtualChat() && !readingChat() &&
+      ctx().powerUserSettings?.auto_scroll_chat_to_bottom !== false && chatAtBottom(chat);
     if (lastMes) lastMes.after(row); else chat.append(row);
     if (atBottom) chat.scrollTop = chat.scrollHeight;
   }
@@ -870,8 +872,13 @@ export function installUsage(active = () => true, recallKeys: () => readonly str
       for (const r of list) for (const n of r.addedNodes) {
         if (!isMessage(n) || n.parentElement !== chatEl) continue;
         const id = Number(n.getAttribute('mesid'));
+        if (id === last) {
+          // 末楼重新挂在状态栏后时，先恢复顺序。等到下一帧，浏览器会把正文锚到偏移一行的位置。
+          const row = n.previousElementSibling;
+          if (row?.classList.contains(LIVE) && !virtualChat()) n.after(row);
+          needsRow = true;
+        }
         renderFloor(id, n);
-        if (id === last) needsRow = true;
       }
       // Measure the bottom row once, after the host and extension observers finish writing.
       if (needsRow) queueRow();

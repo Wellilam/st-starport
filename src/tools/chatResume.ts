@@ -1,13 +1,16 @@
-/** Mobile browsers may restore the scroll offset before long messages finish
- * layout. Remember only a bottom position, never a stale pixel offset. */
+import { chatAtBottom } from './chatReading';
+
+/** 只跨一次后台切换保存位置。读历史时跟随原楼层，避免浏览器回到进档时的偏移。 */
 export function installChatResume(chat: HTMLElement, identity: () => string, mobile: () => boolean) {
   let saved = '';
+  let anchor: { floor: HTMLElement; offset: number } | undefined;
   let hidden = false;
   let frame = 0;
   let timers: number[] = [];
 
   function cancel() {
     saved = '';
+    anchor = undefined;
 
     if (frame) window.cancelAnimationFrame(frame);
     frame = 0;
@@ -21,8 +24,18 @@ export function installChatResume(chat: HTMLElement, identity: () => string, mob
     hidden = true;
     cancel();
     if (!mobile() || !chat.isConnected || !chat.clientHeight || !chat.querySelector(':scope > .mes')) return;
-    const gap = chat.scrollHeight - chat.clientHeight - chat.scrollTop;
-    if (gap <= 8) saved = identity();
+    if (!chatAtBottom(chat)) {
+      const view = chat.getBoundingClientRect();
+      for (const floor of chat.querySelectorAll<HTMLElement>(':scope > .mes')) {
+        const rect = floor.getBoundingClientRect();
+        if (rect.bottom > view.top && rect.top < view.bottom) {
+          anchor = { floor, offset: rect.top - view.top };
+          break;
+        }
+      }
+      if (!anchor) return;
+    }
+    saved = identity();
   }
 
   function show() {
@@ -30,11 +43,17 @@ export function installChatResume(chat: HTMLElement, identity: () => string, mob
     hidden = false;
     if (!saved) return;
     function align() {
-      if (!saved || document.hidden || !chat.isConnected || identity() !== saved) {
+      if (!saved || document.hidden || !mobile() || !chat.isConnected || identity() !== saved) {
         cancel();
         return;
       }
       if (!chat.clientHeight) return;
+      if (anchor) {
+        if (!anchor.floor.isConnected) return cancel();
+        const delta = anchor.floor.getBoundingClientRect().top - chat.getBoundingClientRect().top - anchor.offset;
+        if (Math.abs(delta) > 1) chat.scrollTo({ top: chat.scrollTop + delta, behavior: 'instant' });
+        return;
+      }
       const bottom = chat.scrollHeight - chat.clientHeight;
       if (bottom - chat.scrollTop > 1) chat.scrollTo({ top: bottom, behavior: 'instant' });
     }
@@ -54,7 +73,7 @@ export function installChatResume(chat: HTMLElement, identity: () => string, mob
   document.addEventListener('visibilitychange', () => document.hidden ? hide() : show(), true);
   window.addEventListener('pagehide', hide);
   window.addEventListener('pageshow', show);
-  for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+  for (const type of ['pointerdown', 'touchstart', 'touchmove', 'wheel', 'keydown']) {
     document.addEventListener(type, () => { if (saved) cancel(); }, { capture: true, passive: true });
   }
   return cancel;

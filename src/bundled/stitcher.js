@@ -99,6 +99,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   autoCheckUpdate: true,
   lastWorkspaceView: 'stitch',
   presetSwitchProfiles: {},
+  favoritePrompts: [],
   ledger: {
     presets: {},
     worldbooks: {},
@@ -145,7 +146,7 @@ const state = {
   externalFiles: new Map(),
 
   // 左侧预设素材状态
-  presetSourceType: 'host', // 'host' | 'external'
+  presetSourceType: 'host', // 'host' | 'external' | 'favorites'
   presetSourceKey: '',
   presetSourceFilter: 'custom', // 'custom' | 'regex_only' | 'script_only' | 'prompt_only' | 'with_builtin' | 'enabled' | 'all'
   presetSourceSearch: '',
@@ -5063,7 +5064,7 @@ function normalizeStringArray(val) {
   return [];
 }
 
-function normalizeSingleWorldbookEntry(rawEntry, fallbackUid = 0) {
+function normalizeSingleWorldbookEntry(rawEntry, fallbackUid = 0, novel = false) {
   const r = rawEntry && typeof rawEntry === 'object' ? rawEntry : {};
   const ext = r.extensions && typeof r.extensions === 'object' ? r.extensions : {};
 
@@ -5071,9 +5072,9 @@ function normalizeSingleWorldbookEntry(rawEntry, fallbackUid = 0) {
   const keysecondary = normalizeStringArray(
     r.keysecondary !== undefined ? r.keysecondary : r.secondary_keys
   );
-  const comment = String(r.comment ?? r.name ?? '').trim();
-  const content = String(r.content ?? '');
-  const constant = Boolean(r.constant);
+  const comment = String(r.comment ?? (novel ? r.displayName : undefined) ?? r.name ?? '').trim();
+  const content = String(r.content ?? (novel ? r.text : undefined) ?? '');
+  const constant = Boolean(r.constant ?? (novel && r.forceActivation === true));
   const disable =
     r.disable !== undefined ? Boolean(r.disable) : r.enabled !== undefined ? !r.enabled : false;
   const order = Number.isFinite(Number(r.order ?? r.insertion_order))
@@ -5219,6 +5220,7 @@ function extractRawWorldbookEntriesContainer(rawObj) {
 function ensureValidWorldbookObject(rawObj) {
   const entriesOut = {};
   const rawEntries = extractRawWorldbookEntriesContainer(rawObj);
+  const root = rawObj?.value?.entries ? rawObj.value : rawObj;
 
   const usedUids = new Set();
   const allocUid = (preferred) => {
@@ -5233,9 +5235,10 @@ function ensureValidWorldbookObject(rawObj) {
   };
 
   if (Array.isArray(rawEntries)) {
+    const novel = root?.lorebookVersion !== undefined && root.entries === rawEntries;
     rawEntries.forEach((item, idx) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return;
-      const norm = normalizeSingleWorldbookEntry(item, idx);
+      const norm = normalizeSingleWorldbookEntry(item, idx, novel);
       const uid = allocUid(norm.uid);
       norm.uid = uid;
       entriesOut[String(uid)] = norm;
@@ -5252,7 +5255,6 @@ function ensureValidWorldbookObject(rawObj) {
   }
 
   // Preserve book metadata only for actual world books, never copy an enclosing character card.
-  const root = rawObj?.value?.entries ? rawObj.value : rawObj;
   if (root && !Array.isArray(root) && root.entries === rawEntries) {
     const { entries, ...metadata } = root;
     return { ...deepClone(metadata), entries: entriesOut };
@@ -6875,7 +6877,7 @@ function syncDefaultSelections() {
       const anotherHostPreset = state.hostPresetNames.find((n) => n !== state.presetTargetName);
       state.presetSourceKey = anotherHostPreset || activePreset || state.hostPresetNames[0] || '';
     }
-  } else if (!state.presetSourceKey || !state.externalFiles.has(state.presetSourceKey)) {
+  } else if (state.presetSourceType === 'external' && !state.externalFiles.has(state.presetSourceKey)) {
     if (extPresets.length > 0) {
       state.presetSourceKey = extPresets[0].id;
     } else {
@@ -6987,7 +6989,47 @@ function getActiveCardPreferredWorldbookName() {
   return '';
 }
 
+// 收藏保存当时的条目。不同预设可能使用相同的 identifier，缝入和拆回使用独立 ID。
+export function favoritePromptSource(favorites) {
+  return {
+    prompts: favorites.map(({ id, prompt, enabled }) => ({
+      ...deepClone(prompt), identifier: id, enabled, system_prompt: false,
+    })),
+  };
+}
+
+function favoritePromptIndex(favorites, item, source, sourceType) {
+  return favorites.findIndex(f => source === null
+    ? f.id === item.identifier
+    : (f.sourceType ?? 'host') === sourceType && f.source === source && f.prompt.identifier === item.identifier);
+}
+
+export function toggleFavoritePrompt(favorites, item, source, sourceType = 'host') {
+  const index = favoritePromptIndex(favorites, item, source, sourceType);
+  if (index !== -1) {
+    favorites.splice(index, 1);
+    return false;
+  }
+  if (source === null || item.isPureMarker) return false;
+  const id = generateUniquePresetIdentifier(new Set(favorites.map(f => f.id)));
+  favorites.unshift({ id, source, sourceType, prompt: deepClone(item.raw), enabled: item.enabled });
+  return true;
+}
+
+function renderPromptFavorite(item, side) {
+  if (item.isPureMarker) return '';
+  const fromList = side === 'source' && state.presetSourceType === 'favorites';
+  const source = side === 'source' ? getActivePresetSourceTitle() : state.presetTargetName;
+  const picked = fromList || favoritePromptIndex(getSettings().favoritePrompts, item, source,
+    side === 'source' ? state.presetSourceType : 'host') !== -1;
+  const label = picked ? '取消收藏' : '收藏条目';
+  const attrs = `data-side="${side}" data-item-id="${escapeAttr(item.identifier)}" aria-pressed="${picked}" title="${label}"`;
+  if (side === 'manage') return renderManageAction('favorite-prompt', 'star', picked ? '已收藏' : '收藏', attrs, picked ? 'is-accent' : '');
+  return `<button type="button" class="st-ps-ed-link st-ps-favorite" data-action="favorite-prompt" ${attrs} aria-label="${label} · ${escapeAttr(item.name)}"><i class="${picked ? 'fa-solid' : 'fa-regular'} fa-star" aria-hidden="true"></i></button>`;
+}
+
 function getActivePresetSourceData() {
+  if (state.presetSourceType === 'favorites') return favoritePromptSource(getSettings().favoritePrompts);
   if (state.presetSourceType === 'external') {
     return state.externalFiles.get(state.presetSourceKey)?.presetData || null;
   }
@@ -6996,6 +7038,7 @@ function getActivePresetSourceData() {
 }
 
 function getActivePresetSourceTitle() {
+  if (state.presetSourceType === 'favorites') return '收藏条目';
   if (state.presetSourceType === 'external') {
     return state.externalFiles.get(state.presetSourceKey)?.sourceTitle || '';
   }
@@ -7277,6 +7320,9 @@ function buildUnifiedAnyTargetOptionsHtml() {
 
 function getCurrentSourceSummary() {
   if (isUsingPresetSource()) {
+    if (state.presetSourceType === 'favorites') {
+      return { kindBadge: '预设', name: '收藏条目', selectedVal: 'preset_favorites', defaultTab: 'preset' };
+    }
     if (state.presetSourceType === 'external') {
       const f = state.externalFiles.get(state.presetSourceKey);
       return {
@@ -7368,6 +7414,10 @@ function getResourcePickerPage(start = 0) {
     badge: n === activePreset ? '当前使用' : '',
     val: isSource ? `preset_host::${n}` : `preset_target::${n}`,
   }));
+  if (isSource) presetItems.unshift({
+    tab: 'preset', kindLabel: '收藏', title: '收藏条目',
+    badge: String(getSettings().favoritePrompts.length), val: 'preset_favorites',
+  });
 
   const wbItems = [
     ...(!isSource
@@ -7650,7 +7700,16 @@ async function applyPickedResourceValue(side, val) {
 
   if (side === 'source') {
     const curTgtDomain = isUsingPresetTarget() ? 'preset' : 'worldbook';
-    if (raw.startsWith('preset_ext::')) {
+    if (raw === 'preset_favorites') {
+      state.presetSourceType = 'favorites';
+      state.presetSourceKey = '';
+      state.presetSourceSearch = '';
+      state.presetSourceFilter = 'custom';
+      state.selectedPresetItemIds.clear();
+      state.selectedPresetRegexIds.clear();
+      state.selectedPresetScriptIds.clear();
+      applySourceTargetDomainPair('preset', curTgtDomain);
+    } else if (raw.startsWith('preset_ext::')) {
       state.presetSourceType = 'external';
       state.presetSourceKey = raw.slice('preset_ext::'.length);
       state.selectedPresetItemIds.clear();
@@ -8494,6 +8553,8 @@ function renderPresetSourcePaneHtml() {
   const extPresets = getExternalPresets();
   const srcData = getActivePresetSourceData();
   const allSourcePrompts = extractPresetInspectItems(srcData);
+  const favoriteSources = state.presetSourceType === 'favorites'
+    ? new Map(getSettings().favoritePrompts.map(f => [f.id, f.source])) : null;
   const srcMacroGraph = analyzePresetMacroVariableGraph(allSourcePrompts);
   const allSourceRegexes = extractPresetRegexInspectItems(srcData);
   const allSourceScripts = extractPresetHelperScriptInspectItems(srcData);
@@ -8545,6 +8606,7 @@ function renderPresetSourcePaneHtml() {
       : null;
 
     const subParts = [item.role || 'system'];
+    if (favoriteSources) subParts.unshift(favoriteSources.get(item.identifier));
     subParts.push(item.isPureMarker ? '系统槽' : posMeta);
     if (!item.isPureMarker) subParts.push(`${item.charCount} 字`);
     if (!item.isPureMarker && !item.enabled) subParts.push('未启用');
@@ -8583,6 +8645,7 @@ function renderPresetSourcePaneHtml() {
             item.isPureMarker
               ? ''
               : `<div class="st-ps-flat-right">
+                  ${renderPromptFavorite(item, 'source')}
                   <button type="button" data-stn-action="choice" aria-pressed="${isChecked}" class="st-ps-pick-btn ${isChecked ? 'is-picked' : ''}" data-action="toggle-preset-item" data-item-id="${escapeAttr(item.identifier)}">${isChecked ? (desktopSplit || window.innerWidth < 900 ? '✓ 已缝入' : '✓ 已挑') : '+ 缝入'}</button>
                 </div>`
           }
@@ -8744,7 +8807,9 @@ function renderPresetSourcePaneHtml() {
   const listHtml = !hasAnyVisible
     ? `<div class="st-ps-empty">
         ${
-          state.presetSourceType === 'external' && extPresets.length === 0
+          state.presetSourceType === 'favorites' && !allSourcePrompts.length
+            ? '还没有收藏。点预设条目旁的星标，就能在这里跨预设缝入。'
+            : state.presetSourceType === 'external' && extPresets.length === 0
             ? '点击上方「源 A」或「+ 本地 JSON」可免导入打开预设 JSON、独立正则 JSON 或脚本 JSON'
             : state.presetSourceFilter === 'regex_only'
               ? '当前源预设未内嵌预设正则（可点「+ 本地 JSON」打开独立正则 JSON 直接缝入）'
@@ -9270,6 +9335,7 @@ function renderPresetTargetPaneHtml({ fromWorldbookConvert = false } = {}) {
                       <button type="button" class="st-ps-ed-link" data-action="toggle-target-preset-enable" data-item-id="${escapeAttr(item.identifier)}">${item.enabled ? '停用此条' : '启用此条'}</button>
                     </div>
                     <div class="st-ps-ed-foot-group">
+                      ${renderPromptFavorite(item, 'target')}
                       ${item.isBuiltin ? '' : `<button data-stn-intent="copy" type="button" class="st-ps-ed-link" data-action="duplicate-draft-preset-item" data-item-id="${escapeAttr(item.identifier)}">复制</button>`}
                       ${
                         item.isBuiltin || isStaged || savedBatch
@@ -10719,6 +10785,7 @@ function renderDesktopManagePresetRightPane({
           ${renderManageAction('move-draft-preset-item', 'arrow-up', '上移', `data-dir="up" data-item-id="${idAttr}" ${idx === 0 ? 'disabled' : ''}`)}
           ${renderManageAction('move-draft-preset-item', 'arrow-down', '下移', `data-dir="down" data-item-id="${idAttr}" ${idx === orderedItems.length - 1 ? 'disabled' : ''}`)}
           <span class="st-ps-subbar-spacer"></span>
+          ${renderPromptFavorite(item, 'manage')}
           ${item.isBuiltin ? '' : renderManageAction('duplicate-draft-preset-item', 'copy', '复制', `data-item-id="${idAttr}"`)}
           ${item.isBuiltin || isStaged || savedBatch ? '' : renderManageAction('delete-draft-preset-item', 'trash-can', '删除', `data-item-id="${idAttr}"`, 'is-danger')}
         </div>
@@ -11077,6 +11144,7 @@ function renderStandaloneManagePaneHtml({ searchOnly = false, appendFrom = 0 } =
                     ${renderManageAction('move-draft-preset-item', 'arrow-down', '下移', `data-dir="down" data-item-id="${escapeAttr(item.identifier)}" ${idx === orderedItems.length - 1 ? 'disabled' : ''}`)}
                     ${renderPresetContentExpandButton(item.identifier, '扩大')}
                     <span class="st-ps-subbar-spacer"></span>
+                    ${renderPromptFavorite(item, 'manage')}
                     ${item.isBuiltin ? '' : renderManageAction('duplicate-draft-preset-item', 'copy', '复制', `data-item-id="${escapeAttr(item.identifier)}"`)}
                     ${item.isBuiltin || isStaged || savedBatch ? '' : renderManageAction('delete-draft-preset-item', 'trash-can', '删除', `data-item-id="${escapeAttr(item.identifier)}"`, 'is-danger')}
                     <button type="button" class="st-ps-flat-btn" data-action="toggle-target-preset-expand" data-item-id="${escapeAttr(item.identifier)}">收起</button>
@@ -16024,6 +16092,22 @@ function bindModalDelegatedEvents(modal) {
       }
       if (state.expandedTargetPresetIds.has(id)) state.expandedTargetPresetIds.delete(id);
       else state.expandedTargetPresetIds.add(id);
+      renderWorkbenchModal();
+      return;
+    }
+    if (action === 'favorite-prompt') {
+      ev.stopPropagation();
+      const source = actionEl.dataset.side === 'source';
+      const data = source ? getActivePresetSourceData() : state.presetDraft.data;
+      const item = extractPresetInspectItems(data).find(it => it.identifier === actionEl.dataset.itemId);
+      if (!item || item.isPureMarker) return;
+      const fromList = source && state.presetSourceType === 'favorites';
+      const title = source ? getActivePresetSourceTitle() : state.presetTargetName;
+      const added = toggleFavoritePrompt(getSettings().favoritePrompts, item, fromList ? null : title,
+        source ? state.presetSourceType : 'host');
+      if (fromList) state.selectedPresetItemIds.delete(item.identifier);
+      saveSettings();
+      notifyToast('success', added ? '已收藏，可在「源 A → 收藏条目」缝入' : '已取消收藏');
       renderWorkbenchModal();
       return;
     }

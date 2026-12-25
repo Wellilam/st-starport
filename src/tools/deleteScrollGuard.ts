@@ -259,6 +259,7 @@ export function installDeleteScrollGuard(): void {
     }
   };
   chat.addEventListener('touchstart', cancelOnUserScroll, { passive: true });
+  chat.addEventListener('touchmove', cancelOnUserScroll, { passive: true });
   chat.addEventListener('wheel', cancelOnUserScroll, { passive: true });
   chat.addEventListener('pointerdown', cancelOnUserScroll, { passive: true });
 }

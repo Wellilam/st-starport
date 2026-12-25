@@ -15,7 +15,7 @@ export function hasAstraRelay(kind: Relay, source = 'custom'): boolean {
   return host?.isAstraHost === true && host.hasCapability('secret-relay-' + kind) && compatible.has(source);
 }
 
-interface RelayRequest {
+export interface RelayRequest {
   apiUrl: string;
   apiKey?: string;
   provider?: string;
@@ -27,7 +27,7 @@ interface RelayRequest {
 }
 
 /** Serialize only the upstream fields. Host headers stay on the same-origin request. */
-export async function astraRelay(kind: Relay, request: RelayRequest, signal?: AbortSignal): Promise<Response> {
+export async function serializeRelay(kind: Relay, request: RelayRequest) {
   const { payload, ...connection } = request;
   let body: unknown = payload;
   const files = [];
@@ -43,12 +43,17 @@ export async function astraRelay(kind: Relay, request: RelayRequest, signal?: Ab
     }
     body = fields;
   }
+  return {
+    ...connection, payload: body, ...(files.length ? { files } : {}),
+    ...(kind !== 'novelai' && !request.apiKey && !request.secretId ? { anonymous: true } : {}),
+  };
+}
+
+export async function astraRelay(kind: Relay, request: RelayRequest, signal?: AbortSignal): Promise<Response> {
+  const body = await serializeRelay(kind, request);
   signal?.throwIfAborted();
   return fetch('/api/astra/relay/' + kind, {
     method: 'POST', headers: ctx().getRequestHeaders(), signal,
-    body: JSON.stringify({
-      ...connection, payload: body, ...(files.length ? { files } : {}),
-      ...(kind !== 'novelai' && !request.apiKey && !request.secretId ? { anonymous: true } : {}),
-    }),
+    body: JSON.stringify(body),
   });
 }

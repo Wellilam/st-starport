@@ -70,3 +70,10 @@ export function getWbViewUids(draft: {
 export function ensureValidWorldbookObject(raw: unknown): { entries: Record<string, Record<string, unknown>>; [key: string]: unknown };
 
 export function duplicatePresetDraftPrompt(presetData: unknown, sourceId: string): string | null;
+
+export type FavoritePrompt = { id: string; source: string; sourceType?: 'host' | 'external'; prompt: Record<string, unknown>; enabled: boolean };
+export function favoritePromptSource(favorites: FavoritePrompt[]): { prompts: Record<string, unknown>[] };
+export function toggleFavoritePrompt(
+  favorites: FavoritePrompt[], item: ReturnType<typeof extractPresetInspectItems>[number], source: string | null,
+  sourceType?: FavoritePrompt['sourceType'],
+): boolean;
