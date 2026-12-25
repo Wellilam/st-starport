@@ -1,3 +1,4 @@
+import { splitNaiTags, filterNaiTags, mapNaiTags, removeLockedNaiTags, dedupeNaiGlobalTags } from './naiTags';
 import { ImageOrderPending, imageOrderState } from './imageOrder';
 import { partitionDirectorScenes } from './bonusBinding';
 import { extractDirectorJsonValue, IncompleteDirectorThinking } from './directorTransport';
@@ -449,7 +450,7 @@ export const DEFAULT_NAI_PROMPT_SPEC = `[NovelAI V4.5 / V5 分区提示词规范
    - 选定 close-up 或 upper body 时，严禁写 shoes, socks, legs 等框外下半身词，防止模型强行把脚塞进半身框导致畸变。
 5. 角色原名逐字对齐、固定特征保真与按需形态重写：
    - presentCharacters[].name 必须与【可用角色与外貌库】或正文中的原名逐字一致（中文名保持中文，严禁翻译或拼音化）；镜头外仅被对话提及的场外人物严禁写入 presentCharacters。
-   - 角色的固定事实（性别、发色发型、瞳色、体型、既有物理特征）严格照抄角色库与设定（1girl/1boy 转为 girl/boy），不脑补未提及特征；常态场景省略 form 字段，文学修辞比喻一律按常态人形处理。仅当正文真实发生物理形态变化或伪装改发型时，按需在 presentCharacters[] 附加 "form"（"outfit_hair" 改发型伪装 / "age_shift" 年龄变化 / "chibi" Q版 / "kemonomimi" 半人外形态 / "full_animal" 完全化为动物），只保留可继承识别点（如瞳色与继承毛色）并移除冲突的旧体态或旧常服（full_animal 直接写动物物种词，不写 girl/boy 与人类衣服）。
+   - 已有固定外貌 Tag 由合成器注入，导演不在动态 Tag 或 nl 中复述或改写；未绑定文字外貌时才补充设定中的基础外貌（1girl/1boy 转为 girl/boy），不脑补未提及特征；常态场景省略 form 字段，文学修辞比喻一律按常态人形处理。仅当正文真实发生物理形态变化或伪装改发型时，按需在 presentCharacters[] 附加 "form"（"outfit_hair" 改发型伪装 / "age_shift" 年龄变化 / "chibi" Q版 / "kemonomimi" 半人外形态 / "full_animal" 完全化为动物），只保留可继承识别点（如瞳色与继承毛色）并移除冲突的旧体态或旧常服（full_animal 直接写动物物种词，不写 girl/boy 与人类衣服）。
 {{#nl}}6. 自然语言分层增强（防全局串色铁律）：顶层 nlSummary 仅用一句英文概括全局场景、光影、机位与共享空间关系（严禁写入单人发色、瞳色或衣服颜色）；每个角色的个人姿态、穿搭与站位用一句英文写入该角色自己的 presentCharacters[].nl。{{/nl}}{{^nl}}6. 当前为纯 Tag 模式：所有画面信息均通过精准英文 Danbooru Tag 承载，严禁输出 nlSummary 或 nl 键。{{/nl}}`;
 
 /** 内置默认 · NovelAI 三层输出前思维链（五步全局盘点 + 逐图槽位定死 + 落笔前零草稿快检） */
@@ -905,9 +906,7 @@ const COUNT_CONFLICT_TAGS = new Set([
 /** 拆分并去重英文逗号标签，清理多余空白、中文逗号与换行 */
 export function splitCleanTags(raw: string): string[] {
   if (!raw) return [];
-  const parts = String(raw)
-    .replace(/[，、；;\r\n]+/g, ',')
-    .split(',')
+  const parts = splitNaiTags(String(raw))
     .map((t) => t.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
     .filter(Boolean);
   const seen = new Set<string>();
@@ -924,9 +923,10 @@ export function splitCleanTags(raw: string): string[] {
 
 function stripLoraForNai(tags: string[], backend: IllustBackendId, warnings: string[]): string[] {
   if (backend !== 'novelai') return tags;
-  const filtered = tags.filter((t) => !/<lora:[^>]+>/i.test(t));
-  if (filtered.length < tags.length) warnings.push('NovelAI 不支持 SD <lora:...> 语法，已自动剔除。');
-  return filtered;
+  const raw = tags.join(', ');
+  const cleaned = filterNaiTags(raw, t => !/<lora:[^>]+>/i.test(t));
+  if (/<lora:[^>]+>/i.test(raw)) warnings.push('NovelAI 不支持 SD <lora:...> 语法，已自动剔除。');
+  return splitCleanTags(cleaned);
 }
 
 function normalizeSubjectTag(raw: string | undefined, fallback: '1girl' | '1boy' = '1girl'): '1girl' | '1boy' | '1other' {
@@ -965,21 +965,16 @@ function multiCountTags(subjects: Array<'1girl' | '1boy' | '1other'>): string[] 
  * - 每个角色的 `char_caption` 内将人数词 `1girl` / `1boy` / `1other` 转为单数主体词 `girl` / `boy` / `other`，剔除任何残留 `solo`，并在开启自然语言时把该角色独立的 `nl` 拼入自己的 `char_caption`。
  */
 export function toNaiCharCaptionPrompt(rawPrompt: string, nl?: string): string {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of splitCleanTags(rawPrompt)) {
+  const seenSubjects = new Set<string>();
+  const tagStr = mapNaiTags(splitCleanTags(rawPrompt).join(', '), raw => {
     const low = raw.toLowerCase();
-    if (low === 'solo' || low === 'solo focus') continue;
-    let mapped = raw;
-    if (/^\d+\s*girls?$/i.test(low)) mapped = 'girl';
-    else if (/^\d+\s*boys?$/i.test(low)) mapped = 'boy';
-    else if (/^\d+\s*others?$/i.test(low)) mapped = 'other';
-    const key = mapped.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(mapped);
-  }
-  const tagStr = out.join(', ');
+    if (low === 'solo' || low === 'solo focus') return undefined;
+    const subject = low.match(/^(?:\d+\s*)?(girl|boy|other)s?$/i)?.[1];
+    if (!subject) return raw;
+    if (seenSubjects.has(subject)) return undefined;
+    seenSubjects.add(subject);
+    return subject;
+  });
   const cleanNl = String(nl ?? '').trim();
   if (!cleanNl) return tagStr;
   return tagStr ? `${tagStr}. ${cleanNl}` : cleanNl;
@@ -1012,7 +1007,7 @@ function isFacelessObserverTags(rawTags: string): boolean {
 }
 
 function filterFacelessObserverStaticTags(tags: string[], allowHair: boolean): string[] {
-  return tags.filter((tag) => {
+  return splitCleanTags(filterNaiTags(tags.join(', '), (tag) => {
     const low = tag.toLowerCase();
     // 头部在画外时严禁注入眼睛、瞳色、眼镜、面部五官、兽耳角翼头环、口罩与帽子头饰，防止底模强行把观察者的头画回画面内
     if (
@@ -1026,7 +1021,7 @@ function filterFacelessObserverStaticTags(tags: string[], allowHair: boolean): s
       return false;
     }
     return true;
-  });
+  }));
 }
 
 const DYNAMIC_ATTIRE_OR_UNDRESS_RE =
@@ -1107,8 +1102,7 @@ export function hasInnateHornedRosterEntry(
  */
 export function sanitizeHumanDynamicHornTriggers(rawTags: string): string {
   if (!rawTags || !rawTags.trim()) return rawTags;
-  return splitCleanTags(rawTags)
-    .map((tag) => {
+  return filterNaiTags(mapNaiTags(rawTags, (tag) => {
       const t = tag.trim();
       if (/^(?:[-+]?\d*(?:\.\d+)?::)?\s*horny(?:\s+expression|\s+look)?\s*(?:::)?$/i.test(t)) {
         return 'aroused';
@@ -1120,8 +1114,8 @@ export function sanitizeHumanDynamicHornTriggers(rawTags: string): string {
         return 'sharp gaze';
       }
       return t;
-    })
-    .filter((tag) => {
+    }),
+    (tag) => {
       const clean = tag
         .replace(/^[\[{(\s]+|[\]})\s]+$/g, '')
         .replace(/^[-+]?\d*(?:\.\d+)?::\s*|\s*::$/g, '')
@@ -1131,8 +1125,7 @@ export function sanitizeHumanDynamicHornTriggers(rawTags: string): string {
       return !/^(?:(?:[a-z-]+\s+){0,3}horns?|antlers?|horned|hair\s+horns?|demon(?:\s+(?:girl|boy|tail|wings?|lord|king|queen|prince|princess|form|aura))?|devil(?:\s+(?:girl|boy|tail|wings?|form|aura))?|demonic|devilish|imp|impish|succubus|incubus|tiefling|oni)$/i.test(
         clean,
       );
-    })
-    .join(', ');
+    });
 }
 
 export function sanitizeHumanNaturalHornTriggers(rawNl: string): string {
@@ -1156,8 +1149,7 @@ export function hasStoryRedEarsEvidence(corpus: string): boolean {
 /** 剥离正文未写耳红时由大模型或外部同步词条惯性塞入的 `red ears / ear blush`（完好保留脸颊 `blush` 与正常耳饰/兽耳词） */
 export function sanitizeUngroundedRedEarsTags(rawTags: string): string {
   if (!rawTags || !rawTags.trim()) return rawTags;
-  return splitCleanTags(rawTags)
-    .filter((tag) => {
+  return filterNaiTags(rawTags, (tag) => {
       const clean = tag
         .replace(/^[\[{(\s]+|[\]})\s]+$/g, '')
         .replace(/^[-+]?\d*(?:\.\d+)?::\s*|\s*::$/g, '')
@@ -1165,8 +1157,7 @@ export function sanitizeUngroundedRedEarsTags(rawTags: string): string {
       return !/^(?:(?:bright|faint|slight|deep|dark)\s+)?(?:red|flushed|crimson|burning|pink|blushing)\s+ears?$|^ear\s+blush$|^ears?\s+blush(?:ing)?$/i.test(
         clean,
       );
-    })
-    .join(', ');
+    });
 }
 
 export function sanitizeUngroundedRedEarsNl(rawNl: string): string {
@@ -1212,7 +1203,7 @@ function filterFallbackOutfitForFraming(outfitTags: string[], interactionTags: s
     /\b(?:close-up|upper\s+body|portrait|bust)\b/i.test(interactionTags) &&
     !/\b(?:full\s+body|medium\s+shot|wide\s+shot|multiple\s+panels|multiple\s+views)\b/i.test(interactionTags);
   if (!isUpperOrClose) return outfitTags;
-  return outfitTags.filter((t) => !OUT_OF_FRAME_LOWER_FOOTWEAR_RE.test(t));
+  return splitCleanTags(filterNaiTags(outfitTags.join(', '), t => !OUT_OF_FRAME_LOWER_FOOTWEAR_RE.test(t)));
 }
 
 /**
@@ -1580,7 +1571,22 @@ export function validateAndAssemblePrompts(opts: {
   const baseNeg = splitCleanTags([effectiveNeg, ...extraNeg].filter(Boolean).join(', '));
 
   const cleanSlot = (raw: string) =>
-    stripLoraForNai(splitCleanTags(raw), backend, warnings).filter((t) => !COUNT_CONFLICT_TAGS.has(t.toLowerCase()));
+    stripLoraForNai(splitCleanTags(backend === 'novelai'
+      ? filterNaiTags(raw, tag => !COUNT_CONFLICT_TAGS.has(tag.toLowerCase()))
+      : raw), backend, warnings).filter((t) => !COUNT_CONFLICT_TAGS.has(t.toLowerCase()));
+
+  const cleanActorDynamic = (raw: string, fixed: string[], form: CharacterFormMode, faceless = false): string[] => {
+    if (backend === 'novelai') {
+      return cleanSlot(dedupeNaiGlobalTags(removeLockedNaiTags(raw, fixed.join(', '), !faceless)));
+    }
+    return cleanSlot(form === 'normal' && !faceless
+      ? stripConflictingLockedHairTags(raw, fixed.join(', '))
+      : raw);
+  };
+  const mergeActorTags = (fixed: string[], raw: string, form: CharacterFormMode, faceless = false): string[] => {
+    const dynamic = cleanActorDynamic(raw, fixed, form, faceless);
+    return [...fixed, ...(form === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(dynamic) : dynamic)];
+  };
 
   const effectiveRoster = mergeEffectiveRoster({
     chatEntries: opts.roster,
@@ -1668,8 +1674,11 @@ export function validateAndAssemblePrompts(opts: {
     effectiveModeId === 'comic' && plan.cast !== 'scenery' && !/\bcomic\b/i.test(`${plan.interactionTags} ${plan.sceneTags}`)
       ? ensureComicPanelPositiveAnchor(plan.interactionTags)
       : plan.interactionTags;
-  const inter = cleanSlot(rawInterWithModeAnchor);
-  const scene = cleanSlot(plan.sceneTags);
+  const fixedGlobalTags = [...prefix, ...extraPos, ...suffix].join(', ');
+  const cleanGlobalDynamic = (raw: string) => cleanSlot(backend === 'novelai'
+    ? removeLockedNaiTags(raw, fixedGlobalTags, false) : raw);
+  const inter = cleanGlobalDynamic(rawInterWithModeAnchor);
+  const scene = cleanGlobalDynamic(plan.sceneTags);
 
   const charNorm = normalizeRosterKeyName(opts.charName || '');
   const userNorm = normalizeRosterKeyName(opts.userName || '');
@@ -1743,8 +1752,6 @@ export function validateAndAssemblePrompts(opts: {
 
   const cleanCharDynStr = charHasInnateHorns ? effectiveRawCharDyn : sanitizeHumanDynamicHornTriggers(effectiveRawCharDyn);
   const cleanUserDynStr = userHasInnateHorns ? effectiveRawUserDyn : sanitizeHumanDynamicHornTriggers(effectiveRawUserDyn);
-  const charDyn = cleanSlot(cleanCharDynStr);
-  const userDyn = cleanSlot(cleanUserDynStr);
   let anyActorHasInnateHorns = explicitExtraHornRequest;
 
   const charSubj: '1girl' | '1boy' | '1other' = charAnchor?.subjectTag
@@ -1877,18 +1884,11 @@ export function validateAndAssemblePrompts(opts: {
     const legacyFallback = facelessObserver
       ? filterFacelessObserverStaticTags(rawLegacyFallback, allowObserverHair)
       : rawLegacyFallback;
-    const lockedHairSource = staticRaw || rawLegacyFallback.join(', ');
-    const dynRaw = facelessObserver || formMode !== 'normal'
-      ? rawActorDyn
-      : stripConflictingLockedHairTags(rawActorDyn, lockedHairSource);
-    const rawDynCleaned = cleanSlot(dynRaw);
-    const dynPart =
-      formMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawDynCleaned) : rawDynCleaned;
     const rawActorNl = wantActorNl ? rawActorNlOrig : undefined;
     const actorNl = rawActorNl && !entryHasHorns ? sanitizeHumanNaturalHornTriggers(rawActorNl) : rawActorNl;
     return {
       subj,
-      tags: [...staticPart, ...outfitPart, ...legacyFallback, ...dynPart],
+      tags: mergeActorTags([...staticPart, ...outfitPart, ...legacyFallback], rawActorDyn, formMode, facelessObserver),
       neg: isUser ? userNeg : isMainChar ? charNeg : [],
       appearance: sc,
       isUser,
@@ -1906,19 +1906,12 @@ export function validateAndAssemblePrompts(opts: {
     const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr, charFormMode);
     const rawFallbackNl = wantActorNl ? rawFallbackNlOrig : undefined;
     const fallbackNl = rawFallbackNl && !charHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawFallbackNl) : rawFallbackNl;
-    const rawFallbackDyn =
-      charFormMode === 'normal'
-        ? cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))
-        : cleanSlot(cleanCharDynStr);
     const soloSlot: SceneActorSlot =
       opts.roster && opts.roster.length > 0 && sceneChars.length > 0
         ? buildLockedActorSlot(sceneChars[0])
         : {
           subj: charFormMode === 'full_animal' ? 'animal' : charSubj,
-          tags: [
-            ...fallbackCharBase,
-            ...(charFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawFallbackDyn) : rawFallbackDyn),
-          ],
+          tags: mergeActorTags(fallbackCharBase, cleanCharDynStr, charFormMode),
           neg: charNeg,
           appearance: matchedCharPc,
           isUser: false,
@@ -1945,18 +1938,11 @@ export function validateAndAssemblePrompts(opts: {
     const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr, userFormMode);
     const rawFallbackNl = wantActorNl ? rawFallbackNlOrig : undefined;
     const fallbackNl = rawFallbackNl && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawFallbackNl) : rawFallbackNl;
-    const rawFallbackDyn =
-      userFormMode === 'normal'
-        ? cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))
-        : cleanSlot(cleanUserDynStr);
     const soloUserSlot: SceneActorSlot = lockedUser
       ? buildLockedActorSlot(lockedUser)
       : {
           subj: userFormMode === 'full_animal' ? 'animal' : userSubj,
-          tags: [
-            ...fallbackUserBase,
-            ...(userFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawFallbackDyn) : rawFallbackDyn),
-          ],
+          tags: mergeActorTags(fallbackUserBase, cleanUserDynStr, userFormMode),
           neg: userNeg,
           appearance: matchedUserPc,
           isUser: true,
@@ -2007,9 +1993,6 @@ export function validateAndAssemblePrompts(opts: {
               : (plan.userDynamicTags ?? '');
           const pcFormMode = inferActorForm(pc.form, rawCombinedOrig, pc.nl);
           const rawCombined = userHasInnateHorns ? rawCombinedOrig : sanitizeHumanDynamicHornTriggers(rawCombinedOrig);
-          const rawCombinedDyn = cleanSlot(rawCombined);
-          const combinedDyn =
-            pcFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(rawCombinedDyn) : rawCombinedDyn;
           const pcFaceless = isFacelessObserverTags(rawCombined);
           const filteredUserBase = pcFaceless
             ? filterFacelessObserverStaticTags(userStaticOnly, /\bhair\b/i.test(rawCombined))
@@ -2023,7 +2006,7 @@ export function validateAndAssemblePrompts(opts: {
           const pcNl = rawPcNl && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
           actors.push({
             subj: pcSubj,
-            tags: [...filteredUserBase, ...combinedDyn],
+            tags: mergeActorTags(filteredUserBase, rawCombined, pcFormMode, pcFaceless),
             neg: userNeg,
             appearance: pc,
             isUser: true,
@@ -2056,10 +2039,7 @@ export function validateAndAssemblePrompts(opts: {
           const fbForm = inferActorForm(matchedCharPc?.form, cleanCharDynStr, matchedCharPc?.nl);
           actors.unshift({
             subj: fbForm === 'full_animal' ? 'animal' : charSubj,
-            tags: [
-              ...resolveAnchorBaseFor('char', cleanCharDynStr, fbForm),
-              ...(fbForm === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(charDyn) : charDyn),
-            ],
+            tags: mergeActorTags(resolveAnchorBaseFor('char', cleanCharDynStr, fbForm), cleanCharDynStr, fbForm),
             neg: charNeg,
             appearance: matchedCharPc,
             isUser: false,
@@ -2070,10 +2050,7 @@ export function validateAndAssemblePrompts(opts: {
           const fbForm = inferActorForm(matchedUserPc?.form, cleanUserDynStr, matchedUserPc?.nl);
           actors.push({
             subj: fbForm === 'full_animal' ? 'animal' : userSubj,
-            tags: [
-              ...resolveAnchorBaseFor('user', cleanUserDynStr, fbForm),
-              ...(fbForm === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(userDyn) : userDyn),
-            ],
+            tags: mergeActorTags(resolveAnchorBaseFor('user', cleanUserDynStr, fbForm), cleanUserDynStr, fbForm),
             neg: userNeg,
             appearance: matchedUserPc,
             isUser: true,
@@ -2119,16 +2096,9 @@ export function validateAndAssemblePrompts(opts: {
                 : normalizeSubjectSex(rawPcDynOrig, isCharPc && charSubj === '1boy' ? '1boy' : '1girl');
         const rawPcNl = wantActorNl ? pc.nl?.trim() : undefined;
         const pcNl = rawPcNl && !hasHorns ? sanitizeHumanNaturalHornTriggers(rawPcNl) : rawPcNl;
-        const strippedDyn = baseTags.length > 0 && !pcFaceless && pcFormMode === 'normal'
-          ? stripConflictingLockedHairTags(cleanPcDyn, baseTags.join(', '))
-          : cleanPcDyn;
-        const cleanedPcTags = cleanSlot(strippedDyn);
         actors.push({
           subj,
-          tags: [
-            ...baseTags,
-            ...(pcFormMode === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(cleanedPcTags) : cleanedPcTags),
-          ],
+          tags: mergeActorTags(baseTags, cleanPcDyn, pcFormMode, pcFaceless),
           neg: isUserPc ? userNeg : isCharPc ? charNeg : [],
           appearance: pc,
           isUser: isUserPc,
@@ -2151,21 +2121,10 @@ export function validateAndAssemblePrompts(opts: {
       const nl1 = rawNl1 && !userHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNl1) : rawNl1;
       const fallbackCharBase = resolveAnchorBaseFor('char', cleanCharDynStr, charForm0);
       const fallbackUserBase = resolveAnchorBaseFor('user', cleanUserDynStr, userForm1);
-      const dyn0 =
-        charForm0 === 'normal'
-          ? cleanSlot(stripConflictingLockedHairTags(cleanCharDynStr, fallbackCharBase.join(', ')))
-          : cleanSlot(cleanCharDynStr);
-      const dyn1 =
-        userForm1 === 'normal'
-          ? cleanSlot(stripConflictingLockedHairTags(cleanUserDynStr, fallbackUserBase.join(', ')))
-          : cleanSlot(cleanUserDynStr);
       actors.push(
         {
           subj: charForm0 === 'full_animal' ? 'animal' : charSubj,
-          tags: [
-            ...fallbackCharBase,
-            ...(charForm0 === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(dyn0) : dyn0),
-          ],
+          tags: mergeActorTags(fallbackCharBase, cleanCharDynStr, charForm0),
           neg: charNeg,
           appearance: matchedCharPc,
           isUser: false,
@@ -2174,10 +2133,7 @@ export function validateAndAssemblePrompts(opts: {
         },
         {
           subj: userForm1 === 'full_animal' ? 'animal' : userSubj,
-          tags: [
-            ...fallbackUserBase,
-            ...(userForm1 === 'full_animal' ? stripHumanSubjectWordsForFullAnimal(dyn1) : dyn1),
-          ],
+          tags: mergeActorTags(fallbackUserBase, cleanUserDynStr, userForm1),
           neg: userNeg,
           appearance: matchedUserPc,
           isUser: true,
@@ -2221,8 +2177,11 @@ export function validateAndAssemblePrompts(opts: {
 
   const rawNlSentence = String(plan.nlSummary ?? '').trim();
   const nlSentence = !anyActorHasInnateHorns ? sanitizeHumanNaturalHornTriggers(rawNlSentence) : rawNlSentence;
-  const baseTagStr = splitCleanTags(baseParts.join(', ')).join(', ');
-  const fullTagStr = splitCleanTags(fullParts.join(', ')).join(', ');
+  const joinGlobal = (parts: string[]) => backend === 'novelai'
+    ? dedupeNaiGlobalTags(parts.join(', '))
+    : splitCleanTags(parts.join(', ')).join(', ');
+  const baseTagStr = joinGlobal(baseParts);
+  const fullTagStr = joinGlobal(fullParts);
   const positiveCorpus = [baseTagStr, fullTagStr, ...characterPrompts.map((cp) => cp.prompt), nlSentence]
     .filter(Boolean)
     .join(', ');
@@ -2797,12 +2756,13 @@ export function buildDirectorPrompt(opts: {
       ? `输出 JSON 格式：\n{\n  "scenes": [\n${sceneItemSchema.split('\n').map((l) => `    ${l}`).join('\n')}\n  ]${enableAutoProfile ? ',\n  "newCharacters": []' : ''}\n}`
       : `输出 JSON 字段规范（可在同级附带可选的 "newCharacters": []）：\n${sceneItemSchema}`,
     modeSampleBlock,
+    isNaiBackend ? '固定/动态职责（优先于旧模板、示例及模式中复述外貌的指令）：固定外貌 Tag 自动按人物注入；已有固定 Tag 只读参考，所有动态槽和角色 nl 不再复述、换同义词或改写已绑定的特征。只写当前穿搭、神态动作、视线、位置与临时状态。未绑定文字外貌的角色仍按设定补足；只有真实外貌变化才填写 form 并写变更特征。画风与质量词由全局底包提供，不重复输出。' : '',
     !standalone ? '只画最新剧情正文中的实际场景。若指定划线，逐段按选区取景。前文只用于消歧，示例仅供格式参考，禁止复用示例里的人物、地点或道具。' : '',
     standalone?.explicitEmptyCast ? '仅描绘无人空镜，不添加人物或人物景别。所有 Tags 用英文逗号分隔。' :
     standalone ? '所有 Tags 用英文逗号分隔；全局只写人数、构图、环境和互动。每人外貌、服装与变身特征分开写入本人槽位，按主题保留发色、瞳色等身份特征。主题指定的变身即为真实形态，无需剧情中变身。' :
     `硬性要求：1) 所有 *Tags 字段必须只写英文逗号分隔的绘画 Tag，严禁夹杂中文句子，严禁在双人或多人场景写 solo；${
       !wantNl ? '当前未开启自然语言，输出 JSON 中严禁出现任何 nl 或 nlSummary 键；' : ''
-    }2) 固定事实保真与在场名单边界：常态人形下严格照抄角色锁脸库、角色卡设定与玩家人设里的性别（1boy/1girl）、发长发色（long hair / short hair）与既有体征，不擅改发长、不颠倒男女、不脑补未提及特征（修辞比喻始终按常态人形处理；仅正文真实发生物理形态变化时才按需填 form 并只写当前真实形态特征，full_animal 直接写动物物种词、不写 girl/boy 与人类衣服）；表情与视线严格从规范词表按正文当下真实神态选取，场外仅被对话提及的人物不写入 presentCharacters！`,
+    }2) 固定事实保真与在场名单边界：${isNaiBackend ? '常态人形下已有固定外貌 Tag 由合成器注入，dynamicTags、charDynamicTags、userDynamicTags 与 nl 不得复述、换同义词或改写已绑定特征；仅生成当前服饰、动作、表情、视线与临时状态。没有文字外貌绑定的角色须补足外貌' : '常态人形下严格照抄角色锁脸库、角色卡设定与玩家人设里的性别（1boy/1girl）、发长发色（long hair / short hair）与既有体征'}，不擅改发长、不颠倒男女、不脑补未提及特征（修辞比喻始终按常态人形处理；仅正文真实发生物理形态变化时才按需填 form 并只写当前真实形态特征，full_animal 直接写动物物种词、不写 girl/boy 与人类衣服）；表情与视线严格从规范词表按正文当下真实神态选取，场外仅被对话提及的人物不写入 presentCharacters！`,
   ].filter(Boolean).join('\n\n');
 
   const mergedRoster = mergeEffectiveRoster({
@@ -2912,7 +2872,7 @@ export function buildDirectorPrompt(opts: {
   const castInfo = standalone && !standalone.explicitEmptyCast
     ? [
         '<身份参考（仅供核对角色身份与外貌，服饰只供保留原穿搭的卡参考）>',
-        castEntries.length ? formatRosterForDirectorPrompt(castEntries, effectiveLocked) : '',
+        castEntries.length ? formatRosterForDirectorPrompt(castEntries, effectiveLocked, isNaiBackend) : '',
         `- 当前卡标识(char): ${opts.charName}`,
         `- 当前玩家(user): ${opts.userName}${inferredUserSex ? '，主体性别参考: ' + inferredUserSex : ''}`,
         cleanCardDesc, cleanUserDesc,
@@ -2931,7 +2891,7 @@ export function buildDirectorPrompt(opts: {
     closingInstruction,
   ].filter(Boolean).join('\n\n') : [
     `<可用角色与外貌锁脸库>`,
-    formatRosterForDirectorPrompt(mergedRoster.entries, effectiveLocked),
+    formatRosterForDirectorPrompt(mergedRoster.entries, effectiveLocked, isNaiBackend),
     `- 当前卡标识(char): ${charInfo}`,
     `- 当前玩家(user): ${userInfo}`,
     `</可用角色与外貌锁脸库>`,

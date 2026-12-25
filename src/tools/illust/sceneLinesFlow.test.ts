@@ -721,3 +721,70 @@ it('does not submit directly after losing a ComfyUI proxy receipt', async () => 
   expect(graphs[0]['3'].inputs).toMatchObject({seed:7, steps:24});
   expect(engine.illustErrors.value[options.replaceIllustId]).toContain('0/2');
 });
+
+// Exercise the shared floor/preview/redraw path. The fake service returns its
+// received captions in a PNG Comment chunk, not the application's local history.
+it.each([[false,false], [true,false], [false,true], [true,true]])('sends exactly the previewed locked tags on initial floor generation and redraw (NL=%s, native=%s)', async (naiNaturalLanguage, native) => {
+  const { toNaiCharCaptionPrompt } = await import('../../core/illust');
+  const { parseAiImageChunks, readPngMetadataChunks } = await import('../../core/naiMeta');
+  const { crc32Bytes } = await import('../../core/xingzhuan/pngCardCodec');
+  Object.assign(settings().illust!, {sceneSettings:undefined, backend:'novelai', naiTransport:native?'server':'direct', naiMode:'st-proxy', naiCfgRescale:0,
+    naiApiKey:native?'':'fixture', naiApiUrl:native?'https://image.novelai.net':'https://fixture.invalid', naiModel:'nai-diffusion-4-5-full',
+    naiUseCharPrompts:true, naiNaturalLanguage, activeStyleId:'locked-tag-test'});
+  settings().stylePresets!['locked-tag-test'] = {id:'locked-tag-test',name:'Test',updatedAt:'2026',
+    prefixTags:'1.3::visual novel cg, otome game cg::', suffixTags:'masterpiece', negativeTags:''};
+  engine.setCharAnchor('fixture.png',{name:'Sailor',subjectTag:'1girl',tags:'1.3::white hair, very long hair::, amber eyes'});
+  const actorPlan: DirectorScenePlan = {...plan,cast:'char', charDynamicTags:'pure white hair, golden eyes, 1.2::blue eyes, smile::',
+    presentCharacters:[{name:'Sailor',dynamicTags:'pure white hair, golden eyes, 1.2::blue eyes, smile::',nl:'She smiles at the sea.'}],
+    sceneTags:'harbor, visual novel cg, otome game cg',nlSummary:'A quiet harbor.'};
+  const original = Uint8Array.from(atob(png), c=>c.charCodeAt(0));
+  const sent: Any[] = [], uploaded: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url:string, init:RequestInit={})=>{
+    if(url.endsWith('/user/subscription') || url==='/api/novelai/status') return Response.json({});
+    if(url==='/api/novelai/import-vibe') return new Response(null,{status:400});
+    if(url==='/api/images/upload') {
+      uploaded.push(JSON.parse(String(init.body)).image);
+      return Response.json({path:'/user/images/fixture/'+uploaded.length+'.png'});
+    }
+    if(!url.endsWith(native?'/api/novelai/generate-image':'/ai/generate-image')) throw Error(url);
+    const body=JSON.parse(String(init.body)); sent.push(body);
+    const comment=native?{v4_prompt:{caption:{base_caption:body.prompt,char_captions:body.characterPrompts.map((cp:Any)=>({char_caption:cp.prompt}))}}}:body.parameters;
+    const data=new TextEncoder().encode('Comment\0'+JSON.stringify(comment));
+    const chunk=new Uint8Array(data.length+12);
+    const view=new DataView(chunk.buffer);
+    view.setUint32(0,data.length);
+    chunk.set(new TextEncoder().encode('tEXt'),4);
+    chunk.set(data,8);
+    view.setUint32(chunk.length-4,crc32Bytes([chunk.subarray(4,chunk.length-4)]));
+    const response=new Uint8Array(original.length+chunk.length);
+    response.set(original.subarray(0,original.length-12));
+    response.set(chunk,original.length-12);
+    response.set(original.subarray(original.length-12),original.length-12+chunk.length);
+    return native?new Response(btoa(String.fromCharCode(...response))):new Response(response,{headers:{'Content-Type':'image/png'}});
+  }));
+  const verify = async (previous?: Awaited<ReturnType<typeof engine.generateIllustrationForMessage>>) => {
+    const preview=engine.previewAssembledPromptForPlan(0,actorPlan,undefined,undefined,previous??undefined);
+    expect(preview.characterPrompts).toHaveLength(1);
+    const caption=toNaiCharCaptionPrompt(preview.characterPrompts[0].prompt,preview.characterPrompts[0].nl);
+    expect(caption).toContain('1.3::white hair, very long hair::, amber eyes');
+    expect(caption).not.toMatch(/pure white hair|golden eyes|blue eyes/);
+    expect(caption).toContain('1.2::smile::');
+    const result=await engine.generateIllustrationForMessage(0,{overridePlan:actorPlan,...(previous?{replaceIllustId:previous.id}:{})});
+    expect(result,JSON.stringify(engine.floorErrors.value)).toBeTruthy();
+    if(native) {
+      expect(sent.at(-1).prompt).toBe(preview.basePrompt);
+      expect(sent.at(-1).characterPrompts).toMatchObject([{prompt:caption}]);
+    } else {
+      expect(sent.at(-1).input).toBe(preview.basePrompt);
+      expect(sent.at(-1).parameters.v4_prompt.caption).toMatchObject({base_caption:preview.basePrompt,char_captions:[{char_caption:caption}]});
+    }
+    const {chunks}=await readPngMetadataChunks(Uint8Array.from(atob(uploaded.at(-1)!.replace(/^data:image\/png;base64,/,'')),c=>c.charCodeAt(0)));
+    const metadata=parseAiImageChunks(chunks);
+    expect(metadata?.basePrompt).toBe(preview.basePrompt);
+    expect(metadata?.charPartitions[0].prompt).toBe(caption);
+    return result;
+  };
+  const first=await verify();
+  await verify(first);
+  expect(sent).toHaveLength(2);
+});

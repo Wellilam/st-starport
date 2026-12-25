@@ -11,6 +11,7 @@ import {
   listDirectorModeOptions,
   MAX_MULTI_SELECTION_PASSAGES,
   syncPlanSlotsFromPresentCharacters,
+  toNaiCharCaptionPrompt,
   syncPresentCharactersFromLegacySlot,
   type CastKind,
   type DirectorScenePlan,
@@ -1018,7 +1019,7 @@ export function SelectionIllustDialog() {
                           {assembledPreview.characterPrompts.map((cp, idx) => (
                             <div key={idx}>
                               <b>角色分区 {idx + 1}：</b>
-                              <code>{cp.prompt}{cfg.naiNaturalLanguage && cp.nl ? `. ${cp.nl}` : ''}</code>
+                              <code>{toNaiCharCaptionPrompt(cp.prompt, cfg.naiNaturalLanguage ? cp.nl : undefined)}</code>
                             </div>
                           ))}
                         </div>
