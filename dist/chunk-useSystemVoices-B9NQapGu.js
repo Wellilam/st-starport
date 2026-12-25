@@ -1,0 +1,1 @@
+import{rk as a,d as c,rJ as d,h as v}from"./chunk-index-ChsKm1Zp.js";function u(t){a.value;const[,o]=c(0),e=d(t),n=e.cfg.provider==="browser"&&e.supported;return v(()=>{if(!n)return;const s=window.speechSynthesis,r=()=>o(i=>i+1);return s.addEventListener?.("voiceschanged",r),r(),()=>s.removeEventListener?.("voiceschanged",r)},[n]),e}export{u};
