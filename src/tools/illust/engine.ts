@@ -149,7 +149,7 @@ import {
   collectAllMessageIllustrations,
   hasGallerySlots,
   mergeGalleryFloors,
-  ILLUST_HISTORY_EXTRA_KEY,
+  messageIllustrationSlots,
   mergeChatGalleryIllustrations,
   pruneDeletedImageKeysFromChatArchive,
   pruneDeletedImageKeysFromMessage,
@@ -638,18 +638,6 @@ export function detachMovedIllustrationJobs() {
 }
 
 function reportDetachedImage(url: string): void {
-  if (/^data:image\/(?:png|webp|jpeg);base64,/i.test(url)) {
-    toast('warning', '原消息已切换，图片未能存到酒馆。点此保存图片。', APP_NAME, {
-      timeOut: 0, extendedTimeOut: 0,
-      onclick: () => {
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'illust_' + Date.now() + '.' + url.slice(11, url.indexOf(';'));
-        link.click();
-      },
-    });
-    return;
-  }
   toast('info', '原消息已切换，已生成的图片没有写入新消息。' +
     (parseLocalUserImageRef(url, typeof window !== 'undefined' ? window.location.origin : undefined)
       ? '可在原角色的图片文件夹中查看。' : ''));
@@ -3621,11 +3609,7 @@ export async function removeIllustrationAndFile(
   };
   for (const msg of chat) {
     if (!msg || typeof msg !== 'object') continue;
-    scanArr(msg.extra?.starmap_illust);
-    scanArr(msg.extra?.[ILLUST_HISTORY_EXTRA_KEY]);
-    if (Array.isArray(msg.swipe_info)) {
-      for (const sw of msg.swipe_info) scanArr(sw?.extra?.starmap_illust);
-    }
+    for (const { extra, key } of messageIllustrationSlots(msg)) scanArr(extra[key]);
   }
   const remainingArchive = c.chatMetadata?.[CHAT_GALLERY_ARCHIVE_META_KEY];
   if (Array.isArray(remainingArchive)) {
@@ -3792,11 +3776,7 @@ export async function reconcileMissingChatIllustrations(onlyUrls?: string[]): Pr
       };
       for (const msg of chat) {
         if (!msg || typeof msg !== 'object') continue;
-        collectFromArr(msg.extra?.starmap_illust);
-        collectFromArr(msg.extra?.[ILLUST_HISTORY_EXTRA_KEY]);
-        if (Array.isArray(msg.swipe_info)) {
-          for (const sw of msg.swipe_info) collectFromArr(sw?.extra?.starmap_illust);
-        }
+        for (const { extra, key } of messageIllustrationSlots(msg)) collectFromArr(extra[key]);
       }
       const rawArch = c?.chatMetadata?.[CHAT_GALLERY_ARCHIVE_META_KEY];
       if (Array.isArray(rawArch)) {
@@ -6235,11 +6215,14 @@ async function generateViaOpenAIImage(
 }
 
 /** 将生成的 Base64 图像存进酒馆 `user/images/<角色名>/`，避免撑大聊天 JSONL 文件 */
-async function persistGeneratedImage(base64: string | undefined, remoteUrl: string | undefined, mime: string, originalOwner?: string): Promise<string> {
-  if (!base64) return remoteUrl || '';
+async function persistGeneratedImage(base64: string | undefined, remoteUrl: string | undefined, mime: string, chat?: { owner: string }): Promise<string> {
+  if (!base64) {
+    if (!remoteUrl || /^data:/i.test(remoteUrl.trim())) throw new Error('生图接口未返回可保存的图片地址');
+    return remoteUrl;
+  }
   const c = ctx();
   const ext = mime.includes('webp') ? 'webp' : mime.includes('jpeg') ? 'jpg' : 'png';
-  const owner = originalOwner ?? (c.groupId ? String(c.groupId) : String(currentCharacter()?.name ?? 'starmap'));
+  const owner = chat?.owner ?? (c.groupId ? String(c.groupId) : String(currentCharacter()?.name ?? 'starmap'));
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
   const filename = `illust_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.floor(Math.random() * 1000)}`;
@@ -6255,12 +6238,28 @@ async function persistGeneratedImage(base64: string | undefined, remoteUrl: stri
         filename,
       }),
     });
-    if (res.ok) {
-      const savedPath = String((await res.json())?.path ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
-      if (savedPath) return savedPath;
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const { path } = await res.json();
+    const savedPath = typeof path === 'string' ? path.trim().replace(/\\/g, '/').replace(/^\/+/, '') : '';
+    if (!savedPath || /^data:/i.test(savedPath)) throw new Error('酒馆未返回图片路径');
+    return savedPath;
+  } catch (error) {
+    if (!chat) {
+      console.warn('[StarPort] 图片未存到酒馆，非楼层图片保留内联原图', error);
+      return `data:${mime};base64,${base64}`;
     }
-  } catch { /* 离线预览环境回退为内联 Data URL */ }
-  return `data:${mime};base64,${base64}`;
+    // 成品只留在下载按钮的闭包中，绝不把整张图片写回聊天。
+    toast('warning', '图片已生成，但未能存到酒馆。点此下载原图，刷新后将丢失。', APP_NAME, {
+      timeOut: 0, extendedTimeOut: 0,
+      onclick: () => {
+        const link = document.createElement('a');
+        link.href = 'data:image/' + (ext === 'jpg' ? 'jpeg' : ext) + ';base64,' + base64;
+        link.download = filename + '.' + ext;
+        link.click();
+      },
+    });
+    throw new ImageDownloadFailed('图片已生成，保存到酒馆失败，请先下载原图。' + (error instanceof Error ? error.message : String(error)), { cause: error });
+  }
 }
 
 export function switchIllustrationVersion(messageId: number, illustId: string, step: number): void {
@@ -7488,7 +7487,7 @@ async function generateIllustrationForMessageInternal(
       lease?.release(); // Persistence does not occupy a remote provider slot.
       // Already submitted: keep the result under the original owner, never write
       // it into whichever chat/swipe happens to occupy this index now.
-      const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime, imageOwner);
+      const imageUrl = await persistGeneratedImage(result.base64, result.remoteUrl, result.mime, { owner: imageOwner });
       const receipt = result.receipt;
       if (receipt) await verifyTaskAccount(receipt.account);
       const saveNow = !!receipt && typeof c.saveChat === 'function';
@@ -7506,7 +7505,7 @@ async function generateIllustrationForMessageInternal(
         width: genSize.width,
         height: genSize.height,
         plan,
-        assembled,
+        assembled: { ...assembled, refImages: undefined },
         ...(result.naiHistory ? { naiHistory: { ...result.naiHistory, styleName } } : {}),
         ...(result.naiSpend ? { naiSpend: result.naiSpend } : {}),
       };

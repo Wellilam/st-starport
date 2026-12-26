@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   applySwipeIllustrationsToMessage, findIllustrationParagraph, illustrationHint,
+  collectAllMessageIllustrations, hasGallerySlots, pruneDeletedImageKeysFromMessage, removeIllustrationFromMessageEverywhere,
   resolveSwipeIllustrations, type MessageIllustration,
 } from './illust';
 
@@ -9,6 +10,50 @@ const before = '他把茶壶搁在桌上。';
 const after = '院外的风铃响起来。';
 const rewritten = '姑娘倚着玻璃撕开朱砂色的家书。';
 const picture = { id: 'pic', imageUrl: 'a.png', plan: { anchorText: anchor, captionZh: '窗前红色信封' } } as MessageIllustration;
+
+it('保存和重挂插图时省去全部版本的参考图，保留提示词、成品位置和原输入', () => {
+  const ref = 'data:image/png;base64,' + 'A'.repeat(4 * 1024 * 1024);
+  const assembled = { ...picture.assembled, fullPrompt: 'portrait', refImages: [{name:'A', imageUrl:ref}] };
+  const version = { ...picture, imageUrl: 'user/images/test/a.png', assembled };
+  const item = { ...version, versions: [version] };
+  const msg = { mes: anchor };
+  applySwipeIllustrationsToMessage(msg, [item]);
+  const raw = JSON.stringify(msg);
+  expect(raw.length).toBeLessThan(4096);
+  expect(raw).not.toContain('refImages');
+  const stored = resolveSwipeIllustrations(JSON.parse(raw))[0];
+  expect(stored.versions?.[0].assembled.fullPrompt).toBe('portrait');
+  expect(stored.imageUrl).toBe(version.imageUrl);
+  expect(item.versions[0].assembled.refImages[0].imageUrl.length).toBe(ref.length);
+});
+
+it('画廊能找出只剩在其他回复历史中的旧图，按 ID 删除时保留其他图和其他插件字段', () => {
+  const old = { ...picture, imageUrl: 'data:image/png;base64,AAAA' };
+  const keep = { ...picture, id: 'keep' };
+  const msg = { swipe_id: 0, swipe_info: [{}, {extra: {starmap_illust_history: [old, keep], other: 1}}] };
+  expect(hasGallerySlots(msg)).toBe(true);
+  expect(collectAllMessageIllustrations(msg).map(x => x.item.id)).toEqual(['pic', 'keep']);
+  expect(removeIllustrationFromMessageEverywhere(msg, { illustId:'pic' }).removedUrls).toEqual([old.imageUrl]);
+  expect(msg.swipe_info[1].extra).toEqual({starmap_illust_history: [keep], other: 1});
+});
+
+it('清理失效路径同时处理回复历史和顶层镜像，只计一次', () => {
+  const imageUrl = 'user/images/test/deleted.png';
+  const extra = {starmap_illust_history: [{ ...picture, imageUrl }]};
+  const msg = { swipe_id: 0, extra, swipe_info: [{extra: structuredClone(extra)}] };
+  expect(pruneDeletedImageKeysFromMessage(msg, new Set([imageUrl]))).toBe(1);
+  expect(hasGallerySlots(msg)).toBe(false);
+  expect(JSON.stringify(msg)).not.toContain('deleted.png');
+});
+
+it('同一张卡的历史版本顺序不同时，按路径删除指定版本，保留同下标的其他成品', () => {
+  const other = { ...picture, imageUrl: 'b.png' };
+  const item = { ...other, versions:[picture, other] };
+  const msg = { extra:{starmap_illust:[item]}, swipe_info:[{extra:{starmap_illust_history:[{...item,versions:[other,picture]}]}}] };
+  expect(removeIllustrationFromMessageEverywhere(msg,{illustId:'pic::v0',imageUrl:'a.png'}).removedUrls).toEqual(['a.png']);
+  expect(msg.swipe_info[0].extra.starmap_illust_history[0].versions).toEqual([other]);
+  expect(JSON.stringify(msg)).not.toContain('a.png');
+});
 
 it.each([
   ['新增段落', ['夜幕降临', before, anchor, after], 2],

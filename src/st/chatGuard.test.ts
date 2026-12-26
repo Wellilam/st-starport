@@ -14,14 +14,14 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function setup() {
+async function setup(context: Record<string, unknown> = {}) {
   const error = vi.fn().mockReturnValue({ id: 'guard' });
   const clear = vi.fn();
   const host = vi.fn(async (url: string) => Response.json(url.endsWith('/get') ? disk : { ok: true }));
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('window', {
     fetch: host, toastr: { error, clear },
-    SillyTavern: { getContext: () => ({ characters: [current], characterId: 0, getRequestHeaders: () => ({}) }) },
+    SillyTavern: { getContext: () => ({ characters: [current], characterId: 0, getRequestHeaders: () => ({}), ...context }) },
   });
   const { installChatGuard } = await import('./chatGuard');
   installChatGuard();
@@ -39,7 +39,7 @@ it.each([{ allow_not_found: true }, { avatar_url: 'b.png' }])('后台或同名�
   expect(error).not.toHaveBeenCalled();
 });
 
-it('后台探测成功不能取消真正的打开失败，拒存返回非成功状态，实际保存成功后再清理提示', async () => {
+it('后台探测不能解除保护，重新打开成功立即撤下旧提示，不依赖下一次保存', async () => {
   const { get, save, host, error, clear } = await setup();
   host.mockResolvedValueOnce(new Response('broken'));
   await get();
@@ -49,13 +49,58 @@ it('后台探测成功不能取消真正的打开失败，拒存返回非成功�
   expect((await blocked.json()).error).toBe('starport_save_blocked');
   expect(error).toHaveBeenCalledTimes(1);
   expect(host.mock.calls.every(([url]) => url.endsWith('/get'))).toBe(true);
+  expect(clear).not.toHaveBeenCalled();
   await get();
+  expect(clear).toHaveBeenCalledExactlyOnceWith({ id: 'guard' }, { force: true });
   host.mockResolvedValueOnce(new Response(null, { status: 503 }));
   expect((await save(disk)).ok).toBe(false);
-  expect(clear).not.toHaveBeenCalled();
+  expect(clear).toHaveBeenCalledTimes(1);
   await save(disk, { avatar_url: 'b.png' });
-  expect(clear).not.toHaveBeenCalled();
+  expect(clear).toHaveBeenCalledTimes(1);
   await save(disk);
+  expect(clear).toHaveBeenCalledExactlyOnceWith({ id: 'guard' }, { force: true });
+});
+
+it('取消打开聊天不是读取损坏，不拦截后续 MVU 变量保存', async () => {
+  const { get, save, host, error } = await setup();
+  host.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+  await expect(get()).rejects.toMatchObject({ name: 'AbortError' });
+  expect((await save([header, mvu])).ok).toBe(true);
+  expect(host.mock.calls.map(([url]) => url)).toEqual(['/api/chats/get', '/api/chats/save']);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it('取消重试也不能解除先前真正读取失败的保护', async () => {
+  const { get, save, host } = await setup();
+  host.mockResolvedValueOnce(new Response('broken'));
+  await get();
+  host.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+  await expect(get()).rejects.toMatchObject({ name: 'AbortError' });
+  expect((await save([header, mvu])).status).toBe(409);
+  expect(host.mock.calls.every(([url]) => url.endsWith('/get'))).toBe(true);
+});
+
+it('响应头返回后取消正文下载也不误记为存档损坏', async () => {
+  const { get, save, host, error } = await setup();
+  host.mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.error(new DOMException('Aborted', 'AbortError')); },
+  })));
+  await get();
+  expect((await save([header, mvu])).ok).toBe(true);
+  expect(host.mock.calls.map(([url]) => url)).toEqual(['/api/chats/get', '/api/chats/save']);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it('群聊重新打开成功时也立即撤下本群的旧提示', async () => {
+  const id = 'group-demo';
+  const { host, clear } = await setup({ groupId: 'team', getCurrentChatId: () => id });
+  const get = () => window.fetch('/api/chats/group/get', { method: 'POST', body: JSON.stringify({ id }) });
+  host.mockResolvedValueOnce(new Response('broken'));
+  await get();
+  const result = await window.fetch('/api/chats/group/save', { method: 'POST', body: JSON.stringify({ id, chat: [header, mvu] }) });
+  expect(result.status).toBe(409);
+  expect(clear).not.toHaveBeenCalled();
+  await get();
   expect(clear).toHaveBeenCalledExactlyOnceWith({ id: 'guard' }, { force: true });
 });
 

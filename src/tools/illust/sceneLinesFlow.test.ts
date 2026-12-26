@@ -70,6 +70,28 @@ function mockTasks(respond: (path:string, order:Any) => Response | Promise<Respo
 }
 const ready=(order:Any)=>Response.json({id:order.id,kind:order.kind,target:order.target,state:'ready',url:hostedUrl,createdAt:123});
 
+it.each(['http','path','network'])('成品上传失败时只提供原图下载，不重发也不内联到存档 (%s)',async kind=>{
+  const warning=vi.fn(),error=vi.fn();
+  Object.assign(window.toastr!,{warning,error});
+  const link={href:'',download:'',click:vi.fn()};
+  Object.assign(document,{createElement:()=>link});
+  const original=fetch;
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init:RequestInit)=>{
+    if(url!=='/api/images/upload')return original(url,init);
+    if(kind==='network')throw new TypeError('offline');
+    return kind==='http'?new Response(null,{status:413}):Response.json({path:'data:image/png;base64,'+png});
+  }));
+  expect(await engine.generateManualFloorIllustration(0,'boats, sea',{mode:'en-tags',cast:'scenery'})).toBeNull();
+  expect(requested).toHaveLength(1);
+  expect(JSON.stringify([room.chat,room.chatMetadata])).not.toContain(png);
+  expect(room.chat[0].extra.starmap_illust).toBeUndefined();
+  expect(error).not.toHaveBeenCalled();
+  const download=warning.mock.calls.find(([, ,options])=>options?.timeOut===0);
+  download![2].onclick();
+  expect(link.href).toBe('data:image/png;base64,'+png);
+  expect(link.click).toHaveBeenCalledOnce();
+});
+
 it.each(['image','novelai'])('Astra %s 托管原请求，落盘后确认，不下载或再上传',async kind=>{
   const {posts,paths,extra,headers}=mockTasks((_,order)=>ready(order));
   if(kind==='novelai')Object.assign(settings().illust!,{sceneSettings:undefined,backend:'novelai',naiTransport:'auto',naiApiKey:'fixture-nai',naiModel:'nai-diffusion-4-5-full'});
@@ -322,13 +344,13 @@ it('下载失败不补抽',async()=>{
  expect(engine.pendingBonusCount(0)).toBe(0);
 });
 
-it('上传失败保留内联图，聊天改名后仍可从图库找到',async()=>{
- const original=fetch;
- vi.stubGlobal('fetch',(url:string,init:RequestInit)=>url==='/api/images/upload'?new Response('',{status:500}):original(url,init));
+it('聊天改名后仍能从画廊找到原来存档里的内联图和新上传的图片',async()=>{
+ const legacy='data:image/png;base64,'+png;
+ room.chat[1].extra.starmap_illust=[{id:'legacy',imageUrl:legacy,plan}];
  const image=await engine.generateIllustrationForMessage(0,{overridePlan:plan});
- expect(image?.imageUrl).toMatch(/^data:image/);
+ expect(image?.imageUrl).toBe('user/images/fixture/1.png');
  room.chatId='renamed';
- expect(engine.listCurrentChatGalleryIllustrations().map(r=>r.item.imageUrl)).toContain(image!.imageUrl);
+ expect(engine.listCurrentChatGalleryIllustrations().map(r=>r.item.imageUrl)).toEqual(expect.arrayContaining([legacy,image!.imageUrl]));
  expect(requested).toHaveLength(1);
 });
 it('无 Web Locks 时非活动标签不重复自动提交',async()=>{

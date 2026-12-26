@@ -3501,10 +3501,29 @@ function pruneIllustrationArrayByKeys(
   return { next, removed, changed };
 }
 
-/**
- * 从单条消息（含顶层 `extra.starmap_illust` 与全部 `swipe_info[i].extra.starmap_illust`）中剔除已被删除的本地图片路径记录。
- * 返回本次实际清理掉的图片数量。
- */
+/** 酒馆会把顶层 extra 复制到当前 swipe，两个位置都可能带有重生成历史。 */
+export function* messageIllustrationSlots(message: Record<string, unknown>) {
+  const current = typeof message.swipe_id === 'number' && message.swipe_id >= 0 ? message.swipe_id : 0;
+  const swipes = Array.isArray(message.swipe_info) ? message.swipe_info : [];
+  for (let i = 0; i <= swipes.length; i++) {
+    const top = i === swipes.length;
+    const extra = top ? message.extra : swipes[i]?.extra;
+    if (!extra || typeof extra !== 'object') continue;
+    for (const key of [ILLUST_EXTRA_KEY, ILLUST_HISTORY_EXTRA_KEY]) {
+      if (Array.isArray(extra[key]) && extra[key].length) yield { extra: extra as Record<string, unknown>, key, swipe: top ? current : i };
+    }
+  }
+}
+
+function updateIllustrationSlot(extra: Record<string, unknown>, key: string, next: MessageIllustration[]) {
+  if (next.length) extra[key] = next;
+  else {
+    delete extra[key];
+    if (key === ILLUST_EXTRA_KEY) delete extra[ILLUST_EXTRA_SWIPE_KEY];
+  }
+}
+
+/** 清理所有回复和重生成历史中的失效路径，当前回复的镜像只计一次。 */
 export function pruneDeletedImageKeysFromMessage(
   message: Record<string, unknown> | null | undefined,
   deletedKeys: Set<string>,
@@ -3514,45 +3533,13 @@ export function pruneDeletedImageKeysFromMessage(
   let totalRemoved = 0;
   const countedSlots = new Set<string>();
 
-  if (Array.isArray(message.swipe_info)) {
-    const swipeInfoArr = message.swipe_info as Array<Record<string, unknown> | undefined>;
-    swipeInfoArr.forEach((sw, idx) => {
-      const swExtra = sw?.extra as Record<string, unknown> | undefined;
-      if (!swExtra || !(ILLUST_EXTRA_KEY in swExtra)) return;
-      const res = pruneIllustrationArrayByKeys(swExtra[ILLUST_EXTRA_KEY], deletedKeys, sameOrigin);
-      if (res.changed) {
-        if (res.next.length === 0) delete swExtra[ILLUST_EXTRA_KEY];
-        else swExtra[ILLUST_EXTRA_KEY] = res.next;
-        countedSlots.add(`swipe:${idx}`);
-        totalRemoved += res.removed;
-      }
-    });
-  }
-
-  const topExtra = message.extra as Record<string, unknown> | undefined;
-  if (topExtra && ILLUST_EXTRA_KEY in topExtra) {
-    const curSwipe = typeof message.swipe_id === 'number' && message.swipe_id >= 0 ? message.swipe_id : 0;
-    const res = pruneIllustrationArrayByKeys(topExtra[ILLUST_EXTRA_KEY], deletedKeys, sameOrigin);
-    if (res.changed) {
-      if (res.next.length === 0) {
-        delete topExtra[ILLUST_EXTRA_KEY];
-        delete topExtra[ILLUST_EXTRA_SWIPE_KEY];
-      } else {
-        topExtra[ILLUST_EXTRA_KEY] = res.next;
-      }
-      if (!countedSlots.has(`swipe:${curSwipe}`)) {
-        totalRemoved += res.removed;
-      }
-    }
-  }
-
-  if (topExtra && ILLUST_HISTORY_EXTRA_KEY in topExtra) {
-    const resHist = pruneIllustrationArrayByKeys(topExtra[ILLUST_HISTORY_EXTRA_KEY], deletedKeys, sameOrigin);
-    if (resHist.changed) {
-      if (resHist.next.length === 0) delete topExtra[ILLUST_HISTORY_EXTRA_KEY];
-      else topExtra[ILLUST_HISTORY_EXTRA_KEY] = resHist.next;
-      totalRemoved += resHist.removed;
-    }
+  for (const { extra, key, swipe } of messageIllustrationSlots(message)) {
+    const res = pruneIllustrationArrayByKeys(extra[key], deletedKeys, sameOrigin);
+    if (!res.changed) continue;
+    updateIllustrationSlot(extra, key, res.next);
+    const slot = swipe + ':' + key;
+    if (!countedSlots.has(slot)) totalRemoved += res.removed;
+    countedSlots.add(slot);
   }
 
   return totalRemoved;
@@ -3629,7 +3616,8 @@ export function hasGallerySlots(message: Record<string, unknown> | null | undefi
   if (Array.isArray(message?.swipe_info)) {
     for (const swipe of message.swipe_info) {
       const slot = swipe?.extra?.[ILLUST_EXTRA_KEY];
-      if (Array.isArray(slot) && slot.length) return true;
+      const archived = swipe?.extra?.[ILLUST_HISTORY_EXTRA_KEY];
+      if ((Array.isArray(slot) && slot.length) || (Array.isArray(archived) && archived.length)) return true;
     }
   }
   return false;
@@ -3666,24 +3654,8 @@ export function collectAllMessageIllustrations(
   const activeList = resolveSwipeIllustrations(message, extraThinkTags);
   pushExpanded(activeList, false);
 
-  // 2) 全部 Swipe 槽位（含切走的历史 Swipe 与正文重生成后未匹配锚点的旧图）
-  if (Array.isArray(message.swipe_info)) {
-    for (const sw of message.swipe_info as Array<Record<string, unknown> | undefined>) {
-      const swExtra = sw?.extra as Record<string, unknown> | undefined;
-      if (swExtra && ILLUST_EXTRA_KEY in swExtra) {
-        pushExpanded(swExtra[ILLUST_EXTRA_KEY], true);
-      }
-    }
-  }
-
-  // 3) 顶层 extra 与消息级重生成历史槽位
-  const topExtra = message.extra && typeof message.extra === 'object'
-    ? (message.extra as Record<string, unknown>)
-    : null;
-  if (topExtra) {
-    if (ILLUST_EXTRA_KEY in topExtra) pushExpanded(topExtra[ILLUST_EXTRA_KEY], true);
-    if (ILLUST_HISTORY_EXTRA_KEY in topExtra) pushExpanded(topExtra[ILLUST_HISTORY_EXTRA_KEY], true);
-  }
+  // 2) 扫描全部回复和重生成历史，按图片路径去重。
+  for (const { extra, key } of messageIllustrationSlots(message)) pushExpanded(extra[key], true);
 
   return out;
 }
@@ -3871,7 +3843,7 @@ export function removeIllustrationFromMessageEverywhere(
           const vKey = galleryImageDedupKey(v?.imageUrl ?? '', sameOrigin);
           const drop =
             (Boolean(targetKey) && vKey === targetKey) ||
-            (targetVerOnly && idMatchesBase && Number(verMatch?.[2]) === idx);
+            (!targetKey && targetVerOnly && idMatchesBase && Number(verMatch?.[2]) === idx);
           if (drop && v?.imageUrl) removedUrls.add(v.imageUrl);
           return !drop;
         });
@@ -3916,40 +3888,9 @@ export function removeIllustrationFromMessageEverywhere(
     return { next, slotChanged };
   };
 
-  if (Array.isArray(message.swipe_info)) {
-    for (const sw of message.swipe_info as Array<Record<string, unknown> | undefined>) {
-      const swExtra = sw?.extra as Record<string, unknown> | undefined;
-      if (!swExtra || !(ILLUST_EXTRA_KEY in swExtra)) continue;
-      const res = cleanList(swExtra[ILLUST_EXTRA_KEY]);
-      if (res.slotChanged) {
-        if (res.next.length === 0) delete swExtra[ILLUST_EXTRA_KEY];
-        else swExtra[ILLUST_EXTRA_KEY] = res.next;
-      }
-    }
-  }
-
-  const topExtra = message.extra && typeof message.extra === 'object'
-    ? (message.extra as Record<string, unknown>)
-    : null;
-  if (topExtra) {
-    if (ILLUST_EXTRA_KEY in topExtra) {
-      const resTop = cleanList(topExtra[ILLUST_EXTRA_KEY]);
-      if (resTop.slotChanged) {
-        if (resTop.next.length === 0) {
-          delete topExtra[ILLUST_EXTRA_KEY];
-          delete topExtra[ILLUST_EXTRA_SWIPE_KEY];
-        } else {
-          topExtra[ILLUST_EXTRA_KEY] = resTop.next;
-        }
-      }
-    }
-    if (ILLUST_HISTORY_EXTRA_KEY in topExtra) {
-      const resHist = cleanList(topExtra[ILLUST_HISTORY_EXTRA_KEY]);
-      if (resHist.slotChanged) {
-        if (resHist.next.length === 0) delete topExtra[ILLUST_HISTORY_EXTRA_KEY];
-        else topExtra[ILLUST_HISTORY_EXTRA_KEY] = resHist.next;
-      }
-    }
+  for (const { extra, key } of messageIllustrationSlots(message)) {
+    const res = cleanList(extra[key]);
+    if (res.slotChanged) updateIllustrationSlot(extra, key, res.next);
   }
 
   return { removedUrls: [...removedUrls], changed };
@@ -4013,7 +3954,16 @@ export function applySwipeIllustrationsToMessage(
     const missing = resolveSwipeIllustrations(message, extraThinkTags, true).filter(item => !ids.has(item.id));
     if (missing.length) {
       const visible = new Set(resolveSwipeIllustrations(message, extraThinkTags).map(item => item.id));
-      stamped.push(...missing.filter(item => !visible.has(item.id)));
+      stamped.push(...missing.filter(item => !visible.has(item.id)).map(item => ({ ...item })));
+    }
+  }
+
+  // 生图所用的参考图仅留在角色档案。旧图重绘、重新挂载时也不再复制垫图。
+  for (const item of stamped) {
+    if (item.assembled?.refImages) item.assembled = { ...item.assembled, refImages: undefined };
+    if (item.versions?.some(v => v.assembled?.refImages)) {
+      item.versions = item.versions.map(v => v.assembled?.refImages
+        ? { ...v, assembled: { ...v.assembled, refImages: undefined } } : v);
     }
   }
 

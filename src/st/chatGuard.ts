@@ -83,15 +83,25 @@ async function watchRead(orig: typeof fetch, kind: Kind, input: RequestInfo | UR
   function finish(failure?: string) {
     if (latestRead.get(id) !== token) return;
     latestRead.delete(id);
-    if (!failure) { set.delete(key); return; }
+    if (!failure) {
+      set.delete(key);
+      if (kind !== 'card') clearWarning(kind === 'group' ? 'group:' + key : key);
+      return;
+    }
     set.add(key);
     console.warn(`[StarMap] 读取正在打开的${kind === 'card' ? '角色卡' : '聊天'}没成功（${failure}），保存前将重新核对。`);
+  }
+  // 切换聊天或插件主动取消请求不代表存档读取损坏，也不能解除更早的真实失败。
+  function finishAbort(error: unknown): boolean {
+    if (!init?.signal?.aborted && !(error instanceof DOMException && error.name === 'AbortError')) return false;
+    if (latestRead.get(id) === token) latestRead.delete(id);
+    return true;
   }
   let res: Response;
   try {
     res = await orig(input, init);
   } catch (e) {
-    finish(String(e));
+    if (!finishAbort(e)) finish(String(e));
     throw e;
   }
   if (latestRead.get(id) !== token) return res;
@@ -104,7 +114,7 @@ async function watchRead(orig: typeof fetch, kind: Kind, input: RequestInfo | UR
     if (!readOk(parsed) || (kind === 'group' && Array.isArray(parsed) && !parsed.length)) finish('内容读不懂');
     else finish();
   } catch (error) {
-    finish(error instanceof Error ? error.name : '内容读不懂');
+    if (!finishAbort(error)) finish(error instanceof Error ? error.name : '内容读不懂');
   }
   return res;
 }
