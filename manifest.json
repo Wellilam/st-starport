@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.7.32.js",
-  "css": "dist/style-3.7.32.css",
+  "js": "dist/entry-3.8.0.js",
+  "css": "dist/style-3.8.0.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.7.32",
+  "version": "3.8.0",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘修复参考图重复写入和删图残留，楼层配图上传失败时可下载原图，随机画师串支持全选和按搜索结果全选，同时修复取消读档后的保存误报。"
+  "stn_whats_new": "星忆新增人物索引、关系回溯和约定变更记录，提起旧约能追到新决定，开启查原话后可按剧情线索核对对白。云端冲突可先核对再同步。星撰能检查一句闲聊误触了哪些世界书条目。"
 }

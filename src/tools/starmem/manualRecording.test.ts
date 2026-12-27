@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createEmptyStarMemArchive, normalizeStarMemArchive, normalizeStarMemConfig, takeStarMemSnapshot } from '../../core/starmem';
+import { buildStarMemFileName, createEmptyStarMemArchive, normalizeStarMemArchive, normalizeStarMemConfig, takeStarMemSnapshot } from '../../core/starmem';
 import { settings } from '../../st/st';
-import { idbGet, idbSet } from '../studio/idb';
+import { idbDel, idbGet, idbSet } from '../studio/idb';
 import {
   abortStarMemAccounting, currentStarMemChatKey, starMemActiveArchive, starMemBusy, starMemLastError,
   starMemStatusText, triggerManualStarMemAccountLatest, retryPendingStarMemGaps, installStarMemRuntime,
   loadCurrentChatStarMemArchive, saveActiveStarMemArchive, resetCurrentStarMemArchive, mutateActiveStarMemArchive,
   importCurrentStarMemJsonText, memoryVersions, rollbackCurrentStarMemFloor, computeCurrentStarMemPreview,
-  previewMemoryReview, commitMemoryReview, reviewSessions, starMemoryVersion, resolveMemoryMerge, pendingMerge,
+  previewMemoryReview, commitMemoryReview, reviewSessions, starMemoryVersion, resolveMemoryMerge, pendingMerge, commitRestoredSources,
 } from './engine';
 
 vi.mock('../studio/idb', () => ({ idbSet: vi.fn(async () => {}), idbGet: vi.fn(async () => undefined), idbDel: vi.fn(async () => {}) }));
@@ -244,11 +244,69 @@ it('指定楼层查证只取本档已隐藏、在场、未排除的原文', () =
   expect(read()).not.toContain('信件封口');
   settings().starMem!.directQuote = true;
   expect(read()).toContain('信件封口是蓝色的');
+  expect(computeCurrentStarMemPreview('第3楼（#3）的原话是什么？').recallPrompt).toContain('信件封口是蓝色的');
   m.extra.bbs_omit = true;
   expect(read()).not.toContain('信件封口');
   m.extra.bbs_omit = false;
   current().stage.present = ['另一人'];
   expect(read()).not.toContain('信件封口');
+});
+
+it('不记楼号时用独有线索定位，逐字核对共同听到的公开对白，不摘取同楼旁白', () => {
+  const {host} = setup(16);
+  const cfg = settings().starMem!;
+  const m = Object.assign(host.chat[3]!, {name:'小林',is_system:true,stn_mem_hidden:true,mes:'小林说“白帆升起来了”。窗外有一只鸟。',extra:{bbs_omit:false}});
+  const a = current();
+  a.lastRecordedFloor = 12;
+  a.stage.present = ['小林'];
+  const event = {id:'e',floor:3,time:'',location:'旧码头',present:['小林'],summary:'两人交接货物',publicLine:'“白帆升起来了”',cause:'',effect:''};
+  a.timeline.push(event);
+  const read = (input='旧码头交接时说了什么？') => computeCurrentStarMemPreview(input).recallPrompt;
+  expect(read()).not.toContain('白帆');
+  cfg.directQuote = true;
+  expect(read()).toContain('“白帆升起来了”');
+  expect(read()).toContain('#3');
+  expect(read()).not.toContain('一只鸟');
+  for (const input of ['他说了什么？','小林原话','原话是什么？','别查旧码头的原话','#9 旧码头交接原话',
+    '旧码头交接','旧码头开船时说了什么','第3楼和第4楼说了什么','去新码头交接时怎么说的？']) {
+    expect(read(input),input).not.toContain('白帆');
+  }
+  expect(read('小林在旧码头的原话')).toContain('白帆');
+  a.timeline.push({...event,id:'b',floor:5,publicLine:undefined});
+  expect(read()).not.toContain('白帆');
+  a.timeline.pop();
+  a.stage.present.push('来客');
+  expect(read()).not.toContain('白帆');
+  a.stage.present.pop();
+  m.extra.bbs_omit = true;
+  expect(read()).not.toContain('白帆');
+  m.extra.bbs_omit = false;
+  m.stn_mem_hidden = false;
+  expect(read()).not.toContain('白帆');
+  m.stn_mem_hidden = true;
+  for (const bad of ['“别升帆”','他在心想“白帆升起来了”','听说“白帆升起来了”','“白帆升起来了”“白帆升起来了”','私密谈话“白帆升起来了”']) {
+    m.mes=bad;
+    expect(read()).not.toContain('白帆');
+  }
+  m.mes='“白帆升起来了”';
+  cfg.strictPov = true;
+  expect(read()).toContain('白帆');
+  a.knowing.push({id:'k',floor:3,holder:'场外人',source:'独知',fact:'白帆升起来了',certainty:'确知'});
+  expect(read()).not.toContain('白帆');
+  cfg.strictPov = false;
+  expect(read()).not.toContain('白帆');
+  a.knowing=[];
+  cfg.moduleSend!.timeline=false;
+  expect(read()).not.toContain('白帆');
+  cfg.moduleSend!.timeline=true;
+  cfg.moduleSend!.recall=false;
+  expect(read()).not.toContain('白帆');
+  cfg.moduleSend!.recall=true;
+  cfg.summaryOnlyMode=true;
+  expect(read()).not.toContain('白帆');
+  cfg.summaryOnlyMode=false;
+  cfg.vectorRecallTopK=0;
+  expect(read()).not.toContain('白帆');
 });
 
 it('云端在其他设备修改后保留冲突版本，不上传陈旧副本', async () => {
@@ -279,6 +337,215 @@ it('连续补记核对云端版本前缀后允许上传', async () => {
   vi.mocked(fetch).mockResolvedValueOnce(new Response('{"revision":"1-2-3",', {status:206}));
   await saveActiveStarMemArchive(normalizeStarMemArchive(current()),{immediateServer:true});
   expect(vi.mocked(fetch).mock.calls.at(-1)?.[0]).toBe('/api/files/upload');
+});
+
+it.each(['立即核实','下一次保存','重新开页','网关回执失败','未同步的清空','确有外部修改','慢读期间写入','离线稿首屏编辑','连存两次','旧回执晚到'])('云端版本核对 · %s',async scenario=>{
+  const {host}=setup(8);
+  host.characters[0]!.avatar=scenario+'.png';
+  const key=currentStarMemChatKey();
+  const file=buildStarMemFileName(key);
+  const localKey='stm_starmem_v1:'+file;
+  const commonKey='starmem.common.'+file;
+  const db=new Map<string,unknown>();
+  vi.mocked(idbGet).mockImplementation(async k=>structuredClone(db.get(k)));
+  vi.mocked(idbSet).mockImplementation(async (k,v,guard)=>{guard?.(db.get(k));db.set(k,structuredClone(v));});
+  vi.mocked(idbDel).mockImplementation(async (k,onlyIf)=>{if(!onlyIf || onlyIf(db.get(k))) db.delete(k);});
+  let remote=createEmptyStarMemArchive(key);
+  remote.stage.location='A';
+  remote.revision='1-2-3';
+  let writes=0, offline=false;
+  let delayRead=false;
+  let release:(()=>void)|undefined;
+  vi.mocked(fetch).mockImplementation(async (url,init)=>{
+    if(offline) throw new TypeError('断网');
+    if(url==='/api/files/upload'){
+      const data=JSON.parse(String(init!.body)).data;
+      remote=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(data),c=>c.charCodeAt(0))));
+      if(++writes===1){
+        if(scenario==='网关回执失败') return new Response(null,{status:502});
+        if(scenario==='连存两次' || scenario==='旧回执晚到') await new Promise<void>(r=>{release=r;});
+        else if(scenario!=='慢读期间写入' && scenario!=='离线稿首屏编辑'){
+          offline=scenario!=='立即核实';
+          throw new DOMException('丢失回执','TimeoutError');
+        }
+      }
+      return Response.json({path:file});
+    }
+    const body=JSON.stringify({revision:remote.revision,...remote});
+    const range=new Headers(init?.headers).get('Range');
+    if(delayRead && !range){
+      delayRead=false;
+      await new Promise<void>(r=>{release=r;});
+    }
+    return range ? new Response(body.slice(0,Number(range.split('-')[1])+1),{status:206}) : new Response(body);
+  });
+  const save=(location:string,immediateServer=true)=>{
+    const next=normalizeStarMemArchive(current());
+    next.stage.location=location;
+    return saveActiveStarMemArchive(next,{immediateServer});
+  };
+  try {
+    if(scenario==='离线稿首屏编辑'){
+      db.set(commonKey,structuredClone(remote));
+      const local=structuredClone(remote);
+      local.revision='4-5-6';
+      local.stage.location='离线稿';
+      db.set(localKey,local);
+      delayRead=true;
+      const load=loadCurrentChatStarMemArchive();
+      await vi.waitFor(()=>expect(release).toBeDefined());
+      expect(current().stage.location).toBe('离线稿');
+      await save('C');
+      release!();
+      await load;
+      expect(remote.stage.location).toBe('C');
+      expect(pendingMerge.value).toBeNull();
+      return;
+    }
+    await loadCurrentChatStarMemArchive();
+    if(scenario==='慢读期间写入'){
+      await save('B',false);
+      delayRead=true;
+      const load=loadCurrentChatStarMemArchive();
+      await vi.waitFor(()=>expect(release).toBeDefined());
+      await vi.advanceTimersByTimeAsync(650);
+      expect(remote.stage.location).toBe('B');
+      release!();
+      await load;
+      expect(current().stage.location).toBe('B');
+    } else if(scenario==='旧回执晚到'){
+      const write=save('B');
+      await vi.waitFor(()=>expect(release).toBeDefined());
+      const next={chatKey:key, base:remote.revision, revision:'7-8-9'};
+      db.set('starmem.unconfirmed.'+file,next);
+      release!();
+      await write;
+      expect(db.get('starmem.unconfirmed.'+file)).toEqual(next);
+      return;
+    } else if(scenario==='连存两次'){
+      const write=save('B');
+      await vi.waitFor(()=>expect(release).toBeDefined());
+      const sent=remote.revision;
+      expect(db.get('starmem.unconfirmed.'+file)).toMatchObject({chatKey:key,revision:sent,base:'1-2-3'});
+      current().stage.location='编辑中';
+      await saveActiveStarMemArchive(current());
+      release!();
+      await write;
+      expect(db.get(commonKey)).toMatchObject({revision:sent,stage:{location:'B'}});
+    } else if(scenario==='立即核实'){
+      await save('B');
+    } else {
+      await expect(save('B')).rejects.toThrow(scenario==='网关回执失败'?'HTTP 502':'丢失回执');
+      expect(db.get(commonKey)).toMatchObject({stage:{location:'A'}});
+      if (scenario==='未同步的清空') {
+        await expect(saveActiveStarMemArchive(createEmptyStarMemArchive(key),{immediateServer:true})).rejects.toThrow('无法核对云端版本');
+        offline=false;
+        await loadCurrentChatStarMemArchive();
+        expect(current().stage.location).toBe('');
+        expect(pendingMerge.value).toBeNull();
+      }
+      offline=false;
+      if(scenario==='重新开页'||scenario==='网关回执失败'){
+        await save('离线修改',false);
+        await loadCurrentChatStarMemArchive();
+        expect(current().stage.location).toBe('离线修改');
+        expect(pendingMerge.value).toBeNull();
+      }
+      if(scenario==='确有外部修改'){
+        remote.revision='7-8-9';
+        remote.stage.location='X';
+        await expect(save('C')).rejects.toThrow('云端版本已变化');
+        expect(pendingMerge.value?.remote.stage.location).toBe('X');
+        expect(writes).toBe(1);
+        expect(current().stage.location).toBe('C');
+        return;
+      }
+    }
+    await save('C');
+    expect(remote.stage.location).toBe('C');
+    expect(db.get(commonKey)).toMatchObject({revision:remote.revision,stage:{location:'C'}});
+    expect(db.has('starmem.unconfirmed.'+file)).toBe(false);
+    expect(pendingMerge.value).toBeNull();
+    expect(writes).toBe(2);
+    expect(starMemLastError.value).toBe('');
+  } finally {
+    vi.mocked(idbGet).mockReset();
+    vi.mocked(idbSet).mockReset();
+    vi.mocked(idbDel).mockReset();
+    pendingMerge.value=null;
+  }
+});
+
+it.each(['确认本机','核对后再变','重开后核实','续写后核实','再次确认'])('采用本机整档 · %s',async scenario=>{
+  const {host}=setup(16);
+  host.characters[0]!.avatar=scenario+'.png';
+  const key=currentStarMemChatKey();
+  let remote=createEmptyStarMemArchive(key);
+  remote.revision='1-2-3';
+  remote.stage.location='初始';
+  const db=new Map<string, unknown>();
+  vi.mocked(idbGet).mockImplementation(async k=>structuredClone(db.get(k)));
+  vi.mocked(idbSet).mockImplementation(async(k,v,guard)=>{guard?.(db.get(k));db.set(k,structuredClone(v))});
+  vi.mocked(idbDel).mockImplementation(async k=>{db.delete(k)});
+  let offline=false,posts=0;
+  vi.mocked(fetch).mockImplementation(async(url,init)=>{
+    if (offline) throw new TypeError('断线');
+    if (url==='/api/files/upload') {
+      remote=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(JSON.parse(String(init!.body)).data),c=>c.charCodeAt(0))));
+      if (++posts===1 && (scenario==='重开后核实'||scenario==='续写后核实'||scenario==='再次确认')) {
+        offline=true;
+        throw new DOMException('回执丢失','TimeoutError');
+      }
+    }
+    return Response.json(remote);
+  });
+  try {
+    await loadCurrentChatStarMemArchive();
+    const local=normalizeStarMemArchive(current());
+    local.stage.location='本机';
+    remote.revision='4-5-6';
+    remote.stage.situation='仅在云端';
+    await expect(saveActiveStarMemArchive(local,{immediateServer:true})).rejects.toThrow('云端版本');
+    const choose=()=>resolveMemoryMerge(current(),pendingMerge.value!,new Set(),true);
+    if (scenario==='核对后再变') {
+      remote.revision='7-8-9';
+      await expect(choose()).rejects.toThrow('云端版本');
+      expect(posts).toBe(0);
+      expect(pendingMerge.value?.remote.revision).toBe('7-8-9');
+      return;
+    }
+    if (scenario==='重开后核实' || scenario==='续写后核实' || scenario==='再次确认') {
+      await expect(choose()).rejects.toThrow('回执丢失');
+      offline=false;
+      if (scenario==='再次确认') await choose();
+      else {
+        const edited=normalizeStarMemArchive(current());
+        edited.stage.location='新修改';
+        await saveActiveStarMemArchive(edited,{immediateServer:scenario==='续写后核实'});
+        if(scenario==='重开后核实') await loadCurrentChatStarMemArchive();
+        expect(current().stage.location).toBe('新修改');
+      }
+    } else await choose();
+    expect(remote.stage).toMatchObject({location:scenario==='续写后核实'?'新修改':'本机',situation:''});
+    expect(pendingMerge.value).toBeNull();
+    expect((await memoryVersions(key)).some(v=>v.archive.stage.situation==='仅在云端')).toBe(true);
+  } finally {
+    vi.mocked(idbGet).mockReset();
+    vi.mocked(idbSet).mockReset();
+    vi.mocked(idbDel).mockReset();
+    pendingMerge.value=null;
+  }
+});
+
+it('预览后切换存档时不提交旧的补回草稿',async()=>{
+  setup(6);
+  const source=current();
+  const draft=normalizeStarMemArchive(source);
+  const other=createEmptyStarMemArchive('other');
+  starMemActiveArchive.value=other;
+  await expect(commitRestoredSources(source,draft)).rejects.toThrow('档案已更新');
+  expect(current()).toBe(other);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('副模型明确拒绝上下文时对半拆批，不截断正文，不影响后续进度',async()=>{

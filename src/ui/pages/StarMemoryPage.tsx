@@ -1,8 +1,10 @@
 import { StarMemNumInput } from './StarMemNumInput';
 import { inspectMemory, knowledgeSource } from '../../core/starMemCare';
-import { PROFILE_FIELDS, type ProfileField } from '../../core/starmem';
+import { milestoneReminder, milestoneTrails, promiseTrails } from '../../core/starMemSchedule';
+import { parseKnowingHolders, PROFILE_FIELDS, type ProfileField } from '../../core/starmem';
+import { editRelationshipHistory, personIndex, relationshipSource } from '../../core/starMemRelationships';
 import { exportMemoryVault, readMemoryVault, readWikiCore } from '../../core/starMemVault';
-import { memoryGraph } from '../../core/starMemGraph';
+import { memoryGraph, restoreDreamSources } from '../../core/starMemGraph';
 import { reconcileMemory } from '../../core/starMemMerge';
 import { saveSingleBlob } from '../../st/saveFile';
 import { MemoryModuleSettings } from './MemoryModuleSettings';
@@ -51,6 +53,7 @@ import {
   isStarMemEffectiveForCard,
   normalizeClassicSummaryTag,
   parseIsoDateFromText,
+  normalizeStarMemArchive,
   parseStarMemTagList,
   rebuildStarMemFrozenBlock,
   splitNameList,
@@ -114,6 +117,7 @@ import {
   hasIndependentStarMemLlmRecallApi,
   importCurrentStarMemJsonText,
   memoryVersions, type MemoryVersion, starMemoryVersion, pendingMerge, resolveMemoryMerge, vaultHistory,
+  commitRestoredSources,
   reviewSessions, updateReviewSession, type ReviewSession,
   previewMemoryReview, commitMemoryReview, type MemoryReview,
   commitMemoryVault,
@@ -236,7 +240,7 @@ function formatMilestonesLines(list: readonly StarMemMilestone[]): string {
   return list.map((m) => (m.date ? `${m.event}｜${m.date}` : m.event)).join('\n');
 }
 
-function parseMilestonesLines(raw: string, startDate: string): StarMemMilestone[] {
+function parseMilestonesLines(raw: string, startDate: string, previous: StarMemMilestone[]): StarMemMilestone[] {
   const startYear = Number(startDate.slice(0, 4)) || 0;
   const items: StarMemMilestone[] = [];
   for (const line of String(raw || '').split(/\r?\n/)) {
@@ -246,6 +250,11 @@ function parseMilestonesLines(raw: string, startDate: string): StarMemMilestone[
     const event = (parts[0] ?? '').trim();
     if (!event) continue;
     const dateRaw = (parts[1] ?? '').trim();
+    const existing = previous.find(m => m.event === event && m.date === dateRaw && !items.includes(m));
+    if (existing) {
+      items.push(existing);
+      continue;
+    }
     const iso = parseIsoDateFromText(dateRaw, startYear);
     const dayIdx = iso && startDate ? computeStoryDayIndex(iso, startDate) : null;
     items.push({
@@ -304,6 +313,60 @@ function PersonPicker({people,selected,choose,close,title}:{people:Array<[string
       </button>)}
     </div>
   </MemoryWindow>
+}
+
+function PersonIndex({archive, person, close, jump}: {
+  archive: StarMemArchive; person: string; close: () => void; jump?: (floor: number, id: string) => void;
+}) {
+  const [selected, select] = useState(person);
+  const name = archive.characters[selected] ? selected : person;
+  const rec = archive.characters[name]!;
+  const {links,events,knowing} = personIndex(archive, name, parseKnowingHolders);
+  const go = (floor: number) => { if (scrollHostChatToFloor(floor)) close(); };
+  return <MemoryWindow key={name} title={name + ' · 人物索引'} close={close}>
+    <div class="mem-summary mem-person-index">
+      <b>{rec.name}{rec.aliases?.length ? ' · ' + rec.aliases.join('、') : ''}</b>
+      {rec.identity && <small>{rec.identity}</small>}
+      <small>索引仅供查档。人物只知道自己亲历或获知的事。</small>
+      {name !== person && <button type="button" class="stm-text-btn" data-stn-action="text" onClick={()=>select(person)}>返回{person}</button>}
+    </div>
+    {[true,false].map(outgoing=>{
+      const group = links.filter(link => link.outgoing === outgoing);
+      return <section key={String(outgoing)}>
+        <b class="mem-group-title">{outgoing ? name + '眼中的人' : '别人眼中的' + name} · {group.length}</b>
+        {!group.length && <small class="stn-muted">还没有这个方向的记录。</small>}
+        {group.map(({from,to,current,history})=>{
+          const peer = outgoing ? to : from;
+          return <details class="mem-disclosure" key={peer}>
+            <summary>{from} → {to} · {history.length} 次变化</summary>
+            {current && <p>当前关系 · {current}</p>}
+            {history.map(({r,event})=><div class="mem-summary" key={r.id}>
+              <b>#{event?.floor ?? r.floor} · {r.certainty === '客观事实' ? '档案记述' : from + '的' + r.certainty}</b>
+              <p>{r.beforeState && r.beforeState + ' → '}{r.afterState}</p>
+              {r.reason && <small>缘由 · {r.reason}</small>}
+              {r.evidence && <small>记录依据 · {r.evidence}</small>}
+              {event && jump ? <button type="button" data-stn-action="text" class="stm-text-btn" onClick={()=>{close();jump(event.floor,event.id)}}>
+                查看 #{event.floor} 关联事件
+              </button> : r.relatedEventId ? <small class="mem-warning">关联事件待核对</small> :
+              <button type="button" data-stn-action="text" class="stm-text-btn" onClick={()=>go(event?.floor ?? r.floor)}>查看 #{event?.floor ?? r.floor} 聊天</button>}
+            </div>)}
+            {archive.characters[peer] && <MemoryRow icon="person" title={'查看'+peer+'的人物索引'} hint="" onClick={()=>select(peer)}/>}
+          </details>;
+        })}
+      </section>;
+    })}
+    <b class="mem-group-title">相关记录</b>
+    <details class="mem-disclosure"><summary>在场事件 · {events.length}</summary>
+      {events.map(e=><MemoryRow key={e.id} icon="clock" title={'#'+e.floor+' '+e.summary} hint={e.present.join('、')}
+        onClick={()=>{if (jump) {close();jump(e.floor,e.id);} else go(e.floor);}}/>)}
+    </details>
+    <details class="mem-disclosure"><summary>亲历记事 · {rec.memories.length}</summary>
+      {rec.memories.map(m=><MemoryRow key={m.id} icon="person" title={'#'+m.floor+' '+m.summary} hint={m.detail} onClick={()=>go(m.floor)}/>)}
+    </details>
+    <details class="mem-disclosure"><summary>知情记录 · {knowing.length}</summary>
+      {knowing.map(k=><MemoryRow key={k.id} icon="search" title={'#'+k.floor+' '+k.fact} hint={[k.certainty,k.source].filter(Boolean).join(' · ')} onClick={()=>go(k.floor)}/>)}
+    </details>
+  </MemoryWindow>;
 }
 
 function MemoryWindow({title, close, children, lessons}: {title:string; lessons?:number[]; close:()=>void; children:ComponentChildren}) {
@@ -1089,6 +1152,12 @@ function StageAndKnowingSection({ archive, filterNorm = '', children, openPerson
   openPerson:(name:string)=>void; guide:()=>void;
 }) {
   const st = archive.stage;
+  const trails = milestoneTrails(st).filter(({ changes, current }) =>
+    matchesKeyword(filterNorm, current?.event, current?.date) ||
+    changes.some(c => matchesKeyword(filterNorm, c.before.event, c.before.date, c.condition, c.action, '#' + c.floor)));
+  const promises = promiseTrails(archive).filter(({ current, previous }) =>
+    matchesKeyword(filterNorm, current.title, current.progress, '#' + current.updatedFloor) ||
+    previous.some(t => matchesKeyword(filterNorm, t.progress, '#' + t.updatedFloor)));
   const [editingStage, setEditingStage] = useState(false);
   const [dateDraft, setDateDraft] = useState('');
   const [weekdayDraft, setWeekdayDraft] = useState('');
@@ -1166,7 +1235,11 @@ function StageAndKnowingSection({ archive, filterNorm = '', children, openPerson
         if (nextSit) locked.add('situation');
       }
 
-      s.milestones = parseMilestonesLines(msDraft, s.startDate);
+      const next = parseMilestonesLines(msDraft, s.startDate, s.milestones);
+      // 玩家从编辑框删除的安排不能通过旧记录重新出现。手改日期不虚构剧情来源。
+      const removed = new Set(s.milestones.filter(m => !next.includes(m)).map(m => m.id));
+      if (s.milestoneHistory && removed.size) s.milestoneHistory = s.milestoneHistory.filter(c => !removed.has(c.before.id));
+      s.milestones = next;
       s.lockedFields = [...locked];
     });
     setEditingStage(false);
@@ -1269,7 +1342,7 @@ function StageAndKnowingSection({ archive, filterNorm = '', children, openPerson
     return ordered.filter((k) => matchesKeyword(filterNorm, k.holder, k.fact, k.source, k.certainty, `#${k.floor}`));
   }, [archive.knowing, holderFilter, st.present, filterNorm]);
 
-  const hasStageData = Boolean(st.date || st.time || st.location || st.present.length || st.situation || st.milestones.length);
+  const hasStageData = Boolean(st.date || st.time || st.location || st.present.length || st.situation || st.milestones.length || trails.length || promises.length);
   const baseYear = st.startDate ? Number.parseInt(st.startDate.slice(0, 4), 10) : 0;
   const displayedKnowing = showAllKnowing || filterNorm ? visibleKnowing : visibleKnowing.slice(0, 6);
 
@@ -1477,11 +1550,32 @@ function StageAndKnowingSection({ archive, filterNorm = '', children, openPerson
         ) : (
           <small class="stn-muted">还没有知情记录。记录后，这里会列出每个角色知道的事和消息来源。</small>
         )}
+            {(trails.length > 0 || promises.length > 0) && <MemFold title="约定变更记录" meta={trails.length + promises.length + ' 项'}>
+              <small class="stn-muted">点记录查看当批最后一楼。旧档只显示快照里能核对的进展。</small>
+              {trails.map(({ id, changes, current, last }) => <details class="mem-disclosure" key={id}>
+                <summary>{changes[0]!.before.event} · {current ? (last.action === '改期' ? '改期' : '改为' + current.event) : last.action}</summary>
+                {(!current || milestoneReminder(current, archive) !== 'active') && <small class="stn-muted">已停止按原日程提醒</small>}
+                {changes.slice().reverse().map((c, i) => {
+                  const next = i ? changes[changes.length - i]!.before : current;
+                  const detail = next ? (next.event === c.before.event ? '' : next.event + ' · ') + next.date : c.condition;
+                  return <MemoryRow key={i} icon="clock" plain title={(i ? '' : '最近变更 · ') + '#' + c.floor + ' · ' + c.action}
+                    hint={['原定 ' + c.before.date,detail].filter(Boolean).join(' → ')} onClick={() => scrollHostChatToFloor(c.floor)}/>;
+                })}
+              </details>)}
+              {promises.map(({ current, previous }) => <details class="mem-disclosure" key={'th:' + current.id}>
+                <summary>{current.title} · {THREAD_LABELS[current.status]}</summary>
+                {[current,...previous.slice().reverse()].map(t => <MemoryRow key={t.updatedFloor} icon="clock" plain
+                  title={(t === current ? '最新进展' : '当时记录') + ' · #' + t.updatedFloor + ' · ' + THREAD_LABELS[t.status]}
+                  hint={t.progress} onClick={() => scrollHostChatToFloor(t.updatedFloor)}/>)}
+              </details>)}
+            </MemFold>}
             {st.milestones.length > 0 && (
               <MemFold title="重要约定与日程" meta={`${st.milestones.length} 项`}>
                 <div class="stm-mem-pills">
                   {st.milestones.map((m) => {
-                    const rel = st.date && m.date ? formatRelativeDayDelta(m.date, st.date, baseYear) : '';
+                    const status = milestoneReminder(m, archive);
+                    const rel = status === 'review' ? '待核对，暂停提醒' : status === 'closed' ? '已停止提醒'
+                      : status === 'past' ? '日期已过' : st.date && m.date ? formatRelativeDayDelta(m.date, st.date, baseYear) : '';
                     const suffix = [m.date, rel].filter(Boolean).join(' · ');
                     return (
                       <span key={m.id} class="stm-mem-pill">
@@ -1599,6 +1693,7 @@ function CharactersSection({
       return matchesKeyword(
         filterNorm,
         rec.name,
+        rec.aliases?.join(' ') ?? '',
         rec.identity,
         rec.currentMood,
         rec.attitudeToUser,
@@ -1621,6 +1716,7 @@ function CharactersSection({
   }, [archive.characters, presentSet, userClean, filterNorm]);
 
   const [choosingPerson,pickPerson]=useState(false);
+  const [indexOpen,setIndexOpen]=useState(false);
   const [selectedName, setSelectedName] = useState<string>(() => initialName || sortedChars[0]?.name || '');
   const [editingProfile, setEditingProfile] = useState(false);
   const [reshaping, setReshaping] = useState(false);
@@ -1886,46 +1982,29 @@ function CharactersSection({
     mutateActiveStarMemArchive((draft) => {
       const targetRec = draft.characters[charName];
       if (!targetRec) return;
-      if (!Array.isArray(targetRec.relationshipHistory)) targetRec.relationshipHistory = [];
-      if (relId === '__new__') {
-        targetRec.relationshipHistory.push({
-          id: makeLocalId('rel'),
-          from: charName,
-          to: toName,
-          floor: fl,
-          startFloor: fl,
-          endFloor: fl,
-          storyTime: relTimeDraft.trim(),
-          beforeState: relBeforeDraft.trim() || targetRec.relations[toName] || '初识/未明',
-          afterState,
-          reason: relReasonDraft.trim(),
-          evidence: relEvidenceDraft.trim(),
-          certainty: relCertDraft,
-          locked: true,
-        });
-      } else {
-        const hit = targetRec.relationshipHistory.find((x) => x.id === relId);
-        if (hit) {
-          hit.to = toName;
-          hit.floor = fl;
-          hit.startFloor = Math.min(hit.startFloor, fl);
-          hit.endFloor = Math.max(fl, hit.startFloor);
-          hit.storyTime = relTimeDraft.trim();
-          hit.beforeState = relBeforeDraft.trim();
-          hit.afterState = afterState;
-          hit.reason = relReasonDraft.trim();
-          hit.evidence = relEvidenceDraft.trim();
-          hit.certainty = relCertDraft;
-          hit.locked = true;
+      editRelationshipHistory(targetRec, changes => {
+        const fields = {
+          from: charName, to: toName, floor: fl, storyTime: relTimeDraft.trim(),
+          beforeState: relBeforeDraft.trim(), afterState, reason: relReasonDraft.trim(),
+          evidence: relEvidenceDraft.trim(), certainty: relCertDraft, locked: true,
+        };
+        if (relId === '__new__') {
+          changes.push({
+            ...fields, id: makeLocalId('rel'), startFloor: fl, endFloor: fl,
+            beforeState: fields.beforeState || targetRec.relations[toName] || '初识/未明',
+          });
+          return;
         }
-      }
-      targetRec.relationshipHistory.sort((a, b) => a.floor - b.floor);
-      const latestForTarget = [...targetRec.relationshipHistory]
-        .filter((x) => x.to === toName)
-        .sort((a, b) => b.floor - a.floor)[0];
-      if (latestForTarget) {
-        targetRec.relations[toName] = latestForTarget.afterState;
-      }
+        const hit = changes.find(x => x.id === relId);
+        if (!hit) return;
+        if (hit.to !== toName || hit.floor !== fl || hit.evidence !== fields.evidence) {
+          delete hit.relatedEventId;
+          delete hit.relatedMemoryId;
+          delete hit.sourceHash;
+          hit.startFloor = hit.endFloor = fl;
+        }
+        Object.assign(hit, fields);
+      });
     });
     setEditingRelId(null);
   };
@@ -1941,7 +2020,10 @@ function CharactersSection({
     mutateActiveStarMemArchive((draft) => {
       const targetRec = draft.characters[charName];
       if (targetRec && Array.isArray(targetRec.relationshipHistory)) {
-        targetRec.relationshipHistory = targetRec.relationshipHistory.filter((x) => x.id !== relId);
+        editRelationshipHistory(targetRec, changes => {
+          const index = changes.findIndex(x => x.id === relId);
+          if (index >= 0) changes.splice(index, 1);
+        });
       }
     });
     if (editingRelId === relId) setEditingRelId(null);
@@ -1984,6 +2066,7 @@ function CharactersSection({
     const sorted = [...base].sort((a, b) => (relOrderAsc ? a.floor - b.floor : b.floor - a.floor));
     return sorted;
   })();
+  const timelineById = new Map(archive.timeline.map(e => [e.id,e]));
   const filteredMems = filterNorm
     ? rec.memories.filter((m) => matchesKeyword(filterNorm, rec.name, m.summary, m.detail, `#${m.floor}`))
     : rec.memories;
@@ -2008,7 +2091,9 @@ function CharactersSection({
           </div>
         </div>
       {choosingPerson && <PersonPicker title="查找人物" selected={rec.name} close={()=>pickPerson(false)}
-        people={sortedChars.map(c=>[c.name,c.name])} choose={setSelectedName}/>}
+        people={sortedChars.map(c=>[c.name,[c.name,...(c.aliases ?? [])].join(' · ')])} choose={setSelectedName}/>}
+      {indexOpen && <PersonIndex key={archive.chatKey + rec.name} archive={archive} person={rec.name}
+        close={()=>setIndexOpen(false)} jump={onJumpToTimelineFloor}/>}
       <SwipeRail ariaLabel="选择查看人物">
         {sortedChars.map((c) => {
           const cIsUser = Boolean(userClean && c.name === userClean);
@@ -2054,7 +2139,8 @@ function CharactersSection({
           </div>
         </div>
 
-        {!editingProfile && <div class="mem-dialog-actions">
+        {!editingProfile && <div class="mem-dialog-actions mem-person-tools">
+          <button type="button" data-stn-action="text" class="stm-text-btn" onClick={()=>setIndexOpen(true)}>人物索引</button>
           <button type="button" data-stn-action="text" class="stm-text-btn" onClick={()=>setLockOpen(true)}>
             分区锁{rec.lockedFields?.length ? ' · '+rec.lockedFields.length : ''}
           </button>
@@ -2313,9 +2399,8 @@ function CharactersSection({
                     );
                   }
                   const open = expandedRelId === rh.id || visibleRelHistory.length === 1;
-                  const linkedTimelineEv =
-                    (rh.relatedEventId ? archive.timeline.find((e) => e.id === rh.relatedEventId) : undefined) ??
-                    archive.timeline.find((e) => e.floor === rh.floor);
+                  const linkedTimelineEv = relationshipSource(rh, timelineById);
+                  const sourceFloor = linkedTimelineEv?.floor ?? rh.floor;
                   return (
                     <div key={rh.id} class={`stm-mem-row ${open ? 'is-open' : ''}`}>
                       <button
@@ -2324,7 +2409,7 @@ function CharactersSection({
                         aria-expanded={open}
                         onClick={() => setExpandedRelId(expandedRelId === rh.id ? '__none__' : rh.id)}
                       >
-                        <span class="stm-mem-floor-tag">#{rh.floor}</span>
+                        <span class="stm-mem-floor-tag">#{sourceFloor}</span>
                         {rh.storyTime && <small class="stm-mem-rel-time">{rh.storyTime}</small>}
                         <b class="stm-mem-row-who">对 {rh.to}</b>
                         {rh.certainty !== '客观事实' && (
@@ -2348,7 +2433,7 @@ function CharactersSection({
                               )}
                               {rh.evidence && (
                                 <div class="stm-mem-cause-line is-effect">
-                                  <span class="stm-mem-cause-tag">正文依据</span>
+                                  <span class="stm-mem-cause-tag">记录依据</span>
                                   <span>{rh.evidence}</span>
                                 </div>
                               )}
@@ -2358,9 +2443,9 @@ function CharactersSection({
                             <button
                               type="button"
                               class="stm-mem-ghost-btn"
-                              onClick={() => scrollHostChatToFloor(rh.floor)}
+                              onClick={() => scrollHostChatToFloor(sourceFloor)}
                             >
-                              <span>跳至 #{rh.floor} 楼</span>
+                              <span>跳至 #{sourceFloor} 楼</span>
                             </button>
                             {linkedTimelineEv && onJumpToTimelineFloor && (
                               <button
@@ -2728,7 +2813,7 @@ function TimelineSection({
   onRequestRepair?: (fromFloor: number, toFloor: number) => void;
 }) {
   const [target] = useState(() => requestedOrbitTimeline.value);
-  const [source, setSource] = useState<'主线'|'幕后'|'全部'>(target ? '全部' : '主线');
+  const [source, setSource] = useState<'主线'|'幕后'|'全部'>(target === 'all' || target?.startsWith('orbit:') ? '全部' : '主线');
   const [view, setView] = useState<TimelineView>(()=>target ? {expandedId:target === 'all' ? null : target} : viewByChat.get(archive.chatKey) ?? {});
   useEffect(() => { requestedOrbitTimeline.value = null; }, []);
   const revision = orbitTick.value;
@@ -2740,8 +2825,8 @@ function TimelineSection({
   }, [archive, revision, source]);
   const chapters = source === '幕后' ? [] : archive.chapters;
   const [jumpOpen, setJumpOpen] = useState(false);
-  const [jump, setJump] = useState<Pick<TimelineJump,'targetId'>|null>(() => target?.startsWith('orbit:') ? {targetId:'event:'+target} : null);
-  const [highlight, setHighlight] = useState('');
+  const [jump, setJump] = useState<Pick<TimelineJump,'targetId'>|null>(() => target && target !== 'all' ? {targetId:'event:'+target} : null);
+  const [highlight, setHighlight] = useState(jump?.targetId ?? '');
   const [filterExpanded, setFilterExpanded] = useState<string|null|undefined>(undefined);
   useEffect(()=>setFilterExpanded(undefined),[filterNorm]);
   const timelineRef = useRef<HTMLElement>(null);
@@ -2873,6 +2958,7 @@ function TimelineSection({
         hit.title = chTitle.trim() || hit.title;
         hit.timeSpan = chTimeSpan.trim();
         hit.summary = summary;
+        delete hit.needsReview;
         hit.locked = true;
       }
       rebuildStarMemFrozenBlock(draft);
@@ -3076,7 +3162,7 @@ function TimelineSection({
                     <div class="stm-mem-item-badges">
                       <span class="stm-mem-floor-tag">#{activeTrunk.chapter.fromFloor}~#{activeTrunk.chapter.toFloor}</span>
                       <b>{activeTrunk.chapter.title}</b>
-                      <Tag tone="accent">睡眠合卷 · 缓存冻结</Tag>
+                      <Tag tone="accent">{activeTrunk.chapter.needsReview ? '待核对 · 暂停发送' : '睡眠合卷 · 缓存冻结'}</Tag>
                     </div>
                     <div class="stm-mem-item-body">{activeTrunk.chapter.summary}</div>
                     <div class="stm-mem-row-acts">
@@ -4621,6 +4707,14 @@ function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
               />
             </div>
 
+            {!isClassicMode && <div class="stm-mem-set-row">
+              <div class="stm-mem-set-text">
+                <span>关系回溯</span>
+                <small>追问两人的关系如何变化时，按楼层梳理转折，区分言行和各自的判断。只供本轮参考，不额外请求模型。</small>
+              </div>
+              <Toggle title="关系回溯" checked={cfg.relationshipRecall}
+                onChange={v=>updateStarMemConfig(p=>({...p,relationshipRecall:v}),{flush:true})}/>
+            </div>}
             <div class="stm-mem-set-row">
               <div class="stm-mem-set-text">
                 <span>LLM 召回 · 独立副模型</span>
@@ -5776,6 +5870,12 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
   };
   const issues = useMemo(() => panel === 'health' && archive ? inspectMemory(archive) : [], [panel, archive]);
   const graph=useMemo(()=>panel==='health' && archive ? memoryGraph(archive):null,[panel,archive]);
+  const recovery = useMemo(() => {
+    if (!archive || !graph?.broken.length) return null;
+    const draft = normalizeStarMemArchive(archive);
+    const { events, memories } = restoreDreamSources(draft);
+    return events || memories ? { draft, events, memories } : null;
+  }, [graph, archive]);
   const differences=useMemo(()=>panel==='versions' && archive && merge ? reconcileMemory(archive,merge).conflicts:[],[panel,archive,merge]);
   const results = archive && (panel==='vault' ?
     <VaultWindow key={archive.chatKey} archive={archive} close={()=>setPanel(null)}/> : panel==='review' ?
@@ -5783,8 +5883,18 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
     <MemoryWindow title="记忆体检" close={()=>setPanel(null)}>
       <div class="mem-summary">
         <b>{issues.length ? `${issues.length} 处值得核对` : '未发现可疑条目'}</b>
-        <small>检查重复事件、失效引用、知情分歧和久未推进的伏笔。点开核对原记录，不会自动修改档案。</small>
+        <small>检查重复事件、失效引用、知情分歧、待核对的日程和久未推进的伏笔。点开核对原记录，不会自动修改档案。</small>
         <button type="button" class="stm-text-btn" data-stn-action="text" disabled={busy} onClick={()=>setPanel('review')}>AI 维护助手</button>
+        {recovery && <button type="button" class="stm-text-btn" data-stn-action="text" disabled={busy || merging} onClick={async()=>{
+          if (!await confirmText('从整理前快照补回来源？',
+            `将补回 ${recovery.events} 条事件和 ${recovery.memories} 条亲历。保留现有记录和当前进度，操作前会备份到本机时光机。`, '补回来源', false)) return;
+          setMerging(true);
+          try {
+            await commitRestoredSources(archive, recovery.draft);
+            toast('success', '已在本机补回关系来源，当前楼层未变。', MEMORY_NAME);
+          } catch (error) { toast('error', String(error), MEMORY_NAME); }
+          finally { setMerging(false); }
+        }}>从快照补回关系来源</button>}
       </div>
       {graph && graph.links.size>0 && <details class="mem-summary"><summary>跨视角关联 · {graph.links.size} 个条目</summary>
         <small>按关系来源或同楼唯一事件关联，仅供核对，不代表人物知道对方的想法。</small>
@@ -5799,7 +5909,8 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
       }}/>)}
     </MemoryWindow> : panel==='versions' ?
     <MemoryWindow title="本机时光机" close={()=>{if(!merging)setPanel(null)}}>
-      {merge && <div class="mem-summary"><b>云端有更新 · {differences.length} 处待选</b>
+      {merge && <div class="mem-summary"><b>本机与云端版本不同 · {differences.length} 处待选</b>
+        <small>本机记录至 #{archive.lastRecordedFloor}，云端记录至 #{merge.remote.lastRecordedFloor}。请以实际内容判断进度。</small>
         <small>单方改动自动合并。有分歧的条目默认保留本机，打开开关改用云端。确认后同步到两端。</small>
         {differences.map(d=><div key={d.path}>
           <div class="stm-mem-set-row"><b>{(JSON.parse(d.path) as string[]).map(k=>({
@@ -5818,6 +5929,17 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
           try {await resolveMemoryMerge(archive,merge,cloud);await openVersions();toast('success','已合并并同步。',MEMORY_NAME)}
           catch(err){toast('error',String(err),MEMORY_NAME)} finally {setMerging(false)}
         }}>确认合并并同步</button>
+        <button type="button" class="stm-text-btn" data-stn-action="text" disabled={merging||busy} onClick={async()=>{
+          if (!await confirmText('保留本机整档并同步？',
+            `将用本机 #${archive.lastRecordedFloor} 的完整星忆替换云端 #${merge.remote.lastRecordedFloor}。忽略上面的逐项选择。云端旧版会先备份到本机时光机，聊天正文不变。`, '采用本机整档', true)) return;
+          setMerging(true);
+          try {
+            await resolveMemoryMerge(archive, merge, cloud, true);
+            await openVersions();
+            toast('success', '已保留本机整档并同步到云端。', MEMORY_NAME);
+          } catch (error) { toast('error', String(error), MEMORY_NAME); }
+          finally { setMerging(false); }
+        }}>保留本机整档并同步</button>
       </div>}
       <p>星标版本单独保留，另存最近 3 份。清除浏览器数据前请导出 JSON。</p>
       {!versions.length && <p>回退、清空或导入前会自动保存一份。</p>}
@@ -6281,9 +6403,10 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
           archive={archive} initialName={person}
           filterNorm={filterNorm}
           defaultOpenRelHistory={focusRelHistory}
-          onJumpToTimelineFloor={(fl) => {
-            setFilterText(`#${fl}`);
-            setSearchOpen(true);
+          onJumpToTimelineFloor={(fl, id) => {
+            requestedOrbitTimeline.value = id ?? null;
+            setFilterText(id ? '' : `#${fl}`);
+            setSearchOpen(!id);
             setDimTab('timeline');
           }}
         />
@@ -6622,9 +6745,9 @@ function InjectionLimits({ showDynamic = false }: { showDynamic?: boolean }) {
     <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>严格视角（POV）</b>
       <small>仅发送共同知情和见证的事件。单人保留本人的画像与亲历。排除无视角摘要和伏笔。查原话时只发经原楼验证的公开对白。</small>
     </div><Toggle title="严格视角" checked={cfg.strictPov} onChange={v=>updateStarMemConfig(p=>({...p,strictPov:v}),{flush:true})}/></div>
-    <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>指定楼层查原话</b>
-      <small>例如「第 8 楼说了什么」。只查已加载且被星忆隐藏的楼层，须有当前角色在场记录。{cfg.strictPov?'没有公开对白记录就跳过。':'最多摘录 240 字。'}</small>
-    </div><Toggle title="指定楼层查原话" checked={cfg.directQuote} onChange={v=>updateStarMemConfig(p=>({...p,directQuote:v}),{flush:true})}/></div>
+    <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>按剧情或楼层查原话</b>
+      <small>可以问「旧码头交接时说了什么」。线索只对应一件事，且能核对在场角色都听过的公开对白时，才会引用原句。也可问「第 8 楼说了什么」。只查已加载、被星忆隐藏的本档楼层。{cfg.strictPov?'严格视角只引用公开对白。':'指定楼层最多摘录 240 字。'}</small>
+    </div><Toggle title="按剧情或楼层查原话" checked={cfg.directQuote} onChange={v=>updateStarMemConfig(p=>({...p,directQuote:v}),{flush:true})}/></div>
   </>;
 }
 

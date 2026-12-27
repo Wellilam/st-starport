@@ -95,21 +95,37 @@ export async function idbSet<T>(key: string, value: T, check?: (stored: T | unde
   });
 }
 
-export async function idbDel(key: string): Promise<void> {
+export async function idbDel<T>(key: string, onlyIf?: (stored: T | undefined) => boolean): Promise<void> {
   const db = await openDb();
   if (!db) {
+    if (onlyIf) {
+      const raw = localStorage.getItem('stm_idb_' + key);
+      if (!onlyIf(raw === null ? undefined : JSON.parse(raw))) return;
+      localStorage.removeItem('stm_idb_' + key);
+      memFallback.delete(key);
+      return;
+    }
     memFallback.delete(key);
     try { localStorage.removeItem(`stm_idb_${key}`); } catch { /* ignore */ }
     return;
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(key);
+      const store = tx.objectStore(STORE_NAME);
+      if (onlyIf) {
+        // 读取和删除同属一个写事务，其他页面不能在检查后换掉这条记录。
+        const read = store.get(key);
+        read.onsuccess = () => {
+          if (onlyIf(read.result)) store.delete(key);
+        };
+        tx.onabort = () => reject(tx.error);
+      } else store.delete(key);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
+      tx.onerror = () => onlyIf ? reject(tx.error) : resolve();
+    } catch (error) {
+      if (onlyIf) reject(error);
+      else resolve();
     }
   });
 }

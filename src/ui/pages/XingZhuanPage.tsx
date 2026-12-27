@@ -616,10 +616,11 @@ function PreviewAndLintPane({
           </div>
         </details>
 
+        <p class="stm-xz-hint">中性句试扫用四句日常对话逐句检查关键词，追踪一轮递归。只提示可能的误触，跳过正则、宏和模板执行。实际触发还受酒馆设置影响。</p>
         {issues.length === 0 ? (
           <div data-stn-part="badge" class="stm-xz-status-pill is-synced" style={{ alignSelf: 'flex-start', padding: '6px 12px' }}>
             <i class="fa-solid fa-check" aria-hidden="true" />
-            整卡静态体检全部通过，未发现宏拼写错误、空触发词或孤岛绿灯
+            整卡静态体检未发现问题
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

@@ -9,6 +9,7 @@
  */
 
 import { estimateTokens, looseNormalize } from '../text';
+import { scanNeutralWorldbook } from './worldbookScan';
 import {
   parseStRegexString,
   type XingZhuanDraft,
@@ -22,6 +23,7 @@ export type CardLintRuleId =
   | 'worldbook-empty-keys'
   | 'worldbook-empty-content'
   | 'worldbook-duplicate'
+  | 'worldbook-neutral-trigger'
   | 'island-greenlight'
   | 'token-budget-single'
   | 'token-budget-total'
@@ -213,6 +215,7 @@ export function runCardLint(draft: XingZhuanDraft, opts: CardLintOptions = {}): 
 
   // 4. 世界书：空关键词、空内容、重复条目、常驻单条超长、以及「孤岛绿灯」检测
   const seenContentMap = new Map<string, string>();
+  const neutralHits = scanNeutralWorldbook(draft.worldbook.entries);
   const permanentSearchCorpus = [
     draft.meta.name,
     draft.character.description,
@@ -290,6 +293,12 @@ export function runCardLint(draft: XingZhuanDraft, opts: CardLintOptions = {}): 
           targetItemId: entry.id,
           title: `绿灯${entryLabel}未填写主关键词`,
           detail: '绿灯（关键词触发）条目没有填写任何主关键词时，在普通对话中永远无法被激活。',
+        });
+      } else if (neutralHits.has(entry.id)) {
+        issues.push({
+          id: nextId(), rule: 'worldbook-neutral-trigger', severity: 'warning', module: 'worldbook',
+          targetItemId: entry.id, title: `${entryLabel}可能被日常用语误触`,
+          detail: neutralHits.get(entry.id)!.join('。') + '。若与日常闲聊无关，可缩小关键词范围或补充次关键词。',
         });
       } else {
         const anyHitInPermanent = cleanKeys.some((kw) => permanentSearchCorpus.includes(kw.toLowerCase()));

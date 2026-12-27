@@ -2266,12 +2266,19 @@ html.stn-look-light #chat .mes :is(.stn-classic-summary-badge, .custom-stn-class
 .stm-mem-root .mem-action small {margin-top:3px}
 .stm-mem-root .mem-action small.mem-orbit-link {display:inline-flex;align-items:center;gap:3px;margin:0;color:var(--mem-blue);font-size:12px}
 .stm-mem-root .mem-orbit-link .mem-symbol {width:14px;height:14px}
-.stm-mem-root dialog.mem-window[open] {display:flex;flex-direction:column;gap:12px;width:min(94vw,500px);background:var(--mem-card);padding:0 17px 20px;overscroll-behavior:contain}
+/* 跟随酒馆时卡片色可能是半透明覆盖层，弹窗和吸顶标题需要独立底色。 */
+.stm-mem-root dialog.mem-window[open] {--mem-card:var(--stm-surface-2,var(--stnd-bg1,Canvas));display:flex;flex-direction:column;gap:12px;width:min(94vw,500px);padding:0 17px 20px;overscroll-behavior:contain}
 .stm-mem-root dialog.mem-window[open]>* {flex-shrink:0;min-width:0}
-.stm-mem-root dialog.mem-window>header {position:sticky;top:0;margin:0;background:var(--mem-card);z-index:2;min-height:50px;border-bottom:1px solid var(--mem-rule)}
+.stm-mem-root dialog.mem-window .mem-summary>button {min-height:44px;max-width:100%;white-space:normal}
+.stm-mem-root dialog.mem-window>header {position:sticky;top:0;margin:0;background:inherit;z-index:2;min-height:50px;border-bottom:1px solid var(--mem-rule)}
 .mem-window>p {margin:0}
 .mem-window>.mem-start {padding:0;box-shadow:none}
 .mem-dialog-actions {justify-content:flex-end}
+.stm-mem-root .mem-person-tools {flex-wrap:wrap}
+.stm-mem-root .mem-person-tools>button.stm-text-btn,
+.stm-mem-root dialog.mem-window:has(>.mem-person-index) .mem-sheet-heading>button {min-width:44px;min-height:44px}
+.stm-mem-root dialog.mem-window:has(>.mem-person-index) {overflow-wrap:anywhere}
+.stm-mem-root dialog.mem-window:has(>.mem-person-index) .mem-summary+.mem-summary {border-top:1px solid var(--mem-rule)}
 .stm-mem-root .mem-window .stn-btn {min-height:38px}
 .stm-mem-root .mem-window :is(textarea,input)::placeholder {color:var(--mem-sub);opacity:1}
 @container(max-width:282px) {

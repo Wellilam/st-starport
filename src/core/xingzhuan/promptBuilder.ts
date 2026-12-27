@@ -19,6 +19,7 @@ import type {
   XingZhuanWorldEntry,
 } from './cardModel';
 import { findMacroTypos } from './cardLint';
+import { matchEntryKeywords, scanText } from './worldbookScan';
 import {
   BEGINNER_GUIDE_STEPS,
   cleanDiscussReplyForBubble,
@@ -1238,29 +1239,6 @@ export interface TrialRunPlan {
   alwaysEntriesCount: number;
 }
 
-function matchEntryKeywords(entry: XingZhuanWorldEntry, haystackLower: string): string[] {
-  const matchedPrimary = entry.keys
-    .map((k) => k.trim())
-    .filter((k) => k && haystackLower.includes(k.toLowerCase()));
-  if (matchedPrimary.length === 0) return [];
-
-  const sec = entry.secondaryKeys.map((k) => k.trim()).filter(Boolean);
-  if (sec.length === 0) return matchedPrimary;
-
-  const secHits = sec.filter((k) => haystackLower.includes(k.toLowerCase()));
-  switch (entry.selectiveLogic) {
-    case 1:
-      return secHits.length < sec.length ? matchedPrimary : [];
-    case 2:
-      return secHits.length === 0 ? matchedPrimary : [];
-    case 3:
-      return secHits.length === sec.length ? matchedPrimary : [];
-    case 0:
-    default:
-      return secHits.length > 0 ? matchedPrimary : [];
-  }
-}
-
 function expandSafeRoleplayMacros(text: string, vars: { char: string; user: string }): string {
   if (!text) return '';
   return text
@@ -1284,7 +1262,7 @@ export function buildTrialRunPlan(input: TrialRunInput): TrialRunPlan {
   const expandedUserMsg = expand(input.userMessage.trim());
 
   const previous = input.previous ?? [];
-  const scanHaystack = [chosenGreeting, ...previous.flatMap(t => [t.userMessage,t.replyText]), expandedUserMsg].join('\n').toLowerCase();
+  const scanHaystack = scanText([chosenGreeting, ...previous.flatMap(t => [t.userMessage,t.replyText]), expandedUserMsg].join('\n'));
 
   const enabledEntries = draft.worldbook.entries.filter(e => e.enabled && e.content.trim()
     && !(draft.pocket && (e.raw?.extensions as Record<string, unknown>)?.[pocketMarker]));

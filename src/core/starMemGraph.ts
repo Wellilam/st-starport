@@ -1,8 +1,55 @@
-import type { StarMemArchive, StarMemTimelineEvent } from './starmem';
+import type { StarMemArchive, StarMemDimensionKey, StarMemTimelineEvent } from './starmem';
 
 // 事件指纹只用于同楼重提时恢复引用，不能据此合并不同楼层的相似事件。
 export function eventFingerprint(floor:number,summary:string) {
   return floor+'|'+summary.normalize('NFKC').replace(/[\p{P}\s]/gu,'').toLowerCase();
+}
+
+// 只有同一楼、同一人物、内容在新旧记录中都唯一时才能继承编号。
+// 新一轮生成的关系引用了临时编号，需要同步改回原编号。
+export function relinkRerunSources(before: StarMemArchive, after: StarMemArchive, start: number, end: number,
+    verified?: ReadonlySet<StarMemDimensionKey>) {
+  function reuse<T extends {id:string; floor:number; locked?:boolean}>(old: T[], rows: T[], text: (row:T)=>string) {
+    const ids = new Map<string,string>();
+    for (const row of rows) {
+      if (row.locked || row.floor < start || row.floor > end) continue;
+      const key = text(row);
+      const same = (r:T) => r.floor === row.floor && text(r) === key;
+      const matches = old.filter(same);
+      if (matches.length !== 1 || rows.filter(same).length !== 1) continue;
+      const id = matches[0]!.id;
+      if (rows.some(other => other.id === id)) continue;
+      ids.set(row.id, id);
+      row.id = id;
+    }
+    return ids;
+  }
+  const events = reuse(before.timeline, after.timeline, t => JSON.stringify([
+    eventFingerprint(t.floor,t.summary), [...t.present].sort(), t.location, t.time, t.cause, t.effect, t.publicLine,
+  ]));
+  for (const c of Object.values(after.characters)) {
+    const memories = reuse(before.characters[c.name]?.memories ?? [], c.memories, m =>
+      JSON.stringify([m.summary, m.detail]));
+    for (const r of c.relationshipHistory ?? []) {
+      if (r.relatedEventId) r.relatedEventId = events.get(r.relatedEventId) ?? r.relatedEventId;
+      if (r.relatedMemoryId) r.relatedMemoryId = memories.get(r.relatedMemoryId) ?? r.relatedMemoryId;
+    }
+  }
+  // 若重修明确没有新事件，当前档和重修前快照里可能都已没有旧条目。
+  // 把已重修的来源留在原快照内供手动回退，不能再用它自动补链。
+  after.snapshots = after.snapshots.map(s => {
+    if (s.kind !== 'dream' || s.state.lastRecordedFloor < start) return s;
+    const removed = new Set(s.supersededSources);
+    if (!verified || verified.has('timeline')) {
+      for (const e of s.state.timeline) if (e.floor >= start && e.floor <= end && !e.locked) removed.add('tl:' + e.id);
+    }
+    if (!verified || verified.has('characters')) {
+      for (const c of Object.values(s.state.characters)) for (const m of c.memories) {
+        if (m.floor >= start && m.floor <= end && !m.locked && !m.pinned) removed.add('mem:' + c.name + ':' + m.id);
+      }
+    }
+    return removed.size ? { ...s, supersededSources: [...removed] } : s;
+  });
 }
 
 export function memoryGraph(a:StarMemArchive) {
@@ -44,6 +91,48 @@ export function memoryGraph(a:StarMemArchive) {
     }
   }
   return {links,labels,broken};
+}
+
+// 只补回同一份整理前快照中，原关系确实引用过的来源。整理可能合并转折并更换关系编号。
+export function restoreDreamSources(draft: StarMemArchive) {
+  const snapshots = draft.snapshots.filter(s => s.kind === 'dream' && s.state.lastRecordedFloor <= draft.lastRecordedFloor).reverse();
+  const present = new Set(draft.timeline.map(e => e.id));
+  let events = 0;
+  let memories = 0;
+  for (const c of Object.values(draft.characters)) {
+    const known = new Set(c.memories.map(m => m.id));
+    const before = c.memories.length;
+    for (const r of c.relationshipHistory ?? []) {
+      const missingEvent = r.relatedEventId && !present.has(r.relatedEventId);
+      const missingMemory = r.relatedMemoryId && !known.has(r.relatedMemoryId);
+      if (!missingEvent && !missingMemory) continue;
+      const snapshot = snapshots.find(s => s.state.characters[c.name]?.relationshipHistory?.some(old =>
+        old.to === r.to && old.floor === r.floor && old.relatedEventId === r.relatedEventId && old.relatedMemoryId === r.relatedMemoryId));
+      if (!snapshot) continue;
+      // 若整理之后该楼已重新写入，或来源仍存在于后来重修前的快照，不从旧梦境复活它。
+      const repairs = draft.snapshots.filter(s => s.kind === 'repair' && s.createdAt >= snapshot.createdAt);
+      const event = missingEvent && snapshot.state.timeline.find(e => e.id === r.relatedEventId);
+      if (event && !snapshot.supersededSources?.includes('tl:' + event.id) &&
+          !repairs.some(s => s.state.timeline.some(t => t.id === event.id)) &&
+          !draft.timeline.some(t => t.floor === event.floor && !snapshot.state.timeline.some(old => old.id === t.id))) {
+        draft.timeline.push({ ...event, present: [...event.present] });
+        present.add(event.id);
+        events++;
+      }
+      const original = snapshot.state.characters[c.name]!.memories;
+      const memory = missingMemory && original.find(m => m.id === r.relatedMemoryId);
+      if (memory && !snapshot.supersededSources?.includes('mem:' + c.name + ':' + memory.id) &&
+          !repairs.some(s => s.state.characters[c.name]?.memories.some(m => m.id === memory.id)) &&
+          !c.memories.some(m => m.floor === memory.floor && !m.id.startsWith('mem_drm_') && !original.some(old => old.id === m.id))) {
+        c.memories.push({ ...memory });
+        known.add(memory.id);
+        memories++;
+      }
+    }
+    if (c.memories.length !== before) c.memories.sort((a,b) => a.floor - b.floor);
+  }
+  if (events) draft.timeline.sort((a,b) => a.floor - b.floor);
+  return { events, memories };
 }
 
 // 由相邻的 starMemGraph.wat 用 wabt 的 wat2wasm 编译后转 base64，随扩展离线加载。
