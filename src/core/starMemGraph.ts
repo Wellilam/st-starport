@@ -93,7 +93,7 @@ export function memoryGraph(a:StarMemArchive) {
   return {links,labels,broken};
 }
 
-// 只补回同一份整理前快照中，原关系确实引用过的来源。整理可能合并转折并更换关系编号。
+// 每条原文都要在同一份整理前快照中找到引用它的关系。整理可能合并转折并更换关系编号。
 export function restoreDreamSources(draft: StarMemArchive) {
   const snapshots = draft.snapshots.filter(s => s.kind === 'dream' && s.state.lastRecordedFloor <= draft.lastRecordedFloor).reverse();
   const present = new Set(draft.timeline.map(e => e.id));
@@ -103,30 +103,34 @@ export function restoreDreamSources(draft: StarMemArchive) {
     const known = new Set(c.memories.map(m => m.id));
     const before = c.memories.length;
     for (const r of c.relationshipHistory ?? []) {
-      const missingEvent = r.relatedEventId && !present.has(r.relatedEventId);
-      const missingMemory = r.relatedMemoryId && !known.has(r.relatedMemoryId);
-      if (!missingEvent && !missingMemory) continue;
-      const snapshot = snapshots.find(s => s.state.characters[c.name]?.relationshipHistory?.some(old =>
-        old.to === r.to && old.floor === r.floor && old.relatedEventId === r.relatedEventId && old.relatedMemoryId === r.relatedMemoryId));
-      if (!snapshot) continue;
-      // 若整理之后该楼已重新写入，或来源仍存在于后来重修前的快照，不从旧梦境复活它。
-      const repairs = draft.snapshots.filter(s => s.kind === 'repair' && s.createdAt >= snapshot.createdAt);
-      const event = missingEvent && snapshot.state.timeline.find(e => e.id === r.relatedEventId);
-      if (event && !snapshot.supersededSources?.includes('tl:' + event.id) &&
-          !repairs.some(s => s.state.timeline.some(t => t.id === event.id)) &&
-          !draft.timeline.some(t => t.floor === event.floor && !snapshot.state.timeline.some(old => old.id === t.id))) {
-        draft.timeline.push({ ...event, present: [...event.present] });
-        present.add(event.id);
-        events++;
-      }
-      const original = snapshot.state.characters[c.name]!.memories;
-      const memory = missingMemory && original.find(m => m.id === r.relatedMemoryId);
-      if (memory && !snapshot.supersededSources?.includes('mem:' + c.name + ':' + memory.id) &&
-          !repairs.some(s => s.state.characters[c.name]?.memories.some(m => m.id === memory.id)) &&
-          !c.memories.some(m => m.floor === memory.floor && !m.id.startsWith('mem_drm_') && !original.some(old => old.id === m.id))) {
-        c.memories.push({ ...memory });
-        known.add(memory.id);
-        memories++;
+      let seekEvent = !!r.relatedEventId && !present.has(r.relatedEventId);
+      let seekMemory = !!r.relatedMemoryId && !known.has(r.relatedMemoryId);
+      for (const snapshot of snapshots) {
+        if (!seekEvent && !seekMemory) break;
+        const person = snapshot.state.characters[c.name];
+        if (!person?.relationshipHistory?.some(old => old.to === r.to && old.floor === r.floor &&
+            old.relatedEventId === r.relatedEventId && old.relatedMemoryId === r.relatedMemoryId)) continue;
+        // 后一次整理可能只剩引用。事件和亲历各查到最近的原文就停，失效也不能绕回更早的版本。
+        const event = seekEvent && snapshot.state.timeline.find(e => e.id === r.relatedEventId);
+        const memory = seekMemory && person.memories.find(m => m.id === r.relatedMemoryId);
+        if (!event && !memory) continue;
+        if (event) seekEvent = false;
+        if (memory) seekMemory = false;
+        const repairs = draft.snapshots.filter(s => s.kind === 'repair' && s.createdAt >= snapshot.createdAt);
+        if (event && !snapshot.supersededSources?.includes('tl:' + event.id) &&
+            !repairs.some(s => s.state.timeline.some(t => t.id === event.id)) &&
+            !draft.timeline.some(t => t.floor === event.floor && !snapshot.state.timeline.some(old => old.id === t.id))) {
+          draft.timeline.push({ ...event, present: [...event.present] });
+          present.add(event.id);
+          events++;
+        }
+        if (memory && !snapshot.supersededSources?.includes('mem:' + c.name + ':' + memory.id) &&
+            !repairs.some(s => s.state.characters[c.name]?.memories.some(m => m.id === memory.id)) &&
+            !c.memories.some(m => m.floor === memory.floor && !m.id.startsWith('mem_drm_') && !person.memories.some(old => old.id === m.id))) {
+          c.memories.push({ ...memory });
+          known.add(memory.id);
+          memories++;
+        }
       }
     }
     if (c.memories.length !== before) c.memories.sort((a,b) => a.floor - b.floor);

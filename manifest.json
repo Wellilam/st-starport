@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.0.js",
-  "css": "dist/style-3.8.0.css",
+  "js": "dist/entry-3.8.1.js",
+  "css": "dist/style-3.8.1.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.0",
+  "version": "3.8.1",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星忆新增人物索引、关系回溯和约定变更记录，提起旧约能追到新决定，开启查原话后可按剧情线索核对对白。云端冲突可先核对再同步。星撰能检查一句闲聊误触了哪些世界书条目。"
+  "stn_whats_new": "星忆修复多次睡眠整理后找不到关系来源的问题。可在「记忆体检」从保留的快照补回事件与亲历，保留当前进度。"
 }

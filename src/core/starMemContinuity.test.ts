@@ -323,6 +323,67 @@ it('睡眠合卷和去重都保留关系来源，旧档可只补回同一来源�
   expect(restoreDreamSources(a)).toEqual({events:0,memories:0});
 });
 
+function beforeSecondDream() {
+  const a = empty();
+  a.timeline = [event(2,'交接手稿')];
+  record(a,2,'【角色·阿清】','身份：船长','关系变化：','- 温岚 | 陌生 -> 合作 | 签字 | #2 交接 | 客观事实');
+  const c = a.characters['阿清']!;
+  c.memories = [{id:'first',floor:2,summary:'交接',detail:'递出手稿'}];
+  c.relationshipHistory![0]!.relatedMemoryId = 'first';
+  a.lastRecordedFloor = 40;
+  takeStarMemSnapshot(a,40,'第一次整理前','dream');
+  a.timeline = [];
+  c.memories = [];
+  a.lastRecordedFloor = 80;
+  return a;
+}
+
+it('第二次整理只剩关系引用，回查仍有原文的快照并且只补一次', () => {
+  const a = beforeSecondDream();
+  takeStarMemSnapshot(a,80,'第二次整理前','dream');
+  const b = normalizeStarMemArchive(JSON.parse(JSON.stringify(a)));
+  expect(memoryGraph(b).broken).toHaveLength(2);
+  expect(restoreDreamSources(b)).toEqual({events:1,memories:1});
+  expect(memoryGraph(b).broken).toHaveLength(0);
+  expect(restoreDreamSources(b)).toEqual({events:0,memories:0});
+  expect(b.lastRecordedFloor).toBe(80);
+  expect(b.snapshots[1]!.state.timeline).toHaveLength(0);
+});
+
+it('事件和亲历各自选有原文的最近快照，保留较新的同编号修订', () => {
+  const a = beforeSecondDream();
+  a.timeline = [event(2,'修订过的交接记录')];
+  takeStarMemSnapshot(a,80,'第二次整理前','dream');
+  a.timeline = [];
+  expect(restoreDreamSources(a)).toEqual({events:1,memories:1});
+  expect(a.timeline[0]?.summary).toBe('修订过的交接记录');
+  expect(a.characters['阿清']!.memories[0]?.detail).toBe('递出手稿');
+});
+
+it('两次整理之间重修过的来源不补，最近的原文已失效时也不能绕回旧版', () => {
+  const a = beforeSecondDream();
+  a.timeline = [event(2,'交接手稿')];
+  takeStarMemSnapshot(a,60,'重修前','repair');
+  a.timeline = [];
+  a.characters['阿清']!.memories = [{id:'first',floor:2,summary:'签字',detail:'只签收据'}];
+  takeStarMemSnapshot(a,80,'第二次整理前','dream');
+  a.snapshots[2]!.supersededSources = ['mem:阿清:first'];
+  a.characters['阿清']!.memories = [];
+  expect(restoreDreamSources(a)).toEqual({events:0,memories:0});
+  expect(memoryGraph(a).broken).toHaveLength(2);
+});
+
+it('回查较早的快照仍核对关系两端和来源编号，并保留同楼新写入的内容', () => {
+  const a = beforeSecondDream();
+  takeStarMemSnapshot(a,80,'第二次整理前','dream');
+  a.snapshots[0]!.state.characters['阿清']!.relationshipHistory![0]!.to = '同名旁人';
+  expect(restoreDreamSources(a)).toEqual({events:0,memories:0});
+  a.snapshots[0]!.state.characters['阿清']!.relationshipHistory![0]!.to = '温岚';
+  a.timeline = [{...event(2,'交接取消'),id:'new'}];
+  a.characters['阿清']!.memories = [{id:'new',floor:2,summary:'取消',detail:'没有交接'}];
+  expect(restoreDreamSources(a)).toEqual({events:0,memories:0});
+});
+
 it('部分重修的旧纪要保留原文，但重新打开后不再进入常驻、召回和向量', () => {
   const a = empty();
   a.chapters = [{id:'ch',fromFloor:1,toFloor:6,title:'交接',timeSpan:'六天',summary:'归还了船票'}];
