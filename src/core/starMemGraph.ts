@@ -82,7 +82,7 @@ export function memoryGraph(a:StarMemArchive) {
       const key='rel:'+c.name+':'+rel.id;
       const label=c.name+' → '+rel.to+' · '+rel.afterState;
       labels.set(key,label);
-      if(!rel.relatedEventId) attach(key,rel.floor,label,c.name);
+      if(!rel.relatedEventId && !rel.sourceHash) attach(key,rel.floor,label,c.name);
       for(const ref of [rel.relatedEventId && 'tl:'+rel.relatedEventId,rel.relatedMemoryId && 'mem:'+c.name+':'+rel.relatedMemoryId]) {
         if(!ref) continue;
         if(labels.has(ref)) edge(key,ref);

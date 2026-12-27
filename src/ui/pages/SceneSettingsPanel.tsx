@@ -5,12 +5,13 @@ import { resolveScene, type SceneSettings, type SceneRule, type SceneRoute } fro
 import type { IllustConfig, StylePreset } from '../../st/st';
 import { SuggestedInput } from '../StarSelect';
 import { SearchBox } from '../SearchField';
+import { useStyleGroups } from './StyleLibraryTools';
 import './sceneSettings.css';
 
 const labels = { novelai: 'NovelAI', openai: 'GPT / 兼容接口', sdwebui: 'SD WebUI', comfyui: 'ComfyUI' };
 
-export function SceneSettingsPanel({cfg, styles, save}: {
-  cfg: IllustConfig; styles: StylePreset[]; save: (value: SceneSettings) => void;
+export function SceneSettingsPanel({cfg, styles, mobile, save}: {
+  cfg: IllustConfig; styles: StylePreset[]; mobile: boolean; save: (value: SceneSettings) => void;
 }) {
   const [sample, setSample] = useState('');
   const [query, setQuery] = useState('');
@@ -19,8 +20,9 @@ export function SceneSettingsPanel({cfg, styles, save}: {
   const rules = Array.isArray(settings.rules) ? settings.rules.filter(r => r && typeof r === 'object') : [];
   const pool = Array.isArray(settings.pool) ? settings.pool.filter(id => typeof id === 'string') : [];
   const selected = new Set(pool);
-  const visible = styles.filter(s => s.name.toLowerCase().includes(query.toLowerCase()));
-  const allSelected = visible.length > 0 && visible.every(s => selected.has(s.id));
+  const {shown:visible, picker, current} = useStyleGroups(styles, mobile, query, 'stn-btn');
+  const checked = visible.filter(s => selected.has(s.id)).length;
+  const allSelected = visible.length > 0 && checked === visible.length;
   const patch = (part: Partial<SceneSettings>) => save({ ...settings, ...part });
   const update = (i: number, part: Partial<SceneRule>) =>
     patch({rules: rules.map((r, j) => i === j ? {...r, ...part} : r)});
@@ -92,15 +94,20 @@ export function SceneSettingsPanel({cfg, styles, save}: {
     <section>
       <details><summary>随机画师串 · 已选 {pool.length} 套</summary>
         <small>勾选即启用。每张从兼容画风中抽取，多套时避免连续重复，重绘优先沿用。只换画风词，不切换绑定配方或 Vibe。</small>
-        <SearchBox placeholder="搜索画风" value={query} onSearch={setQuery} />
-        <button type="button" class="stn-btn stm-pool-select" disabled={!visible.length} onClick={() => {
-          const next = new Set(pool);
-          for (const { id } of visible) {
-            if (allSelected) next.delete(id);
-            else next.add(id);
-          }
-          patch({pool: [...next]});
-        }}>{allSelected ? '取消全选' : '全选'}{query && '搜索结果'}</button>
+        <SearchBox placeholder="搜索画师串、分组、标签…" value={query} onSearch={setQuery} />
+        <div class="stm-pool-tools" data-stn-part="tools">
+          {picker}
+          <button type="button" class="stn-btn stm-pool-select" disabled={!visible.length} onClick={() => {
+            const next = new Set(pool);
+            for (const { id } of visible) {
+              if (allSelected) next.delete(id);
+              else next.add(id);
+            }
+            patch({pool: [...next]});
+          }}>{allSelected ? '取消全选' : '全选'}{query.trim() ? '搜索结果' : current ? '本组' : ''}</button>
+        </div>
+        <small aria-live="polite">{visible.length ? `当前列表已选 ${checked} / ${visible.length} 套`
+          : query.trim() ? '没有匹配的画风' : '本组暂无画风'}</small>
         <div class="stm-pool">{visible.map(s =>
           <label key={s.id}><input data-stn-part="check" type="checkbox" checked={selected.has(s.id)} onChange={e =>
             patch({pool:e.currentTarget.checked ? [...pool,s.id] : pool.filter(id=>id!==s.id)})}/>{s.name}</label>)}</div>

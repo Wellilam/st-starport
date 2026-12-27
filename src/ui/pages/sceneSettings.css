@@ -8,7 +8,11 @@
 .stm-scene-settings .stm-rule { background: var(--g1); padding: 10px; border-radius: 10px; }
 .stm-scene-settings .stm-rule > * + *, .stm-scene-settings .stm-pool { margin-block: 8px; }
 .stm-scene-settings .stm-pool label { display: flex; align-items: center; min-height: 36px; }
-.stm-scene-settings .stm-pool-select { margin-top: 8px; min-height: 36px; }
+.stm-scene-settings .stm-pool-tools { --stn-command-height:40px; display:flex; flex-wrap:wrap; gap:8px; margin-block:8px; }
+.stm-scene-settings .stm-pool-tools > .stn-btn { display:inline-flex; min-width:0; max-width:100%; min-height:40px; gap:6px; }
+.stm-scene-settings .stm-pool-tools > [data-stn-part="filter"] { flex:1 1 7em; }
+.stm-scene-settings .stm-pool-tools > [data-stn-part="filter"] span { min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.stm-scene-settings .stm-pool-tools > .stm-pool-select { flex:1 0 auto; }
 
 .stm-line-group { padding-block:12px; min-width:0; }
 .stm-line-editor { display:grid; gap:8px; margin-top:8px; }

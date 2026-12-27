@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.1.js",
-  "css": "dist/style-3.8.1.css",
+  "js": "dist/entry-3.8.2.js",
+  "css": "dist/style-3.8.2.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.1",
+  "version": "3.8.2",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星忆修复多次睡眠整理后找不到关系来源的问题。可在「记忆体检」从保留的快照补回事件与亲历，保留当前进度。"
+  "stn_whats_new": "星忆新增「档案管理 → 按原文修复旧档」。可核对改过的约定、人物状态和关系来源，逐条看原句再应用，支持撤销。星绘「随机画师串」可按分组筛选、整组选取，搜索后只选中匹配项。"
 }

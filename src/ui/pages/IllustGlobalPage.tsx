@@ -4626,7 +4626,7 @@ export function IllustGlobalPage() {
 
         {illustTab === 'styles' && (
           <>
-            <SceneSettingsPanel cfg={cfg} styles={allStylePresets()} save={sceneSettings => updateIllustConfig({sceneSettings})} />
+            <SceneSettingsPanel cfg={cfg} mobile={mobile} styles={allStylePresets()} save={sceneSettings => updateIllustConfig({sceneSettings})} />
             <input ref={coverInputRef} type="file" accept="image/*" hidden onChange={(e) => { void handleCoverPicked(e); }} />
             <input ref={styleJsonInputRef} type="file" accept=".zip,.json,application/zip,application/json" hidden onChange={(e) => { void handleStyleJsonPicked(e); }} />
 

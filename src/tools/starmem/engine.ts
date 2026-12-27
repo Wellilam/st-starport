@@ -702,7 +702,7 @@ async function writeVersions(key:string,previous:MemoryVersion[],rows:MemoryVers
 
 export async function saveActiveStarMemArchive(
   archive: StarMemArchive,
-  opts: { immediateServer?: boolean; against?:string } = {},
+  opts: { immediateServer?: boolean; against?:string; localOnly?:boolean } = {},
 ): Promise<void> {
   if (!archive.chatKey) return;
   const current = starMemActiveArchive.value;
@@ -739,7 +739,9 @@ export async function saveActiveStarMemArchive(
   syncStarMemHiddenFloors();
   scheduleStarMemVectorSync(normalized);
   bumpStarMem();
-  if (opts.immediateServer) {
+  if (opts.localOnly) {
+    serverUploadTimers.delete(normalized.chatKey);
+  } else if (opts.immediateServer) {
     serverUploadTimers.delete(normalized.chatKey);
     const uploaded = await pushServerArchiveNow(normalizeStarMemArchive(normalized),opts.against);
     if (!uploaded) throw new Error(starMemLastError.value || '本地已保存，未能同步云端');
@@ -2065,6 +2067,7 @@ async function requestMemoryModel(
   managedRetries: boolean,
   retryWithSafeParams: boolean,
   agent?:{turns:ReviewTurn[];tools:boolean},
+  outputLimit?:number,
 ): Promise<string> {
   const work=starMemWork.value;
   if(work && memoryTiming.value?.work!==work) memoryTiming.value={work,start:Date.now()};
@@ -2105,7 +2108,7 @@ async function requestMemoryModel(
       model: endpoint.model,
       temperature: 0.3,
       // 深度推理模型的 max_tokens 同时计入内部思考链，留足 16384 上限防截断（普通模型写完几百字会自动停止）
-      maxTokens: retryWithSafeParams ? 4096 : 16384,
+      maxTokens: retryWithSafeParams ? 4096 : Math.min(outputLimit??16384,16384),
       allowParamRetry: !managedRetries,
       stream: agent ? false : endpoint.stream,
       onStreamText:(text:string)=>{
@@ -2245,7 +2248,7 @@ export async function vaultHistory(source:StarMemArchive) {
   const stamp=reviewHistoryStamp();
   const history=await readClassicHistory(ctx().chat,(window as Any).__TAURITAVERN__?.api?.chat?.current);
   if(starMemActiveArchive.value!==source || source.chatKey!==currentStarMemChatKey() || stamp!==reviewHistoryStamp())
-    throw new Error('导出期间档案或聊天已变化，请重试。');
+    throw new Error('读取原文期间档案或聊天已变化，请重试。');
   return collectCleanChatFloors({forRecall:true},history);
 }
 
@@ -2269,8 +2272,12 @@ export async function updateReviewSession(session:ReviewSession,remove=false) {
 export function previewMemoryReview(request: ReviewRequest, previous?:ReviewSession) {
   const source = starMemActiveArchive.value;
   if (!source || source.chatKey !== currentStarMemChatKey()) throw new Error('请先打开当前聊天的星忆档案。');
+  if (request.repair && pendingMerge.value?.remote.chatKey===source.chatKey) throw new Error('请先在本机时光机核对云端版本。');
   if (starMemBusy.value || isStarMemQueueBusy() || isHostCurrentlyStreaming()) throw new Error('请等当前生成或记忆任务结束。');
   if (!Number.isSafeInteger(request.batchSize) || request.batchSize < 0) throw new Error('每批楼数应为非负整数。');
+  if (request.repair && request.contextTokens!==undefined && (!Number.isSafeInteger(request.contextTokens) || request.contextTokens<0)) {
+    throw new Error('上下文容量应为非负整数。');
+  }
   if (request.searches!==undefined && (!Number.isSafeInteger(request.searches) || request.searches<0)) throw new Error('追加查证次数应为非负整数。');
   const cfg = getStarMemConfig();
   const stamp = reviewHistoryStamp();
@@ -2296,7 +2303,7 @@ export function previewMemoryReview(request: ReviewRequest, previous?:ReviewSess
       const floors = collectCleanChatFloors({ forRecall: true }, messages);
       const history=computeStarMemVectorHash(JSON.stringify(floors));
       if(previous && previous.history!==history) throw new Error('历史楼层或过滤规则已变化，请重新核对。');
-      const session:ReviewSession=previous ? {...previous} : {
+      const session:ReviewSession=previous ? {...previous,request} : {
         id:Array.from(crypto.getRandomValues(new Uint32Array(3))).join('-'),chatKey:source.chatKey,
         stamp,version:revisionOf(source),request,history,updated:Date.now(),
       };
@@ -2307,7 +2314,7 @@ export function previewMemoryReview(request: ReviewRequest, previous?:ReviewSess
         if(request.persist) await updateReviewSession({...session});
       };
       if(!previous) await save();
-      const task = request.person || request.allPeople ? '重塑画像' : '记忆维护';
+      const task = request.repair ? '按原文修复旧档' : request.person || request.allPeople ? '重塑画像' : '记忆维护';
       let native=!!request.nativeTools && !!resolveSubApiEndpoint(cfg.channelId);
       const changes = await reviewMemory(source, request, floors, async (system, input, current, total, round, turns, allowTools) => {
         check();
@@ -2319,7 +2326,8 @@ export function previewMemoryReview(request: ReviewRequest, previous?:ReviewSess
         const agent=native && (allowTools||turns.length) ? {turns,tools:allowTools}:undefined;
         let reply:string;
         try {
-          reply=await requestMemoryModel(cfg.channelId,[...prompt],ctrl.signal,false,false,agent);
+          reply=await requestMemoryModel(cfg.channelId,[...prompt],ctrl.signal,false,false,agent,
+            request.repair && request.contextTokens ? Math.ceil(request.contextTokens*0.2) : undefined);
         } catch(error) {
           if(!agent || turns.length || !/\b(400|422|501)\b.*(tools?|function.call)/i.test(String(error))) throw error;
           native=false;
@@ -2348,31 +2356,60 @@ export function previewMemoryReview(request: ReviewRequest, previous?:ReviewSess
 export type MemoryReview = Awaited<ReturnType<typeof previewMemoryReview>>;
 
 export function commitMemoryReview(review: MemoryReview, selected: ReadonlySet<string>) {
-  const {source,person,stamp} = review;
-  return commitReviewedArchive(source, person ? '重塑画像前' : '记忆维护前', draft=>{
+  const {source,person,stamp,session} = review;
+  const repair=session.request.repair;
+  return commitReviewedArchive(source, repair ? '按原文修复旧档前' : person ? '重塑画像前' : '记忆维护前', (draft,history)=>{
     const changes = review.changes.filter(c => selected.has(c.key));
     if (!changes.length) throw new Error('请先选择要应用的修改。');
-    applyMemoryChanges(draft, person, changes);
-  }, stamp);
+    applyMemoryChanges(draft, person, changes, history);
+  }, stamp, repair ? {history:session.history} : undefined);
+}
+
+export async function undoMemoryRepair(review:MemoryReview, revision:string) {
+  const current=starMemActiveArchive.value;
+  if (!current || !review.session.request.repair || current.chatKey!==review.source.chatKey || current.revision!==revision) {
+    throw new Error('修复后档案已有新进度，已停止撤销。可在本机时光机核对备份。');
+  }
+  return commitReviewedArchive(current,'撤销旧档修复前',draft=>{
+    Object.assign(draft,normalizeStarMemArchive(review.source),{revision});
+  },review.stamp,{undo:true});
 }
 
 export function commitMemoryVault(source: StarMemArchive, edits: VaultEdit[]) {
   return commitReviewedArchive(source,'导入笔记前',draft=>applyVaultEdits(draft,edits));
 }
 
-function commitReviewedArchive(source: StarMemArchive, label:string, apply:(draft:StarMemArchive)=>void, stamp?:number) {
+function commitReviewedArchive(source: StarMemArchive, label:string, apply:(draft:StarMemArchive, history?:ChatFloorLite[])=>void,
+    stamp?:number, repair?:{history:number;undo?:false}|{undo:true;history?:never}) {
   return enqueueStarMemTask(async () => {
+    const conflict=()=>pendingMerge.value?.remote.chatKey===source.chatKey;
     const check = () => {
+      if (repair && (isHostCurrentlyStreaming() || (!repair.undo && conflict()))) {
+        throw new Error('请先等生成结束并核对云端版本。');
+      }
       if (currentStarMemChatKey() !== source.chatKey || starMemActiveArchive.value !== source || (stamp!==undefined && reviewHistoryStamp() !== stamp)) {
         throw new Error('预览后聊天或档案已更新，请重新核对。');
       }
     };
     check();
+    const history=repair?.history===undefined ? undefined : await vaultHistory(source);
+    if (history && computeStarMemVectorHash(JSON.stringify(history))!==repair?.history) {
+      throw new Error('原文或过滤规则已变化，请重新核对。');
+    }
     const draft = normalizeStarMemArchive(source);
-    apply(draft);
+    apply(draft,history);
     await preserveVersion(source,label);
     check();
-    await saveActiveStarMemArchive(draft, {immediateServer:true});
+    // 本地落盘后即使网络失败也要提供撤销。云端出现分歧时，撤销只还原本机。
+    await saveActiveStarMemArchive(draft, repair ? {localOnly:true} : {immediateServer:true});
+    let syncError='';
+    if (repair) {
+      if (conflict()) syncError='云端版本有变化，仅保存到本机。请到本机时光机核对。';
+      else if (!await pushServerArchiveNow(normalizeStarMemArchive(draft))) {
+        syncError=starMemLastError.value || '已保存到本机，未能同步云端。';
+      }
+    }
+    return {revision:draft.revision!,syncError};
   });
 }
 
@@ -3207,7 +3244,7 @@ export function exportCurrentStarMemJson(): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export async function importCurrentStarMemJsonText(jsonText: string, mode: 'restore' | 'continue' = 'restore'): Promise<boolean> {
+export async function importCurrentStarMemJsonText(jsonText: string, mode: 'restore' | 'continue' | 'version' = 'restore'): Promise<boolean> {
   const chatKey = currentStarMemChatKey();
   if (!chatKey) {
     toast('warning', '请先打开一段聊天存档再导入记忆', MEMORY_NAME);
@@ -3230,7 +3267,7 @@ export async function importCurrentStarMemJsonText(jsonText: string, mode: 'rest
     toast('warning', '续写只能迁入另一份空白星忆档案。', MEMORY_NAME);
     return false;
   }
-  if (mode === 'restore' && parsed.chatKey && parsed.chatKey !== chatKey) {
+  if (mode !== 'continue' && (parsed.chatKey || mode==='version') && parsed.chatKey !== chatKey) {
     toast('warning', '这份备份来自其他聊天，请在空白档案中使用「搬家续写」。', MEMORY_NAME);
     return false;
   }
@@ -3241,6 +3278,7 @@ export async function importCurrentStarMemJsonText(jsonText: string, mode: 'rest
     const merged = mode === 'continue'
       ? continueStory(source, createEmptyStarMemArchive(chatKey, currentCardDisplayName()))
       : { ...source, chatKey, cardName: currentCardDisplayName() };
+    // 只有外部旧档导入需要迁移。时光机应保留备份中的时间和事件边界。
     if (mode === 'restore') {
       repairConcatenatedTimelineEvents(merged);
       applyFloorStoryTimesToArchive(merged, collectCleanChatFloors({ includeHiddenFloors: true }));

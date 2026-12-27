@@ -119,7 +119,7 @@ import {
   memoryVersions, type MemoryVersion, starMemoryVersion, pendingMerge, resolveMemoryMerge, vaultHistory,
   commitRestoredSources,
   reviewSessions, updateReviewSession, type ReviewSession,
-  previewMemoryReview, commitMemoryReview, type MemoryReview,
+  previewMemoryReview, commitMemoryReview, undoMemoryRepair, type MemoryReview,
   commitMemoryVault,
   importLegacyPluginMemoriesNow,
   inspectActivePresetStarMem,
@@ -5473,7 +5473,7 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
   const [repairFullRebuild, setRepairFullRebuild] = useState(false);
   const [repairIncludeHidden, setRepairIncludeHidden] = useState(true);
   const [repairHint, setRepairHint] = useState('');
-  const [panel, setPanel] = useState<'dream'|'hits'|'report'|'preview'|'guides'|'exclusions'|'notice'|'health'|'review'|'vault'|'versions'|'prior'|null>(null);
+  const [panel, setPanel] = useState<'dream'|'hits'|'report'|'preview'|'guides'|'exclusions'|'notice'|'health'|'review'|'repair'|'vault'|'versions'|'prior'|null>(null);
   const [versions, setVersions] = useState<MemoryVersion[]>([]);
   const [cloud,setCloud]=useState(new Set<string>());
   const [merging,setMerging]=useState(false);
@@ -5704,7 +5704,7 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
     fileInputRef.current?.click();
   };
   const confirmImport = async (file: File | MemoryVersion) => {
-    const purpose = file instanceof File ? fileMode.current : 'restore';
+    const purpose = file instanceof File ? fileMode.current : 'version';
     try {
       const text = file instanceof File ? await file.text() : JSON.stringify(file.archive);
       const info = JSON.parse(text) as StarMemArchive;
@@ -5878,13 +5878,15 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
   }, [graph, archive]);
   const differences=useMemo(()=>panel==='versions' && archive && merge ? reconcileMemory(archive,merge).conflicts:[],[panel,archive,merge]);
   const results = archive && (panel==='vault' ?
-    <VaultWindow key={archive.chatKey} archive={archive} close={()=>setPanel(null)}/> : panel==='review' ?
-    <MemoryReviewWindow key={archive.chatKey} close={()=>setPanel(null)}/> : panel==='health' ?
+    <VaultWindow key={archive.chatKey} archive={archive} close={()=>setPanel(null)}/> : panel==='review' || panel==='repair' ?
+    <MemoryReviewWindow key={archive.chatKey} repair={panel==='repair'} close={()=>setPanel(null)}/> : panel==='health' ?
     <MemoryWindow title="记忆体检" close={()=>setPanel(null)}>
       <div class="mem-summary">
         <b>{issues.length ? `${issues.length} 处值得核对` : '未发现可疑条目'}</b>
         <small>检查重复事件、失效引用、知情分歧、待核对的日程和久未推进的伏笔。点开核对原记录，不会自动修改档案。</small>
+        <button type="button" class="mem-primary" data-stn-action="primary" disabled={busy || merging} onClick={()=>setPanel('repair')}>按原文修复旧档</button>
         <button type="button" class="stm-text-btn" data-stn-action="text" disabled={busy} onClick={()=>setPanel('review')}>AI 维护助手</button>
+        {recovery && <small>快照补回只找回整理前的旧记录，不会核对原文。担心旧记录有错时，请选「按原文修复旧档」。</small>}
         {recovery && <button type="button" class="stm-text-btn" data-stn-action="text" disabled={busy || merging} onClick={async()=>{
           if (!await confirmText('从整理前快照补回来源？',
             `将补回 ${recovery.events} 条事件和 ${recovery.memories} 条亲历。保留现有记录和当前进度，操作前会备份到本机时光机。`, '补回来源', false)) return;
@@ -6450,6 +6452,7 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
               <MemoryRow icon="clock" plain title="最近一次记录" hint={hasContent?'已记到第 '+archive.lastRecordedFloor+' 楼 · 查看提取结果':'尚未记录'} onClick={()=>setPanel('report')}/>
               <MemoryRow icon="search" plain title="本轮召回明细" hint="哪些发给了 AI，哪些没发？" onClick={()=>setPanel('hits')}/>
               <MemoryRow icon="search" title="记忆体检" hint="核对重复事件、知情分歧和长期伏笔" onClick={()=>setPanel('health')}/>
+              <MemoryRow icon="search" title="按原文修复旧档" hint="重读当前聊天，逐条确认约定、人物和关系来源" disabled={busy} onClick={()=>setPanel('repair')}/>
               {archive.priorStory && <MemoryRow icon="clock" title="续写前史" hint={`旧档至 F${archive.priorStory.through} · 续写至 F${archive.priorStory.through + archive.lastRecordedFloor}`} onClick={()=>setPanel('prior')}/>}
               {manageRows(0)}
               <MemoryRow icon="clock" title="恢复快照" hint={'找回上次改动前的记忆 · '+archive.snapshots.length+' 份'}
@@ -6571,7 +6574,7 @@ function VaultWindow({archive,close}:{archive:StarMemArchive;close:()=>void}) {
   </MemoryWindow>;
 }
 
-function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
+function MemoryReviewWindow({person, repair=false, close}: {person?:string; repair?:boolean; close:()=>void}) {
   const key=currentStarMemChatKey();
   const [sessions,setSessions]=useState<ReviewSession[]>([]);
   const [allPeople,setAllPeople]=useState(false);
@@ -6585,6 +6588,7 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
   const [fullScan,setFullScan] = useState(false);
   const [searches,setSearches] = useState(3);
   const [preview,setPreview] = useState<MemoryReview|null>(null);
+  const [applied,setApplied] = useState('');
   const [selected,setSelected] = useState(new Set<string>());
   const [pending,setPending] = useState<'read'|'write'|null>(null);
   const [error,setError] = useState('');
@@ -6595,21 +6599,24 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
   useEffect(()=>{
     let active=true;
     void reviewSessions(key).then(rows=>{
-      if(active)setSessions(rows.filter(s=>s.request.person===person));
+      if(active)setSessions(rows.filter(s=>s.request.person===person && !!s.request.repair===repair));
     }).catch(err=>setError(String(err)));
     return ()=>{active=false};
-  },[key,person,pending]);
-  const run = async (resume?:ReviewSession) => {
+  },[key,person,repair,pending]);
+  const run = async (resume?:ReviewSession, resize=false) => {
     setError('');
     setPending(preview ? 'write' : 'read');
     try {
       if (preview) {
-        await commitMemoryReview(preview,selected);
+        const result=await commitMemoryReview(preview,selected);
+        if (repair) { setApplied(result.revision); setError(result.syncError); return; }
         toast('success','已应用 '+selected.size+' 项修改。可从本机时光机恢复。',MEMORY_NAME);
         close();
       } else {
-        const task = previewMemoryReview(resume?.request??{person,keyword:fullScan||allPeople?'':keyword,instruction,batchSize:size,
-          fullScan,searches,allPeople,nativeTools,contextTokens,conversation,persist:true},resume);
+        const request=resume ? {...resume.request,...(resize?{batchSize:size,contextTokens}:{})} :
+          {person,repair,keyword:repair||fullScan||allPeople?'':keyword,instruction,batchSize:size,
+            fullScan:repair||fullScan,searches,allPeople,nativeTools,contextTokens,conversation,persist:true};
+        const task = previewMemoryReview(request,resume);
         running.current = true;
         const result=await task;
         setPreview(result);
@@ -6631,11 +6638,33 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
       setPending(null);
     }
   };
-  return <MemoryWindow title={person ? '重塑人物画像' : 'AI 维护助手'} close={()=>{if (pending!=='write') close()}}>
+  if (applied && preview) return <MemoryWindow title="本机旧档已修复" close={()=>{if (!pending) close()}}>
+    <div class="mem-summary">
+      <b>已应用 {selected.size} 项，记录进度仍为 #{preview.source.lastRecordedFloor}</b>
+      <small>本机时光机已保存「按原文修复旧档前」。聊天原文和未选中的条目保持原样。</small>
+    </div>
+    <ActionFeedback tone="error" text={error}/>
+    <div class="mem-dialog-actions">
+      <button type="button" class="stm-text-btn" data-stn-action="text" disabled={!!pending} onClick={async()=>{
+        setPending('write');
+        setError('');
+        try {
+          const {syncError}=await undoMemoryRepair(preview,applied);
+          if (syncError) toast('warning','本机已撤销本次修复。'+syncError,MEMORY_NAME);
+          else toast('success','已撤销本次修复。',MEMORY_NAME);
+          close();
+        } catch(err) { setError((err as Error).message); }
+        finally { setPending(null); }
+      }}>{pending?'正在撤销…':'撤销本次修复'}</button>
+      <button type="button" class="mem-primary" data-stn-action="primary" disabled={!!pending} onClick={close}>完成</button>
+    </div>
+  </MemoryWindow>;
+  return <MemoryWindow title={repair ? '按原文修复旧档' : person ? '重塑人物画像' : 'AI 维护助手'} close={()=>{if (pending!=='write') close()}}>
     {!preview ? <>
       <div class="mem-summary">
-        <b>{person ? '仅更新「'+person+'」' : '逐条核对原文'}</b>
-        <small>{person ? '分批读取当前聊天，整理身份、状态、关系和约定。保留原有别名、亲历和关系历史。' :
+        <b>{repair ? '以当前聊天为准，跳过锁定项' : person ? '仅更新「'+person+'」' : '逐条核对原文'}</b>
+        <small>{repair ? '分批核对日程、承诺、人物状态、知情、事件与章节。关系来源缺失或错连时，可直接引用聊天原句。不会从旧快照抄回内容，也不会重置记录进度。' :
+          person ? '分批读取当前聊天，整理身份、状态、关系和约定。保留原有别名、亲历和关系历史。' :
           '默认只核对体检结果。可按关键词查找，或开启全档检查。助手可追加搜索原文和查楼，去重须单独勾选。'}</small>
         <small>将向「{label}」发送相关档案和过滤后的原文。按批调用，可能产生费用。建议和摘录保存在本浏览器，勾选并应用后才会修改档案。</small>
         {conversation && <small>正接续上轮建议。<button type="button" class="stm-text-btn" data-stn-action="text" onClick={()=>{setConversation('');setInstruction('')}}>新会话</button></small>}
@@ -6643,10 +6672,16 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
       {!pending && <div class="stm-mem-form">
         {!!sessions.length && <details class="mem-summary"><summary>本机会话 · {sessions.length}</summary>
           {sessions.map(s=><div key={s.id}>
-            <b>{s.request.person|| (s.request.allPeople?'全员画像':s.request.keyword||'维护')} · {new Date(s.updated).toLocaleString()}</b>
+            <b>{repair?'旧档修复':s.request.person|| (s.request.allPeople?'全员画像':s.request.keyword||'维护')} · {new Date(s.updated).toLocaleString()}</b>
             <small>{s.request.instruction||'核对原文'} · {s.finished?'已完成':('已处理 '+(s.point?.offset??0)+' 楼')} · {s.point?.changes.length??0} 项建议</small>
+            {!!s.point?.failed?.length && <details>
+              <summary>待补查 {s.point.failed.length} 批</summary>
+              {s.point.failed.map(f=><small key={f.start}>{f.message}</small>)}
+            </details>}
             <div class="mem-dialog-actions">
               <button type="button" class="stm-text-btn" data-stn-action="text" disabled={starMemBusy.value} onClick={()=>void run(s)}>{s.finished?'查看建议':'继续核对'}</button>
+              {repair && !s.finished && (size!==s.request.batchSize || contextTokens!==s.request.contextTokens) &&
+                <button type="button" class="stm-text-btn" data-stn-action="text" disabled={starMemBusy.value} onClick={()=>void run(s,true)}>按下方批量和容量继续</button>}
               <button type="button" class="stm-text-btn" data-stn-action="text" data-stn-intent="delete" onClick={async()=>{
                 try {await updateReviewSession(s,true);setSessions(rows=>rows.filter(row=>row.id!==s.id))}
                 catch(err){setError(String(err))}
@@ -6654,10 +6689,10 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
             </div>
           </div>)}
         </details>}
-        {!person && <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>重塑全员画像</b>
+        {!person && !repair && <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>重塑全员画像</b>
           <small>逐个处理未锁定的人物，每人分批读取全部可用楼层，保留锁定分区。可能消耗较多用量。</small>
         </div><Toggle title="重塑全员画像" checked={allPeople} onChange={setAllPeople}/></div>}
-        {!person && !allPeople && <>
+        {!repair && !person && !allPeople && <>
           <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>全档语义检查</b>
             <small>比对事件、知情、伏笔、章节与亲历，分批通读聊天核对矛盾。长聊天会增加用量。</small>
           </div><Toggle title="全档语义检查" checked={fullScan} onChange={setFullScan}/></div>
@@ -6672,16 +6707,20 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
             <StarMemNumInput value={searches} min={0} step={1} onCommit={n=>setSearches(Math.round(n))}/>
           </label>
         </>}
-        {!person && !allPeople && !fullScan && <TextField label="核对关键词" value={keyword} placeholder="留空核对体检结果" onInput={setKeyword}/>}
+        {!repair && !person && !allPeople && !fullScan && <TextField label="核对关键词" value={keyword} placeholder="留空核对体检结果" onInput={setKeyword}/>}
         <TextField label="特别要求（可选）" rows={2} value={instruction} onInput={setInstruction}
           placeholder={person?'例如，区分他人的评价和本人的真实想法':'例如，核对两次约定是否为同一件事'}/>
-        <label class="stm-mem-field"><span>每批楼数（0 为一次读完）</span>
+        <label class="stm-mem-field"><span>{repair?'每批最多读取楼数（0 不限）':'每批楼数（0 为一次读完）'}</span>
           <StarMemNumInput value={size} min={0} step={1} onCommit={n=>setSize(Math.round(n))}/>
         </label>
+        {repair && <label class="stm-mem-field"><span>模型上下文容量（Token）</span>
+          <StarMemNumInput value={contextTokens} min={0} step={1000} onCommit={n=>setContextTokens(Math.round(n))}/>
+          <small>按容量的八成估算输入。长档会分批读楼、分组核对条目，可能多次发送同一批原文。填 0 只按楼数分批。</small>
+        </label>}
       </div>}
     </> : <>
-      <p>{preview.changes.length ? '选择要应用的修改。写入前会自动保留一份完整档案。' : '未发现有原文依据的修改建议。档案保持原样。'}</p>
-      {preview.changes.length>1 && <button type="button" class="stm-text-btn" data-stn-action="text" disabled={!!pending}
+      <p>{preview.changes.length ? `共 ${preview.changes.length} 项建议，已选 ${selected.size} 项。请逐条核对原句。写入前会自动备份完整档案。` : '未发现有原文依据的修改建议。档案保持原样。'}</p>
+      {!repair && preview.changes.length>1 && <button type="button" class="stm-text-btn" data-stn-action="text" disabled={!!pending}
         onClick={()=>setSelected(new Set(selected.size ? [] : preview.changes.filter(c=>!c.duplicateOf).map(c=>c.key)))}>
         {selected.size ? '取消选择' : '选中全部文字修订'}
       </button>}
@@ -6713,7 +6752,7 @@ function MemoryReviewWindow({person, close}: {person?:string; close:()=>void}) {
         onClick={()=>{setPreview(null);setError('')}}>重新核对</button>}
       <button type="button" class="mem-primary" data-stn-action="primary" onClick={()=>void run()}
         disabled={!!pending || (preview ? selected.size===0 : starMemBusy.value)}>
-        {pending ? '正在保存…' : preview ? '应用选中项（'+selected.size+'）' : '生成建议'}
+        {pending ? '正在保存…' : preview ? '应用选中项（'+selected.size+'）' : repair ? '读取原文并预览' : '生成建议'}
       </button>
     </div>}
   </MemoryWindow>;

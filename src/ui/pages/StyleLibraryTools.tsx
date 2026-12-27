@@ -16,8 +16,8 @@ function saveLibrary(change: Partial<StyleShortcuts>) {
   illustTick.value++;
 }
 
-function GroupChoice({mobile, label, options, value, select}: {
-  mobile:boolean; label:string; options:GroupOption[]; value:string; select:(value:string)=>void;
+function GroupChoice({mobile, label, options, value, select, triggerClass}: {
+  mobile:boolean; label:string; options:GroupOption[]; value:string; select:(value:string)=>void; triggerClass?:string;
 }) {
   const [open,setOpen] = useState(false);
   const [query,setQuery] = useState('');
@@ -26,9 +26,9 @@ function GroupChoice({mobile, label, options, value, select}: {
   const active = options.find(o=>o.value===value);
   const filtered = open ? options.filter(o=>o.label.toLowerCase().includes(query.trim().toLowerCase())) : [];
   return <>
-    <button type="button" data-stn-part="filter" class={mobile?'sp-im-btn':'stm-rsp-grp-trigger'}
+    <button type="button" data-stn-part="filter" class={triggerClass ?? (mobile?'sp-im-btn':'stm-rsp-grp-trigger')}
       aria-label={label+' · '+(active?.label ?? '请选择')} aria-haspopup="dialog" aria-expanded={open} onClick={()=>setOpen(true)}>
-      <span class="stn-ellipsis">{active?.label ?? label} ▾</span>
+      <span class={triggerClass ? undefined : 'stn-ellipsis'}>{active?.label ?? label}</span> ▾
     </button>
     {open && (mobile ? <IllustMobileSheet title={label} onClose={close}>
       <SearchField class="sp-im-input" type="search" aria-label="搜索分组" placeholder="搜索分组…" value={query}
@@ -43,35 +43,43 @@ function GroupChoice({mobile, label, options, value, select}: {
   </>;
 }
 
-// 两端复用画风库原有的来源、标签与搜索结果。排序只作用于展示，不改变默认画风。
-export function useStyleLibrary(source: StylePreset[], mobile: boolean, query: string, matchesSource: (style: StylePreset) => boolean) {
+// 画风库和随机候选各自保留筛选状态，分组归属只从画风库读取。
+export function useStyleGroups(source: StylePreset[], mobile: boolean, query: string, triggerClass?:string) {
   const [filter, setFilter] = useState('');
-  const [version, setVersion] = useState('');
-  const models = styleModelChoices(source);
-  const model = models.some(([key]) => key === version) ? version : '';
-  const [open, setOpen] = useState(false);
-  const prefs = settings().styleShortcuts ?? { favorites: [], recent: [] };
-  const groups = prefs.groups ?? [];
+  const groups = settings().styleShortcuts?.groups ?? [];
   const membership = styleMembership(groups);
-  const items = source.filter(p => matchesSource(p) && (!model || (styleModelVersion(p) || '-') === model)
-    && matchStylePreset(p, query, membership.get(p.id)));
+  const items = source.filter(p => matchStylePreset(p, query, membership.get(p.id)));
   const current = groups.some(g => 'g:' + g.name === filter) || filter === '-' ? filter : '';
   const counts = new Map<string,number>();
   for (const p of items) {
     const name = membership.get(p.id) ?? '';
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  const shown = sortStyles(current ? items.filter(p => current === '-' ? !membership.has(p.id)
-    : membership.get(p.id) === current.slice(2)) : items, prefs);
+  const shown = current ? items.filter(p => current === '-' ? !membership.has(p.id)
+    : membership.get(p.id) === current.slice(2)) : items;
+  const picker = <GroupChoice mobile={mobile} label="画风分组" triggerClass={triggerClass} value={current} select={setFilter} options={[
+    {value:'',label:'全部分组',count:items.length}, {value:'-',label:'未分组',count:counts.get('') ?? 0},
+    ...groups.map(g=>({value:'g:'+g.name,label:g.name,count:counts.get(g.name) ?? 0})),
+  ]}/>;
+  return { shown, picker, groups, current, setFilter };
+}
+
+export function useStyleLibrary(source: StylePreset[], mobile: boolean, query: string, matchesSource: (style: StylePreset) => boolean) {
+  const [version, setVersion] = useState('');
+  const models = styleModelChoices(source);
+  const model = models.some(([key]) => key === version) ? version : '';
+  const [open, setOpen] = useState(false);
+  const prefs = settings().styleShortcuts ?? { favorites: [], recent: [] };
+  const filtered = useStyleGroups(source.filter(p => matchesSource(p)
+    && (!model || (styleModelVersion(p) || '-') === model)), mobile, query);
+  const { groups, current, setFilter, picker } = filtered;
+  const shown = sortStyles(filtered.shown, prefs);
   const select = mobile ? 'sp-im-input' : 'text_pole stn-select';
   const toolbar = <>
     {models.length > 0 && <SegmentChoices label="画风模型版本" options={models} value={model} onSelect={setVersion} />}
     <div data-stn-part="tools" class={mobile ? 'sp-im-row' : 'stm-style-toolbar'}>
       <div class={mobile ? 'sp-im-grid' : 'stm-style-toolbar'} style={{flex:1,minWidth:0}}>
-        <GroupChoice mobile={mobile} label="画风分组" value={current} select={setFilter} options={[
-          {value:'',label:'全部分组',count:items.length}, {value:'-',label:'未分组',count:counts.get('') ?? 0},
-          ...groups.map(g=>({value:'g:'+g.name,label:g.name,count:counts.get(g.name) ?? 0})),
-        ]}/>
+        {picker}
         <select data-stn-part="field" class={select} aria-label="画风排序" value={prefs.order ?? 'original'}
           onChange={e=>saveLibrary({order:e.currentTarget.value as StyleOrder})}>
           {Object.entries(styleOrders).map(([key,label])=><option key={key} value={key}>{label}</option>)}

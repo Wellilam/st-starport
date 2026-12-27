@@ -7,7 +7,7 @@ import {
   starMemStatusText, triggerManualStarMemAccountLatest, retryPendingStarMemGaps, installStarMemRuntime,
   loadCurrentChatStarMemArchive, saveActiveStarMemArchive, resetCurrentStarMemArchive, mutateActiveStarMemArchive,
   importCurrentStarMemJsonText, memoryVersions, rollbackCurrentStarMemFloor, computeCurrentStarMemPreview,
-  previewMemoryReview, commitMemoryReview, reviewSessions, starMemoryVersion, resolveMemoryMerge, pendingMerge, commitRestoredSources,
+  previewMemoryReview, commitMemoryReview, undoMemoryRepair, reviewSessions, starMemoryVersion, resolveMemoryMerge, pendingMerge, commitRestoredSources,
 } from './engine';
 
 vi.mock('../studio/idb', () => ({ idbSet: vi.fn(async () => {}), idbGet: vi.fn(async () => undefined), idbDel: vi.fn(async () => {}) }));
@@ -98,6 +98,82 @@ it('切卡后排队的清空不能作用于新角色', async () => {
 
 const reviewRequest = {keyword:'',instruction:'',batchSize:0};
 const factChange = {key:'know:k',after:'信在车站',reason:'本人看过信封',evidence:2,quote:'消息2'};
+
+it('旧档修复先备份再提交，能撤销本次操作，拒绝再次撤销或覆盖新进度',async()=>{
+  const {host}=setup(5,0,()=>JSON.stringify({changes:[{...factChange,key:'ms:m',action:'已取消',after:''}]}));
+  current().lastRecordedFloor=4;
+  current().stage.milestones=[{id:'m',event:'寄信',date:'明天'}];
+  const review=await previewMemoryReview({...reviewRequest,repair:true});
+  expect(idbSet).not.toHaveBeenCalled();
+  const chosen=new Set(['ms:m']);
+  const {revision:updated}=await commitMemoryReview(review,chosen);
+  expect(vi.mocked(idbSet).mock.calls[0]![1]).toMatchObject([{label:'按原文修复旧档前',
+    archive:{stage:{milestones:[{event:'寄信'}]}}}]);
+  expect(current().stage.milestones).toHaveLength(0);
+  expect(current().revision).toBe(updated);
+  host.chat[2]!.mes='换了回复';
+  await expect(undoMemoryRepair(review,updated)).rejects.toThrow('已更新');
+  host.chat[2]!.mes='消息2';
+  await undoMemoryRepair(review,updated);
+  expect(current().stage.milestones).toEqual([{id:'m',event:'寄信',date:'明天'}]);
+  expect(current().stage.milestoneHistory).toBeUndefined();
+  expect(current().lastRecordedFloor).toBe(4);
+  expect(current().revision).not.toBe(updated);
+  await expect(undoMemoryRepair(review,updated)).rejects.toThrow('新进度');
+  await expect(commitMemoryReview(review,chosen)).rejects.toThrow('已更新');
+});
+
+it('旧档修复拒绝未合并的云档和变化的原文，备份失败不动原档',async()=>{
+  setup(5,0,()=>JSON.stringify({changes:[factChange]}));
+  current().knowing=[{id:'k',holder:'小雨',fact:'信在家',certainty:'确知',source:'亲眼',floor:2}];
+  const source=current();
+  const request={...reviewRequest,repair:true};
+  const review=await previewMemoryReview(request);
+  const chosen=new Set(['know:k']);
+  pendingMerge.value={remote:normalizeStarMemArchive(source)};
+  try {
+    expect(()=>previewMemoryReview(request)).toThrow('核对云端');
+    await expect(commitMemoryReview(review,chosen)).rejects.toThrow('核对云端');
+  } finally {pendingMerge.value=null}
+  await expect(commitMemoryReview({...review,session:{...review.session,history:0}},chosen)).rejects.toThrow('过滤规则');
+  expect(idbSet).not.toHaveBeenCalled();
+  vi.mocked(idbSet).mockRejectedValueOnce(new Error('无法备份'));
+  await expect(commitMemoryReview(review,chosen)).rejects.toThrow('无法备份');
+  expect(current()).toBe(source);
+  expect(current().knowing[0]!.fact).toBe('信在家');
+});
+
+it('旧档修复本机落盘后上传失败仍可撤销，云端冲突时撤销不再上传',async()=>{
+  setup(5,0,()=>JSON.stringify({changes:[factChange]}));
+  current().knowing=[{id:'k',holder:'小雨',fact:'信在家',certainty:'确知',source:'亲眼',floor:2}];
+  const review=await previewMemoryReview({...reviewRequest,repair:true});
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null,{status:503}));
+  const {revision,syncError}=await commitMemoryReview(review,new Set(['know:k']));
+  expect(syncError).toContain('上传失败');
+  expect(current().revision).toBe(revision);
+  expect(current().knowing[0]!.fact).toBe('信在车站');
+  pendingMerge.value={remote:normalizeStarMemArchive(current())};
+  try {
+    vi.mocked(fetch).mockClear();
+    const undone=await undoMemoryRepair(review,revision);
+    expect(undone.syncError).toContain('仅保存到本机');
+    expect(current().knowing[0]!.fact).toBe('信在家');
+    expect(pendingMerge.value).not.toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {pendingMerge.value=null}
+});
+
+it('本机时光机恢复的同聊天备份保留旧事件原样，外部导入仍执行迁移',async()=>{
+  setup(5);
+  const a=normalizeStarMemArchive(current());
+  a.timeline=[{id:'old',floor:1,time:'',location:'',present:['小雨'],summary:'交接钥匙。',cause:'',
+    effect:'开始值班。 楼层：#3~#4 时间：01-03 09:00 地点：码头 在场：小雨、小林 事件：两人一起等船。 因：船迟到。 果：继续等。'}];
+  expect(await importCurrentStarMemJsonText(JSON.stringify({...a,chatKey:'other'}),'version')).toBe(false);
+  expect(await importCurrentStarMemJsonText(JSON.stringify(a),'version')).toBe(true);
+  expect(current().timeline).toEqual(a.timeline);
+  expect(await importCurrentStarMemJsonText(JSON.stringify(a))).toBe(true);
+  expect(current().timeline).toHaveLength(2);
+});
 
 it('画像重塑分批回读，保留锁定亲历、别名和其他人物，预览不写档',async()=>{
   const replies = [

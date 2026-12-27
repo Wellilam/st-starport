@@ -1,9 +1,11 @@
-import type { ReviewCalls } from './starMemSchemas';
+import type { ReviewCalls, RepairProposal } from './starMemSchemas';
+import { checkRepairDuplicate, planRepair, repairFields, reviewRepairs } from './starMemRepair';
 import { estimateTokens } from './text';
 import { inspectMemory } from './starMemCare';
 import { profileLocked, rebuildStarMemFrozenBlock, type ChatFloorLite, type StarMemArchive } from './starmem';
 
 export interface ReviewRequest {
+  repair?: boolean;
   persist?:boolean;
   allPeople?:boolean;
   nativeTools?:boolean;
@@ -17,7 +19,7 @@ export interface ReviewRequest {
   searches?: number;
 }
 
-interface ReviewTarget {
+export interface ReviewTarget {
   key: string;
   label: string;
   before: string;
@@ -25,6 +27,7 @@ interface ReviewTarget {
 }
 
 export interface MemoryChange extends ReviewTarget {
+  repair?: RepairProposal;
   person?:string;
   field?:string;
   after: string;
@@ -40,6 +43,7 @@ const profileLabels = {
 };
 
 export function reviewTargets(archive: StarMemArchive, request: ReviewRequest): ReviewTarget[] {
+  if (request.repair) return Array.from(repairFields(archive).values(),field=>field.target);
   if (request.person) {
     const rec = archive.characters[request.person];
     if (!rec || rec.locked) throw new Error('人物不存在或已锁定，无法重塑。');
@@ -72,17 +76,25 @@ export const reviewTools=[
 }}}));
 
 export type ReviewTurn={role:'assistant'|'tool';content:string|null;tool_call_id?:string;tool_calls?:ReviewCalls};
-export interface ReviewCheckpoint {personIndex:number;offset:number;changes:MemoryChange[]}
-interface ReviewRun {
+export interface ReviewCheckpoint {
+  personIndex:number; offset:number; changes:MemoryChange[];
+  failed?:{start:number;end:number;message:string}[];
+  withdrawn?:[string,number][];
+}
+export interface ReviewRun {
   resume?:ReviewCheckpoint;
   save?:(point:ReviewCheckpoint)=>Promise<void>;
 }
 
+export type ReviewAsk = (system:string, input:string, current:number, total:number, round:number,
+  turns:ReviewTurn[], allowTools:boolean)=>Promise<string>;
+
 export async function reviewMemory(
   archive: StarMemArchive, request: ReviewRequest, history: ChatFloorLite[],
-  ask: (system: string, input: string, current: number, total: number, round: number, turns:ReviewTurn[], allowTools:boolean) => Promise<string>,
+  ask: ReviewAsk,
   run:ReviewRun={},
 ): Promise<MemoryChange[]> {
+  if(request.repair && (request.person || request.allPeople)) throw new Error('旧档修复和重塑画像请分别进行。');
   if(request.allPeople) {
     const names=Object.values(archive.characters).filter(c=>!c.locked && reviewTargets(archive,{...request,person:c.name}).length).map(c=>c.name);
     if(!names.length) throw new Error('没有可重塑的人物。');
@@ -102,6 +114,7 @@ export async function reviewMemory(
     }
     return done;
   }
+  if (request.repair) return reviewRepairs(archive,request,history,ask,run);
   const targets = reviewTargets(archive, request);
   if (!targets.length) throw new Error('没有匹配的可修改条目。请换个关键词或检查锁定状态。');
   const person = request.person && archive.characters[request.person];
@@ -203,9 +216,32 @@ export async function reviewMemory(
 }
 
 // 只接受本次预览中的字段。传入独立副本，整批检查通过才由调用方保存。
-export function applyMemoryChanges(archive: StarMemArchive, person: string | undefined, changes: MemoryChange[]) {
+export function applyMemoryChanges(archive: StarMemArchive, person: string | undefined, changes: MemoryChange[], history?:ChatFloorLite[]) {
+  const fields = history && repairFields(archive);
+  const sources = history && new Map(history.filter(f=>!f.omitted && !f.isSystem).map(f=>[f.floor,f]));
+  if (fields) for (const c of changes) if (c.duplicateOf) {
+    checkRepairDuplicate(archive,c.key,c.duplicateOf,c.evidence);
+    if (changes.some(other=>other!==c && [c.key,c.duplicateOf].includes(other.key.replace(/^(cause|effect):/,'tl:')))) {
+      throw new Error('同一条记录不能同时去重和修订，请分开核对。');
+    }
+  }
   let timelineChanged = false;
   for (const c of changes) {
+    if (fields) {
+      const field=fields.get(c.key);
+      const f=sources!.get(c.evidence);
+      if (!field || field.target.before!==c.before || field.target.label!==c.label || !f?.text.includes(c.quote)) {
+        throw new Error('修复前条目、锁定状态或原文已变化，请重新核对。');
+      }
+      if (!c.duplicateOf) {
+        if (!c.repair || c.repair.evidence!==c.evidence || c.repair.quote!==c.quote) throw new Error('修复依据不一致。');
+        const {change,write}=planRepair(field,c.repair,f);
+        if (change.after!==c.after) throw new Error('修复建议已变化，请重新核对。');
+        write();
+        if (/^(tl|ch|cause|effect):/.test(c.key)) timelineChanged=true;
+        continue;
+      }
+    } else if (c.repair) throw new Error('应用旧档修复需要重新核对原文。');
     if(c.person && c.field) {
       applyMemoryChanges(archive,c.person,[{...c,key:c.field,person:undefined,field:undefined}]);
       continue;
