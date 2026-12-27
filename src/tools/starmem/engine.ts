@@ -1,4 +1,5 @@
 import { coveredRecall } from './outgoingCoverage';
+import { moduleEnabled } from '../modules';
 import { chatOption } from '../chatFeatures';
 import { fetchDirectApi } from '../../core/tavernProxyAuth';
 import { planMemoryLayout, type PlacedMemory } from '../../core/starmemPlacement';
@@ -444,6 +445,7 @@ export function setCardStarMemPolicy(cardAvatar: string, policy: StarMemCardPoli
 }
 
 export function isStarMemActiveNow(): boolean {
+  if (!moduleEnabled('memory')) return false;
   const cfg = getStarMemConfig();
   const c = ctx();
   if (!c?.getCurrentChatId?.()) return false;
@@ -5252,8 +5254,8 @@ export function installStarMemRuntime(): void {
   installPromptReplay(es, et, () => {
     const host = ctx();
     const prefs = peekSettings();
-    const cfg = normalizeStarMemConfig(prefs.starMem);
-    const active = cfg.recordEngine === 'classic-summary' && host.getCurrentChatId?.()
+    const cfg = moduleEnabled('memory') ? normalizeStarMemConfig(prefs.starMem) : undefined;
+    const active = cfg?.recordEngine === 'classic-summary' && host.getCurrentChatId?.()
       && isStarMemEffectiveForCard(cfg, currentCharacter()?.avatar ?? (host.groupId ? `group:${host.groupId}` : null));
     return {
       history: Array.isArray(host.chat) ? host.chat : undefined,
@@ -5267,6 +5269,8 @@ export function installStarMemRuntime(): void {
     };
   });
 
+  // 思考块回放与星忆共享上面的宿主钩子，单独关闭星忆时保留回放。
+  if (!moduleEnabled('memory')) return;
   registerStarMemMacros(c);
 
   // 暴露轻量只读公共桥接 API，方便卡片状态栏或其他脚本按需读取星忆舞台与纪要（不对外暴露无鉴权写接口）

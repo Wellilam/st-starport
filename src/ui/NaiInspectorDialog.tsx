@@ -39,6 +39,42 @@ import { Tag, Toggle } from './common';
 import { IllustMobileSheet } from './IllustMobileSheet';
 import { useStudioMobile } from './useStudioMobile';
 import { TitleBar } from './TitleBar';
+import { imageVibeFile } from '../core/imageVibes';
+import { importNaiv4vibeFiles } from '../tools/illust/vibeRuntime';
+import { saveFiles } from '../st/saveFile';
+
+function ImageVibes() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const data = naiInspectorState.value.vibes;
+  if (!data || (!data.rows.length && !data.problem)) return null;
+  const count = data.rows.filter(r => r.payload).length;
+  const importVibes = async () => {
+    setBusy(true);
+    try {
+      const r = await importNaiv4vibeFiles([imageVibeFile(data.rows)], () => { illustTick.value++; });
+      setResult(`已导入并启用 ${r.imported} 条，跳过重复 ${r.skippedDuplicates} 条。`);
+    } catch (error) {
+      setResult('导入失败，' + (error as Error).message);
+    } finally { setBusy(false); }
+  };
+  return <section data-stn-part="card" class="sp-im-card stm-image-vibes" style={{overflowWrap:'anywhere'}}>
+    <b>Vibe 氛围参考{data.rows.length ? ' · ' + data.rows.length : ''}</b>
+    {data.rows.map((r, i) => <div key={i}>
+      <div>{r.name}</div>
+      <small class="stn-muted">{[r.kind, r.strength != null && '强度 ' + r.strength, r.info != null && '提取度 ' + r.info].filter(Boolean).join(' · ')}</small>
+    </div>)}
+    {data.problem && <small role="status">{data.problem}</small>}
+    {count < data.rows.length && <small>标为「仅参数」的参考没有可用原图或编码，无法还原。</small>}
+    {count > 0 && <div class="stn-btn-row" style={{flexWrap:'wrap'}}>
+      <button data-stn-intent="import" class="stn-btn stn-btn-small stn-btn-primary" type="button" disabled={busy} onClick={importVibes}>
+        {busy ? '正在导入…' : '导入并启用 ' + count + ' 条'}
+      </button>
+      <button data-stn-intent="export" type="button" class="stn-btn stn-btn-small" onClick={() => void saveFiles([imageVibeFile(data.rows)])}>导出 Vibe</button>
+    </div>}
+    {result && <small role="status">{result}</small>}
+  </section>;
+}
 
 function suggestPresetName(prefixTags: string, fileName: string): string {
   for (const t of tokenizeNaiTags(prefixTags)) {
@@ -616,6 +652,7 @@ export function NaiInspectorDialog() {
               onClick={()=>{setStrip(id==='strip');if (id!=='strip') setTab(id);}}>{label}</button>)}
         </div>
       </div>
+      {ready && meta && shownTab!=='strip' && <ImageVibes key={st.previewUrl} />}
       {ready && meta && shownTab==='params' && <div data-stn-part="card" class="sp-im-card">
         <div class="sp-im-grid" style={{gridTemplateColumns:'repeat(3,minmax(0,1fr))'}}>
           {[['Steps',meta.steps],['CFG',meta.cfgScale],['Seed',meta.seed?.toString().slice(-5)]].map(([key,value])=>
@@ -753,6 +790,7 @@ export function NaiInspectorDialog() {
           {/* 解析成功后的三大落地操作面板 */}
           {!st.loading && meta && (
             <>
+              <ImageVibes key={st.previewUrl} />
               <div class="stn-header-tabs stm-nai-tabs">
                 <div data-stn-part="segments" class="stn-tabs" role="tablist">
                   <button type="button" role="tab" aria-selected={tab === 'style'} class={tab === 'style' ? 'active' : ''} onClick={() => setTab('style')}>

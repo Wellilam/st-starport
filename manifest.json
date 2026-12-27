@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.2.js",
-  "css": "dist/style-3.8.2.css",
+  "js": "dist/entry-3.8.3.js",
+  "css": "dist/style-3.8.3.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.2",
+  "version": "3.8.3",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星忆新增「档案管理 → 按原文修复旧档」。可核对改过的约定、人物状态和关系来源，逐条看原句再应用，支持撤销。星绘「随机画师串」可按分组筛选、整组选取，搜索后只选中匹配项。"
+  "stn_whats_new": "角色世界书可搜索，角色卡可分版本开局或续聊，星绘支持 ZIP 导入和原图提取 Vibe、按原词整楼重画，原生布局补齐选段工具，常规设置新增模块开关，收藏提示标明入口。"
 }

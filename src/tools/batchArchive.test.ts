@@ -14,6 +14,13 @@ it('round trips individually named Chinese presets and avoids collisions',async(
   expect(files.map(f=>f.name)).toEqual(['星港.json','A.json','a-2.json']);
   expect(await Promise.all(files.map(async f=>JSON.parse(await f.text()).prompts[0]))).toEqual(['星港','A','a']);
 });
+it('reads nested Vibe files, bundles and JSON while skipping previews',async()=>{
+  const paths=['参考/蓝.naiv4vibe','参考/组合.naiv4vibebundle','A.JSON','预览.png','说明.txt'];
+  const zip=buildZipArchive(paths.map(path=>({path,data:new TextEncoder().encode(path)})));
+  const files=await expandArchives([new File([zip as BlobPart],'参考.zip')],/\.(naiv4vibe(?:bundle)?|json)$/i);
+  expect(files.map(f=>f.name)).toEqual(['蓝.naiv4vibe','组合.naiv4vibebundle','A.JSON']);
+  expect(await Promise.all(files.map(f=>f.text()))).toEqual(paths.slice(0,3));
+});
 it('rejects bad checksums and oversized declared output',async()=>{
   const b=buildZipArchive([{path:'a.json',data:new Uint8Array([1])}]);
   b[36]=2;

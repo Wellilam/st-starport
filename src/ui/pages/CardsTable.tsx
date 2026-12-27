@@ -1,4 +1,6 @@
+import { moduleEnabled } from '../../tools/modules';
 import { watchCompactViewport } from '../../core/paperViewport';
+import { openCardVersions } from '../CardVersions';
 import { CardMessageCount, useCardRanking, type RankCell } from './CardChatStats';
 import { SearchBox, SearchField, searchHandlesEscape } from '../SearchField';
 import { createPortal, memo } from 'preact/compat';
@@ -16,7 +18,7 @@ import { cardLookTick, globalLookLabel, isBuiltInLookTag, lookLabel, STN_LOOK } 
 import { getCompatStorage } from '../../core/legacyCompat';
 import { envReport } from '../../tools/env/env';
 import { currentModel, modelLabel, modelsApply, sameModel, stModelList, type ModelChoice } from '../../tools/model';
-import { askText, APP_NAME, ctx, currentCharacter, toast, type Any, type EnvProfile } from '../../st/st';
+import { askText, APP_NAME, ctx, currentCharacter, settings, toast, type Any, type EnvProfile } from '../../st/st';
 import { undoable } from '../undo';
 import { importIntoFolder, openImport } from '../quickImport';
 import { personaDesc, personaIds, personaLabel, personaName, personaThumb, personaTitle, switchUserAvatarSafely } from '../../st/personas';
@@ -35,6 +37,7 @@ const SHOW = 3;
 
 interface Row {
   avatar: string;
+  versionLabel?: string;
   name: string;
   isCurrent: boolean;
   folders: string[];
@@ -76,6 +79,7 @@ function buildPersonasByCardMap(): Map<string, { id: string; name: string }[]> {
 }
 
 function buildRows(): Row[] {
+  const records = settings().cards;
   const presets = new Set(presetNames());
   const api = presetApi();
   const cur = currentCharacter()?.avatar;
@@ -99,7 +103,8 @@ function buildRows(): Row[] {
       avatar,
       name,
       folders,
-      searchTerms: [name, ...folders].map(searchKey),
+      versionLabel: records[avatar]?.variant?.label,
+      searchTerms: [name, records[avatar]?.variant?.label ?? '', ...folders].map(searchKey),
       worldCount: Object.keys(p?.worlds ?? {}).length,
       regexCount: Object.keys(p?.regex ?? {}).length,
       isCurrent: avatar === cur,
@@ -286,7 +291,8 @@ function RowMenu({ r, children }: { r: Row; children?: preact.ComponentChildren 
   return (
     <MoreMenu title={r.name} img={thumbnailUrl(r.avatar)} items={[
       { icon: 'fa-id-card', text: '打开角色档案', onClick: () => openDetail({ kind: 'card', avatar: r.avatar }, GLOBAL_TAB_LABELS.cards) },
-      { icon: 'fa-feather-pointed', text: '在星撰中编辑', onClick: () => openStarWriter(r.avatar) },
+      { icon: 'fa-layer-group', text: '角色版本', onClick: () => openCardVersions(r.avatar) },
+      ...(moduleEnabled('writer') ? [{ icon: 'fa-feather-pointed', text: '在星撰中编辑', onClick: () => openStarWriter(r.avatar) }] : []),
       { icon: 'fa-book-open', text: '角色世界书', onClick: () => openDetail({ kind: 'card', avatar: r.avatar }, GLOBAL_TAB_LABELS.cards, '世界书') },
       ...(r.has ? [{ icon: 'fa-rotate-left', text: '清除专用设置', danger: true, onClick: () => { void unbindAll(r); } }] : []),
     ]}>{children}</MoreMenu>
@@ -601,7 +607,7 @@ const MobileCard = memo(function MobileCard({ row: r, onOpen }: { row: Row; onOp
     <CardAvatar row={r} />
     <span class="stn-ct-card-text">
       <span class="stn-ct-card-title">
-        <b title={r.name}>{r.name}</b>
+        <b title={r.name}>{r.name}{r.versionLabel && ' · ' + r.versionLabel}</b>
         {r.isCurrent && <span class="stn-ct-card-tag current">正在聊</span>}
         {r.folders.slice(0, 2).map((folder) => <span class="stn-ct-card-tag" key={folder}>{folder}</span>)}
       </span>
@@ -624,7 +630,7 @@ function Who({ r }: { r: Row }) {
       <span class="stn-ct-who">
         <img class="stn-ct-avatar" src={thumbnailUrl(r.avatar)} alt="" loading="lazy" />
         <span class="stn-ct-who-t">
-          <span class="stn-ct-name">{r.name}</span>
+          <span class="stn-ct-name">{r.name}{r.versionLabel && ' · ' + r.versionLabel}</span>
           {r.isCurrent && <Tag tone="accent">正在聊</Tag>}
           {r.folders.map((f) => <Tag key={f}>{f}</Tag>)}
         </span>

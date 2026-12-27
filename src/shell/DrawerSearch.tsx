@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { batch, signal } from '@preact/signals';
 import { BookTitles, createMatcher, entries, labels, mergeScores, readBooks, rowKey, detailIndex, type DetailResult, type Hit, type Kind, type RowTarget } from '../core/drawerSearch';
 import { FEATURE_SHORTCUTS } from '../core/globalSearch';
+import { moduleEnabled } from '../tools/modules';
 import { ctx, loaded, settings, toast, type Any } from '../st/st';
 import { allCharacters, archiveVersion, currentPresetName, globalRegexScripts, installedExtensions, presetNames, switchPreset, worldNames, readPresetBodies } from '../tools/cards/cards';
 import { thTick } from '../tools/scripts/th';
@@ -36,8 +37,12 @@ function readNames(): Hit[] {
   for (const name of worldNames()) out.push({ kind: 'world', id: name, title: name });
   for (const p of installedExtensions()) out.push({ kind: 'plugins', id: p.id, title: p.name, alias: p.id, note: p.id,
     row: { tab: 'plugins', scope: 'global', owner: '', label: p.name, id: p.id } });
-  for (const tab of GLOBAL_TABS) out.push({ kind: 'feature', title: GLOBAL_TAB_LABELS[tab], id: tab, tab });
-  for (const s of FEATURE_SHORTCUTS) out.push({ kind: 'feature', title: s.title, id: s.id, note: s.parent, alias: s.keywords, shortcut: s.id });
+  for (const tab of GLOBAL_TABS.filter(moduleEnabled)) out.push({ kind: 'feature', title: GLOBAL_TAB_LABELS[tab], id: tab, tab });
+  for (const s of FEATURE_SHORTCUTS) {
+    if (moduleEnabled(searchModule('shortcut', undefined, s.id))) {
+      out.push({ kind: 'feature', title: s.title, id: s.id, note: s.parent, alias: s.keywords, shortcut: s.id });
+    }
+  }
   return out;
 }
 

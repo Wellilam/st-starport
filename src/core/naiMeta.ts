@@ -106,6 +106,7 @@ function decodeTextSmart(bytes: Uint8Array): string {
 // ------------------------------------------------ 1. PNG 文本块与 WebP EXIF 解析 ---
 
 const PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+export const vibeChunkKey = /^(?:novelai_vibe.*|naiv\d*vibe(?:bundle)?|vibe_encoding.*|naidata|nai[vd]|vibes?|reference_encodings|reference_encoding_multiple)(?:#\d+)?$/i;
 
 export function isPngBytes(bytes: Uint8Array): boolean {
   return bytes.length >= 8 && PNG_SIG.every((b, i) => bytes[i] === b);
@@ -129,6 +130,10 @@ export async function readPngMetadataChunks(bytes: Uint8Array): Promise<{
 }> {
   if (!isPngBytes(bytes)) return { chunks: {} };
   const chunks: Record<string, string> = {};
+  // 同一张图可以有多块同名 Vibe。保留各块顺序，其他字段沿用原覆盖语义。
+  const put = (key: string, value: string) => {
+    chunks[vibeChunkKey.test(key) && key in chunks ? key + '#' + p : key] = value;
+  };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let width: number | undefined;
   let height: number | undefined;
@@ -144,12 +149,14 @@ export async function readPngMetadataChunks(bytes: Uint8Array): Promise<{
     if (type === 'IHDR' && len >= 8) {
       width = view.getUint32(start, false);
       height = view.getUint32(start + 4, false);
+    } else if (/^nai[vd]$/i.test(type)) {
+      put(type, utf8Decoder.decode(bytes.subarray(start, end)));
     } else if (type === 'tEXt') {
       let z = start;
       while (z < end && bytes[z] !== 0) z++;
       const key = latin1Decoder.decode(bytes.subarray(start, z));
       if (key && z < end) {
-        chunks[key] = decodeTextSmart(bytes.subarray(z + 1, end));
+        put(key, decodeTextSmart(bytes.subarray(z + 1, end)));
       }
     } else if (type === 'zTXt') {
       let z = start;
@@ -160,11 +167,11 @@ export async function readPngMetadataChunks(bytes: Uint8Array): Promise<{
         const compSlice = bytes.subarray(z + 2, end);
         try {
           const inflated = await decompressBytes(compSlice, 'deflate');
-          chunks[key] = utf8Decoder.decode(inflated);
+          put(key, utf8Decoder.decode(inflated));
         } catch {
           try {
             const inflatedRaw = await decompressBytes(compSlice, 'deflate-raw');
-            chunks[key] = utf8Decoder.decode(inflatedRaw);
+            put(key, utf8Decoder.decode(inflatedRaw));
           } catch { /* ignore corrupted zTXt */ }
         }
       }
@@ -187,15 +194,15 @@ export async function readPngMetadataChunks(bytes: Uint8Array): Promise<{
           if (compFlag === 1 && compMethod === 0) {
             try {
               const inflated = await decompressBytes(textSlice, 'deflate');
-              chunks[key] = utf8Decoder.decode(inflated);
+              put(key, utf8Decoder.decode(inflated));
             } catch {
               try {
                 const inflatedRaw = await decompressBytes(textSlice, 'deflate-raw');
-                chunks[key] = utf8Decoder.decode(inflatedRaw);
+                put(key, utf8Decoder.decode(inflatedRaw));
               } catch { /* ignore corrupted iTXt */ }
             }
           } else {
-            chunks[key] = utf8Decoder.decode(textSlice);
+            put(key, utf8Decoder.decode(textSlice));
           }
         }
       }
@@ -230,10 +237,11 @@ export function readWebpMetadataChunks(bytes: Uint8Array): Record<string, string
         const candidate = text.slice(idx, last + 1);
         try {
           const obj = JSON.parse(candidate) as Record<string, unknown>;
-          if (typeof obj.Comment === 'string' || typeof obj.Description === 'string' || 'v4_prompt' in obj || 'uc' in obj) {
+          if (typeof obj.Comment === 'string' || typeof obj.Description === 'string' || 'v4_prompt' in obj || 'uc' in obj || Object.keys(obj).some(k => vibeChunkKey.test(k))) {
             if (typeof obj.Comment === 'string') {
               for (const [k, v] of Object.entries(obj)) {
                 if (typeof v === 'string') out[k] = v;
+                else if (vibeChunkKey.test(k)) out[k] = JSON.stringify(v);
               }
             } else {
               out.Software = 'NovelAI';
@@ -691,6 +699,10 @@ export function inferNaiModelFromMeta(sourceRaw: string | undefined, commentObj:
     return 'nai-diffusion-3';
   }
   if (commentObj) {
+    const explicit = String(commentObj.model_name || commentObj.model || '');
+    if (/^nai-diffusion-[345]/.test(explicit)) return explicit;
+    if ('v5_prompt' in commentObj) return 'nai-diffusion-5-full';
+    if ('v4_5_prompt' in commentObj || commentObj.model_hash === '4bde2a90') return 'nai-diffusion-4-5-full';
     const pv = Number(commentObj.params_version);
     if (pv === 4) return 'nai-diffusion-5-full';
     if ('v4_prompt' in commentObj) return 'nai-diffusion-4-5-full';
@@ -775,7 +787,9 @@ export function parseAiImageChunks(
     } catch { /* non-JSON Comment */ }
   }
 
-  const isNovelAi =
+  const hasVibe = Object.keys(chunks).some(k => vibeChunkKey.test(k)) ||
+    Object.keys(commentObj ?? {}).some(k => vibeChunkKey.test(k) || /^reference_(?:image|strength|information_extracted)(?:_multiple(?:_cached)?)?$/.test(k));
+  const isNovelAi = hasVibe ||
     String(chunks.Software ?? '').toLowerCase().includes('novelai') ||
     String(chunks.Source ?? '').toLowerCase().includes('novelai') ||
     Boolean(commentObj && ('v4_prompt' in commentObj || 'uc' in commentObj || 'noise_schedule' in commentObj));
@@ -867,7 +881,7 @@ export function parseAiImageChunks(
       }
     }
 
-    if (!basePrompt && !charPartitions.length) return null;
+    if (!basePrompt && !charPartitions.length && !hasVibe) return null;
 
     const fullPrompt = charPartitions.length > 0
       ? [basePrompt, ...charPartitions.map((c) => c.prompt)].filter(Boolean).join(', ')
@@ -1067,7 +1081,7 @@ export function parseAiAppearanceRefineResponse(rawReply: string): { subjectTag:
 
 // ------------------------------------------------ 4. 三层彻底去元数据与隐写水印抹除 ---
 
-const STRIPPABLE_PNG_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME']);
+const STRIPPABLE_PNG_CHUNKS = new Set(['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME', 'naiV', 'naiD', 'naiv', 'naid']);
 
 /**
  * 字节级剥离 PNG 文件中的 `tEXt`、`zTXt`、`iTXt`、`eXIf`、`tIME` 元数据块，保留完整图像块与色彩配置块。

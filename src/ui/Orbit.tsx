@@ -1,4 +1,5 @@
 import { OrbitWorld } from './OrbitWorld';
+import { moduleEnabled } from '../tools/modules';
 import { OrbitHosting } from './OrbitHosting';
 import { useEffect, useState } from 'preact/hooks';
 import { ctx } from '../st/st';
@@ -355,9 +356,9 @@ function OrbitFeedSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) =>
                 撤回上轮
               </button>
             )}
-            <button type="button" class="orb-foot-link" onClick={() => { requestedOrbitTimeline.value = 'all'; openStarMemory('archive'); }}>
+            {moduleEnabled('memory') && <button type="button" class="orb-foot-link" onClick={() => { requestedOrbitTimeline.value = 'all'; openStarMemory('archive'); }}>
               星忆时间树 ›
-            </button>
+            </button>}
           </div>
         </div>
       </section>
@@ -460,7 +461,7 @@ function OrbitFeedSection({ onSwitchTab }: { onSwitchTab: (t: OrbitStudioTab) =>
                   <button
                     type="button"
                     class="orb-link-btn"
-                    hidden={fact.lifecycle === 'candidate' || fact.id.endsWith('_inf')}
+                    hidden={!moduleEnabled('memory') || fact.lifecycle === 'candidate' || fact.id.endsWith('_inf')}
                     onClick={() => { requestedOrbitTimeline.value = 'orbit:' + fact.id; openStarMemory('archive'); }}
                   >时间树</button>
                   <button type="button" data-stn-action="text" class="orb-link-btn" hidden={!!fact.world}

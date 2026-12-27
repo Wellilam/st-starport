@@ -22,6 +22,7 @@ import { openDrawer } from '../shell/drawers';
 import { nativeDrawersOn } from '../shell/nativeMode';
 import { openGlobal, shellActive } from '../ui/views';
 import { interceptGenerationForOrbit } from './orbit';
+import { moduleEnabled } from './modules';
 import { interceptGenerationForStarMem, isStarMemActiveNow } from './starmem/engine';
 
 /** 正则之后到 Markdown 之后，思考块与古法摘要块先换成纯字母数字记号（零下划线，防止双占位符被 Markdown 误解析为 <em> 斜体） */
@@ -178,12 +179,12 @@ export function installThinkFold(): void {
       }
     }
     try {
-      await interceptGenerationForStarMem(chat, type);
+      if (moduleEnabled('memory')) await interceptGenerationForStarMem(chat, type);
     } catch (e) {
       console.warn('[StarNav] StarMem interceptor failed:', e);
     }
     try {
-      await interceptGenerationForOrbit(chat, type);
+      if (moduleEnabled('orbit')) await interceptGenerationForOrbit(chat, type);
     } catch (e) {
       console.warn('[StarNav] StarOrbit interceptor failed:', e);
     }
@@ -209,8 +210,8 @@ export function installThinkFold(): void {
     const activeStarMem = isStarMemActiveNow();
     if (!fold && !shellActive.peek() && !activeStarMem) return mes;
     let working = mes;
-    const smCfg = normalizeStarMemConfig(stored);
-    if (smCfg.recordEngine === 'classic-summary' && smCfg.classicFoldInChat && activeStarMem) {
+    const smCfg = moduleEnabled('memory') ? normalizeStarMemConfig(stored) : undefined;
+    if (smCfg?.recordEngine === 'classic-summary' && smCfg.classicFoldInChat && activeStarMem) {
       const spans = extractClassicSummaryBlocks(working, smCfg.classicSummaryTag).filter((s) => Boolean(s.content));
       if (spans.length > 0) {
         pendingClassicSummaries = spans.map((s) => s.content);
@@ -224,7 +225,7 @@ export function installThinkFold(): void {
     }
 
     const injectVisibleSjc = (bodyPart: string): string => {
-      if (!smCfg.storyClockShowInChat || (!shellActive.peek() && !activeStarMem)) return bodyPart;
+      if (!smCfg?.storyClockShowInChat || (!shellActive.peek() && !activeStarMem)) return bodyPart;
       const vis = extractVisibleStoryClockSpans(mes, bodyPart);
       if (!vis) return bodyPart;
       let nextBody = bodyPart;

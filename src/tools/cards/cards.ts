@@ -1067,7 +1067,10 @@ export function installCardsWatch(): void {
   if (c.eventTypes.CHARACTER_DELETED) {
     c.eventSource.on(c.eventTypes.CHARACTER_DELETED, (event: Any) => {
       const avatar = event?.character?.avatar;
-      if (typeof avatar !== 'string' || !settings().profiles[avatar]?.directorChoice) return;
+      if (typeof avatar !== 'string') return;
+      const record = settings().cards[avatar];
+      if (record?.variant) updateRecord(avatar, record.cardName, { variant: undefined });
+      if (!settings().profiles[avatar]?.directorChoice) return;
       setCardDirectorChoice(avatar, '');
       bump();
     });

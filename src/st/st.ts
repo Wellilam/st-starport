@@ -817,6 +817,8 @@ export interface StnSettings {
   wishEndpointUrl?: string;
   /** 星航台页签显示开关与自定义排序偏好 */
   globalTabPrefs?: GlobalTabPrefs;
+  disabledModules?: import('../tools/modules').ModuleId[];
+  orbitEnabledBeforeDisable?: boolean;
   /** 开启后保留三栏界面，但左栏与顶栏状态条入口改为唤出酒馆原版抽屉（默认 false，直达星航台） */
   useNativeStDrawers?: boolean;
   /** 聊天存档中文备注别名与分支置顶记录（键：`char:<avatar>::<chatId>` 或 `group:<id>::<chatId>`） */

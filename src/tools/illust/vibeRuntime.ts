@@ -825,9 +825,25 @@ export async function importNaiv4vibeFiles(
   let extractedStyles = 0;
   let lastBoundStyleId = '';
 
-  for (const file of Array.from(files)) {
+  const inputs = Array.from(files);
+  const expanded = inputs.some(f => /\.zip$/i.test(f.name))
+    ? await (await import('../batchArchive')).expandArchives(inputs, /\.(naiv4vibe(?:bundle)?|json)$/i)
+    : inputs;
+  const batches = [];
+  const rejected: string[] = [];
+  for (const file of expanded) {
     const text = await file.text();
-    const parsedList = parseNaiv4vibePayload(text, file.name);
+    try {
+      batches.push(parseNaiv4vibePayload(text, file.name));
+    } catch (error) {
+      rejected.push(file.name + '：' + (error as Error).message);
+    }
+  }
+  if (rejected.length) {
+    if (!batches.length) throw Error(rejected.join('\n'));
+    toast('warning', '已跳过无法导入的文件\n' + rejected.join('\n'));
+  }
+  for (const parsedList of batches) {
     for (let i = 0; i < parsedList.length; i++) {
       const p = parsedList[i];
       const fp = vibeFingerprint(p.encodings, p.image);

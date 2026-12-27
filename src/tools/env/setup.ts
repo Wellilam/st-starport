@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../modules';
 import { characterByAvatar } from '../../st/characterIndex';
 import { indexedBookOwners, invalidateExtraBooks } from '../cards/worldOwners';
 /**
@@ -192,11 +193,11 @@ export async function applyLive(changes: Record<string, unknown>, { inChatLoad =
     if (await withoutModelGuard(() => setModel(model))) done.push('model');
   }
   const illustTarget = changes.illustTarget as string | undefined;
-  if (illustTarget && illustTarget !== currentLiveIllustTarget()) {
+  if (moduleEnabled('illust') && illustTarget && illustTarget !== currentLiveIllustTarget()) {
     if (applyIllustTarget(illustTarget, true, { fromAutoApply: true })) done.push('illustTarget');
   }
   const ttsVoice = changes.ttsVoice as string | undefined;
-  if (ttsVoice && ttsVoice !== currentLiveTtsVoiceId()) {
+  if (moduleEnabled('voice') && ttsVoice && ttsVoice !== currentLiveTtsVoiceId()) {
     if (applyTtsVoiceTarget(ttsVoice, true, { fromAutoApply: true })) done.push('ttsVoice');
   }
   const wardrobeSnap = changes.wardrobeSnap as string | undefined;
@@ -554,7 +555,7 @@ export function attachedBooks(avatar: string): string[] {
 }
 
 /** 改这张卡的附加世界书：用酒馆自己的函数（老版本酒馆没有时，照它的写法改）。 */
-function setAttached(avatar: string, books: string[]): void {
+export function setAttached(avatar: string, books: string[]): void {
   const file = charaFileName(avatar);
   const next = [...new Set(books.filter(Boolean))];
   const wi = loaded.worldInfo;

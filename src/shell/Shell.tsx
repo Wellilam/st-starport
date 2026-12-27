@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../tools/modules';
 import { watchCompactViewport, compactViewport } from '../core/paperViewport';
 import { pet } from '../look/paperCompanion';
 import { paperLayout } from '../look/paperLayout';
@@ -595,7 +596,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
       </div>
 
       <div class="stm-ext-pill-strip" aria-label="快捷直达与第三方顶栏扩展">
-        <button
+        {moduleEnabled('writer') && <button
           key={WRITER_NAME} data-side-name={WRITER_NAME}
           type="button"
           class={`stm-ext-mini-pill ${writerSoloOpen ? 'active' : ''}`}
@@ -604,8 +605,8 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
         >
           <i class="fa-solid fa-feather-pointed fa-fw" aria-hidden="true" />
           <span>{WRITER_NAME}</span>
-        </button>
-        <button
+        </button>}
+        {moduleEnabled('illust') && <button
           key={ILLUSTRATION_NAME} data-side-name={ILLUSTRATION_NAME}
           type="button"
           class={`stm-ext-mini-pill ${paintSoloOpen ? 'active' : ''}`}
@@ -614,8 +615,8 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
         >
           <i class="fa-solid fa-wand-magic-sparkles fa-fw" aria-hidden="true" />
           <span>{ILLUSTRATION_NAME}</span>
-        </button>
-        <button
+        </button>}
+        {moduleEnabled('voice') && <button
           key="星声" data-side-name="星声"
           type="button"
           class={`stm-ext-mini-pill ${voiceSoloOpen ? 'active' : ''}`}
@@ -624,8 +625,8 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
         >
           <i class="fa-solid fa-microphone-lines fa-fw" aria-hidden="true" />
           <span>星声</span>
-        </button>
-        <button
+        </button>}
+        {moduleEnabled('memory') && <button
           key={MEMORY_NAME} data-side-name={MEMORY_NAME}
           type="button"
           class={`stm-ext-mini-pill ${memorySoloOpen ? 'active' : ''}`}
@@ -634,7 +635,7 @@ function TavernTopBarDock({ onAction }: { onAction?: () => void }) {
         >
           <i class="fa-solid fa-diagram-project fa-fw" aria-hidden="true" />
           <span>{MEMORY_NAME}</span>
-        </button>
+        </button>}
         <button key="脚本" data-side-name="脚本" type="button" class={`stm-ext-mini-pill ${scriptsActive ? 'active' : ''}`} title="打开「脚本」"
           onClick={() => { if (scriptsActive) closeSheet(); else openGlobal('scripts'); onAction?.(); }}>
           <i class="fa-solid fa-scroll fa-fw" aria-hidden="true" /><span>脚本</span>

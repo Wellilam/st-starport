@@ -1,4 +1,5 @@
 import { recordWorld, validWorldPlan, worldDue } from '../core/orbitWorld';
+import { moduleEnabled } from './modules';
 import type { OrbitTask, OrbitWorldPlan } from '../core/orbitTypes';
 import { signal } from '@preact/signals';
 import * as stBridge from '../st/st';
@@ -280,8 +281,9 @@ function collectHostSummaryPluginSources(chatOverride?: unknown[]): LegacyMemory
 export function orbitScene(state: Orbit = readOrbit(), chatOverride?: unknown[]): Orbit {
   const c = hostCtx();
   const stmKey = stmBridge.currentStarMemChatKey();
-  const archive = stmBridge.starMemActiveArchive.value;
+  const archive = moduleEnabled('memory') ? stmBridge.starMemActiveArchive.value : null;
   if (
+    moduleEnabled('memory') &&
     state.followMemory !== false &&
     stmKey &&
     (!archive || archive.chatKey !== stmKey) &&

@@ -1,0 +1,8 @@
+.stm-card-versions .stm-api-v5-dialog-body { overflow-wrap:anywhere; }
+.stm-card-versions :is(p,small) {display:block;color:var(--t2);line-height:1.55;margin:4px 0 10px;font-size:13px}
+.stm-card-versions :is(form,section) {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.stm-card-versions form input.text_pole {flex:1 1 130px;min-width:0;margin:0}
+.stm-card-versions section {border-top:1px solid var(--hair);padding-block:12px;align-items:flex-start}
+.stm-card-versions section img {width:52px;aspect-ratio:3/4;object-fit:cover}
+.stm-card-versions section>div {min-width:0;flex:1}
+.stm-card-versions section .stn-btn-row {flex-wrap:wrap}

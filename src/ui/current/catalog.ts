@@ -1,7 +1,15 @@
+import { moduleEnabled } from '../../tools/modules';
 import type { CurrentPage } from './navigation';
 
 type Route = CurrentPage | 'catalog' | 'bonus' | 'diagnostics' | 'inspect' | 'folders' | 'writer' | 'orbit';
 export type Task = { label: string; route: Route; keywords?: string; hint?: string };
+export function taskEnabled({ route }: Task): boolean {
+  if (typeof route === 'string') return moduleEnabled(route);
+  if (route.id === 'local') return moduleEnabled(route.view.kind);
+  if (route.id === 'pick' && route.field === '角色配音') return moduleEnabled('voice');
+  if (route.id === 'pick' && route.field === '生图画风') return moduleEnabled('illust');
+  return moduleEnabled(route.id);
+}
 const task = (label: string, route: Route, keywords?: string, hint?: string): Task => ({ label, route, keywords, hint });
 type Group = { name: string; desc: string; icon: string; entries: Task[]; search?: Task[] };
 
@@ -83,5 +91,5 @@ export function findTasks(input: string) {
   return index.map(({ entry, group, label, keywords, category }) => ({
     entry, group, score: label === query ? 10 : label.startsWith(query) ? 8 : label.includes(query) ? 6
       : keywords.includes(query) ? 4 : category.includes(query) ? 2 : 0,
-  })).filter(({ score }) => score).sort((a, b) => b.score - a.score);
+  })).filter(({ score, entry }) => score && taskEnabled(entry)).sort((a, b) => b.score - a.score);
 }

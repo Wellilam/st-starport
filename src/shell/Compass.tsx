@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../tools/modules';
 import { SearchField } from '../ui/SearchField';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { allItems, compassDrop, compassItems, defaultItems, moveItem, type CompassKey, type CompassPrefs } from '../core/compass';
@@ -72,7 +73,7 @@ export function Compass({ prefs, shell, onChange, onOpen }: Props) {
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number; y: number; pin: DOMRect; area: DOMRect; moved: boolean }>();
   const ignoreClick = useRef(false);
-  const available = allItems.filter(id => shell || (id !== 'search' && id !== 'shelf'));
+  const available = allItems.filter(id => moduleEnabled(id) && (shell || (id !== 'search' && id !== 'shelf')));
   const close = () => setMode('idle');
   useLayoutEffect(() => {
     if (mode === 'edit') return;

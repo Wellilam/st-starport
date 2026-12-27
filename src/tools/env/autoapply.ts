@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../modules';
 import { chatOption } from '../chatFeatures';
 /**
  * 换卡时换上这张卡的本卡专用（规则见 dev/角色档案重做-spec.md 和 setup.ts）。
@@ -69,12 +70,12 @@ export function planFor(char: Any, options = { checkStrayBooks: true, checkPlugi
   }
 
   // --- 本卡专属生图画风/方案
-  if (profile?.illustTarget && profile.illustTarget !== currentLiveIllustTarget()) {
+  if (moduleEnabled('illust') && profile?.illustTarget && profile.illustTarget !== currentLiveIllustTarget()) {
     plan.illustTarget = profile.illustTarget;
   }
 
   // --- 本卡专属星声配音音色
-  if (profile?.ttsVoice && profile.ttsVoice !== currentLiveTtsVoiceId()) {
+  if (moduleEnabled('voice') && profile?.ttsVoice && profile.ttsVoice !== currentLiveTtsVoiceId()) {
     plan.ttsVoice = profile.ttsVoice;
   }
 

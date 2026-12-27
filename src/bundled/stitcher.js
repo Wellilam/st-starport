@@ -16152,7 +16152,7 @@ function bindModalDelegatedEvents(modal) {
         source ? state.presetSourceType : 'host');
       if (fromList) state.selectedPresetItemIds.delete(item.identifier);
       saveSettings();
-      notifyToast('success', added ? '已收藏，可在「源 A → 收藏条目」缝入' : '已取消收藏');
+      notifyToast('success', added ? '已收藏。打开「星航台 → 预设 → 预设缝合」，点左上角的来源（源 A）→「只看预设」→「收藏条目」。' : '已取消收藏');
       renderWorkbenchModal();
       return;
     }

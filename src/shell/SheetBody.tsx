@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../tools/modules';
 import { ModuleArt } from '../ui/ModuleArt';
 import { searchModule } from '../core/searchModule';
 import { openNativeFormatting } from './drawers';
@@ -114,7 +115,7 @@ function collectGlobalSearchSources(): GlobalSearchSources {
   const themes = stThemes.value.map((t) => ({ name: t.name }));
 
   return {
-    modules: GLOBAL_TAB_SEARCH_META,
+    modules: GLOBAL_TAB_SEARCH_META.filter(item => moduleEnabled(item.id)),
     cards,
     presets,
     worlds,
@@ -127,6 +128,7 @@ function collectGlobalSearchSources(): GlobalSearchSources {
 
 export function executeShortcutAction(id: ShortcutActionId): void {
   const [domain, sub] = id.split(':') as [string, string];
+  if (!moduleEnabled(domain)) return;
   switch (domain) {
     case 'illust':
       illustStudioTab.value = sub as typeof illustStudioTab.value;
@@ -300,14 +302,14 @@ function GlobalSpotlightDropdown({
 
   const byId = useMemo(() => {
     const map = new Map<GlobalTab, ModuleSearchEntry>();
-    for (const item of GLOBAL_TAB_SEARCH_META) map.set(item.id, item);
+    for (const item of GLOBAL_TAB_SEARCH_META) if (moduleEnabled(item.id)) map.set(item.id, item);
     return map;
   }, []);
 
   const trimmed = query.trim();
   const recentItems = useMemo<ModuleSearchEntry[]>(() => {
     if (trimmed) return [];
-    const recentIds = getRecentModules(GLOBAL_TAB_SEARCH_META.map((x) => x.id), 6);
+    const recentIds = getRecentModules([...byId.keys()], 6);
     return recentIds.map((id) => byId.get(id)).filter((x): x is ModuleSearchEntry => Boolean(x));
   }, [trimmed, byId]);
 
@@ -452,7 +454,9 @@ export default function SheetBody({
 
   const searchGroups = useMemo<GlobalSearchGroup[]>(() => {
     if (!searchSources || !query.trim()) return [];
-    return searchGlobalResources(query, searchSources);
+    return searchGlobalResources(query, searchSources).map(group => group.kind === 'shortcut'
+      ? { ...group, items: group.items.filter(item => moduleEnabled(searchModule(item.kind, item.tab, item.shortcutId))) }
+      : group).filter(group => group.items.length);
   }, [searchSources, query]);
 
   return (

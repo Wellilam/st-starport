@@ -1,5 +1,6 @@
 import { chatOption, chatOptionRevision, chooseChatOption } from './tools/chatFeatures';
 import { detectLukerNai } from './core/naiTransport';
+import { configureModules, moduleEnabled } from './tools/modules';
 import { installFloatingQr } from './tools/floatingQr';
 /**
  * 星港 — SillyTavern extension entry.
@@ -272,7 +273,7 @@ function addMenuButton(): boolean {
     if (shellOn.value) void leaveShell();
     else setShellEnabled(true, '魔法棒菜单');
   });
-  menu.append(item, paint, shell);
+  menu.append(item, ...(moduleEnabled('illust') ? [paint] : []), shell);
   return true;
 }
 
@@ -385,7 +386,8 @@ function addSettingsDrawer(): boolean {
     el?.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); run(); } });
   };
   navRow('stn_open_global', () => openGlobal());
-  navRow('stm_open_illust', () => openStarPaint());
+  if (moduleEnabled('illust')) navRow('stm_open_illust', () => openStarPaint());
+  else wrap.querySelector('#stm_open_illust')?.remove();
   navRow('stn_open_chat', () => openPanel());
   const bind = (id: string, get: () => boolean, set: (v: boolean) => void) => {
     const cb = wrap.querySelector<HTMLInputElement>(`#${id}`)!;
@@ -455,7 +457,7 @@ function ensureEntryPoints(): boolean {
   const settingsOk = addSettingsDrawer();
   if (!slashRegistered) {
     addSlashCommand();
-    registerStarPortIllustSlashCommands();
+    if (moduleEnabled('illust')) registerStarPortIllustSlashCommands();
     slashRegistered = true;
   }
   if (!backBridgeInstalled) {
@@ -593,7 +595,7 @@ function addSlashCommand(): void {
   const handle = (_args: unknown, tab: string) => {
     const arg = String(tab ?? '').trim();
     if (arg === 'shell') { setShellEnabled(!shellOn.value, '斜杠命令'); return ''; }
-    if (arg === 'nai') { void openNaiInspector(); return ''; }
+    if (arg === 'nai') { if (moduleEnabled('illust')) void openNaiInspector(); return ''; }
     if (arg === 'paint' || arg === 'draw' || arg === 'starpaint' || arg === 'xinghui') { openStarPaint(); return ''; }
     if (arg === 'memory' || arg === 'starmem' || arg === 'xingyi') { openStarMemory(); return ''; }
     if (arg === 'orbit' || arg === 'startrack' || arg === 'xinggui') { openStarOrbit(); return ''; }
@@ -627,7 +629,10 @@ async function init(): Promise<void> {
   preloadHomeGallery();
   await Promise.all([hostReady, loadInstalledManifest()]);
   performance.mark('starport:modules');
-  void detectLukerNai();
+  configureModules(settings().disabledModules);
+  const paintOn = moduleEnabled('illust');
+  const voiceOn = moduleEnabled('voice');
+  if (paintOn) void detectLukerNai();
   installViewportStyles();
   installStarSelect();
   installLongTaskLog();
@@ -655,8 +660,8 @@ async function init(): Promise<void> {
       migrateAll();
       if (panelOpen.peek() || hubSheetOpen.peek()) refreshEnv();
       refreshStatus();
-      bumpIllust();
-      bumpTts();
+      if (paintOn) bumpIllust();
+      if (voiceOn) bumpTts();
       void reconcileThemeStudioFromServer();
     }
   });
@@ -743,12 +748,12 @@ async function init(): Promise<void> {
       <HostIsolationBoundary name="LazyGachaHost"><LazyGachaHost /></HostIsolationBoundary>
       <HostIsolationBoundary name="LazyCharFolderHost"><LazyCharFolderHost /></HostIsolationBoundary>
       <HostIsolationBoundary name="LazyImportHost"><LazyImportHost /></HostIsolationBoundary>
-      <HostIsolationBoundary name="LazyNaiInspectorHost"><LazyNaiInspectorHost /></HostIsolationBoundary>
+      {paintOn && <HostIsolationBoundary name="LazyNaiInspectorHost"><LazyNaiInspectorHost /></HostIsolationBoundary>}
       <HostIsolationBoundary name="LazyParagraphEditorHost"><LazyParagraphEditorHost /></HostIsolationBoundary>
-      <HostIsolationBoundary name="LazySelectionIllustHost"><LazySelectionIllustHost /></HostIsolationBoundary>
-      <HostIsolationBoundary name="LazyBonusBoxHost"><LazyBonusBoxHost /></HostIsolationBoundary>
-      <HostIsolationBoundary name="IllustLightbox"><IllustLightbox /></HostIsolationBoundary>
-      <HostIsolationBoundary name="TtsMiniPlayer"><TtsMiniPlayer floating /></HostIsolationBoundary>
+      {paintOn && <HostIsolationBoundary name="LazySelectionIllustHost"><LazySelectionIllustHost /></HostIsolationBoundary>}
+      {paintOn && <HostIsolationBoundary name="LazyBonusBoxHost"><LazyBonusBoxHost /></HostIsolationBoundary>}
+      {paintOn && <HostIsolationBoundary name="IllustLightbox"><IllustLightbox /></HostIsolationBoundary>}
+      {voiceOn && <HostIsolationBoundary name="TtsMiniPlayer"><TtsMiniPlayer floating /></HostIsolationBoundary>}
       <HostIsolationBoundary name="PureReadingHost"><PureReadingHost /></HostIsolationBoundary>
       <HostIsolationBoundary name="PersonaWeaverAutoConfirmHost"><PersonaWeaverAutoConfirmHost /></HostIsolationBoundary>
     </>,
@@ -773,23 +778,26 @@ async function init(): Promise<void> {
       return playerMemories(archive, ctx().name1, starMemStaleFromFloor.value);
     },
     surfacedFloors() {
+      if (!moduleEnabled('orbit')) throw new Error('星轨已关闭。');
       return surfacedFloors(readOrbit(), orbitStamp);
     },
     get version() {
       return installedVersion() || '3.0.2';
     },
-    openStarPaint,
-    readMessageIllustrations,
-    readGalleryMessageIllustrations,
-    getChatGalleryImages: collectCurrentChatGalleryRefs,
-    notifyImagesDeleted: pruneChatIllustrationsByImagePaths,
-    reconcileMissingImages: reconcileMissingChatIllustrations,
-    registerPrivateAddon: registerPrivateGalleryAddon,
+    ...(paintOn && {
+      openStarPaint,
+      readMessageIllustrations,
+      readGalleryMessageIllustrations,
+      getChatGalleryImages: collectCurrentChatGalleryRefs,
+      notifyImagesDeleted: pruneChatIllustrationsByImagePaths,
+      reconcileMissingImages: reconcileMissingChatIllustrations,
+      registerPrivateAddon: registerPrivateGalleryAddon,
+    }),
   };
   (window as unknown as { StarNavTools: unknown; StarMapTools: unknown; STStarMap: unknown }).StarNavTools = debugApi;
   (window as unknown as { StarMapTools: unknown }).StarMapTools = debugApi;
   (window as unknown as { STStarMap: unknown }).STStarMap = starMapBridge;
-  safeInstall('starPortIllustPublicApi', () => { installStarPortIllustPublicApi(); });
+  if (paintOn) safeInstall('starPortIllustPublicApi', () => { installStarPortIllustPublicApi(); });
 
   // 尽早挂载菜单与设置入口，并在宿主异步渲染完模板后自愈补挂
   if (!ensureEntryPoints()) {
@@ -836,7 +844,7 @@ async function init(): Promise<void> {
     if (late) console.warn(`[StarMap] 换卡的自动切换超过 ${SWITCH_WAIT_MS}ms，先让酒馆显示聊天，剩下的在后台继续`);
     slow('换卡自动切换', t0);
   };
-  installOrbit();
+  if (moduleEnabled('orbit')) installOrbit();
   if (typeof es.makeFirst === 'function') es.makeFirst(ctx().eventTypes.CHAT_CHANGED, onSwitch);
   else es.on(ctx().eventTypes.CHAT_CHANGED, onSwitch);
   // 刷新页面不算离卡：上次换上的本卡专用先留着，打开别的聊天时再换回全局（autoApplyOnSwitch）。
@@ -880,14 +888,16 @@ async function init(): Promise<void> {
   safeInstall('thoughtLook', installThoughtLook);
   safeInstall('paragraphQuickEdit', installParagraphQuickEdit);
   safeInstall('bundledCompanions', installBundledCompanionsIdleBoot);
-  safeInstall('privateEdition', startPrivateEdition);
+  if (paintOn) safeInstall('privateEdition', startPrivateEdition);
   safeInstall('chatPersonaMismatchGuard', () => installChatPersonaMismatchGuard(() => shellActive.peek()));
-  safeInstall('baiBaiAutoTakeover', installBaiBaiAutoTakeover);
-  safeInstall('illustChatIntegration', installIllustChatIntegration);
-  safeInstall('ttsChatIntegration', installTtsChatIntegration);
+  if (paintOn) {
+    safeInstall('baiBaiAutoTakeover', installBaiBaiAutoTakeover);
+    safeInstall('illustChatIntegration', installIllustChatIntegration);
+  }
+  if (voiceOn) safeInstall('ttsChatIntegration', installTtsChatIntegration);
   safeInstall('personaWeaverAutoWatch', installPersonaWeaverAutoWatch);
   safeInstall('starMemRuntime', installStarMemRuntime);
-  safeInstall('starMemProgress', installMemoryProgress);
+  if (moduleEnabled('memory')) safeInstall('starMemProgress', installMemoryProgress);
   window.addEventListener('stm:open-persona-weaver', ((ev: CustomEvent<{ avatarId?: string }>) => {
     openStarPortPersonaWeaver(ev.detail?.avatarId, 'user', { asSheet: true });
   }) as EventListener);

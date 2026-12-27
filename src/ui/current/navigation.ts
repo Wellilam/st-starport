@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../../tools/modules';
 import { signal } from '@preact/signals';
 import { canLeaveCardLocalView, cardLocalLabel, type CardLocalView } from '../pages/CardLocalNav';
 import type { ViewId, VoiceStudioTab } from '../views';
@@ -16,7 +17,7 @@ export function hideDockChoice(id: string) {
   hiddenDock.value = dockChoices.find(([key])=>key===id)![0];
 }
 export function visibleDock() {
-  return dockChoices.filter(([id]) => id !== hiddenDock.value);
+  return dockChoices.filter(([id]) => moduleEnabled(id) && id !== hiddenDock.value);
 }
 
 const labels = {

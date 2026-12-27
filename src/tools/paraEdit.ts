@@ -1,4 +1,4 @@
-import { chatToolEnabled } from './chatFeatures';
+import { selectionToolEnabled } from './chatFeatures';
 import { shellActive } from '../ui/views';
 /**
  * 聊天正文局部精修与 AI 单段重写运行时桥接（v2.0 精准防误触版）：
@@ -24,7 +24,7 @@ import {
 } from '../core/paraEdit';
 import { APP_NAME, chatBusy, ctx, peekSettings, saveSettings, settings, toast } from '../st/st';
 import { callDirectorModel, generateIllustrationForMessage, getIllustConfig, illustTick } from './illust/engine';
-import { getTtsConfig, speakSelectedPassage } from './tts/engine';
+import { speakSelectedPassage } from './tts/engine';
 import { addQuoteMarkFromChatFloor, openNotebook } from './notebook';
 
 export type ParaEditTrigger = 'select' | 'dblclick' | 'triple' | 'off';
@@ -61,7 +61,7 @@ export function closeParaEditor(): void {
 export function getParaEditTrigger(): ParaEditTrigger {
   const v = peekSettings().paraEditTrigger;
   if (v === 'select' || v === 'dblclick' || v === 'triple' || v === 'off') return v;
-  return shellActive.peek() ? 'select' : 'off';
+  return 'select';
 }
 
 export function setParaEditTrigger(mode: ParaEditTrigger): void {
@@ -870,8 +870,8 @@ export function installParagraphQuickEdit(): void {
   };
 
   const updateSelectionPill = () => {
-    const canIllust = chatToolEnabled('illust') && getIllustConfig().selectionPillEnabled !== false;
-    const canSpeak = chatToolEnabled('tts') && getTtsConfig().selectionPillEnabled;
+    const canIllust = selectionToolEnabled('illust');
+    const canSpeak = selectionToolEnabled('tts');
     if (!shellActive.peek() && getParaEditTrigger() === 'off' && !canIllust && !canSpeak) {
       hidePill(0);
       return;
@@ -936,8 +936,7 @@ export function installParagraphQuickEdit(): void {
   };
 
   const selectionEnabled = () => shellActive.peek() || getParaEditTrigger() !== 'off' ||
-    (chatToolEnabled('illust') && peekSettings().illust?.selectionPillEnabled !== false) ||
-    (chatToolEnabled('tts') && peekSettings().tts?.selectionPillEnabled !== false);
+    selectionToolEnabled('illust') || selectionToolEnabled('tts');
   document.addEventListener('selectionchange', () => {
     if (!pendingSelection) {
       const node = window.getSelection()?.anchorNode;
@@ -1031,7 +1030,7 @@ export function installParagraphQuickEdit(): void {
       return;
     }
     void illustTick.value;
-    if (!chatToolEnabled('illust', shellActive.value) || peekSettings().illust?.selectionPillEnabled === false) {
+    if (!selectionToolEnabled('illust')) {
       multiBarEl?.remove();
       clearMultiSelectionQueue();
       return;

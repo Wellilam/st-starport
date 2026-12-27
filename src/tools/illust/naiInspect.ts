@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../modules';
 /**
  * NovelAI / AI 生图原图浏览器端解析运行时与弹窗状态管理：
  * - 双层检测：先走毫秒级二进制块读取（PNG `tEXt`/`iTXt`/`zTXt`、WebP EXIF），
@@ -7,6 +8,7 @@
  */
 import { signal } from '@preact/signals';
 import type { ParsedAiImageMeta } from '../../core/naiMeta';
+import type { imageVibes } from '../../core/imageVibes';
 import { uint8ToBase64 } from '../../core/illust';
 import { ctx, toast } from '../../st/st';
 import { callDirectorModel } from './engine';
@@ -23,6 +25,7 @@ export interface NaiInspectorState {
   previewUrl: string;
   blob: Blob | null;
   meta: ParsedAiImageMeta | null;
+  vibes?: Awaited<ReturnType<typeof imageVibes>>;
   preferredTab: InspectorTargetTab;
 }
 
@@ -216,6 +219,7 @@ export async function openNaiInspector(opts?: {
   fileName?: string;
   preferredTab?: InspectorTargetTab;
 }): Promise<void> {
+  if (!moduleEnabled('illust')) return;
   const preferredTab = opts?.preferredTab ?? 'style';
   if (!opts?.blob) {
     revokePreviewIfNeeded(naiInspectorState.value.previewUrl);
@@ -253,6 +257,8 @@ export async function loadBlobIntoInspector(
 
   try {
     const meta = await inspectImageBlob(blob);
+    const vibes = meta && meta.generator === 'novelai' ? await (await import('../../core/imageVibes')).imageVibes(meta, fileName) : undefined;
+    if (naiInspectorState.value.previewUrl !== nextUrl) return;
     if (!meta) {
       const isJpg = /\.jpe?g$/i.test(fileName) || blob.type === 'image/jpeg';
       naiInspectorState.value = {
@@ -269,9 +275,11 @@ export async function loadBlobIntoInspector(
       ...naiInspectorState.value,
       loading: false,
       meta,
+      vibes,
       error: '',
     };
   } catch (e) {
+    if (naiInspectorState.value.previewUrl !== nextUrl) return;
     naiInspectorState.value = {
       ...naiInspectorState.value,
       loading: false,

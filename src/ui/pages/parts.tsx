@@ -1,4 +1,6 @@
+import { moduleEnabled } from '../../tools/modules';
 import { CoverView } from '../current/CoverView';
+import { openCardVersions } from '../CardVersions';
 /**
  * 「这张卡」页面用到的各个分区（原「角色档案 · 这张卡」）。
  */
@@ -176,7 +178,7 @@ export function inputValue(e: Event): string {
  * 角色档案里的按钮在哪里打开都一样。编辑角色、编辑这张卡的正则和脚本，酒馆只能对正在聊的卡做，
  * 所以看的不是正在聊的卡时（比如从全局工具箱点进来），先打开这张卡，再打开对应的面板。
  */
-export async function withCardOpen(info: CardInfo, then: () => void | Promise<void>): Promise<void> {
+export async function withCardOpen(info: Pick<CardInfo, 'avatar'>, then: () => void | Promise<void>): Promise<void> {
   if (currentCharacter()?.avatar !== info.avatar) {
     const target = findChar(info.avatar);
     if (!target || !canSwitchChat('single')) return;
@@ -189,7 +191,7 @@ export async function withCardOpen(info: CardInfo, then: () => void | Promise<vo
   if (currentCharacter()?.avatar === info.avatar) await then();
 }
 
-async function withNativeCardForm(info: CardInfo, run: () => void): Promise<void> {
+async function withNativeCardForm(info: Pick<CardInfo, 'avatar'>, run: () => void): Promise<void> {
   await withCardOpen(info, async () => {
     if (!hasNativeCharacterForm(info.avatar)) {
       const target = findChar(info.avatar);
@@ -203,12 +205,24 @@ async function withNativeCardForm(info: CardInfo, run: () => void): Promise<void
   });
 }
 
+export function changeCardCover(avatar: string, file?: File) {
+  return withNativeCardForm({ avatar }, () => {
+    if (!file) return triggerNativeCharButton('#add_avatar_button');
+    const input = document.querySelector<HTMLInputElement>('input#add_avatar_button[type=file]');
+    if (!input) throw Error('找不到原生封面上传入口');
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 export function CardHeader({ info, embedded, onToggleNotes, notesOpen, onToggleDesc, descOpen, onAvatarRotation }: {
   info: CardInfo; embedded?: boolean; onToggleNotes?: () => void; notesOpen?: boolean; onToggleDesc: () => void; descOpen?: boolean; onAvatarRotation?: () => void;
 }) {
   void charFoldersTick.value;
   const [firstLine, ...rest] = info.version.split(/\r?\n/);
-  const metaParts = [info.creator ? `@${info.creator}` : '', firstLine ? `${firstLine}` : ''].filter(Boolean);
+  const metaParts = [info.record?.variant?.label, info.creator ? `@${info.creator}` : '', firstLine ? `${firstLine}` : ''].filter(Boolean);
   const linkCount = (info.record?.links?.length ?? 0) + info.contacts.length + (info.autoSource ? 1 : 0);
   const cFolders = foldersOfCard(info.avatar);
 
@@ -338,15 +352,7 @@ export function CardActionsMenu({ info, onAvatarRotation, inline }: {
     </button>
   );
   if (inline === 'cover') return <CoverView key={info.avatar} avatar={info.avatar} name={info.name}
-    rotate={onAvatarRotation} upload={file => native(() => {
-      if (!file) return triggerNativeCharButton('#add_avatar_button');
-      const input = document.querySelector<HTMLInputElement>('input#add_avatar_button[type=file]');
-      if (!input) throw Error('找不到原生封面上传入口');
-      const transfer = new DataTransfer();
-      transfer.items.add(file);
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    })} />;
+    rotate={onAvatarRotation} upload={file => run(() => changeCardCover(info.avatar, file))} />;
   const content = (open || inline) && <div class="stm-card-more-content">
     {inline && <>
       {item('fa-book-open', '角色世界书', () => openCurrent({ id: 'worlds' }))}
@@ -358,7 +364,8 @@ export function CardActionsMenu({ info, onAvatarRotation, inline }: {
       <div class="stm-more-div" />
     </>}
     <div class="stm-more-label">更新与导出</div>
-    {item('fa-feather-pointed', '在星撰中编辑', () => {
+    {item('fa-layer-group', '角色版本', () => { setOpen(false); openCardVersions(info.avatar); }, { hint: '另存或续聊' })}
+    {moduleEnabled('writer') && item('fa-feather-pointed', '在星撰中编辑', () => {
       setOpen(false);
       openStarWriter(info.avatar);
     })}

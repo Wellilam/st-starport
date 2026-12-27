@@ -1,4 +1,5 @@
 import { personaPack } from '../core/personaPack';
+import { moduleEnabled } from './modules';
 import { groupsOf } from '../core/archiveGroups';
 /**
  * 全局工具箱的快速导入：拖进来或选几个文件，自动认出是预设、世界书、正则还是角色卡，
@@ -129,19 +130,23 @@ export async function prepareImport(files: File[]): Promise<ImportItem[]> {
   const out: ImportItem[] = [];
   for (const file of files) {
     const it: ImportItem = { file, kind: await detectKind(file), title: baseName(file), activate: false, author: '', linkLabel: '', url: '', notes: '' };
+    if (!moduleEnabled('illust') && (it.kind === 'nai_image' || it.kind === 'bonus_library')) {
+      it.kind = 'unknown';
+      it.note = '星绘已关闭，跳过此文件。';
+    }
     try {
       if (it.kind === 'character') {
         const png = /.png$/i.test(file.name);
         const data = png ? cardFromPng(new Uint8Array(await file.arrayBuffer())) : /.json$/i.test(file.name) ? JSON.parse(await file.text()) : null;
         // 普通图片（没有角色卡数据）：进一步检测是否为带画师串/隐写水印的 NovelAI 原图
         if (png && data === null) {
-          const nai = await inspectImageBlob(file).catch(() => null);
+          const nai = moduleEnabled('illust') ? await inspectImageBlob(file).catch(() => null) : null;
           if (nai) {
             it.kind = 'nai_image';
             it.naiMeta = nai;
           } else {
             it.kind = 'unknown';
-            it.note = '这张图片里没有角色卡或 NAI 生图信息，会跳过。';
+            it.note = moduleEnabled('illust') ? '这张图片里没有角色卡或 NAI 生图信息，会跳过。' : '未找到角色卡。星绘已关闭，跳过原图解析。';
           }
         } else {
           it.card = summarizeCard(data) ?? undefined;

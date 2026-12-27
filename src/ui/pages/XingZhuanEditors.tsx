@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../../tools/modules';
 /**
  * 星撰 · 六大核心创作模块编辑器组件：
  * 1. 封面与信息（本地上传 + 星绘直出封面 / 画廊回填）
@@ -194,6 +195,7 @@ export function MetaModuleEditor({
         <i class="fa-solid fa-upload" aria-hidden="true" />
         本地上传封面
       </button>
+      {moduleEnabled('illust') && <>
       <button
         type="button"
         data-stn-action="secondary" class="stm-xz-btn"
@@ -211,6 +213,7 @@ export function MetaModuleEditor({
         打开{ILLUSTRATION_NAME}
         <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true" />
       </button>
+      </>}
     </div>
   );
 
@@ -1421,7 +1424,7 @@ export function GreetingsModuleEditor({
             设为主开场白
           </button>
         )}
-        <button
+        {moduleEnabled('voice') && <button
           type="button"
           class="stm-xz-btn sm ghost"
           onClick={() => openStarVoice('voices')}
@@ -1429,7 +1432,7 @@ export function GreetingsModuleEditor({
         >
           星声配音
           <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true" />
-        </button>
+        </button>}
         {safeIdx > 0 && (
           <button
             type="button"

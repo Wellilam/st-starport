@@ -6,7 +6,7 @@ import { openNaiInspector } from '../../tools/illust/naiInspect';
 import { openFloorCatalog } from '../FloorCatalogDialog';
 import { currentCharacter } from '../../st/st';
 import { openCharFolderManager, openStarWriter } from '../views';
-import { findTasks, taskGroups, type Task } from './catalog';
+import { findTasks, taskGroups, taskEnabled, type Task } from './catalog';
 import { openCurrent, type CurrentPage } from './navigation';
 
 function visit(route: Task['route']) {
@@ -54,7 +54,9 @@ export function Finder({ page }: { page: CurrentPage }) {
           {results.length > filter.limit && <button type="button" class="stm-current-more" onClick={() => update({ limit: filter.limit + 6 })}>查看更多</button>}
         </div>
       </> : <div class="stm-current-box">
-        {taskGroups.map(({ name, desc, icon, entries }, i) => {
+        {taskGroups.map(({ name, desc, icon, entries: tasks }, i) => {
+          const entries = tasks.filter(taskEnabled);
+          if (!entries.length) return null;
           const open = filter.group === i;
           return (
             <section class="stm-current-lane" key={name}>

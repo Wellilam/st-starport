@@ -1,4 +1,6 @@
+import { moduleEnabled } from '../tools/modules';
 import { GroupRail } from '../ui/GroupRail';
+import { openCardVersions } from '../ui/CardVersions';
 import { SearchField } from '../ui/SearchField';
 /**
  * 首页：角色画廊。图片是视觉中心——竖版大卡片，立绘铺满，底部用图片自己的颜色渐变 + 模糊托住名字。
@@ -183,7 +185,7 @@ function CardMenu({ it, anchor, onClose }: { it: CharItem; anchor: preact.RefObj
           <i class="fa-solid fa-sliders fa-fw" /> 本卡配套
         </button>
       )}
-      {avatar && (
+      {avatar && moduleEnabled('writer') && (
         <button data-stn-part="menu-item" type="button" role="menuitem" onClick={run(() => openStarWriter(avatar))}>
           <i class="fa-solid fa-feather-pointed fa-fw" /> 在星撰中编辑
         </button>
@@ -193,6 +195,9 @@ function CardMenu({ it, anchor, onClose }: { it: CharItem; anchor: preact.RefObj
           <i class="fa-solid fa-book-open fa-fw" /> 角色世界书
         </button>
       )}
+      {avatar && <button data-stn-part="menu-item" type="button" role="menuitem" onClick={run(() => openCardVersions(avatar))}>
+        <i class="fa-solid fa-layer-group fa-fw" /> 角色版本
+      </button>}
       {avatar && (
         <button data-stn-part="menu-item"
           type="button"
@@ -593,7 +598,7 @@ export function HomeGallery() {
       if (it.kind !== 'character' || !foldersOfCard(av, records).includes(wantF)) return false;
     }
     if (filter.startsWith('tag:') && !it.tags.some((t) => t.id === filter.slice(4))) return false;
-    if (query && !matchSearch(q, it.name, it.note, ...foldersOfCard(av, records), ...it.tags.map((t) => t.name))) return false;
+    if (query && !matchSearch(q, it.name, it.aux, it.note, ...foldersOfCard(av, records), ...it.tags.map((t) => t.name))) return false;
     return true;
   }), sort), [all, records, filter, q, sort, charFoldersTick.value]);
 

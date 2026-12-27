@@ -16,6 +16,8 @@ export interface CardRecord {
   extensions: RequiredExt[];
   /** 星港专属角色分类文件夹（可归入多个分类，独立于酒馆杂乱原卡 tag） */
   folders?: string[];
+  /** 仅由「角色版本」创建，不按角色同名或文件后缀合并。 */
+  variant?: { group: string; label: string };
   /** 主动解绑后，不在下次进卡时重新导入原稿。 */
   worldDetached?: boolean;
   updatedAt: string;
@@ -59,7 +61,7 @@ export function emptyRecord(cardName: string): CardRecord {
 }
 
 export function isRecordEmpty(r: CardRecord | undefined): boolean {
-  return !r || (!r.links.length && !r.notes.trim() && !r.extensions.length && !r.folders?.length && !r.worldDetached);
+  return !r || (!r.links.length && !r.notes.trim() && !r.extensions.length && !r.folders?.length && !r.worldDetached && !r.variant);
 }
 
 // ------------------------------------------------------------ contacts ---

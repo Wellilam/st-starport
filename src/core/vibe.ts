@@ -261,6 +261,9 @@ export function parseNaiv4vibePayload(rawText: string, fileBaseName = ''): Parse
     return [parseSingleVibeObject(root, cleanFallback)];
   }
 
+  if (root.format === 'bbi-artist-backup') {
+    throw new Error('这是柏宝绘画师串备份，请用「导入画风」。快捷组只记录 Vibe 关联，需另行导入对应的 .naiv4vibe 文件。');
+  }
   throw new Error('不是 NovelAI Vibe 文件（缺少 novelai-vibe-transfer 标识）');
 }
 

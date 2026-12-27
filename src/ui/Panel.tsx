@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../tools/modules';
 import { compactViewport } from '../core/paperViewport';
 import { compact } from '../shell/Shell';
 import { paperLayout, paperProfile } from '../look/paperLayout';
@@ -81,6 +82,7 @@ function detectThemeLayout(): void {
 }
 
 export function openPanel(tab?: TabId): void {
+  if (tab && !moduleEnabled(tab)) return;
   dismissBlockingHostOverlays();
   if (tab) chooseTab(tab);
   panelOpen.value = true;
@@ -284,7 +286,7 @@ export function Panel() {
             <button type="button" key="正则" onClick={()=>openCurrent({id:'rules'})}>正则</button>
             <button type="button" key="备注" onClick={()=>openCurrent({id:'remarks'})}>备注</button>
           </>}>
-          {dockChoices.map(([id, title]) => (
+          {dockChoices.filter(([id]) => moduleEnabled(id)).map(([id, title]) => (
             <button type="button" key={id} aria-current={selected === id ? 'page' : undefined}
               onClick={() => { if (id === 'orbit') void import('./Orbit').then(m=>m.openOrbit()); else if (selected !== id) chooseTab(id); }}>{title}</button>
           ))}

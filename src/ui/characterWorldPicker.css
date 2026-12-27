@@ -1,0 +1,31 @@
+html body dialog.popup.stm-bind-dialog[open] {
+  --t1:var(--api-text);--t2:var(--api-muted);
+  box-sizing:border-box;width:min(510px,calc(100vw - 24px));max-width:none;
+  height:auto;max-height:calc(var(--stn-picker-height,100dvh) - 20px);
+  inset:var(--stn-picker-top,0px) 0 calc(100dvh - var(--stn-picker-top,0px) - var(--stn-picker-height,100dvh));margin:auto;
+  padding:0;text-shadow:none;
+}
+.stm-bind-dialog .popup-content>.character_world {display:none!important}
+.stm-bind-dialog .popup-body {gap:0;padding:0;min-height:0}
+.stm-bind-dialog .popup-body .popup-content {padding:0;min-height:0;overflow:hidden}
+.stm-bind-dialog .stm-bind-content {
+  box-sizing:border-box;display:flex;flex-direction:column;gap:12px;min-width:0;
+  height:min(540px,calc(var(--stn-picker-height,100dvh) - 108px));text-align:start;
+  padding:18px 16px 0;color:var(--t1);overflow-wrap:anywhere;
+}
+.stm-bind-heading {font-weight:650;font-size:17px;line-height:1.4}
+.stm-bind-heading i {margin-inline-end:9px;color:var(--accent)}
+.stm-bind-dialog .stm-bind-tabs {display:flex;flex:none;flex-wrap:wrap;gap:3px;overflow:visible}
+.stm-bind-dialog .stm-bind-tabs button {flex:1 1 auto;min-width:max-content;min-height:34px;display:flex;align-items:center;justify-content:center;gap:5px}
+.stm-bind-info {color:var(--t2);font-size:13px;line-height:1.45}
+.stm-bind-dialog .stm-search-box {flex:none;width:100%;box-sizing:border-box}
+.stm-bind-dialog .stn-menu-scroll {flex:1;scrollbar-width:thin;display:flex;flex-direction:column;gap:4px}
+.stm-bind-dialog .stn-menu-scroll .stn-menu-opt {flex:none;min-height:44px;line-height:1.45}
+.stm-bind-dialog .stn-menu-scroll .stn-menu-opt.cur {color:var(--api-accent-ink);font-weight:600}
+.stm-bind-dialog .stn-menu-opt:focus-visible {outline:1px solid var(--accent);outline-offset:-2px}
+.stm-bind-dialog .popup-controls {margin:0;padding:10px 16px;border-top:1px solid var(--hair)}
+.stm-bind-dialog .popup-controls .popup-button-ok {min-height:36px;min-width:88px}
+@media(max-height:480px) {
+  .stm-bind-dialog .stm-bind-content {padding-block-start:8px;gap:6px}
+  .stm-bind-dialog :is(.stm-bind-heading,.stm-bind-info) {display:none}
+}

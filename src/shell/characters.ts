@@ -150,7 +150,7 @@ export function listCharacters(): CharItem[] {
       get thumb() { return thumb ??= c.getThumbnailUrl('avatar', avatar); },
       fav: isFav(ch),
       note: notes,
-      aux: String(d[auxField] ?? ''),
+      aux: s.cards[avatar]?.variant?.label ?? String(d[auxField] ?? ''),
       addedLabel: '',
       chatSize: Number(ch.chat_size) || 0,
       tags: fastTags(ch.avatar),
@@ -345,17 +345,19 @@ export async function exportCharacters(items: CharItem[], format: 'png' | 'json'
 }
 
 /** Make a copy of a character (ST names the copy itself). */
-export async function duplicateCharacter(it: CharItem): Promise<void> {
+export async function duplicateCharacter(it: CardRef): Promise<string | undefined> {
   const c = ctx();
   const ch = charOf(it);
   if (!ch) return;
   const res = await fetch('/api/characters/duplicate', { method: 'POST', headers: c.getRequestHeaders(), body: JSON.stringify({ avatar_url: ch.avatar }) });
   if (!res.ok) { toast('error', `没能复制「${ch.name}」。请再试一次。（错误 ${res.status}）`); return; }
   const data = await res.json();
+  if (!data.path || data.path === ch.avatar) { toast('error', '酒馆没有返回新卡文件名。'); return; }
   await c.eventSource.emit(c.eventTypes.CHARACTER_DUPLICATED, { oldAvatar: ch.avatar, newAvatar: data.path });
   await c.getCharacters();
   charsTick.value++;
   toast('success', `已复制一份「${ch.name}」。`);
+  return data.path;
 }
 
 // ------------------------------------------------------------- 批量标签 ---

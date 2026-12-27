@@ -7,7 +7,7 @@ import { ctx, loaded, toast } from '../st/st';
 
 const limit = 128 * 1024 * 1024;
 const maxCount = 1000;
-export async function expandArchives(files: File[]): Promise<File[]> {
+export async function expandArchives(files: File[], accepted = /\.(json|settings|lorebook|png|webp|charx|byaf|ya?ml)$/i): Promise<File[]> {
   const result: File[] = [];
   let remaining = limit;
   for (const file of files) {
@@ -23,7 +23,7 @@ export async function expandArchives(files: File[]): Promise<File[]> {
       remaining -= bytes.length;
       if(path===groupIndex)continue;
       const name = path.split(/[\\/]/).pop()!;
-      if (/(?:^|[\\/])__MACOSX[\\/]/.test(path) || name.startsWith('.') || !/\.(json|settings|lorebook|png|webp|charx|byaf|ya?ml)$/i.test(name)) continue;
+      if (/(?:^|[\\/])__MACOSX[\\/]/.test(path) || name.startsWith('.') || !accepted.test(name)) continue;
       const expanded=new File([bytes as BlobPart], name, { lastModified:file.lastModified, type:/\.png$/i.test(name) ? 'image/png' : /\.webp$/i.test(name) ? 'image/webp' : /\.json$/i.test(name) ? 'application/json' : '' });
       attachGroups(expanded,groups.get(path));
       result.push(expanded);

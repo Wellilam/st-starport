@@ -5,6 +5,7 @@ import { matchSearch } from '../core/text';
 import { MenuList, MenuTitle } from './MenuOption';
 import { ApiSearch, searchHandlesEscape } from './SearchField';
 import { usePickerListKeyboard, usePickerViewport } from './PickerSheet';
+import { installCharacterWorldPicker } from './CharacterWorldPicker';
 import './StarSelect.css';
 
 // Keep the original field as a form control. One listbox handles Preact,
@@ -233,6 +234,7 @@ let restoring: Anchor | undefined;
 export function installStarSelect() {
   if(installed || typeof HTMLDialogElement==='undefined' || !HTMLDialogElement.prototype.showModal)return;
   installed=true;
+  installCharacterWorldPicker();
   // A host can open its own picker before click, on press or focus.
   // Claim the gesture at capture time, leaving native scroll and pinch
   // alone. The form still receives normal input/change on a real choice.

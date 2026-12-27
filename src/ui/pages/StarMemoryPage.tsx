@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../../tools/modules';
 import { StarMemNumInput } from './StarMemNumInput';
 import { inspectMemory, knowledgeSource } from '../../core/starMemCare';
 import { milestoneReminder, milestoneTrails, promiseTrails } from '../../core/starMemSchedule';
@@ -1656,7 +1657,7 @@ function KnowingEditForm(props: {
 
 function OffstageHistory({ name, chatKey }: { name: string; chatKey: string }) {
   if (chatKey !== currentStarMemChatKey()) return null;
-  const events = orbitTimelineEvents(readOrbit()).filter(e => e.present.includes(name)).reverse();
+  const events = moduleEnabled('orbit') ? orbitTimelineEvents(readOrbit()).filter(e => e.present.includes(name)).reverse() : [];
   if (!events.length) return null;
   return <details key={name} class="mem-offstage-history">
     <summary>离场动态 · {events.length} 条</summary>
@@ -2083,7 +2084,7 @@ function CharactersSection({
         <div class="mem-heading">
           <b>人物档案 <MemoryLesson ids={[2,24]} label="?" /></b>
           <div class="mem-char-tools">
-            <button type="button" onClick={()=>void import('../Orbit').then(m=>m.openOrbit(rec.name))}>星轨</button>
+            {moduleEnabled('orbit') && <button type="button" onClick={()=>void import('../Orbit').then(m=>m.openOrbit(rec.name))}>星轨</button>}
             <button type="button" aria-label="查找人物" onClick={()=>pickPerson(true)}>
               <MemoryIcon name="search"/>
             </button>
@@ -2819,7 +2820,7 @@ function TimelineSection({
   const revision = orbitTick.value;
   const timeline = useMemo(() => {
     if (source === '主线' || archive.chatKey !== currentStarMemChatKey()) return archive.timeline;
-    const events = orbitTimelineEvents(readOrbit());
+    const events = moduleEnabled('orbit') ? orbitTimelineEvents(readOrbit()) : [];
     if (source === '幕后') return events;
     return [...archive.timeline, ...events];
   }, [archive, revision, source]);
@@ -3275,7 +3276,7 @@ function TimelineSection({
                           </div>
                         )}
                         {backstage ? <div class="stm-mem-row-acts">
-                          <button type="button" class="stm-mem-link-btn" onClick={()=>openStarOrbit('', 'knowing')}>查看星轨事件 ›</button>
+                          {moduleEnabled('orbit') && <button type="button" class="stm-mem-link-btn" onClick={()=>openStarOrbit('', 'knowing')}>查看星轨事件 ›</button>}
                         </div> : <div class="stm-mem-row-acts">
                           {onRequestRepair && (
                             <button
@@ -6153,7 +6154,7 @@ export function StarMemoryPage({ mode = 'global' }: { mode?: 'chat' | 'global' }
             <MoreMenu title="星忆档案操作" items={moreItems} />
         </div>}
       </div>
-      <button data-stn-part="card" type="button" class="mem-action mem-begin" onClick={()=>void import('../Orbit').then(m=>m.openOrbit())}>星轨<small class="mem-orbit-link">幕后动向<MemoryIcon name="right"/></small></button>
+      {moduleEnabled('orbit') && <button data-stn-part="card" type="button" class="mem-action mem-begin" onClick={()=>void import('../Orbit').then(m=>m.openOrbit())}>星轨<small class="mem-orbit-link">幕后动向<MemoryIcon name="right"/></small></button>}
       {showGuideCard && !guideManualOpen && <button data-stn-part="card" type="button" class="mem-action mem-begin" onClick={()=>setGuideManualOpen(true)}>新手指南<span>开始设置 ›</span></button>}
       {panel==='guides' && <MemoryWindow title="星忆使用指南" close={()=>setPanel(null)}>
         <MemoryRow icon="star" plain title="新手指南" hint="亲手设置模型、总结间隔和记录时机。" onClick={()=>{setPanel(null);setGuideManualOpen(true)}}/>

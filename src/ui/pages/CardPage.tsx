@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../../tools/modules';
 /**
  * 角色档案：一张卡用的全部东西，每一项写现在用的是什么、谁在用（全局 / 本卡专用 / …），点了在原地改。
  * 顺序：卡面 → 需要注意 → 世界书 → 预设和模型 → 人设 → 正则 → 脚本 → 插件 → 美化 → 改回全局。
@@ -681,8 +682,8 @@ export function CardPage({ avatar: forced, embedded, page }: { avatar?: string; 
         <div class="stm-insp-surface stm-insp-core" data-stn-part="group">
           <PresetModelSection info={info} bare />
           <PersonaSetupSection info={info} bare />
-          <IllustSetupRow info={info} />
-          <VoiceSetupRow info={info} />
+          {moduleEnabled('illust') && <IllustSetupRow info={info} />}
+          {moduleEnabled('voice') && <VoiceSetupRow info={info} />}
           <AcuSetupRows info={info} />
           <LookSetupRow info={info} />
         </div>
@@ -785,8 +786,8 @@ function CurrentPick({ info, field }: LocalProps & { field: Extract<CurrentPage,
     <CardPickerField.Provider value={{ field, onBack: backCurrent }}>
       {field === '用户人设' && <PersonaSetupSection info={info} bare primaryOnly />}
       {(field === '对话预设' || field === '对话模型') && <PresetModelSection info={info} bare primaryOnly />}
-      {field === '生图画风' && <IllustSetupRow info={info} />}
-      {field === '角色配音' && <VoiceSetupRow info={info} />}
+      {moduleEnabled('illust') && field === '生图画风' && <IllustSetupRow info={info} />}
+      {moduleEnabled('voice') && field === '角色配音' && <VoiceSetupRow info={info} />}
       {field === '界面美化' && <LookSetupRow info={info} primaryOnly />}
     </CardPickerField.Provider>
   );
@@ -853,10 +854,10 @@ function CurrentBindings({ info, all }: LocalProps & { all: boolean }) {
       </section>
       <div class="stm-current-section"><b>{all ? '外观与声音' : '本卡偏好'}</b></div>
       <section class="stm-current-box">
-        <IllustSetupRow info={info} />
-        <VoiceSetupRow info={info} />
+        {moduleEnabled('illust') && <IllustSetupRow info={info} />}
+        {moduleEnabled('voice') && <VoiceSetupRow info={info} />}
         <LookSetupRow info={info} primaryOnly={!all} />
-        {all && <div class="stm-current-director"><CardDirectorConnection avatar={info.avatar} onManage={() => openCardLocal({ kind: 'models' })} /></div>}
+        {all && moduleEnabled('illust') && <div class="stm-current-director"><CardDirectorConnection avatar={info.avatar} onManage={() => openCardLocal({ kind: 'models' })} /></div>}
       </section>
       {all && (hasAcuDatabaseAvailable() || profile?.acuTemplate || profile?.acuPlot) && <>
         <div class="stm-current-section"><b>记录与推进</b></div>

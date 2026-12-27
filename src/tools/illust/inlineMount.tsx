@@ -1,4 +1,4 @@
-import { chatToolEnabled } from '../chatFeatures';
+import { chatToolEnabled, selectionToolEnabled } from '../chatFeatures';
 import { shellActive } from '../../ui/views';
 import { naiUnconfirmedHint } from '../../core/naiTransport';
 import { VersionCompare } from '../../ui/VersionCompare';
@@ -118,6 +118,7 @@ import { NaiQuotaBar } from '../../ui/NaiQuotaBar';
 
 const BTN_CLS = 'stm-mes-illust-btn';
 const BONUS_BTN_CLS = 'stm-mes-bonus-btn';
+const REDRAW_BTN_CLS = 'stm-mes-redraw-btn';
 
 /** 全屏灯箱预览状态 */
 export const lightboxIllust = signal<MessageIllustration | null>(null);
@@ -1394,8 +1395,31 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
   buttons.insertBefore(btn, buttons.firstChild);
 }
 
-function ensureMesBonusButton(mesEl: Element, mesId: number, show: boolean): void {
-  const existing = mesEl.querySelector<HTMLElement>(`.${BONUS_BTN_CLS}`);
+async function redrawFloor(messageId: number): Promise<void> {
+  const c = ctx();
+  const target = captureIllustrationTarget(c, messageId);
+  const items = readMessageIllustrations(c.chat[messageId]);
+  if (!items.length || generatingFloors.peek()[messageId]) return;
+  const { bonus } = getIllustConfig();
+  if (items.some(item => staleBonusRedraw(item, bonus))) {
+    toast('warning', '本楼有旧图的提示词与盲盒主题不符，请先修改该图再整楼重画。');
+    return;
+  }
+  if (!await confirmText('整楼重画？',
+    `沿用本楼 ${items.length} 张插图当前版本的提示词，按现在的画风和设置重新生图。每张使用新种子，原图保留在历史版本中。生图可能产生费用。`,
+    `重画 ${items.length} 张`)) return;
+  if (!stillOnIllustrationTarget(ctx(), target)) {
+    toast('info', '回复已切换，未开始重画。');
+    return;
+  }
+  await generateIllustrationForMessage(messageId, { redrawFloor: items });
+}
+
+function ensureMesExtraButton(mesEl: Element, mesId: number, show: boolean, action: 'bonus' | 'redraw'): void {
+  const redraw = action === 'redraw';
+  const cls = redraw ? REDRAW_BTN_CLS : BONUS_BTN_CLS;
+  const title = redraw ? `整楼重画 · 第 #${mesId} 楼全部插图` : `抽取第 #${mesId} 楼番外特典盲盒`;
+  const existing = mesEl.querySelector<HTMLElement>(`.${cls}`);
   if (!show) {
     existing?.remove();
     return;
@@ -1404,21 +1428,23 @@ function ensureMesBonusButton(mesEl: Element, mesId: number, show: boolean): voi
   if (!host) return;
   if (existing) {
     existing.dataset.mesid = String(mesId);
-    existing.title = `抽取第 #${mesId} 楼番外特典盲盒`;
+    existing.title = title;
     existing.setAttribute('aria-label', existing.title);
     return;
   }
   const btn = document.createElement('div');
-  btn.className = `mes_button ${BONUS_BTN_CLS} fa-solid fa-gift interactable`;
+  btn.className = `mes_button ${cls} fa-solid ${redraw ? 'fa-images' : 'fa-gift'} interactable`;
   btn.tabIndex = 0;
   btn.dataset.mesid = String(mesId);
-  btn.title = `抽取第 #${mesId} 楼番外特典盲盒`;
+  btn.title = title;
   btn.setAttribute('aria-label', btn.title);
   btn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const id = Number(btn.dataset.mesid);
-    if (Number.isFinite(id) && id >= 0) openBonusBoxDialog(id, 'draw');
+    if (!Number.isFinite(id) || id < 0) return;
+    if (redraw) void redrawFloor(id);
+    else openBonusBoxDialog(id, 'draw');
   });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -1475,14 +1501,16 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
   releaseMounts.get(mesEl)?.();
   if (!isStoryChatMessage(message)) {
     ensureMesButton(mesEl, mesId, false);
-    ensureMesBonusButton(mesEl, mesId, false);
+    ensureMesExtraButton(mesEl, mesId, false, 'bonus');
+    ensureMesExtraButton(mesEl, mesId, false, 'redraw');
     clearMounts(mesEl);
     mesEl.querySelectorAll(`.${STATUS_MOUNT_CLS}`).forEach(el => { render(null, el); el.remove(); });
     return;
   }
 
-  ensureMesButton(mesEl, mesId, cfg.enabled);
-  ensureMesBonusButton(mesEl, mesId, Boolean(cfg.enabled && !message.is_user && cfg.bonus?.showFloorBtn !== false));
+  const floorButtons = cfg.enabled && chatToolEnabled('illust');
+  ensureMesButton(mesEl, mesId, floorButtons);
+  ensureMesExtraButton(mesEl, mesId, Boolean(floorButtons && !message.is_user && cfg.bonus?.showFloorBtn !== false), 'bonus');
 
   const mesText = mesEl.querySelector(':scope > .mes_block .mes_text') ?? mesEl.querySelector('.mes_text');
   if (!mesText) return;
@@ -1516,6 +1544,7 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
   // 先清理旧挂载，再决定是否需要遍历正文。空楼仍要维护按钮和移除已失效的卡片。
   const hasStatus = Boolean(generatingFloors.value[mesId] || floorErrors.value[mesId]);
   const list = cfg.enabled ? readMessageIllustrations(message) : [];
+  ensureMesExtraButton(mesEl, mesId, list.length > 0 && !generatingFloors.value[mesId], 'redraw');
   if (!hasStatus && !list.length) {
     releaseUnused();
     // 正文被改写后挂载点可能暂时为零；撤销编辑也可能只更新 DOM 而没有宿主事件。
@@ -1680,7 +1709,7 @@ export function installIllustChatIntegration(): void {
     if (hasPictures) scheduleReconciliation(700);
   }
   function updateAvailability() {
-    const enabled = chatToolEnabled('illust');
+    const enabled = chatToolEnabled('illust') || selectionToolEnabled('illust');
     if (chatArtEnabled === enabled) return;
     chatArtEnabled = enabled;
     if (enabled) { protectGallery(); syncAllChatIllustrationsSoon(); return; }
@@ -1694,7 +1723,7 @@ export function installIllustChatIntegration(): void {
       releaseMounts.get(el)?.();
       clearMounts(el);
       el.querySelectorAll(`.${STATUS_MOUNT_CLS}`).forEach(n => { render(null, n); n.remove(); });
-      el.querySelectorAll(`.${BTN_CLS}, .${BONUS_BTN_CLS}`).forEach(n => n.remove());
+      el.querySelectorAll(`.${BTN_CLS}, .${BONUS_BTN_CLS}, .${REDRAW_BTN_CLS}`).forEach(n => n.remove());
     }
   }
   getIllustConfig(); // Restore saved device preferences before checking availability.

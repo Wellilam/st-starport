@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../modules';
 import { savedChatConfig } from '../../core/chatToolConfig';
 import { characterByAvatar } from '../../st/characterIndex';
 import { ImageOrderPending } from '../../core/imageOrder';
@@ -6720,6 +6721,8 @@ async function generateIllustrationForMessageInternal(
     previewStyleIds?: (string | undefined)[];
     /** 在某张已有插图槽位上重绘（保留历史版本供 ‹ 1/2 › 翻页对比，不覆盖旧图） */
     replaceIllustId?: string;
+    /** 本次确认的各槽当前版本。每张沿用原分镜，按当前设置重新选画风。 */
+    redrawFloor?: readonly MessageIllustration[];
     /** 来自 AI 回复自动配图时置 true：若配置了 minImages=0，允许平淡过渡楼层静默跳过不出图；手动点击保底至少 1 张 */
     isAutoTrigger?: boolean;
     /** 玩家框选「🎨 划线生图」时指定的原文片段（专门围绕该段生成插图） */
@@ -6765,12 +6768,27 @@ async function generateIllustrationForMessageInternal(
   }
   detachMovedIllustrationJobs();
   const targetIllustId = opts.replaceIllustId ? String(opts.replaceIllustId) : '';
+  const redraw = opts.redrawFloor;
+  if (redraw) {
+    const current = readMessageIllustrations(message);
+    if (!redraw.length || redraw.length !== current.length ||
+        redraw.some(item => !current.some(x => x.id === item.id && x.imageUrl === item.imageUrl))) {
+      toast('info', '本楼插图已变化，请重新确认。');
+      return null;
+    }
+    if (redraw.some(item => activeIllustAborts.has(item.id))) {
+      toast('info', '本楼有插图正在重画，请稍候。');
+      return null;
+    }
+    opts = { ...opts, forceRandomSeed: true, overridePlans: redraw.map(item =>
+      item.bonusMeta ? { ...item.plan, bonusPresetId: item.bonusMeta.themeId } : { ...item.plan }) };
+  }
   if (targetIllustId) {
     if (!readMessageIllustrations(message).some(x => x.id === targetIllustId)) {
       toast('info', '这张插图已不在当前回复中，请重新选择。');
       return null;
     }
-    if (activeIllustAborts.has(targetIllustId) || generatingIllusts.value[targetIllustId]) {
+    if (activeFloorAborts.has(messageId) || activeIllustAborts.has(targetIllustId) || generatingIllusts.value[targetIllustId]) {
       toast('info', '这张插图正在重新生成中，请稍候…');
       return null;
     }
@@ -6847,10 +6865,11 @@ async function generateIllustrationForMessageInternal(
   }
 
   setErr(null);
+  if (redraw) setStatus(`整楼重画 · 正在准备 ${redraw.length} 张插图…`);
   let bonusOrderPending = false;
   try {
     // GPT 通道双保险：若角色库内某角色仅绑定了参考垫图（如只勾了「直接用角色卡封面锁脸」或只传了立绘没点 AI 识图），首次出图自动静默补齐一次五官文字锚点，兼顾真垫图与文字硬锁脸！
-    if (cfg.backend === 'openai') {
+    if (!redraw && cfg.backend === 'openai') {
       const refOnlyEntries = rosterState.entries.filter(
         (e) =>
           e.enabled !== false &&
@@ -7269,21 +7288,21 @@ async function generateIllustrationForMessageInternal(
       return null;
     }
 
-    const existingReplacingTarget = targetIllustId
+    const singleTarget = targetIllustId
       ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)
       : undefined;
 
     const trial = opts.trialStyleIds;
     const trialBatchId = trial ? Date.now().toString(36) + Math.random().toString(36).slice(2) : undefined;
-    const originalSeed = existingReplacingTarget?.seed;
+    const originalSeed = singleTarget?.seed;
     const sharedSeed = trial
       ? (originalSeed != null && originalSeed >= 0 ? originalSeed : Math.floor(Math.random() * 2147483647))
       : undefined;
     let scenes = plans.map((plan, i) => {
       const result = resolveScene(cfg, plan, styles, {
-        category: planBonusThemes[i]?.category ?? existingReplacingTarget?.bonusMeta?.categoryId,
+        category: planBonusThemes[i]?.category ?? (redraw?.[i] ?? singleTarget)?.bonusMeta?.categoryId,
         previous: lastRandomStyle,
-        reuse: existingReplacingTarget?.assembled?.sceneChoice?.styleId ?? opts.previewStyleIds?.[i],
+        reuse: singleTarget?.assembled?.sceneChoice?.styleId ?? opts.previewStyleIds?.[i],
       });
       if (!trial && result.randomized) lastRandomStyle = result.style.id;
       return result;
@@ -7331,6 +7350,10 @@ async function generateIllustrationForMessageInternal(
     const sharedBatchBoxStyle = pickBonusBoxStyle(opts.bonusDraw?.boxTheme ?? cfg.bonus?.boxTheme ?? 'random');
     const runSceneIndex = async (i: number): Promise<void> => {
       checkLive();
+      const existingReplacingTarget = redraw?.[i] ?? singleTarget;
+      const replaceId = redraw?.[i]?.id ?? (trial || i === 0 ? targetIllustId : '');
+      const slotCurrent = () => !replaceId || readMessageIllustrations(message).some(x =>
+        x.id === replaceId && (!redraw || x.imageUrl === redraw[i].imageUrl));
       const sceneResult=scenes[i];
       // Respect known reference-edit capability before selecting a backup, not after losing a paid call.
       const mayNeedEdits=routesEnabled && sceneResult.cfg.backend==='openai' && sceneResult.cfg.oaiSendRefImages!==false &&
@@ -7349,6 +7372,7 @@ async function generateIllustrationForMessageInternal(
       const cfg=routed?.cfg ?? sceneResult.cfg, style=routed?.style ?? sceneResult.style;
       const checkLine=()=>{
         checkLive();
+        if (redraw && !slotCurrent()) throw Error('插图已移除或切换版本，已跳过该张。');
         if(ctx().extensionSettings!==taskOwner)throw makeUserAbortError();
         if(routed?.check)routed.check();
         else if(routed){
@@ -7401,6 +7425,7 @@ async function generateIllustrationForMessageInternal(
         : existingReplacingTarget?.bonusMeta ? existingReplacingTarget.bonusMeta.themeName
         : (focusPassage || renderedStory || cleanStory);
       const styleName = style.name;
+      const manualNegative = opts.negativePrompt ?? redraw?.[i].assembled.manualNegative;
       const assembled = validateAndAssemblePrompts({
         plan: { ...scene, directorModeId: plan.directorModeId },
         directorModeId: plan.directorModeId,
@@ -7420,7 +7445,7 @@ async function generateIllustrationForMessageInternal(
         naiUcPreset: cfg.naiUcPreset ?? 'heavy',
         extraPositiveTags: cfg.extraPositiveTags,
         extraNegativeTags: cfg.extraNegativeTags,
-        manualNegative: opts.negativePrompt,
+        manualNegative,
         oaiModel: cfg.oaiModel,
         oaiPromptMode: cfg.oaiPromptMode,
         charName,
@@ -7430,6 +7455,7 @@ async function generateIllustrationForMessageInternal(
         ...(isFullAnimalBonus ? { defaultActorForm: 'full_animal' as const } : {}),
       });
 
+      if (manualNegative) assembled.manualNegative = manualNegative;
       if (trialBatchId) assembled.trialBatchId = trialBatchId;
       if (trial || cfg.sceneSettings) assembled.sceneChoice = {...sceneChoice({...sceneResult,cfg,style}), ...(routeNote && {line:routeNote})};
       if (bTheme && !opts.overridePlan && !opts.overridePlans?.length &&
@@ -7441,19 +7467,17 @@ async function generateIllustrationForMessageInternal(
       const genSize = oaiResolved
         ? { width: oaiResolved.width, height: oaiResolved.height }
         : resolveGenerationSize(cfg, plan);
-      const runCfg: GenerationConfig = { ...cfg, width: genSize.width, height: genSize.height, ...((trial || routed) && {[strictScene]:checkLine}) };
+      const runCfg: GenerationConfig = { ...cfg, width: genSize.width, height: genSize.height, ...((trial || routed || redraw) && {[strictScene]:checkLine}) };
       if (!trial && plans.length === 1 && imageTaskHost()) {
         const owner = c.groupId != null ? 'group:' + c.groupId : 'avatar:' + char?.avatar;
-        runCfg[hosted] = floorImageTask(target, owner, targetIllustId, signal, checkLine, setStatus);
+        runCfg[hosted] = floorImageTask(target, owner, replaceId, signal, checkLine, setStatus);
       }
       const progressPrefix = trial ? `试串 ${i + 1}/${plans.length} · ${styleName} · ` : plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
-      const prevReplacingSeed = targetIllustId
-        ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)?.seed
-        : undefined;
+      const prevReplacingSeed = existingReplacingTarget?.seed;
       let actualSeed = sharedSeed ?? (opts.forceRandomSeed || cfg.seed < 0
         ? Math.floor(Math.random() * 2147483647)
         : cfg.seed + i);
-      if (!trial && targetIllustId && prevReplacingSeed !== undefined && actualSeed === prevReplacingSeed) {
+      if (!trial && replaceId && prevReplacingSeed !== undefined && actualSeed === prevReplacingSeed) {
         actualSeed = Math.floor(Math.random() * 2147483647);
       }
 
@@ -7464,7 +7488,7 @@ async function generateIllustrationForMessageInternal(
         gateKey,
         async () => {
           checkLive();
-          if(trial || routed)checkLine();
+          if(trial || routed || redraw)checkLine();
           lease?.entered();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
           if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
@@ -7491,8 +7515,9 @@ async function generateIllustrationForMessageInternal(
       const receipt = result.receipt;
       if (receipt) await verifyTaskAccount(receipt.account);
       const saveNow = !!receipt && typeof c.saveChat === 'function';
-      if (!live() || (targetIllustId && !readMessageIllustrations(message).some(x => x.id === targetIllustId))) {
+      if (!live() || !slotCurrent()) {
         reportDetachedImage(imageUrl);
+        if (live() && redraw) throw Error('原图已移除或切换版本，本次结果未写回。');
         throw makeUserAbortError();
       }
       const createdAt = new Date().toISOString();
@@ -7512,9 +7537,9 @@ async function generateIllustrationForMessageInternal(
 
       const existing = readMessageIllustrations(message);
 
-      if (opts.replaceIllustId && (trial || i === 0)) {
+      if (replaceId) {
         const next = existing.map((it) => {
-          if (it.id !== opts.replaceIllustId) return it;
+          if (it.id !== replaceId) return it;
           const priorVersions: IllustrationVersion[] = it.versions && it.versions.length > 0
             ? it.versions
             : [{
@@ -7660,7 +7685,7 @@ async function generateIllustrationForMessageInternal(
       return lastRecord;
     }
 
-    if (!batch && !targetIllustId && rejectedPages.size) {
+    if (!batch && !redraw && !targetIllustId && rejectedPages.size) {
       pendingComicPages.set(messageId, {target, plans: plans.filter((_, i) => rejectedPages.has(i))});
       setErr(`有 ${rejectedPages.size} 页漫画被拒绝，重试只提交这些页。`);
     }
@@ -7690,6 +7715,10 @@ async function generateIllustrationForMessageInternal(
         for (const theme of batch.themes) batch.record(theme.id, 'director');
       }
       if (!(e instanceof NaiImageUnconfirmed) && !(e instanceof ImageOrderPending)) bonusError = msg;
+      return null;
+    }
+    if (redraw) {
+      toast('warning', '整楼重画未完成，已保留原图。' + msg, APP_NAME, { escapeHtml: true });
       return null;
     }
     setErr(msg);
@@ -7753,6 +7782,7 @@ export async function generateIllustrationForMessage(
   messageId: number,
   opts: Parameters<typeof generateIllustrationForMessageInternal>[1] = {},
 ): Promise<MessageIllustration | null> {
+  if (!moduleEnabled('illust')) return null;
   const locks = navigator.locks;
   if (!locks) {
     if (opts.isAutoTrigger && (document.hidden || document.hasFocus?.() === false)) return null;
@@ -7920,6 +7950,7 @@ export interface RawIllustGenerateResult {
  * 不改写任何聊天楼层 `message.extra`，走统一限流队列生成图片并直接返回可用的 `imageUrl`。
  */
 export async function generateRawIllustration(opts: RawIllustGenerateOptions): Promise<RawIllustGenerateResult> {
+  if (!moduleEnabled('illust')) throw new Error('星绘已关闭。');
   const rawPrompt = String(opts?.prompt ?? '').trim();
   if (!rawPrompt) {
     throw new Error('generateImageRaw: prompt 不能为空');
@@ -8782,6 +8813,7 @@ export function openBonusBoxDialog(
   initialTab: 'draw' | 'library' = 'draw',
   initialImportFile?: File | null,
 ): void {
+  if (!moduleEnabled('illust')) return;
   const targetId = typeof messageId === 'number' && messageId >= 0 ? messageId : findLatestAiFloorId();
   bonusBoxDialogState.value = {
     open: true,

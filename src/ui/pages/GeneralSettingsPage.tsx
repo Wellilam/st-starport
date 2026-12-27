@@ -12,7 +12,8 @@ import { DEFAULT_THINK_TAGS, parseThinkTags, prefixTag } from '../../core/think'
 import { shellOn, shellActivation, setShellEnabled } from '../../shell/Shell';
 import { nativeDrawersOn, setNativeDrawersEnabled } from '../../shell/nativeMode';
 import { compass, setCompassEnabled } from '../../shell/compassSettings';
-import { ctx, scheduleReloadChatSafe, saveSettings, settings, toast, type Any } from '../../st/st';
+import { ctx, flushSettingsNow, scheduleReloadChatSafe, saveSettings, settings, toast, type Any } from '../../st/st';
+import { modules, moduleEnabled } from '../../tools/modules';
 import { openComposer } from '../../tools/composer';
 import { chatVisionOn, setChatVisionEnabled } from '../../tools/chatVision';
 import { lockLatestOnDeleteOn, setLockLatestOnDeleteEnabled } from '../../tools/deleteScrollGuard';
@@ -53,6 +54,53 @@ export function syncPowerUserBool(
     }
     c.saveSettingsDebounced?.();
   }
+}
+
+function ModuleSettings() {
+  const [disabled, setDisabled] = useState(() => settings().disabledModules ?? []);
+  const [saving, setSaving] = useState(false);
+  const changed = modules.some(({ id }) => moduleEnabled(id) === disabled.includes(id));
+  async function apply() {
+    const prefs = settings();
+    const previous = prefs.disabledModules;
+    const orbit = prefs.orbit;
+    const resume = prefs.orbitEnabledBeforeDisable;
+    setSaving(true);
+    prefs.disabledModules = disabled;
+    // Astra 关页托管只读取 orbit.enabled，关闭模块时一并暂停，恢复时遵守原开关。
+    if (moduleEnabled('orbit') && disabled.includes('orbit')) {
+      prefs.orbitEnabledBeforeDisable = orbit?.enabled !== false;
+      prefs.orbit = { ...orbit, enabled: false };
+    } else if (!moduleEnabled('orbit') && !disabled.includes('orbit')) {
+      prefs.orbit = { ...orbit, enabled: resume };
+      delete prefs.orbitEnabledBeforeDisable;
+    }
+    try {
+      await flushSettingsNow('confirmed');
+    } catch (error) {
+      prefs.disabledModules = previous;
+      prefs.orbit = orbit;
+      prefs.orbitEnabledBeforeDisable = resume;
+      setSaving(false);
+      toast('error', '功能开关保存失败，未刷新。' + String(error));
+      return;
+    }
+    window.location.reload();
+  }
+  return (
+    <Section bookmark title="功能开关" hint="关闭后隐藏入口并停止运行，保留已有数据和设置。">
+      {modules.map(({ id, name, detail }) => (
+        <CheckRow key={id} label={name} detail={detail} checked={!disabled.includes(id)}
+          onChange={on => setDisabled(on ? disabled.filter(item => item !== id) : [...disabled, id])} />
+      ))}
+      {changed && <p>请先保存草稿，等待任务结束。保存后将刷新当前页面，其他已打开的页面也需刷新。</p>}
+      {!moduleEnabled('orbit') && !disabled.includes('orbit') && settings().orbitEnabledBeforeDisable &&
+        <p>重新启用星轨会恢复原有的自动推进和已授权的离线托管。</p>}
+      <button type="button" class="stn-btn" data-stn-intent="save" disabled={!changed || saving} onClick={apply}>
+        {saving ? '保存中…' : '保存并刷新'}
+      </button>
+    </Section>
+  );
 }
 
 export function GeneralSettingsPage({
@@ -185,6 +233,7 @@ export function GeneralSettingsPage({
     <div class="stn-page">
       <div class="stn-page-cols">
         <div class="stn-page-group">
+          <ModuleSettings />
           <Section bookmark title="快捷入口设置" hint="管理星港布局、输入栏和酒馆原生入口">
             {document.getElementById('astra-xingzai-panel') && (
               <NavRow title="Astra 设置中心" sub="模型连接、后台任务和星仔授权"

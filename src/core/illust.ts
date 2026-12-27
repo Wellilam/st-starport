@@ -125,6 +125,7 @@ export interface CharacterPartitionPrompt {
 }
 
 export interface AssembledPrompt {
+  manualNegative?: string;
   trialBatchId?: string;
   sceneChoice?: { styleId: string; styleName: string; backend: IllustBackendId; model: string; adult: boolean; matched: string[]; randomized: boolean; line?: {name:string;rank:number;reason:string;skipped:string[]} };
   basePrompt: string;

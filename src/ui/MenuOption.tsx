@@ -20,15 +20,16 @@ export const MenuHead = ({ children }: { children: ComponentChildren }) => <div 
 export type MenuChoice = Parameters<typeof MenuOpt>[0] & { key: string | number; group?: string };
 
 /** 搜索范围和选中行为由调用方决定。分组标题只在相邻选项换组时显示。 */
-export function MenuList({ title, items, listRef, before, after, empty }: {
+export function MenuList({ title, items, listRef, before, after, empty, multiple }: {
   title: string;
+  multiple?: boolean;
   items: readonly MenuChoice[];
   listRef?: Ref<HTMLDivElement>;
   before?: ComponentChildren;
   after?: ComponentChildren;
   empty?: string;
 }) {
-  return <div data-stn-part="options" class="stn-menu-scroll" role="listbox" aria-label={title} ref={listRef}>
+  return <div data-stn-part="options" class="stn-menu-scroll" role="listbox" aria-label={title} aria-multiselectable={multiple || undefined} ref={listRef}>
     {before}
     {items.map(({ group, key, ...option }, i) => [
       group && group !== items[i - 1]?.group && <MenuHead key={`g:${key}`}>{group}</MenuHead>,

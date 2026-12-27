@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../../tools/modules';
 import { WorldBackupList } from './WorldBackupList';
 import { chatOption, chatOptionRevision, chooseChatOption } from '../../tools/chatFeatures';
 import { ModuleArt } from '../ModuleArt';
@@ -2652,7 +2653,7 @@ const GLOBAL_TAB_SEARCH_ALIASES: Partial<Record<GlobalTab, string>> = {
   looks: '主题 美化 外观 样式 背景 字体 css theme look',
   plugins: '扩展 插件 查重 更新 安装 extension plugin',
   scripts: '脚本 酒馆助手 前端 script',
-  settings: '常规设置 酒馆设置 原版面板 格式化 用户设置 general settings',
+  settings: '常规设置 酒馆设置 原版面板 格式化 用户设置 功能开关 模块 停用 启用 general settings',
   notebook: '手账 笔记 备忘 金句 记录 notebook',
   backup: '备份 导出 恢复 存档 backup',
   wishes: '许愿池 抽卡 反馈 wish',
@@ -2855,7 +2856,7 @@ function GlobalTabsCustomizeModal({ onClose, desktop = false }: { onClose: () =>
     writeGlobalTabPrefs(withDesktopTabOrder(res.prefs, prefs));
     if (!wantVisible && globalTab.value === tab) {
       const nextResolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, res.prefs, undefined, TAB_PREF_OPTIONS);
-      const fallback = nextResolved.pinnedTabs[0] ?? nextResolved.visibleTabs[0];
+      const fallback = nextResolved.pinnedTabs.find(moduleEnabled) ?? nextResolved.visibleTabs.find(moduleEnabled);
       if (fallback) setGlobalTab(fallback);
     }
   };
@@ -2887,7 +2888,8 @@ function GlobalTabsCustomizeModal({ onClose, desktop = false }: { onClose: () =>
         <div class="stm-gtab-cust-head">
           <div>
             <strong>自定义星航台页签</strong>
-            <p>{desktop ? '拖动排序，或用箭头调整电脑侧栏。手机常驻顺序不变。' : <>按住 ⋮⋮ 上下拖动排前 {MAX_PINNED_GLOBAL_TABS} 格常驻顶栏；其余收进「全部 ⊞」，隐藏页签不会关闭后台功能。</>}</p>
+            <p>{desktop ? '拖动排序，或用箭头调整电脑侧栏。手机常驻顺序不变。' : <>按住 ⋮⋮ 拖动，前 {MAX_PINNED_GLOBAL_TABS} 格常驻顶栏，其余收进「全部 ⊞」。</>}隐藏只影响页签。</p>
+            <button type="button" class="stn-btn stn-btn-small" onClick={() => { onClose(); setGlobalTab('settings'); }}>功能开关 · 停用或启用模块</button>
           </div>
           <button data-stn-part="icon" type="button" class="stn-iconbtn" aria-label="关闭" onClick={onClose}>
             <i class="fa-solid fa-xmark" />
@@ -3117,7 +3119,7 @@ function GlobalTabsAllDrawer({
     return GLOBAL_TAB_GROUPS.map((g) => ({
       id: g.id,
       label: g.label,
-      tabs: g.tabs.filter((t) => !hiddenSet.has(t) || t === cur),
+      tabs: g.tabs.filter((t) => moduleEnabled(t) && (!hiddenSet.has(t) || t === cur)),
     })).filter((g) => g.tabs.length > 0);
   }, [hiddenSet, cur]);
 
@@ -3215,14 +3217,15 @@ export function GlobalTabs({
   const [custOpen, setCustOpen] = useState(false);
   const [fade, setFade] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
   const prefs = readGlobalTabPrefs();
-  const resolved = resolveOrderedGlobalTabs(HORIZONTAL_GLOBAL_TABS, prefs, cur, TAB_PREF_OPTIONS);
+  const available = HORIZONTAL_GLOBAL_TABS.filter(moduleEnabled);
+  const resolved = resolveOrderedGlobalTabs(available, prefs, cur, TAB_PREF_OPTIONS);
   const pinnedKey = resolved.pinnedTabs.join(',');
   const displaySet = new Set<GlobalTab>(resolved.displayTabs);
   const hiddenSet = useMemo(
     () => new Set<GlobalTab>(resolved.allOrdered.filter((x) => !x.visible).map((x) => x.tab)),
     [resolved.allOrdered],
   );
-  const hiddenCount = HORIZONTAL_GLOBAL_TABS.length - resolved.visibleTabs.length;
+  const hiddenCount = available.length - resolved.visibleTabs.length;
   const isPinnedActive = resolved.pinnedTabs.includes(cur);
   // 手机的「全部」在标题栏，当前模块临时随常驻项显示，不写回页签偏好。
   const trackTabs = hideAllTrigger && !isPinnedActive ? [...resolved.pinnedTabs, cur] : resolved.pinnedTabs;

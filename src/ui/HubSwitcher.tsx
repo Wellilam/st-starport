@@ -1,3 +1,4 @@
+import { moduleEnabled } from '../tools/modules';
 import { compactViewport } from '../core/paperViewport';
 import { createPortal } from 'preact/compat';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -81,6 +82,7 @@ const HUB_ITEMS: ReadonlyArray<{
 ];
 
 export function switchStarPortHub(target: HubTargetId, from?: HubTargetId | 'home'): void {
+  if (!moduleEnabled(target)) return;
   const closeDock = target === 'orbit' || target === 'writer' ? (window.innerWidth || 1280) <= 1000
     : target === 'hub' ? !sheetOpen.peek() && compactViewport()
     : target !== 'chat' && compactViewport();
@@ -247,7 +249,7 @@ export function HubMastheadSwitcher({
         ref={btnRef} data-stn-hub={current}
         type="button"
         class={brandClass ? `stm-brand-switch ${brandClass}` : `stm-masthead stm-masthead-btn ${compactLabel ? 'is-compact' : ''} ${open ? 'is-open' : ''}`}
-        title={`单击切换工作台 · 长按或右键${current === 'writer' ? '返回' : '进入星撰'}`}
+        title={moduleEnabled('writer') ? `单击切换工作台 · 长按或右键${current === 'writer' ? '返回' : '进入星撰'}` : '切换工作台'}
         onPointerDown={(e) => {
           if (!e.isPrimary || e.button !== 0) return;
           suppressClick.current = false;
@@ -325,9 +327,12 @@ export function HubMastheadSwitcher({
             aria-label="切换星港工作台"
             style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
           >
-            {['管理','创作','世界'].map((label,i) => <div key={label} role="group" aria-label={label}>
+            {['管理','创作','世界'].map((label,i) => {
+              const items = HUB_ITEMS.slice([0,2,5][i],[2,5,7][i]).filter(item => moduleEnabled(item.id));
+              if (!items.length) return null;
+              return <div key={label} role="group" aria-label={label}>
               <div class="stm-hub-group">{label}</div>
-              {HUB_ITEMS.slice([0,2,5][i],[2,5,7][i]).map((item) => {
+              {items.map((item) => {
               const isCurrent = item.id === current;
               return (
                 <button data-stn-part="menu-item"
@@ -357,7 +362,8 @@ export function HubMastheadSwitcher({
                 </button>
               );
               })}
-            </div>)}
+            </div>;
+            })}
             {onDiagnostics && <button data-stn-intent="export" data-stn-part="menu-item" type="button" class="stm-hub-switch-item" role="menuitem" onClick={() => { setOpen(false); onDiagnostics(); }}>
               <span class="stm-hub-switch-ico"><i class="fa-solid fa-file-arrow-down fa-fw" /></span>
               <span class="stm-hub-switch-text"><b>导出诊断文件</b></span>

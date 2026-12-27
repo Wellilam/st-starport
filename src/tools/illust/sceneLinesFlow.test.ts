@@ -238,6 +238,58 @@ it('manual same-floor batch reaches two actual transports and persists both resu
  expect(out.map(i=>i.assembled.sceneChoice?.line?.name).sort()).toEqual(['站点 a','站点 b']);expect(JSON.stringify(out)).not.toContain('fixture-a');
  expect(settings().illust!.oaiApiKey).toBe('initial-not-for-routing');
 });
+it('整楼重画逐图沿用原分镜，按当前画风重新组装，保留原槽和历史版本',async()=>{
+ const plans=[plan,{...plan,sceneTags:'otherlane, rain, lighthouse',captionZh:'灯塔'}];
+ await engine.generateIllustrationForMessage(0,{overridePlans:plans,negativePrompt:'fixture avoid'});
+ const originals=engine.readMessageIllustrations(room.chat[0]);
+ expect(originals).toHaveLength(2);
+ settings().stylePresets!['new-rule']={...settings().stylePresets!['gpt-rule'],id:'new-rule',name:'New style',prefixTags:'ink wash'};
+ settings().illust!.sceneSettings!.rules![0].styleId='new-rule';
+ requested=[];
+ await engine.generateIllustrationForMessage(0,{redrawFloor:originals});
+ const next=engine.readMessageIllustrations(room.chat[0]);
+ expect(requested).toHaveLength(2);
+ expect(next.map(x=>x.id)).toEqual(originals.map(x=>x.id));
+ expect(next.map(x=>x.plan.sceneTags)).toEqual(originals.map(x=>x.plan.sceneTags));
+ next.forEach((item,i)=>{
+   expect(item.assembled.sceneChoice?.styleId).toBe('new-rule');
+   expect(item.assembled.manualNegative).toBe('fixture avoid');
+   expect(item.versions?.map(x=>x.imageUrl)).toEqual([originals[i].imageUrl,item.imageUrl]);
+   expect(item.activeVersionIndex).toBe(1);
+ });
+ await engine.generateIllustrationForMessage(0,{redrawFloor:originals});
+ expect(requested).toHaveLength(2);
+});
+it('整楼重画单张失败时只追加成功的版本，不重跑导演',async()=>{
+ await engine.generateIllustrationForMessage(0,{overridePlans:[plan,plan]});
+ const originals=engine.readMessageIllustrations(room.chat[0]);
+ requested=[];
+ onGenerate=async()=>requested.length===1?new Response('rejected',{status:403}):Response.json({data:[{b64_json:png}]});
+ await engine.generateIllustrationForMessage(0,{redrawFloor:originals});
+ const next=engine.readMessageIllustrations(room.chat[0]);
+ expect(requested).toHaveLength(2);
+ expect(next.map(x=>x.id)).toEqual(originals.map(x=>x.id));
+ expect(next.filter((x,i)=>x.imageUrl===originals[i].imageUrl)).toHaveLength(1);
+ expect(next.filter(x=>x.versions?.length===2)).toHaveLength(1);
+ expect(engine.floorErrors.value[0]).toBeUndefined();
+});
+it.each(['取消','切换回复'])('整楼重画%s后不会把在途结果写回',async mode=>{
+ await engine.generateIllustrationForMessage(0,{overridePlans:[plan,plan]});
+ const originals=engine.readMessageIllustrations(room.chat[0]);
+ expect(originals).toHaveLength(2);
+ requested=[];
+ onGenerate=async()=>{
+   if(mode==='取消')engine.cancelFloorGeneration(0);
+   else room.chat[0].swipe_id=1;
+   return Response.json({data:[{b64_json:png}]});
+ };
+ await engine.generateIllustrationForMessage(0,{redrawFloor:originals});
+ expect(requested.length).toBeGreaterThan(0);
+ if(mode==='切换回复')expect(engine.readMessageIllustrations(room.chat[0])).toHaveLength(0);
+ room.chat[0].swipe_id=0;
+ expect(engine.readMessageIllustrations(room.chat[0])).toEqual(originals);
+ expect(engine.generatingFloors.value[0]).toBeUndefined();
+});
 it('selection, auto-trigger and redraw honor the classified lane and append one new version instead of a duplicate',async()=>{
  const privatePlan={...plan,sceneTags:'otherlane, rain'};
  const old=await engine.generateIllustrationForMessage(0,{isAutoTrigger:true,overridePlan:privatePlan});

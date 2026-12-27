@@ -354,7 +354,7 @@ export function VibeSection() {
   const onImportFiles = () => {
     const input = Object.assign(document.createElement('input'), {
       type: 'file',
-      accept: '.naiv4vibe,.naiv4vibebundle,.json,application/json',
+      accept: '.naiv4vibe,.naiv4vibebundle,.json,.zip,application/json,application/zip,application/x-zip-compressed',
       multiple: true,
     });
     input.addEventListener(
@@ -513,9 +513,9 @@ export function VibeSection() {
             type="button"
             class="stn-btn stn-btn-small"
             onClick={onImportFiles}
-            title="导入官方、柏宝绘或智绘姬导出的 .naiv4vibe / .naiv4vibebundle 文件"
+            title="导入 .naiv4vibe、.naiv4vibebundle、JSON 或包含这些文件的 ZIP"
           >
-            <i class="fa-solid fa-file-import" /> 导入文件
+            <i class="fa-solid fa-file-import" /> 导入文件或 ZIP
           </button>
           {vibes.length > 0 && (
             <button
@@ -543,7 +543,7 @@ export function VibeSection() {
         <button class="stn-btn stn-btn-small stn-btn-primary" type="button" disabled={encodingBusy} onClick={onPickImageToEncode}>
           {encodingBusy ? '处理中…' : deferred ? '+ 添加图片' : '+ 图片编码'}
         </button>
-        <button data-stn-intent="import" class="stn-btn stn-btn-small" type="button" onClick={onImportFiles}>导入 .naiv4vibe</button>
+        <button data-stn-intent="import" class="stn-btn stn-btn-small" type="button" onClick={onImportFiles}>导入 Vibe 或 ZIP</button>
         {vibes.length > 0 && (
           <button class="stn-btn stn-btn-small" type="button" disabled={autoPairingBusy} onClick={() => { void onAutoPairAllVibes(); }}>
             {autoPairingBusy ? '配对中…' : '自动配对画师串'}

@@ -9,6 +9,7 @@ import { batch, computed, signal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 import { MEMORY_NAME, ORBIT_NAME, WRITER_NAME } from '../core/name';
 import type { RegexScope } from '../tools/studio/regexHub';
+import { moduleEnabled } from '../tools/modules';
 
 export type ViewId = 'flow' | 'vars' | 'card' | 'greetings' | 'illust' | 'voice' | 'memory' | 'notebook' | 'global';
 export type GlobalTab = 'cards' | 'writer' | 'presets' | 'models' | 'personas' | 'illust' | 'voice' | 'memory' | 'worlds' | 'regex' | 'scripts' | 'plugins' | 'looks' | 'settings' | 'notebook' | 'backup' | 'wishes';
@@ -281,6 +282,7 @@ export function openGlobal(
   tab?: GlobalTab,
   { asSheet = true, wardrobeAvatarId, personaTab, weaverMode }: GlobalOpenOptions = {},
 ): void {
+  if (tab && !moduleEnabled(tab)) return;
   clearWorkbenchRequests();
   requestedWardrobeTarget.value =
     wardrobeAvatarId || personaTab || weaverMode
@@ -303,6 +305,7 @@ export function openGlobal(
 
 /** 一键直达独立「星绘」生图工坊大界面（电脑居中大窗、手机全屏页，不带星航台 11 栏侧边导航） */
 export function openStarPaint(subTab?: IllustStudioTab): void {
+  if (!moduleEnabled('illust')) return;
   beforeSheet();
   detailStack.value = [];
   if (subTab) illustStudioTab.value = subTab;
@@ -317,6 +320,7 @@ export function openStarPaint(subTab?: IllustStudioTab): void {
 
 /** 一键直达独立「星声」配音工坊大界面（电脑居中大窗、手机全屏页） */
 export function openStarVoice(subTab?: VoiceStudioTab): void {
+  if (!moduleEnabled('voice')) return;
   beforeSheet();
   detailStack.value = [];
   if (subTab) voiceStudioTab.value = subTab;
@@ -331,6 +335,7 @@ export function openStarVoice(subTab?: VoiceStudioTab): void {
 
 /** 一键直达独立「星忆」五维记忆面板大界面（电脑居中大窗、手机全屏页） */
 export function openStarMemory(subTab?: MemoryStudioTab): void {
+  if (!moduleEnabled('memory')) return;
   beforeSheet();
   detailStack.value = [];
   if (subTab) memoryStudioTab.value = subTab;
@@ -345,6 +350,7 @@ export function openStarMemory(subTab?: MemoryStudioTab): void {
 
 /** 一键直达独立「星轨」离场世界工作台（电脑居中大窗、手机全屏页，可选聚焦指定角色） */
 export function openStarOrbit(person = '', subTab?: OrbitStudioTab): void {
+  if (!moduleEnabled('orbit')) return;
   beforeSheet();
   detailStack.value = [];
   const cleanPerson = person.trim();
@@ -363,6 +369,7 @@ export let returnFromWriter: () => void = closeSheet;
 
 /** 一键直达独立「星撰 · 写卡台」全屏界面（可选携带目标角色 avatar 直接载入编辑） */
 export function openStarWriter(avatar?: string, back?: () => void): void {
+  if (!moduleEnabled('writer')) return;
   if (!sheetStandaloneWriter.value) {
     const tab = globalTab.value;
     returnFromWriter = back ?? (sheetStandaloneOrbit.value ? () => openStarOrbit()
@@ -384,6 +391,7 @@ export function openStarWriter(avatar?: string, back?: () => void): void {
 }
 
 export function openView(view: ViewId): void {
+  if (!moduleEnabled(view)) return;
   if (view === 'global') { openGlobal(); return; }
   clearWorkbenchRequests();
   // 一个时刻只看一样：要在右侧面板里看的东西，先把全局工具箱收起来，不然会被挡住
@@ -419,6 +427,7 @@ export function closeSheet(): void {
 }
 
 export function setGlobalTab(tab: GlobalTab): void {
+  if (!moduleEnabled(tab)) return;
   clearWorkbenchRequests();
   requestedWardrobeTarget.value = null;
   sheetStandaloneIllust.value = false;
