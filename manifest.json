@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.4.js",
-  "css": "dist/style-3.8.4.css",
+  "js": "dist/entry-3.8.5.js",
+  "css": "dist/style-3.8.5.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.4",
+  "version": "3.8.5",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘盲盒按楼层和 Swipe 记住出场名单，优化手机首页与最近聊天，修复星忆同步提示和计时、头像放大、编辑和重新生成跳楼、侧栏自选配色。"
+  "stn_whats_new": "修复 Luker 新建单聊时开场白和后续消息可能被星港误拦、无法保存的问题。"
 }
