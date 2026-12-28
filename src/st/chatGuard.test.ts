@@ -30,6 +30,43 @@ async function setup(context: Record<string, unknown> = {}) {
   return { error, clear, host, get, save };
 }
 
+it('Luker 新单聊保留原始响应，首次保存和后续保存都直接发给宿主', async () => {
+  const { get, save, host, error } = await setup();
+  host.mockResolvedValueOnce(Response.json({ new_chat: true }));
+  expect(await (await get()).json()).toEqual({ new_chat: true });
+  expect((await save([header, fresh])).ok).toBe(true);
+  expect((await save([header, fresh, { mes: 'hi' }, { mes: 'reply' }])).ok).toBe(true);
+  expect(host.mock.calls.map(([url]) => url)).toEqual(['/api/chats/get', '/api/chats/save', '/api/chats/save']);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it('无校验码的开场白复核到 Luker 新单聊时允许首次保存', async () => {
+  const { save, host } = await setup();
+  host.mockResolvedValueOnce(Response.json({ new_chat: true }));
+  expect((await save([{ chat_metadata: {} }, fresh])).ok).toBe(true);
+  expect(host.mock.calls.map(([url]) => url)).toEqual(['/api/chats/get', '/api/chats/save']);
+});
+
+it.each([{ new_chat: false }, { new_chat: 'true' }, { new_chat: true, corrupted: true }, { new_chat: true, error: 'failed' }])(
+  '不把异常响应 %j 当作新单聊放行', async payload => {
+    const { get, save, host } = await setup();
+    host.mockImplementation(async () => Response.json(payload));
+    await get();
+    expect((await save([header, fresh])).status).toBe(409);
+    expect(host.mock.calls.map(([url]) => url)).toEqual(['/api/chats/get', '/api/chats/get']);
+  },
+);
+
+it('群聊不接受单聊的 new_chat 标记', async () => {
+  const id = 'group-demo';
+  const { host } = await setup({ groupId: 'team', getCurrentChatId: () => id });
+  host.mockImplementation(async () => Response.json({ new_chat: true }));
+  await window.fetch('/api/chats/group/get', { method: 'POST', body: JSON.stringify({ id }) });
+  const result = await window.fetch('/api/chats/group/save', { method: 'POST', body: JSON.stringify({ id, chat: [header, fresh] }) });
+  expect(result.status).toBe(409);
+  expect(host.mock.calls.every(([url]) => url.endsWith('/get'))).toBe(true);
+});
+
 it.each([{ allow_not_found: true }, { avatar_url: 'b.png' }])('后台或同名异卡读取失败不干扰 MVU 保存 %j', async extra => {
   const { get, save, host, error } = await setup();
   host.mockResolvedValueOnce(new Response(null, { status: 503 }));

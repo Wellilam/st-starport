@@ -23,6 +23,14 @@ const GROUP_SAVE = /\/api\/chats\/group\/save(?:[?#]|$)/;
 
 type Kind = 'chat' | 'card' | 'group';
 
+/** Luker 用 { new_chat: true } 表示尚无单聊文件。只在保护逻辑里视为空数组，含其他字段的响应仍按原规则检查。 */
+function normalizeSoloRead(value: unknown): unknown {
+  if (value && typeof value === 'object' && 'new_chat' in value && value.new_chat === true && Object.keys(value).length === 1) {
+    return [];
+  }
+  return value;
+}
+
 /** 这个请求读的是不是正在打开的那个存档 / 那张卡 / 那个群聊（读别的存档的请求，比如存档搜索，不算）。 */
 function currentKey(kind: Kind, body: Record<string, unknown>): string {
   const c = ctx();
@@ -109,7 +117,8 @@ async function watchRead(orig: typeof fetch, kind: Kind, input: RequestInfo | UR
   if (kind === 'card') { finish(); return res; }
   // 聊天、群聊：内容要能读懂才算读成功（大存档下载到一半断线、代理返回网页时，酒馆也会当成空聊天）
   try {
-    const parsed = await res.clone().json();
+    const payload = await res.clone().json();
+    const parsed = kind === 'chat' ? normalizeSoloRead(payload) : payload;
     // 群聊回空数组可能是文件读坏了：记成可疑，保存时再去磁盘核对（真正的新群聊磁盘上没有，会放行）
     if (!readOk(parsed) || (kind === 'group' && Array.isArray(parsed) && !parsed.length)) finish('内容读不懂');
     else finish();
@@ -128,7 +137,7 @@ async function checkChatSave(orig: typeof fetch, init?: RequestInit): Promise<Re
   const key = chatKey(avatar, name);
   const check = { chat: body?.chat, loadFailed: failedChats.has(key) || failedCards.has(avatar) };
   if (!worthChecking(check)) return key;
-  const disk = await readDisk(orig, '/api/chats/get', { ch_name: body.ch_name, file_name: body.file_name, avatar_url: body.avatar_url });
+  const disk = normalizeSoloRead(await readDisk(orig, '/api/chats/get', { ch_name: body.ch_name, file_name: body.file_name, avatar_url: body.avatar_url }));
   // 聊天好好的（读失败的是别的地方对这个存档的读取）：不用再核对了
   if (!shouldBlockSave(check, disk)) {
     if (sameChat(body.chat, disk)) { failedChats.delete(key); failedCards.delete(avatar); }
