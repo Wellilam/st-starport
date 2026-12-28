@@ -4,7 +4,7 @@ import './bonusBoxMobile.css';
 import { MoreMenu } from './Menu';
 import { StudioNumber } from './StudioNumber';
 import { TextChannelPicker } from './pages/StudioConnections';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   batchDeleteCustomBonusThemes,
   batchMoveBonusThemesToCategory,
@@ -35,6 +35,8 @@ import {
   type BonusThemePreset,
   type BonusTriggerMode,
 } from '../core/illust';
+import { fingerprintApiKey as fingerprint } from '../core/oaiImageProxy';
+import { captureIllustrationTarget, stillOnIllustrationTarget } from '../tools/illust/bonusRun';
 import {
   computeStickyCollapseScrollTop,
   shouldCompensateStickyCollapse,
@@ -108,15 +110,32 @@ function toggleSet<T>(source: Set<T>, item: T) {
   return next;
 }
 
-function currentChatMemoryKey(): string {
-  try {
-    const c = ctx();
-    const chatId = String(c?.chatId ?? c?.getCurrentChatId?.() ?? '').trim();
-    const entity = String(c?.groupId || c?.characterId || currentCharacter()?.avatar || '').trim();
-    return chatId ? `${entity}::${chatId}` : entity || 'default_chat';
-  } catch {
-    return 'default_chat';
-  }
+export function captureBonusCastTarget(floor: number) {
+  const c = ctx();
+  const target = captureIllustrationTarget(c, floor);
+  const msg = c.chat?.[floor];
+  const swipeInfo = msg?.swipe_info?.[target.swipe];
+  const avatar = currentCharacter()?.avatar;
+  const group = String(c.groupId ?? '');
+  const owner = group ? target.entity : avatar ? `avatar:${avatar}` : `c:${c.characterId ?? ''}`;
+  const floorText = stripBaiBaiImageLines(String(target.text ?? ''));
+  // 只存摘要。柏宝绘追加盲盒会裁掉行尾空白，星绘挂图会创建 extra 和 swipe_info。
+  const targetKey = target.chat.trim() && owner !== 'c:' && isStoryChatMessage(msg)
+    ? 'floor:' + fingerprint(JSON.stringify([
+        owner, target.chat, floor, target.swipe, msg.name, !!msg.is_user, msg.original_avatar,
+        msg.send_date ?? swipeInfo?.send_date, msg.gen_started ?? swipeInfo?.gen_started,
+        msg.gen_finished ?? swipeInfo?.gen_finished, floorText.trimEnd(),
+      ]))
+    : '';
+
+  // 旧单聊键中的角色序号会随排序变化，只回读以头像文件名保存的旧名单。
+  const legacyOwner = (group || avatar || '').trim();
+  const ambiguous = group
+    ? c.groupId === 0 || c.characters?.[legacyOwner]
+    : c.groups?.some((g: { id: unknown; chats?: string[] }) =>
+        (g.id === 0 || String(g.id) === legacyOwner) && (!g.chats || g.chats.includes(target.chat)));
+  const chatKey = targetKey && legacyOwner && !ambiguous ? `${legacyOwner}::${target.chat.trim()}` : '';
+  return { target, targetKey, chatKey, floorText };
 }
 
 export default function BonusBoxDialog() {
@@ -136,7 +155,7 @@ export default function BonusBoxDialog() {
     try {
       const chat = ctx()?.chat;
       if (!Array.isArray(chat)) return [];
-      const out: Array<{ id: number; label: string; text: string; isUser: boolean }> = [];
+      const out: Array<{ id: number; label: string; isUser: boolean }> = [];
       for (let i = chat.length - 1; i >= 0; i--) {
         const m = chat[i];
         if (!isStoryChatMessage(m)) continue;
@@ -149,7 +168,6 @@ export default function BonusBoxDialog() {
         out.push({
           id: i,
           label: `#${i} ${m.name || (m.is_user ? '玩家' : '角色')} · ${snippet || '（无文字）'}`,
-          text,
           isUser: Boolean(m.is_user),
         });
       }
@@ -157,20 +175,20 @@ export default function BonusBoxDialog() {
     } catch {
       return [];
     }
-  }, [dialog.open, illustTick.value]);
+  }, [dialog, illustTick.value]);
 
   const [targetFloor, setTargetFloor] = useState<number>(() =>
     dialog.messageId >= 0 ? dialog.messageId : findLatestAiFloorId(),
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (dialog.open) {
       setTargetFloor(dialog.messageId >= 0 ? dialog.messageId : findLatestAiFloorId());
     }
-  }, [dialog.open, dialog.messageId]);
+  }, [dialog]);
 
-  const targetFloorText = useMemo(
-    () => storyFloors.find((f) => f.id === targetFloor)?.text ?? '',
-    [storyFloors, targetFloor],
+  const { target, targetKey, chatKey, floorText: targetFloorText } = useMemo(
+    () => captureBonusCastTarget(targetFloor),
+    [dialog, targetFloor, illustTick.value],
   );
 
   // 可选参演角色清单（角色库 + 当前角色卡名 + 玩家主控）
@@ -188,10 +206,9 @@ export default function BonusBoxDialog() {
     const user = activeUserInfo();
     if (user.name.trim()) names.add(user.name.trim());
     return [...names];
-  }, [dialog.open, targetFloor, illustTick.value]);
+  }, [dialog, targetFloor, illustTick.value]);
 
   const subApiOptions = useMemo(() => (dialog.open ? listSubApiChannelOptions() : []), [dialog.open, illustTick.value]);
-  const chatMemKey = useMemo(() => currentChatMemoryKey(), [dialog.open]);
 
   const [selectedCast, setSelectedCast] = useState<string[]>([]);
   const [guestCast, setGuestCast] = useState<BonusGuestCharacter[]>([]);
@@ -200,6 +217,8 @@ export default function BonusBoxDialog() {
   const [guestName, setGuestName] = useState('');
   const [guestTags, setGuestTags] = useState('');
   const [mutedGuests, setMutedGuests] = useState<Set<string>>(() => new Set());
+  // 横屏切到桌面布局后，仍按手机上实际勾选的访客展示、保存和提交。
+  const guests = guestCast.filter(g => !mutedGuests.has(g.name));
   const [mobileResult, setMobileResult] = useState<MobileResult | null>(null);
   const [showCats, setShowCats] = useState(false);
   const [showLibMenu, setShowLibMenu] = useState(false);
@@ -223,19 +242,29 @@ export default function BonusBoxDialog() {
   const [customNote, setCustomNote] = useState('');
   const [showAdvSettings, setShowAdvSettings] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dialog.open) return;
     const init = resolveInitialBonusCast({
-      chatKey: chatMemKey,
+      chatKey,
+      targetKey,
       availableNames: availableCastNames,
       floorText: targetFloorText,
     });
     setSelectedCast(init.selectedNames);
     setGuestCast(init.guestCast);
     setCastFromMem(init.fromMemory);
+    setMutedGuests(new Set());
+    setAddingGuest(false);
+    setGuestName('');
+    setGuestTags('');
+    setMobileResult(null);
+  }, [dialog, target.msg, target.chat, target.entity, target.swipe, targetFloor, targetKey]);
+
+  useEffect(() => {
+    if (!dialog.open) return;
     setUseStoryMood(bonus.useStoryMood !== false);
     setDrawCount(bonus.drawCount || 1);
-  }, [dialog.open, chatMemKey]);
+  }, [dialog.open]);
 
   // 词库管理态（块级单层滚动 + 分类标题吸顶 + 收起防跳位）
   const [libQuery, setLibQuery] = useState('');
@@ -420,10 +449,10 @@ export default function BonusBoxDialog() {
       setSelectedCast(prev => prev.includes(n) ? prev : [...prev, n]);
     } else {
       const guest = { name: n, appearanceTags: guestTags.trim() };
-      setGuestCast(prev => mobile && prev.some(g => g.name === n)
+      setGuestCast(prev => (mobile || mutedGuests.has(n)) && prev.some(g => g.name === n)
         ? prev.map(g => g.name === n && guest.appearanceTags ? { ...g, ...guest } : g)
         : [...prev, guest]);
-      if (mobile) setMutedGuests(prev => new Set([...prev].filter(name => name !== n)));
+      if (mutedGuests.has(n)) setMutedGuests(prev => toggleSet(prev, n));
     }
     setGuestName('');
     setGuestTags('');
@@ -461,8 +490,12 @@ export default function BonusBoxDialog() {
       return;
     }
 
-    const guests = mobile ? guestCast.filter(g => !mutedGuests.has(g.name)) : guestCast;
-    saveBonusCastMemory(chatMemKey, selectedCast, guests);
+    if (bonusBoxDialogState.value !== dialog || !isStoryChatMessage(target.msg) ||
+        !stillOnIllustrationTarget(ctx(), target) || captureBonusCastTarget(targetFloor).targetKey !== targetKey) {
+      toast('warning', '挂载目标已变化，请重新打开盲盒确认出场名单');
+      return;
+    }
+    saveBonusCastMemory(targetKey, selectedCast, guests);
     updateBonusSettings({ useStoryMood });
     const explicitEmpty = selectedCast.length === 0 && guests.length === 0;
 
@@ -866,7 +899,7 @@ export default function BonusBoxDialog() {
           </div>
           <div data-stn-part="card" class="bb-card">
             <div class="bb-between">
-              <b title={castFromMem ? '已沿用本聊天上次选择' : undefined}>② 出镜参演人物</b>
+              <b title={castFromMem ? '已沿用上次出场名单' : undefined}>② 出镜参演人物</b>
               <div class="bb-row bb-cast">
                 <button data-stn-action="tool" class="bb-link" onClick={() => {
                   matchFloorCast();
@@ -1368,12 +1401,12 @@ export default function BonusBoxDialog() {
                 </label>
               </div>
 
-              {/* 2. 参演人物（按当前聊天自动记忆） */}
+              {/* 2. 参演人物（按楼层和 Swipe 记忆） */}
               <div data-stn-part="card" class="stm-bonus-card">
                 <div class="stm-bonus-sec-head">
                   <div>
                     <b>② 出镜参演人物</b>
-                    {castFromMem && <span data-stn-part="badge" class="stm-lib-badge" style={{ marginLeft: '6px' }}>已沿用本聊天上次选择</span>}
+                    {castFromMem && <span data-stn-part="badge" class="stm-lib-badge" style={{ marginLeft: '6px' }}>已沿用上次出场名单</span>}
                   </div>
                   <div class="stm-lib-bulk-btns sp-cast-tools">
                     <button
@@ -1429,7 +1462,7 @@ export default function BonusBoxDialog() {
                       </button>
                     );
                   })}
-                  {guestCast.map((g, idx) => (
+                  {guests.map((g, idx) => (
                     <span key={`${g.name}_${idx}`} data-stn-part="badge" class="stm-cast-chip is-on is-guest">
                       <i class="fa-solid fa-wand-magic-sparkles" /> {g.name}
                       <button data-stn-intent="remove" data-stn-part="icon"
@@ -1437,14 +1470,14 @@ export default function BonusBoxDialog() {
                         title="移除临时客串"
                         onClick={() => {
                           setCastFromMem(false);
-                          setGuestCast((prev) => prev.filter((_, i) => i !== idx));
+                          setGuestCast((prev) => prev.filter(guest => guest !== g));
                         }}
                       >
                         ×
                       </button>
                     </span>
                   ))}
-                  {selectedCast.length === 0 && guestCast.length === 0 && (
+                  {selectedCast.length === 0 && guests.length === 0 && (
                     <small class="stn-muted">当前未选任何人物，将以「纯意境空镜」演绎本次特典企划</small>
                   )}
                 </div>
@@ -2177,6 +2210,7 @@ export default function BonusBoxDialog() {
                                         type="button"
                                         data-stn-action="tool" class="stn-btn stn-btn-ghost stn-btn-small"
                                         title="立即用此主题给当前目标楼层抽一盒"
+                                        disabled={!cfg.enabled || targetFloor < 0}
                                         onClick={() => handleDrawNow([t])}
                                       >
                                         🎁 直抽
@@ -2223,8 +2257,8 @@ export default function BonusBoxDialog() {
                 ? '⚠️ 星绘总开关当前处于关闭状态，请先在星绘顶部开启'
                 : tab === 'draw'
                   ? `目标：${targetFloor >= 0 ? `第 #${targetFloor} 楼` : '无楼层'} · 出镜：${
-                      selectedCast.length + guestCast.length > 0
-                        ? [...selectedCast, ...guestCast.map((g) => g.name)].join('、')
+                      selectedCast.length + guests.length > 0
+                        ? [...selectedCast, ...guests.map((g) => g.name)].join('、')
                         : '意境空镜'
                     }`
                   : `词库共 ${resolvedThemes.length} 套（当前生效 ${activePoolCount} 套）`}

@@ -29,7 +29,7 @@ export function installMemoryProgress() {
     if (bar.parentNode !== form) form.prepend(bar);
     const clock=memoryTiming.value;
     const timing=work && clock?.work===work ? ' · '+(clock.first===undefined
-      ? '等待 '+Math.max(0,Math.floor((tick.value-clock.start)/1000))+' 秒' : '首字 '+(clock.first/1000).toFixed(1)+' 秒'):'';
+      ? '等待\u00a0'+Math.max(0,Math.floor((tick.value-clock.start)/1000))+'\u00a0秒' : '首字\u00a0'+(clock.first/1000).toFixed(1)+'\u00a0秒'):'';
     const label = work ? '星忆 · '+starMemStatusText.value.replace(/（第 \d+\/\d+ 批）| · 第 \d+ \/ \d+ 批/,'')+timing : '星忆 · 同步索引';
     render(<>
       {progress.total ? <TaskProgress label={label} done={progress.done} total={progress.total}/> :

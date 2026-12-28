@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.3.js",
-  "css": "dist/style-3.8.3.css",
+  "js": "dist/entry-3.8.4.js",
+  "css": "dist/style-3.8.4.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.3",
+  "version": "3.8.4",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "角色世界书可搜索，角色卡可分版本开局或续聊，星绘支持 ZIP 导入和原图提取 Vibe、按原词整楼重画，原生布局补齐选段工具，常规设置新增模块开关，收藏提示标明入口。"
+  "stn_whats_new": "星绘盲盒按楼层和 Swipe 记住出场名单，优化手机首页与最近聊天，修复星忆同步提示和计时、头像放大、编辑和重新生成跳楼、侧栏自选配色。"
 }

@@ -107,6 +107,8 @@ html[data-stn-template=paper]:is(html,#stn-shell-root) body.stn-shell:is(.stn-co
 
 /* Native and paper surface styling for SideChoices */
 html body dialog.ff-choices.ff-choices-native[open]{
+ --g1:var(--stnd-bg1);--g2:var(--stnd-bg2);--hair:var(--stnd-hairline);
+ --t1:var(--stnd-text1);--t2:var(--stnd-text2);--accent:var(--stnd-accent);
  border:1px solid var(--hair,rgba(128,128,128,.24));border-radius:16px;
  background:var(--g1,#1e2028);color:var(--t1,#eef1f7);
  box-shadow:0 16px 40px rgba(0,0,0,.32);font:14px/1.45 inherit;

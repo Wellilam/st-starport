@@ -17,13 +17,14 @@ import { installMobileViewportGuard, observeViewportWidth, scheduleAfterKeyboard
 import { matchSearch } from '../core/text';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Menu, useAnchoredMenu } from '../ui/Menu';
+import { SearchBox } from '../ui/SearchField';
 import { askUpdate, checkForUpdate, checkingUpdate, installedVersion, newVersion, noteLayoutChange } from '../tools/update';
 import { APP_NAME, ILLUSTRATION_NAME, MEMORY_NAME, WRITER_NAME } from '../core/name';
 import { ctx, currentCharacter, peekSettings, saveSettings, settings, confirmText, toast } from '../st/st';
 import { openPanel, panelOpen } from '../ui/Panel';
 import { openFloorCatalog } from '../ui/FloorCatalogDialog';
 import { useLazyComponent, useLazyState } from '../ui/LazyMount';
-import { ActionFeedback } from '../ui/common';
+import { ActionFeedback, TabStrip } from '../ui/common';
 import { isStarPortTileActive, resolveStarPortRouteForDrawer, type RoutableDrawerKey } from '../core/topbarRoute';
 import { DRAWERS, drawerButtonHandlers, extButtonHandlers, extDrawers, openDrawer, openDrawers, openExt, type DrawerKey } from './drawers';
 import { hostPackageVersion } from '../core/naiTransport';
@@ -129,6 +130,7 @@ export const homeActive = signal(false);
 /** Phone / narrow window: the left column becomes a drawer opened from ☰. */
 export const compact = compactLayout;
 export const navOpen = signal(false);
+const navPage = signal<'menu' | 'recent'>('menu');
 
 function readOnline(): void {
   const st = String(ctx().onlineStatus ?? '');
@@ -172,7 +174,8 @@ export function setShellEnabled(on: boolean, source: ShellSource = '外部接口
   applyBodyClasses();
 }
 
-export function setNavOpen(v: boolean): void {
+export function setNavOpen(v: boolean, page: 'menu' | 'recent' = 'menu'): void {
+  if (v) navPage.value = page;
   navOpen.value = v;
   applyBodyClasses();
 }
@@ -298,7 +301,7 @@ function RecentRow({ r, current }: { r: RecentChat; current: boolean }) {
         <span class="stn-recent-preview">{r.preview || alias || prettyChatName(r.chatId, r.name)}</span>
       </span>
     </button>
-    <button type="button" class="stn-recent-more" title="置顶、备注存档名、所有存档、删除" aria-label="更多" aria-haspopup="menu" onClick={(e) => { e.stopPropagation(); recentMenu(r, e.currentTarget as HTMLElement); }}>
+    <button type="button" class="stn-recent-more" title="置顶、备注存档名、所有存档、删除" aria-label={`${r.name}的更多操作`} aria-haspopup="menu" onClick={(e) => { e.stopPropagation(); recentMenu(r, e.currentTarget as HTMLElement); }}>
       <i class="fa-solid fa-ellipsis" />
     </button>
     </div>
@@ -313,8 +316,8 @@ function ChatList({ q, position }: { q: string; position: {limit: number; top: n
   const [limit, setLimit] = useState(position.limit);
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = position.top;
-  }, []);
+    if (list.current) list.current.scrollTop = q ? 0 : position.top;
+  }, [q]);
   useEffect(() => { position.limit = limit; }, [limit]);
   useEffect(() => {
     if (recentChats.value.length) return;
@@ -343,7 +346,7 @@ function ChatList({ q, position }: { q: string; position: {limit: number; top: n
   // 当前聊天只算一次，不在每一行里各问一遍酒馆
   const cur = currentChatKey();
   return (
-    <div ref={list} class="stn-recent" onScroll={e => { position.top = e.currentTarget.scrollTop; }}>
+    <div ref={list} class="stn-recent" onScroll={e => { if (!q) position.top = e.currentTarget.scrollTop; }}>
       {groups.map((g) => (
         <section key={g.label} class="stn-recent-group">
           <h4>{g.label}</h4>
@@ -739,10 +742,13 @@ function LeftColumn() {
   const [q, setQ] = useState('');
   const version = hostPackageVersion.value;
   const phone = compact.value;
-  const query = q.trim();
+  const recentOnly = phone && navPage.value === 'recent';
+  const [chatQuery, setChatQuery] = useState('');
+  const query = (recentOnly ? chatQuery : q).trim();
   const visible = !phone || navOpen.value;
   const position = useRef({ top: 0, limit: RECENT_PAGE });
   const chatPosition = useRef({ top: 0, limit: RECENT_PAGE });
+  const directPosition = useRef({ top: 0, limit: RECENT_PAGE });
   // Keep the outgoing content for the slide, then release its rows.
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
@@ -753,15 +759,16 @@ function LeftColumn() {
   }, [visible, leaving]);
   const drawer = useRef<HTMLElement>(null);
   usePickerViewport(drawer, phone && visible && paperLayout.value);
-  const searching = !!query && visible;
-  const needsRecent = visible && (searching || leftMode.value === 'chats');
+  const filtering = !!query && visible;
+  const searching = !recentOnly && filtering;
+  const needsRecent = visible && (recentOnly || searching || leftMode.value === 'chats');
   useLayoutEffect(() => {
-    setRecentVisible(needsRecent, searching);
+    setRecentVisible(needsRecent, filtering);
     return () => setRecentVisible(false);
-  }, [needsRecent, searching]);
+  }, [needsRecent, filtering]);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
-    if (!visible || warm || searching) return;
+    if (recentOnly || !visible || warm || searching) return;
     // Preload only the component. No data access before the first committed query.
     if (typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(() => setWarm(true), { timeout: 1000 });
@@ -769,27 +776,28 @@ function LeftColumn() {
     }
     const id = window.setTimeout(() => setWarm(true), 300);
     return () => clearTimeout(id);
-  }, [visible, warm, searching]);
+  }, [visible, warm, searching, recentOnly]);
   const { Comp: Results, error, retry } = useLazyState(searching || warm, loadDrawerSearch);
+  const chats = (visible || leaving) && <ChatList q={recentOnly ? query : ''} position={recentOnly ? directPosition.current : chatPosition.current} />;
   const charTotal = (ctx().characters?.length ?? 0) + (ctx().groups?.length ?? 0);
   const autoClose = (e: MouseEvent) => {
     if (!phone) return;
     const el = (e.target as HTMLElement).closest('button, a');
-    if (!el || el.closest('.ff-choices, .ff-personalize, .stm-dsearch, .stm-left-search-wrap, .stn-left-head, .stm-left-sec-head, .stn-foot-more, .stn-recent-more')) return;
+    if (!el || el.closest('.ff-choices, .ff-personalize, .stm-dsearch, .stm-left-search-wrap, .stn-left-head, .stm-left-sec-head, .stn-foot-more, .stn-recent-more, .stn-recent-showmore')) return;
     setTimeout(() => setNavOpen(false), 0);
   };
 
   return (
-    <aside ref={drawer} class="stn-left stm-left-sidebar" aria-label={`${APP_NAME}导航栏`} onClickCapture={autoClose}>
+    <aside ref={drawer} class="stn-left stm-left-sidebar" data-recent-only={recentOnly || undefined} aria-label={recentOnly ? '最近对话' : `${APP_NAME}导航栏`} onClickCapture={autoClose}>
       <div class="stn-left-head stm-left-head">
-        <div class="stn-left-brand">
+        {recentOnly ? <strong>最近对话</strong> : <div class="stn-left-brand">
           <HubMastheadSwitcher current="home" brandClass="stn-brand stm-brand" onNavigate={() => { if (phone) setNavOpen(false); }} />
           <Version />
-        </div>
+        </div>}
         <div class="stm-left-head-acts">
-          <button data-stn-intent="import" data-stn-part="icon" type="button" class="stn-icon-btn" title="导入角色卡、预设、世界书或插件" aria-label="导入文件" onClick={() => { void openImport(); }}>
+          {!recentOnly && <button data-stn-intent="import" data-stn-part="icon" type="button" class="stn-icon-btn" title="导入角色卡、预设、世界书或插件" aria-label="导入文件" onClick={() => { void openImport(); }}>
             <i class="fa-solid fa-plus" />
-          </button>
+          </button>}
           {phone ? (
             <button data-stn-part="icon" type="button" class="stn-icon-btn" title="关闭侧栏" aria-label="关闭" onClick={() => setNavOpen(false)}>
               <i class="fa-solid fa-xmark" />
@@ -804,13 +812,13 @@ function LeftColumn() {
 
       <LeftBody>
         <div class="stm-left-search-wrap">
-          <label data-stn-part="search-box" class="stn-search stm-left-search">
+          {recentOnly ? <SearchBox value={chatQuery} onSearch={setChatQuery} placeholder="搜索角色、存档、备注或预览" /> : <label data-stn-part="search-box" class="stn-search stm-left-search">
             <i class="fa-solid fa-magnifying-glass" />
             <DrawerInput query={q} commit={setQ} />
-          </label>
+          </label>}
         </div>
 
-        {searching ? (Results
+        {recentOnly ? chats : searching ? (Results
           ? <Results query={query} onDone={() => { setQ(''); if (phone) setNavOpen(false); }} />
           : <div class="stn-recent">{error
             ? <ActionFeedback tone="error" text="搜索加载失败" onRetry={retry} />
@@ -846,19 +854,17 @@ function LeftColumn() {
         {/* 第一层级精选 2×4 无框总控（5 个核心顶栏面板 + 美化、正则和星航台） */}
         <TavernTopBarDock onAction={() => { if (phone) setNavOpen(false); }} />
 
-        <div data-stn-part="tab-header" class="stm-left-sec-head" role="tablist" aria-label="列表切换">
-          <span class="stm-left-sec-title">{leftMode.value === 'chats' ? '最近对话' : '新导入角色'}</span>
-          <div data-stn-part="segments" class="stm-left-mode-pills">
-            <button type="button" role="tab" class={leftMode.value === 'chats' ? 'active' : ''} aria-selected={leftMode.value === 'chats'} onClick={() => setLeftMode('chats')}>对话</button>
-            <button type="button" role="tab" class={leftMode.value === 'added' ? 'active' : ''} aria-selected={leftMode.value === 'added'} onClick={() => setLeftMode('added')}>新卡</button>
-          </div>
+        <div data-stn-part="tab-header" class="stm-left-sec-head">
+          {!phone && <span class="stm-left-sec-title">{leftMode.value === 'chats' ? '最近对话' : '新导入角色'}</span>}
+          <TabStrip<LeftMode> class="stm-left-mode-pills" activeClass="active" label="列表切换" value={leftMode.value} onSelect={setLeftMode}
+            items={[{ id: 'chats', title: phone ? '最近对话' : '对话' }, { id: 'added', title: phone ? '新导入角色' : '新卡' }]} />
         </div>
 
-        {(visible || leaving) && (leftMode.value === 'chats' ? <ChatList q="" position={chatPosition.current} /> : <AddedList position={position.current} />)}
+        {leftMode.value === 'chats' ? chats : (visible || leaving) && <AddedList position={position.current} />}
         </>}
       </LeftBody>
 
-      <div data-stn-part="command-rail" class="stn-left-foot">
+      {!recentOnly && <div data-stn-part="command-rail" class="stn-left-foot">
         <button type="button" class="stn-foot-btn" title="和酒馆助手临时聊几句，不会保存" onClick={openTemporaryChat}>
           <i class="fa-solid fa-comment-dots fa-fw" /> 临时对话
         </button>
@@ -866,7 +872,7 @@ function LeftColumn() {
           <i class="fa-solid fa-table-columns fa-fw" /> 原版界面
         </button>
         <FootMore version={version} />
-      </div>
+      </div>}
     </aside>
   );
 }
@@ -926,6 +932,11 @@ function NavBar() {
           )}
         </div>
         <div class="stn-nav-actions">
+          {home && !inTempChat && (
+            <button type="button" class="stm-nav-pill-btn stm-nav-recent" data-stn-action="tool" aria-label="最近对话" onClick={() => setNavOpen(true, 'recent')}>
+              <i class="fa-solid fa-clock-rotate-left" aria-hidden="true" /><span>最近对话</span>
+            </button>
+          )}
           {home ? (
             <button data-stn-intent="import" data-stn-part="artwork" type="button" class="stm-nav-pill-btn" data-stn-action="secondary" title="导入角色卡、预设、世界书或 NAI 原图" onClick={() => { void openImport(); }}>
               <i class="fa-solid fa-plus" aria-hidden="true" />

@@ -68,7 +68,9 @@ export function clearStabilization(): void {
 function pinChatToLatestFloor(chatEl: HTMLElement, forceBottom = false): void {
   if (!guarding.peek() || virtualChat() || userInteracted) return;
 
-  const lastMes = chatEl.querySelector<HTMLElement>(':scope > .mes:last-of-type');
+  // 生成状态栏也可能是聊天区最后的 div。
+  let lastMes = chatEl.lastElementChild;
+  while (lastMes && !lastMes.classList.contains('mes')) lastMes = lastMes.previousElementSibling;
   if (!lastMes) return;
 
   // 确保新末尾楼层退出离屏休眠态，按真实高度落位而非占位高度
@@ -155,6 +157,7 @@ export function installDeleteScrollGuard(): void {
   const s = settings();
   lockLatestOnDeleteOn.value = s.lockLatestOnDelete !== false;
   lastChatKey = currentChatKey();
+  let replacement: { key: string; index: number; background: number } | undefined;
 
   // 1. 捕获删楼按钮与确认弹窗点击意图，并提前安全失焦待删楼层内的编辑框（防 iOS 卸载聚焦节点导致滚动归零）
   document.addEventListener(
@@ -165,6 +168,7 @@ export function installDeleteScrollGuard(): void {
       if (!target) return;
 
       if (target.closest(DELETE_TRIGGER_SELECTOR)) {
+        replacement = undefined;
         deleteIntentUntil = performance.now() + 15_000;
         if (target.closest('#dialogue_del_mes_ok')) {
           const active = document.activeElement;
@@ -228,14 +232,44 @@ export function installDeleteScrollGuard(): void {
   const c = ctx();
   const es = c.eventSource;
   const et = c.eventTypes ?? {};
-  if (et.MESSAGE_DELETED) {
-    es?.on(et.MESSAGE_DELETED, () => {
+  // 重生成先移除旧回复，再按原楼号补上。仅跳过本次末楼替换，手动删楼优先。
+  const resetReplacement = () => { replacement = undefined; };
+  if (et.GENERATION_STARTED) {
+    es?.on(et.GENERATION_STARTED, (type: string, params: { quiet_prompt?: string }, dry: boolean) => {
+      if (dry) return;
+      if (params?.quiet_prompt || type === 'quiet' || type === 'impersonate') {
+        if (replacement) replacement.background++;
+        return;
+      }
+      resetReplacement();
+      if (type !== 'regenerate' || virtualChat()) return;
       deleteIntentUntil = 0;
+      clearStabilization();
+      const messages = ctx().chat;
+      const last = messages.at(-1);
+      if (last && !last.is_user && !last.is_system) {
+        replacement = { key: currentChatKey(), index: messages.length - 1, background: 0 };
+      }
+    });
+  }
+  if (et.GENERATION_STOPPED) es?.on(et.GENERATION_STOPPED, resetReplacement);
+  if (et.GENERATION_ENDED) es?.on(et.GENERATION_ENDED, () => {
+    if (replacement?.background) replacement.background--;
+    else resetReplacement();
+  });
+  if (et.MESSAGE_DELETED) {
+    es?.on(et.MESSAGE_DELETED, (length: number, meta?: { deletedFromIndex?: number }) => {
+      const pending = replacement;
+      resetReplacement();
+      deleteIntentUntil = 0;
+      if (pending && pending.index === length && pending.key === currentChatKey() &&
+          (meta?.deletedFromIndex ?? length) === length && ctx().chat.length === length) return;
       engageLatestFloorLock(chat);
     });
   }
   if (et.CHAT_CHANGED) {
     es?.on(et.CHAT_CHANGED, () => {
+      resetReplacement();
       lastChatKey = currentChatKey();
       deleteIntentUntil = 0;
       clearStabilization();

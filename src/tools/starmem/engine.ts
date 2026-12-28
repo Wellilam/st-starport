@@ -4052,17 +4052,21 @@ export async function syncStarMemVectorsNow(
       signal: timeoutSignal(10_000, ctrl.signal),
     });
     if (!listRes.ok) throw new Error(`向量列表查询失败 (${listRes.status})`);
-    const savedRaw = await listRes.json().catch(() => []);
-    const savedHashes = Array.isArray(savedRaw) ? savedRaw.map(Number) : [];
+    const savedHashes = await listRes.json().catch((err) => {
+      if (err instanceof SyntaxError) throw new Error('向量列表解析失败（无效 JSON）', { cause: err });
+      throw err;
+    });
+    if (!Array.isArray(savedHashes)) throw new Error('向量列表格式错误（应为数组）');
     const { toInsert, toDeleteHashes } = diffStarMemVectorHashes(savedHashes, activeDocs);
 
     if (toDeleteHashes.length > 0) {
-      await fetch('/api/vector/delete', {
+      const delRes = await fetch('/api/vector/delete', {
         method: 'POST',
         headers,
         body: JSON.stringify({ collectionId, hashes: toDeleteHashes, ...backend.bodyBase }),
         signal: timeoutSignal(10_000, ctrl.signal),
-      }).catch(() => {});
+      });
+      if (!delRes.ok) throw new Error(`向量删除失败 (${delRes.status})`);
     }
     if (toInsert.length > 0) {
       starMemVectorProgress.value = { done: 0, total: toInsert.length };

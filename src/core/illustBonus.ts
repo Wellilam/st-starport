@@ -1583,11 +1583,11 @@ export function parseSameRoundBonusEntries(
 }
 
 /* ============================================================================
- * 按聊天记忆手动开盒参演人物（BonusCastMemory）
+ * 手动开盒名单。楼层与旧聊天记录共用同一个容量上限。
  * ========================================================================== */
 
 const CAST_MEM_STORAGE_KEY = 'stm_bonus_cast_memory_v1';
-const MAX_CAST_MEM_CHATS = 60;
+const MAX_CAST_MEM_RECORDS = 60;
 let castMemoryFallback: Record<string, BonusCastMemoryRecord> = {};
 
 function readCastMemStore(): Record<string, BonusCastMemoryRecord> {
@@ -1610,9 +1610,10 @@ function readCastMemStore(): Record<string, BonusCastMemoryRecord> {
 function writeCastMemStore(store: Record<string, BonusCastMemoryRecord>): void {
   const entries = Object.entries(store);
   let trimmed = store;
-  if (entries.length > MAX_CAST_MEM_CHATS) {
-    entries.sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0));
-    trimmed = Object.fromEntries(entries.slice(0, MAX_CAST_MEM_CHATS));
+  if (entries.length > MAX_CAST_MEM_RECORDS) {
+    // 同一毫秒写入时也要保留刚确认的名单。
+    entries.sort((a, b) => (a[1]?.updatedAt ?? 0) - (b[1]?.updatedAt ?? 0));
+    trimmed = Object.fromEntries(entries.slice(-MAX_CAST_MEM_RECORDS));
   }
   castMemoryFallback = { ...trimmed };
   try {
@@ -1624,10 +1625,11 @@ function writeCastMemStore(store: Record<string, BonusCastMemoryRecord>): void {
   }
 }
 
-export function loadBonusCastMemory(chatKey: string): BonusCastMemoryRecord | null {
+export function loadBonusCastMemory(chatKey: string, targetKey?: string): BonusCastMemoryRecord | null {
   const k = String(chatKey ?? '').trim();
-  if (!k) return null;
-  const hit = readCastMemStore()[k];
+  if (!k && !targetKey) return null;
+  const store = readCastMemStore();
+  const hit = (targetKey ? store[targetKey] : undefined) ?? store[k];
   if (!hit || typeof hit !== 'object') return null;
   const selectedNames = Array.isArray(hit.selectedNames)
     ? hit.selectedNames.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
@@ -1650,11 +1652,11 @@ export function loadBonusCastMemory(chatKey: string): BonusCastMemoryRecord | nu
 }
 
 export function saveBonusCastMemory(
-  chatKey: string,
+  memoryKey: string,
   selectedNames: readonly string[],
   guestCast: readonly BonusGuestCharacter[],
 ): void {
-  const k = String(chatKey ?? '').trim();
+  const k = String(memoryKey ?? '').trim();
   if (!k) return;
   const cleanNames = [...new Set(selectedNames.map((n) => n.trim()).filter(Boolean))];
   const cleanGuests = guestCast
@@ -1665,6 +1667,7 @@ export function saveBonusCastMemory(
       ...(g.outfitTags?.trim() ? { outfitTags: g.outfitTags.trim() } : {}),
     }));
   const store = readCastMemStore();
+  delete store[k];
   store[k] = {
     selectedNames: cleanNames,
     guestCast: cleanGuests,
@@ -1676,6 +1679,7 @@ export function saveBonusCastMemory(
 
 export function resolveInitialBonusCast(params: {
   chatKey: string;
+  targetKey?: string;
   availableNames: readonly string[];
   floorText: string;
 }): {
@@ -1686,7 +1690,7 @@ export function resolveInitialBonusCast(params: {
 } {
   const { chatKey, availableNames, floorText } = params;
   const availSet = new Set(availableNames);
-  const mem = loadBonusCastMemory(chatKey);
+  const mem = loadBonusCastMemory(chatKey, params.targetKey);
   if (mem) {
     const validSelected = mem.selectedNames.filter((n) => availSet.has(n));
     if (validSelected.length > 0 || mem.guestCast.length > 0 || mem.explicitEmpty) {

@@ -27,6 +27,8 @@ import { openFloatMenu, type FloatMenuItem } from '../ui/floatMenu';
 import { lookShown, useBuiltInLook } from '../look/look';
 import { LOOK_COPY } from '../ui/copy';
 import { slow } from '../st/perf';
+import { chatAtBottom, readingRevision } from '../tools/chatReading';
+import { virtualChat } from '../tools/hostPerf';
 import { isFloorManuallyOmittedForStarMem, isStarMemActiveNow, toggleOmitStarMemFloor } from '../tools/starmem/engine';
 
 /** 设置里的「手机消息用工具箱排版」。关掉时手机消息按酒馆原样排（给按原版界面做的美化用）。 */
@@ -453,15 +455,28 @@ export function installMesActions(): void {
   });
   // 编辑框出现或消失时加 / 拿掉操作栏。酒馆有时要先存完上一条才打开下一条，也有快捷键和别的插件会开关编辑，
   // 所以看编辑框本身，不看点击。只看消息正文（.mes_text）下面直接的增删，聊天输出时的大量变化很快就跳过。
-  // 只在排的时候看：电脑上、别的美化下，输出时不用为每一下变化跑这段
+  // 手机排版监听聊天区，宽屏仅在贴底操作末楼时监听该楼正文。
   const isEditBox = (n: Node) => n.nodeType === 1 && (n as Element).classList.contains('edit_textarea');
+  let bottomEdit: { floor: Element; revision: number } | undefined;
   const editMo = new MutationObserver((list) => {
     for (const m of list) {
       if (!(m.target as Element).classList?.contains('mes_text')) continue;
-      if ([...m.addedNodes].some(isEditBox) || [...m.removedNodes].some(isEditBox)) { syncSoon(); return; }
+      if (![...m.addedNodes, ...m.removedNodes].some(isEditBox)) continue;
+      const anchor = bottomEdit;
+      bottomEdit = undefined;
+      if (phoneOn.peek()) syncEditBars();
+      else editMo.disconnect();
+      if (anchor && chat.contains(anchor.floor) && anchor.floor.contains(m.target) && anchor.revision === readingRevision()) {
+        chat.scrollTop = chat.scrollHeight;
+      }
+      return;
     }
   });
-  phoneOn.subscribe((on) => { if (on) editMo.observe(chat, { childList: true, subtree: true }); else editMo.disconnect(); });
+  phoneOn.subscribe((on) => {
+    bottomEdit = undefined;
+    editMo.disconnect();
+    if (on) editMo.observe(chat, { childList: true, subtree: true });
+  });
   // 点自己的聊天头像只打开星港衣柜，不切换正在用的人设。
   document.addEventListener('click', (e) => {
     const target = e.target as Element | null;
@@ -475,7 +490,22 @@ export function installMesActions(): void {
     openStarPortWardrobe(wardrobePersonaForMessage(ctx().chat?.[index]));
   }, true);
   // 只看点在聊天里的（编辑、保存、取消都在消息上）；点别处不用每次都把所有消息检查一遍
-  document.addEventListener('click', (e) => { if (phoneOn.value && (e.target as Element | null)?.closest?.('#chat')) syncSoon(); }, true);
+  document.addEventListener('click', (e) => {
+    if (!shellOn.peek() || !(e.target instanceof Element) || !chat.contains(e.target)) return;
+    // 仅在操作前贴底时跟随末楼高度变化，不能在编辑框收缩后才判断。
+    const action = e.target.closest('.mes_edit, .mes_edit_done, .mes_edit_cancel');
+    if (action) {
+      const floor = action.closest('.mes.last_mes');
+      bottomEdit = floor && !virtualChat() && chatAtBottom(chat)
+        ? { floor, revision: readingRevision() } : undefined;
+      if (!phoneOn.peek()) {
+        editMo.disconnect();
+        const text = bottomEdit?.floor.querySelector('.mes_text');
+        if (text) editMo.observe(text, { childList: true });
+      }
+    }
+    if (phoneOn.peek()) syncSoon();
+  }, true);
   // 编辑框跟着内容长高（不支持 field-sizing 的浏览器，比如旧的 iOS Safari；酒馆只在打开时量一次）
   if (!CSS.supports('field-sizing', 'content')) {
     document.addEventListener('input', (e) => {
