@@ -1,9 +1,11 @@
+import { ApiBatchDialog } from './ApiBatchDialog';
+import { ApiKeyField } from './ApiKeyField';
 import { stModelList } from '../../tools/model';
 import { looksLikeServiceAccount, validateVertexAccount, vertexAccountKey } from '../../tools/studio/vertex';
 import { useEffect, useId, useState } from 'preact/hooks';
 import { toast } from '../../st/st';
 import { rememberSharedKey, sharedUrl, type SharedUse } from '../../tools/studio/sharedApi';
-import { parseApiPaste } from '../../tools/studio/apiImport';
+import { parseApiBatch, parseApiPaste, type ApiPasteItem } from '../../tools/studio/apiImport';
 import {
   activeVertexAccountId, verifyApiSecretBinding, apiModelHistory, applyApiVaultEntry, probeChatConfiguration, saveApiVaultEntry,
   type ApiMode, type ApiVaultEntry,
@@ -41,6 +43,8 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   const [accountJson, setAccountJson] = useState('');
   const [apply, setApply] = useState(Boolean(onApplyMvu));
   const [visible, setVisible] = useState(false);
+  const allowBatch = !use && !onStored && !onSaved;
+  const [batch, setBatch] = useState<ApiPasteItem[]>([]);
   const [raw, setRaw] = useState('');
   const [sample, setSample] = useState(0);
   const [status, setStatus] = useState<ActionResult | null>(null);
@@ -102,13 +106,23 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   };
   const parse = () => {
     if (looksLikeServiceAccount(raw)) { importAccount(raw); return; }
-    const result = parseApiPaste(raw);
+    const items = parseApiBatch(raw);
+    if (items.length > 1) {
+      if (!allowBatch || full) {
+        setStatus({ text: '识别到多个 Key，请在 API 管理中新建并批量导入。', tone: 'info' });
+        return;
+      }
+      setBatch(items);
+      return;
+    }
+    const result = items[0] ?? parseApiPaste(raw);
     if (!Object.keys(result).length) { setStatus({ text: '未识别到地址、密钥或模型', tone: 'error' }); return; }
     if (!chat || !sources.some(({ value }) => value === result.source)) delete result.source;
     patch({
       ...result,
       ...(result.source && result.source !== entry.source ? { secretId: undefined } : {}),
     });
+    setRaw('');
     setStatus({ text: '已填入识别到的字段，请核对后保存', tone: 'success' });
   };
 
@@ -180,6 +194,8 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
       <optgroup label="更多官方来源">{sources.filter((source) => API_SOURCES.indexOf(source) >= COMMON_API_SOURCE_COUNT).map(sourceOption)}</optgroup>
     </> : sources.map(sourceOption)}
   </select>;
+  if (batch.length) return <ApiBatchDialog items={batch} defaults={entry} mode={mode}
+    onBack={() => setBatch([])} onDone={onClose} />;
   if (studioDirector) {
     const remove = async () => {
       if (!onStudioDelete || busy) return;
@@ -219,16 +235,8 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
         {entry.source==='workers_ai' && <label class="sp-im-field">Cloudflare 账户 ID
           <input class="sp-im-input" value={entry.workersAccountId??''} onInput={e=>patch({workersAccountId:e.currentTarget.value})}/>
         </label>}
-        {(def.secretKey || def.proxyKey) && <div class="sp-im-field">
-          <div class="sp-im-between">
-            <label htmlFor={`${fieldId}-key`}>API 密钥 (Key)</label>
-            <button class="sp-im-link" type="button" onClick={()=>setVisible(!visible)}>{visible?'隐藏':'显示'}</button>
-          </div>
-          <input id={`${fieldId}-key`} class="sp-im-input" type={visible?'text':'password'} autocomplete="off"
-            value={entry.apiKey} placeholder={keyHint}
-            onInput={e=>patch({apiKey:e.currentTarget.value})}/>
-          {def.proxyKey && <small class="sp-im-hint">自定义地址密钥随 Luker 配置保存，此处默认掩码显示</small>}
-        </div>}
+        {(def.secretKey || def.proxyKey) && <ApiKeyField key={entry.url} mobile label="API 密钥 (Key)" source={entry.source}
+          mode={mode} secretId={entry.secretId} value={entry.apiKey} placeholder={keyHint} onInput={apiKey => patch({ apiKey })} />}
         <div class="sp-im-field">
           <div class="sp-im-between">
             <label htmlFor={`${fieldId}-model`}>模型 ID</label>
@@ -271,7 +279,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
           <div class="stm-api-v5-between"><b>智能识别粘贴</b>
             <button type="button" data-stn-action="tool" class="link" onClick={() => { changeRaw(EXAMPLES[sample]); setSample((sample + 1) % EXAMPLES.length); }}>填入示例</button>
           </div>
-          <textarea value={raw} onInput={(event) => changeRaw(event.currentTarget.value)} placeholder="粘贴整段配置文本，自动拆填名称、地址、密钥与模型（不限于 sk- 开头）…" />
+          <textarea autoComplete="off" spellcheck={false} value={raw} onInput={(event) => changeRaw(event.currentTarget.value)} placeholder={allowBatch ? '粘贴配置或多个 Key（换行、逗号分隔）。不同站点请用空行分隔，批量保存前可核对。' : '粘贴单条配置，识别名称、地址、密钥与模型…'} />
           <div data-stn-part="tools" class="stm-api-v5-actions"><button type="button" class="primary" onClick={parse}>一键识别填入</button></div>
         </div>
         <label>{chat ? '连接名称' : '配置名称'}<input value={entry.name} onInput={(event) => patch({ name: event.currentTarget.value })} /></label>
@@ -344,11 +352,8 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
         {entry.source === 'workers_ai' && <label>Cloudflare 账户 ID
           <input value={entry.workersAccountId ?? ''} onInput={(event) => patch({ workersAccountId: event.currentTarget.value })} />
         </label>}
-        {!full && (def.secretKey || def.proxyKey) && <div class="stm-api-v5-field">
-          <div class="stm-api-v5-between"><label htmlFor={`${fieldId}-key`}>API Key</label>
-            <button type="button" data-stn-action="tool" class="link" onClick={() => setVisible(!visible)}>{visible ? '隐藏' : '显示'}</button>
-          </div>
-          <input id={`${fieldId}-key`} type={visible ? 'text' : 'password'} autocomplete="off" value={entry.apiKey}
+        {!full && (def.secretKey || def.proxyKey) && <>
+          <ApiKeyField key={entry.url} label="API Key" source={entry.source} mode={mode} secretId={entry.secretId} value={entry.apiKey}
             placeholder={vertex ? '输入 API Key，或粘贴服务账号 JSON 自动切换模式' : keyHint}
             onPaste={event => {
               if (!vertex) return;
@@ -357,9 +362,9 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
               event.preventDefault();
               importAccount(text);
             }}
-            onInput={(event) => patch({ apiKey: event.currentTarget.value })} />
+            onInput={apiKey => patch({ apiKey })} />
           {def.proxyKey && <small>自定义地址密钥随 Luker 配置保存，此处默认掩码显示</small>}
-        </div>}
+        </>}
         <div class="stm-api-v5-field">
           <div class="stm-api-v5-between"><label htmlFor={`${fieldId}-model`}>模型 ID</label>
             {chat && <div data-stn-part="tools" class="stm-api-v5-actions">

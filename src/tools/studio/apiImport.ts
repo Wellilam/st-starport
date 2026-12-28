@@ -1,37 +1,101 @@
 import { ctx } from '../../st/st';
-import { getApiSourceMeta, inferApiGroup, isHttpApiUrl, type ApiVaultEntry } from './apiVault';
+import { API_SOURCES, getApiSourceMeta, inferApiGroup, isHttpApiUrl, type ApiVaultEntry } from './apiVault';
 
-const URL = /https?:\/\/[^\s"'<>，。；）)]+/i;
+const URL = /https?:\/\/[^\s"'<>，。；）),;]+/i;
 const MODEL = /\b(?:claude-|gemini-|deepseek-|gpt-|grok-|o[134]-|qwen)[\w.\/-]+\b/i;
 const LABELLED_MODEL = /(?:推荐模型|默认模型|模型(?:[ \t]*(?:id|名称))?|model(?:[ \t]*id)?)[ \t]*[:：=][ \t]*([\w.:/-]+)/i;
 
 export function parseApiPaste(raw: string): Partial<ApiVaultEntry> {
+  const { keys, metadata } = extractKeys(raw);
+  return parseMetadata(metadata, keys[0]);
+}
+
+function parseMetadata(raw: string, apiKey = ''): Partial<ApiVaultEntry> {
   const url = (raw.match(URL)?.[0] ?? '').replace(/[.,;，。；]+$/, '');
-  const labelled = raw.match(/(?:api[ _-]*key|access[ _-]*key|secret|password|密码|密钥|\bkey|\btoken|令牌)[ \t]*[:：=][ \t]*(?:Bearer[ \t]+)?([^\s"'<>，。；）)]+)/i)?.[1];
-  const prefixed = raw.match(/\b(?:sk-[\w.-]{12,}|AIza[\w-]{20,}|gsk_[\w-]{16,}|xai-[\w-]{16,}|ak-[\w-]{16,}|Bearer[ \t]+[\w.=+/-]{12,})/i)?.[0];
   const model = raw.match(LABELLED_MODEL)?.[1] || raw.match(MODEL)?.[0] || '';
-  const bare = raw.replace(new RegExp(URL.source, 'gi'), '').split(/[\s,，;；"']+/).find(
-    (token) => token !== model && /^[\w.=+/-]{18,}$/.test(token) && /[a-z]/i.test(token) && /\d/.test(token) && !MODEL.test(token),
-  );
-  const apiKey = ((labelled && !URL.test(labelled) ? labelled : '') || prefixed || bare || '')
-    .replace(/^Bearer[ \t]+/i, '').replace(/[.,;，。；]+$/, '');
   const host = isHttpApiUrl(url) ? new globalThis.URL(url).hostname.toLowerCase() : '';
-  const source = ({
+  const sourceLabel = raw.match(/^来源[：:][ \t]*(.+)$/m)?.[1]?.trim();
+  const declared = API_SOURCES.find(item => item.label === sourceLabel)?.value;
+  const source = declared || ({
     'api.openai.com': 'openai', 'api.anthropic.com': 'claude',
     'generativelanguage.googleapis.com': 'makersuite', 'api.deepseek.com': 'deepseek',
     'api.x.ai': 'xai', 'openrouter.ai': 'openrouter', 'api.siliconflow.cn': 'siliconflow',
   } as Record<string, string>)[host] || 'custom';
-  const label = raw.match(/(?:站点|名称|名字|渠道|name)[ \t]*[:：=][ \t]*([^\r\n]{1,28})/i)?.[1]?.trim();
+  const label = raw.match(/^[ \t]*(?:站点|名称|名字|渠道|name)[ \t]*[:：=][ \t]*([^\r\n]+)/im)?.[1]?.trim();
   const cleanLine = raw.split(/\r?\n/).map((line) => line.trim()).find((line) =>
-    line.length > 0 && line.length <= 28 && !URL.test(line) && !(apiKey && line.includes(apiKey))
-    && !(model && line.includes(model)) && !/^(?:api|地址|接口|base|模型|model|密钥|key)/i.test(line),
+    /[\p{L}\p{N}]/u.test(line) && line.length <= 28 && !URL.test(line) && !(apiKey && line.includes(apiKey))
+    && !(model && line.includes(model)) && !/^(?:api|地址|接口|base|模型|model|密钥|key|分组|来源|[0-9]+[.、:：]?$)/i.test(line),
   );
   const name = (label && !(apiKey && label.includes(apiKey)) ? label : '') || cleanLine?.replace(/^[【[「]|[】\]」]$/g, '') || host;
+  const group = raw.match(/^分组[：:][ \t]*(.+)$/m)?.[1]?.trim();
   if (!url && !apiKey && !model) return {};
   return {
-    ...(name ? { name } : {}), ...(url ? { url, source } : {}), ...(apiKey ? { apiKey } : {}),
-    ...(model ? { model } : {}), group: inferApiGroup(source, model, name),
+    ...(name ? { name } : {}), ...(url || declared ? { url, source } : {}), ...(apiKey ? { apiKey } : {}),
+    ...(model ? { model } : {}), group: group || inferApiGroup(source, model, name),
   };
+}
+
+const KEY_LABEL = /(?:api[ _-]*keys?|access[ _-]*key|secret|password|密码|密钥|\bkeys?|\btoken|令牌)[ \t]*[:：=][ \t]*(?:Bearer[ \t]+)?["']?([^\s"',;<>，。；）)\]]+)/gi;
+const KEY_TOKEN = /(?:Bearer[ \t]+)?([\w.=+/-]+)(?=$|[\s,，;；"'[\]。)）])/i;
+const PREFIX = /^(?:sk-[\w.-]+|AIza[\w-]{20,}|gsk_[\w-]{16,}|xai-[\w-]{16,}|ak-[\w-]{16,})$/i;
+
+const BOUNDARY = /(?:^|[\s,，;；"'\[\]：(（:、])/;
+const CANDIDATE = new RegExp(`${URL.source}|${BOUNDARY.source}(?:${KEY_LABEL.source}|${KEY_TOKEN.source})`, 'gi');
+
+function extractKeys(text: string) {
+  const keys: string[] = [];
+  const model = text.match(LABELLED_MODEL)?.[1];
+  // Strip credentials before deriving names or models. A second key must never become a profile label.
+  const metadata = text.replace(CANDIDATE, (match, labelled?: string, token?: string) => {
+    if (URL.test(match)) return match;
+    const key = (labelled || token || '').replace(/\.$/, '');
+    const bare = key !== model && key.length >= 18 && /[a-z]/i.test(key) && /\d/.test(key) && !MODEL.test(key);
+    if (!labelled && !PREFIX.test(key) && !/\bBearer\s/i.test(match) && !bare) return match;
+    if (key && !/[*•]{3,}/.test(key)) keys.push(key);
+    return ' ';
+  });
+  return { keys, metadata };
+}
+
+export type ApiPasteItem = Partial<ApiVaultEntry> & { apiKey: string };
+
+/** Split repeated endpoint records, retaining a shared address/model for lists of keys. */
+export function parseApiBatch(raw: string): ApiPasteItem[] {
+  const blocks: string[] = [];
+  let block = '';
+  let hasUrl = false;
+  let hasHeading = false;
+  const multipleUrls = (raw.match(new RegExp(URL.source, 'gi')) ?? []).length > 1;
+  const lines = raw.replace(/[ \t,，;；]+(?=https?:\/\/)/gi, '\n').split(/\r?\n/);
+  for (const line of lines) {
+    const address = URL.test(line);
+    const heading = /^(?:【|(?:名称|站点|名字|渠道|name)\s*[:：=])/i.test(line.trim());
+    if ((heading && (hasHeading || (hasUrl && multipleUrls))) || (hasUrl && (address || (multipleUrls && !line.trim())))) {
+      blocks.push(block);
+      block = '';
+      hasUrl = false;
+      hasHeading = false;
+    }
+    hasHeading ||= heading;
+    block += line + '\n';
+    hasUrl ||= address;
+  }
+  blocks.push(block);
+
+  const results: ApiPasteItem[] = [];
+  const seen = new Set<string>();
+  for (const part of blocks) {
+    const { keys, metadata } = extractKeys(part);
+    if (!keys.length) continue;
+    const parsed = parseMetadata(metadata, keys[0]);
+    for (const apiKey of keys) {
+      const fingerprint = JSON.stringify([parsed.source, parsed.url, parsed.model, apiKey]);
+      if (seen.has(fingerprint)) continue;
+      seen.add(fingerprint);
+      results.push({ ...parsed, apiKey });
+    }
+  }
+  return results;
 }
 
 export interface ScannedApi extends Pick<ApiVaultEntry, 'name' | 'url' | 'apiKey' | 'model' | 'source' | 'group'> {
