@@ -65,6 +65,7 @@ export type ShortcutActionId =
   | 'settings:formatting'
   | 'settings:perf'
   | 'settings:thinking'
+  | 'settings:menus'
   | 'backup:main'
   | 'notebook:main';
 
@@ -137,6 +138,7 @@ export const FEATURE_SHORTCUTS: readonly FeatureShortcutDef[] = [
   { id: 'plugins:manage', title: '扩展设置、查重与更新', parent: '扩展', desc: '点击扩展名称查看设置，支持分类、查重、更新和 Git 安装', icon: 'fa-puzzle-piece', keywords: '扩展 插件 插件设置 扩展功能 第三方扩展面板 查重 冲突 更新插件 安装插件 git 卸载' },
 
   // 常规设置 / 备份 / 手账
+  { id: 'settings:menus', title: '菜单管理', parent: '常规设置', desc: '整理左下菜单、魔法棒、扩展设置、原版顶栏和预设参数', icon: 'fa-list', keywords: '菜单精简器 界面与布局 更多 常用 置顶 拖动 排序 分组 折叠 隐藏 恢复默认 单栏 双栏' },
   { id: 'settings:perf', title: '性能防卡、删楼防跳与快捷发图', parent: '常规设置', desc: '原版界面性能优化、首次加载楼层数、流式限帧、屏外楼层按需渲染、删楼锁定、发图压图与思维链折叠', icon: 'fa-bolt', keywords: '防卡 性能 加速 卡顿 楼层窗口 限帧 FPS 原版 思维链 折叠 think 删楼 锁定 识图 压缩图片 413 快捷发图 图标 图片按钮 发送键' },
   { id: 'settings:thinking', title: 'Gemini 思考调节', parent: '常规设置', desc: '查看快速上手教程，调低主聊天思考档位、保护正文篇幅', icon: 'fa-sliders', keywords: 'Puppy-ThinkLess poppy thinkless 思考预算 篇幅保护 首字时间' },
   { id: 'settings:formatting', title: '高级格式化设置', parent: '常规设置', desc: '酒馆原生面板、上下文模板、指令模板和系统提示词', icon: 'fa-user-cog', keywords: '格式化 用户设置 常规设置 原版面板 回车' },

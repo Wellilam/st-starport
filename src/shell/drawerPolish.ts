@@ -8,6 +8,7 @@ import { bindSearchInput } from '../core/searchInput';
  * 5. 为「扩展」面板注入即时搜索框与已加载扩展计数，彻底告别在三十多个折叠块里肉眼大海捞针。
  */
 import { matchSearch } from '../core/text';
+import { currentMenus } from '../tools/menuSettings';
 import { ctx } from '../st/st';
 import { currentPresetName } from '../tools/cards/cards';
 import { activeConnection } from '../tools/model';
@@ -170,6 +171,22 @@ function syncPresetDrawerHeader(): void {
 }
 
 let resetExtSearch: (() => void) | null = null;
+let filterExtensions: (() => void) | null = null;
+let extensionTitles: MutationObserver | undefined;
+
+export function syncExtensionsSearch(): void {
+  if (shellActive.peek() || currentMenus().enabled) {
+    installExtensionsSearch();
+    filterExtensions?.();
+    return;
+  }
+  extensionTitles?.disconnect();
+  extensionTitles = undefined;
+  resetExtSearch = filterExtensions = null;
+  document.querySelector('#rm_extensions_block .stm-ext-search-row')?.remove();
+  document.querySelectorAll('#rm_extensions_block [data-stm-ext-filtered]').forEach(el => el.removeAttribute('data-stm-ext-filtered'));
+  document.querySelector('#rm_extensions_block .extensions_block')?.removeAttribute('data-stm-searching');
+}
 
 function installExtensionsSearch(): void {
   const extPanel = document.getElementById('rm_extensions_block');
@@ -198,21 +215,38 @@ function installExtensionsSearch(): void {
   const clearBtn = row.querySelector<HTMLButtonElement>('.stm-ext-search-clear')!;
   const countEl = row.querySelector<HTMLElement>('.stm-ext-search-count')!;
 
+  // A plugin can rename an existing title without adding another settings panel.
+  extensionTitles?.disconnect();
+  const titles = extensionTitles = new MutationObserver(() => applyFilter());
   const applyFilter = () => {
-    if (!shellActive.peek() || !row.isConnected) return;
+    titles.disconnect();
+    if (!row.isConnected) return;
     const q = input.value.trim().toLowerCase();
+    block.toggleAttribute('data-stm-searching', !!q && !!currentMenus().enabled);
     clearBtn.hidden = !q;
     const cols = block.querySelectorAll<HTMLElement>('#extensions_settings > *, #extensions_settings2 > *');
     let total = 0;
     let shown = 0;
     for (const item of cols) {
+      if (item.hasAttribute('data-stm-menu-hidden') || item.matches('.stm-menu-fold')) {
+        item.removeAttribute('data-stm-ext-filtered');
+        continue;
+      }
       if (item.children.length === 0 && !item.textContent?.trim()) {
         item.removeAttribute('data-stm-ext-filtered');
         continue;
       }
-      const header = item.querySelector<HTMLElement>('.inline-drawer-header, h3, h4, b');
+      const header = item.querySelector<HTMLElement>('.inline-drawer-header, .lns-title, h3, h4, b');
+      if (q && header) {
+        titles.observe(header, { childList: true, characterData: true, subtree: true });
+        // Also catch replacement of the title element, without observing the form below it.
+        titles.observe(header.parentElement!, { childList: true });
+      }
       const title = (header?.textContent ?? item.textContent?.slice(0, 120) ?? '').trim();
-      if (!title) continue;
+      if (!title) {
+        item.toggleAttribute('data-stm-ext-filtered', !!q);
+        continue;
+      }
       total += 1;
       const hit = !q || matchSearch(q, title, item.id);
       if (hit) {
@@ -225,6 +259,7 @@ function installExtensionsSearch(): void {
     countEl.textContent = q ? `${shown} / ${total} 项` : `共 ${total} 项`;
   };
 
+  filterExtensions = applyFilter;
   bindSearchInput(input, applyFilter);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !e.isComposing && input.value) {
@@ -314,9 +349,8 @@ export function installDrawerPolish(): void {
     clearTimeout(timer);
     timer = 0;
     prevExtOpen = false;
-    resetExtSearch = null;
-    document.querySelectorAll('#rm_extensions_block .stm-ext-search-row, #WorldInfo .stm-wi-tools-toggle, #WorldInfo .stm-wi-starport-btn').forEach(el => el.remove());
-    document.querySelectorAll('#rm_extensions_block [data-stm-ext-filtered]').forEach(el => el.removeAttribute('data-stm-ext-filtered'));
+    syncExtensionsSearch();
+    document.querySelectorAll('#WorldInfo .stm-wi-tools-toggle, #WorldInfo .stm-wi-starport-btn').forEach(el => el.remove());
     document.getElementById('world_popup')?.removeAttribute('data-stm-wi-tools');
   });
   openDrawers.subscribe((open) => {

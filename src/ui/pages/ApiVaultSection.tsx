@@ -1,3 +1,4 @@
+import { ApiExportDialog } from './ApiExportDialog';
 import { MoreMenu, type MoreItem } from '../Menu';
 import { NaiConnectionLibrary } from './NaiConnections';
 import { ActionFeedback, type ActionResult } from '../common';
@@ -28,6 +29,7 @@ const PAGE_SIZE = 12;
 type Dialog =
   | { type: 'edit'; entry?: Partial<ApiVaultEntry> }
   | { type: 'more' | 'mvu' | 'key'; entry: ApiVaultEntry }
+  | { type: 'export'; entries: ApiVaultEntry[] }
   | { type: 'delete'; ids: string[] }
   | { type: 'scan'; items: ScannedApi[] }
   | { type: 'legacy' | 'thinking' };
@@ -243,6 +245,9 @@ export function ApiVaultSection(props: VaultProps) {
         <span><strong>{chat ? '酒馆连接库' : `Luker ${MODE_NAMES[mode]}配置`}</strong> <small>{entries.length} 条</small></span>
         <div data-stn-part="tools" class="stm-api-v5-actions">
           {chat && <button data-stn-intent="import" type="button" onClick={scan} disabled={!writable || busy}><span class="stm-api-scan-mark" aria-hidden="true">⚡ </span>扫描导入</button>}
+          <button type="button" data-stn-intent="export" disabled={busy || !filtered.length}
+            onClick={() => setDialog({ type: 'export', entries: editingList && selected.length
+              ? entries.filter(entry => selected.includes(entry.id)) : filtered })}>导出 TXT</button>
           <button data-stn-intent="organize" type="button" aria-pressed={editingList} disabled={!writable || busy} onClick={() => {
             setEditingList(!editingList); setSelected([]);
           }}>{editingList ? '完成' : '整理'}</button>
@@ -267,7 +272,7 @@ export function ApiVaultSection(props: VaultProps) {
         </>}
       </div>
       {editingList && <div class="stm-api-v5-between stm-api-v5-note">
-        <small>选择要删除的 API 配置</small>
+        <small>选择要导出或删除的 API 配置</small>
         <div data-stn-part="tools" class="stm-api-v5-actions"><button type="button" class="link" onClick={() => {
           const selectable = filtered.filter((entry) => entry.id !== active?.id).map((entry) => entry.id);
           setSelected(selectable.every((id) => selected.includes(id)) ? [] : selectable);
@@ -308,6 +313,7 @@ export function ApiVaultSection(props: VaultProps) {
         <button data-stn-intent="delete" type="button" class="danger" onClick={() => setDialog({ type: 'delete', ids: selected })}>删除</button>
       </div>
     </div>}
+    {dialog?.type === 'export' && <ApiExportDialog entries={dialog.entries} onClose={close} />}
     {dialog?.type === 'thinking' && <ApiDialog title="Gemini 思考调节" onClose={close}>
       <div class="stn-page-group">
         <p class="stn-sec-note">只影响匹配模型的主聊天。修改自动保存，与常规设置同步。</p>
@@ -321,6 +327,8 @@ export function ApiVaultSection(props: VaultProps) {
     {dialog?.type === 'more' && <ApiDialog title={dialog.entry.name} onClose={close} busy={busy} problem={problem}>
       <div data-stn-part="options" class="stm-api-v5-menu">
         <button type="button" data-stn-part="menu-item" onClick={() => setDialog({ type: 'edit', entry: dialog.entry })}>{chat ? '编辑 API 配置' : '编辑配置'}</button>
+        <button type="button" data-stn-part="menu-item" data-stn-intent="export" disabled={busy}
+          onClick={() => setDialog({ type: 'export', entries: [dialog.entry] })}>导出 TXT</button>
         {!libraryOnly && chat && sharedUrl(dialog.entry,'director') && <button type="button" data-stn-part="menu-item" disabled={busy} onClick={() => void run(async () => {
           if (await useMvuApiEntry(dialog.entry)) { close(); props.onMvuApplied(); }
           else if (sharedUrl(dialog.entry,'director')) {

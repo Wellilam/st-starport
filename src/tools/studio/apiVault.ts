@@ -238,7 +238,7 @@ export function ensureApiLiveEventsBound(): void {
   const refresh = () => syncEntries();
   for (const name of [
     'CONNECTION_PROFILE_CREATED', 'CONNECTION_PROFILE_UPDATED', 'CONNECTION_PROFILE_DELETED',
-    'MAIN_API_CHANGED', 'CHATCOMPLETION_SOURCE_CHANGED',
+    'MAIN_API_CHANGED', 'CHATCOMPLETION_SOURCE_CHANGED', 'EXTENSION_SETTINGS_LOADED', 'SETTINGS_LOADED_AFTER',
     'OAI_PRESET_CHANGED_AFTER', 'ONLINE_STATUS_CHANGED',
   ]) {
     if (c.eventTypes[name]) c.eventSource.on(c.eventTypes[name], refresh);
@@ -305,12 +305,14 @@ export async function canReadApiKeys(signal?: AbortSignal): Promise<boolean> {
 export async function readApiEntryKey(entry: Pick<ApiVaultEntry, 'apiKey' | 'secretId' | 'source' | 'mode'>, signal?: AbortSignal): Promise<string> {
   if (entry.apiKey) return entry.apiKey;
   if (!entry.secretId) return '';
+  const owner = ctx().extensionSettings;
   const key = entry.source === 'novelai' ? 'api_key_novel' : getApiSourceMeta(entry.source, entry.mode).secretKey;
-  if (!key || !await canReadApiKeys(signal)) return '';
+  if (!key || !await canReadApiKeys(signal) || owner !== ctx().extensionSettings || signal?.aborted) return '';
   try {
     const response = await secretRequest('find', { key, id: entry.secretId }, signal);
     if (!response.ok) return '';
-    return String((await response.json()).value ?? '');
+    const value = (await response.json()).value;
+    return owner === ctx().extensionSettings && !signal?.aborted && typeof value === 'string' ? value : '';
   } catch { return ''; }
 }
 
@@ -358,24 +360,27 @@ function serializeMutation<T>(action: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function writeSecretKey(key: string, value: string, label: string, activate: boolean): Promise<string> {
+async function writeSecretKey(key: string, value: string, label: string, activate: boolean, check: () => void): Promise<string> {
   const live = getLiveApiState();
   const settings = ctx();
   const sameSource = settings.mainApi === 'openai' && (live.meta.secretKey === key ||
     (live.source === 'vertexai' && key === vertexAccountKey && live.vertexAuth === 'full'));
   const previous = (await getSecretState())[key]?.find((item) => item.active)?.id;
+  check();
   if (sameSource && (chatBusy() || (!activate && !previous && settings.onlineStatus && settings.onlineStatus !== 'no_connection'))) {
     throw new Error(chatBusy() ? '当前接口正在使用密钥，请等回复完成后再保存' : '当前接口未绑定密钥。请切换到其他服务来源，再保存此密钥');
   }
   const response = await secretRequest('write', { key, value, label });
   if (!response.ok) throw new Error('酒馆未能保存密钥');
   const id = String((await response.json()).id ?? '');
+  check();
   if (!id) throw new Error('酒馆未返回密钥编号');
   // Applying a profile happens after its settings are durable, never during key creation.
   if (previous) {
     let restored = false;
     for (let attempt = 0; attempt < 2 && !restored; attempt++) {
       restored = await secretRequest('rotate', { key, id: previous }).then((res) => res.ok, () => false);
+      check();
     }
     if (!restored) {
       await secretRequest('delete', { key, id }).catch(() => undefined);
@@ -443,11 +448,14 @@ async function writeNaiSecret(value: string, label: string, check?:()=>void, kno
   if (!result.ok) throw new Error('酒馆未保存 NAI 密钥，请检查酒馆连接。');
   const id = String((await result.json()).id ?? '');
   if (!id) throw new Error('酒馆没有返回 NAI 密钥编号。');
+  check?.();
   // Older hosts may ignore activate:false. Never leave the relay key active for native use.
   const current = (await getSecretState())[key] ?? [];
+  check?.();
   if (!current.some(item => item.id === id)) throw new Error('酒馆未确认新密钥，请重新检查密钥库。');
   if (current.some(item => item.id === id && item.active)) {
     if (!previous || !await secretRequest('rotate', { key, id:previous }).then(r => r.ok, () => false)) {
+      check?.();
       await secretRequest('delete', { key, id }).catch(() => undefined);
       throw new Error('此酒馆无法单独保存非当前密钥。请先在酒馆配置原生密钥，或使用星绘独立填写。');
     }
@@ -621,8 +629,11 @@ async function persistNaiProfiles(owner: Any, state: VaultMetadata, next: NaiVau
 
 export async function saveNaiConnection(input: { id?: string; name: string; url: string; apiKey: string; updatedAt?: number }) {
   const owner = ctx().extensionSettings;
-  return serializeMutation(async () => {
+  const check = () => {
     if (owner !== ctx().extensionSettings) throw new Error('酒馆账号已切换，请重新操作。');
+  };
+  return serializeMutation(async () => {
+    check();
     const state = metadata(true)!;
     const profiles = state.naiProfiles ?? [];
     const old = profiles.find(item => item.id === input.id);
@@ -638,7 +649,7 @@ export async function saveNaiConnection(input: { id?: string; name: string; url:
     if (!token && (!old?.secretId || old.url !== url)) throw new Error('请为当前地址填写 NAI 密钥，不能沿用其他站点的密钥。');
     if (token && (name.includes(token) || url.includes(token))) throw new Error('请勿把密钥填在连接名称或地址中。');
     const id = old?.id ?? 'nai:' + (crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-'));
-    const secretId = token ? await writeNaiSecret(token, '星港 NAI · ' + name) : old!.secretId;
+    const secretId = token ? await writeNaiSecret(token, '星港 NAI · ' + name, check) : old!.secretId;
     const profile = { id, name, url, secretId, updatedAt:Math.max(Date.now(), (old?.updatedAt ?? 0) + 1) };
     const next = old ? profiles.map(item => item === old ? profile : item) : [...profiles, profile];
     await persistNaiProfiles(owner, state, next);
@@ -853,12 +864,18 @@ type SaveEntry = Omit<ApiVaultEntry, 'id' | 'updatedAt'> & { id?: string };
 interface SaveOptions { serviceAccountJson?: string; activate?: boolean; legacyId?: string; }
 
 export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions = {}): Promise<ApiVaultEntry> {
+  const owner = ctx().extensionSettings;
+  const check = () => {
+    if (owner !== ctx().extensionSettings) throw new Error('酒馆账号已切换，请重新打开连接库。');
+  };
   await ensureApiVaultLoaded();
   return serializeMutation(async () => {
+    check();
     const existing = [...apiVaultEntries.value, ...auxiliaryApiEntries.value].find((item) => item.id === input.id);
     if (input.id && !existing && !options.legacyId) throw new Error('这条连接配置已被移除');
     const mode = input.mode ?? existing?.mode ?? 'cc';
     const { cm, verify, persist } = await nativeWriteTarget(mode, input.source);
+    check();
     const def = getApiSourceMeta(input.source, mode);
     const link = Object.hasOwn(input, 'nativeProfileId') ? input.nativeProfileId : existing?.nativeProfileId;
     const old = cm.profiles.find((profile) => profile.id === link && resolveMode(profile) === mode);
@@ -932,10 +949,11 @@ export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions =
     if (!sameAddress || (vertex && input.vertexAuth && !input.secretId)) delete patch['secret-id'];
     if (def.secretKey && rawKey) {
       const knownId = sameAddress && input.secretId && sessionKeys.get(input.secretId) === rawKey ? input.secretId : '';
-      patch['secret-id'] = knownId || await writeSecretKey(credential, rawKey, name, Boolean(options.activate && mode === 'cc'));
+      patch['secret-id'] = knownId || await writeSecretKey(credential, rawKey, name, Boolean(options.activate && mode === 'cc'), check);
     } else if (def.secretKey && (sameAddress || account) && input.secretId) {
       patch['secret-id'] = input.secretId;
     }
+    check();
     if (manager() !== cm || (old && (!cm.profiles.includes(old) || Object.keys({...old, ...previous}).some(k=>old[k] !== previous![k])))) {
       throw new Error('原生连接已变更，请重新打开编辑器。');
     }
@@ -989,6 +1007,7 @@ export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions =
       if (rawKey && def.secretKey) throw new Error((error as Error).message + ' 已填密钥可能已存入酒馆密钥库。');
       throw error;
     }
+    check();
     syncEntries();
     verify(patch);
     syncNativeOption(patch);

@@ -1,1 +1,0 @@
-import{rF as a,d as c,s2 as d,h as v}from"./chunk-index-DphfAwvc.js";function u(t){a.value;const[,o]=c(0),e=d(t),s=e.cfg.provider==="browser"&&e.supported;return v(()=>{if(!s)return;const n=window.speechSynthesis,r=()=>o(i=>i+1);return n.addEventListener?.("voiceschanged",r),r(),()=>n.removeEventListener?.("voiceschanged",r)},[s]),e}export{u};

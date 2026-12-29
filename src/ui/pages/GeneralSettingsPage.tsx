@@ -30,6 +30,9 @@ import { GeminiThinkingFields } from './GeminiThinkingFields';
 import type { SettingsFocus } from '../views';
 import { openNativeFormatting } from '../../shell/drawers';
 import { Section } from './parts';
+import { lazyView } from '../LazyMount';
+
+const MenuManager = lazyView<{ onBack: () => void }>(() => import('./MenuManager').then(m => m.MenuManager));
 
 export function syncPowerUserBool(
   domId: string,
@@ -113,6 +116,7 @@ export function GeneralSettingsPage({
   const formatDetailsRef = useRef<HTMLDetailsElement>(null);
   const thinkingRef = useRef<HTMLDivElement>(null);
   const [formatOpen, setFormatOpen] = useState(false);
+  const [menusOpen, setMenusOpen] = useState(focusBlock === 'menus');
 
   const readPuSnapshot = () => {
     const pu: Any = ctx().powerUserSettings ?? {};
@@ -145,6 +149,8 @@ export function GeneralSettingsPage({
 
   useEffect(() => {
     if (!focusBlock) return;
+    setMenusOpen(focusBlock === 'menus');
+    if (focusBlock === 'menus') { onFocusHandled?.(); return; }
     if (focusBlock === 'formatting') setFormatOpen(true);
     const target = focusBlock === 'thinking' ? thinkingRef : formatDetailsRef;
     onFocusHandled?.();
@@ -229,12 +235,15 @@ export function GeneralSettingsPage({
   const activeTags = settings().thinkTags ?? DEFAULT_THINK_TAGS;
   const reasoningPrefix = prefixTag(String(ctx().powerUserSettings?.reasoning?.prefix ?? ''));
 
+  if (menusOpen) return <MenuManager onBack={() => setMenusOpen(false)} />;
+
   return (
     <div class="stn-page">
       <div class="stn-page-cols">
         <div class="stn-page-group">
           <ModuleSettings />
-          <Section bookmark title="快捷入口设置" hint="管理星港布局、输入栏和酒馆原生入口">
+          <Section bookmark title="界面与布局" hint="管理星港布局、输入栏和酒馆原生入口">
+            <NavRow title="菜单管理" sub="整理左下菜单、魔法棒、扩展设置、原版顶栏和预设参数" onClick={() => setMenusOpen(true)} />
             {document.getElementById('astra-xingzai-panel') && (
               <NavRow title="Astra 设置中心" sub="模型连接、后台任务和星仔授权"
                 onClick={() => window.dispatchEvent(new Event('astra:open-settings'))} />

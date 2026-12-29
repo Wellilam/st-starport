@@ -4,7 +4,22 @@ import { CardDialog } from '../CardDialog';
 import { ActionFeedback } from '../common';
 import { TitleBar } from '../TitleBar';
 import { type ComponentChildren } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { ctx } from '../../st/st';
+import { apiLiveTick } from '../../tools/studio/apiVault';
+
+/** A dialog, including its unsaved text, belongs to the account that opened it. */
+export function useApiDialogOwner(close: () => void, valid?: () => boolean) {
+  const [owner] = useState(() => ctx().extensionSettings);
+  const tick = apiLiveTick.value;
+  function current() {
+    if (ctx().extensionSettings === owner && (!valid || valid())) return true;
+    close();
+    return false;
+  }
+  useLayoutEffect(() => { current(); }, [tick, ctx().extensionSettings]);
+  return current;
+}
 
 export function ApiDialog({ title, children, footer, onClose, busy = false, headerAction, studioSheet, problem, className }: {
   className?: string;

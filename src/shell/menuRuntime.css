@@ -1,0 +1,87 @@
+/* Hide only the toggle. Programmatic navigation still opens its original drawer. */
+body:not(.stn-shell) #top-settings-holder > [data-stm-menu-hidden] {
+  flex: 0 0 0 !important;
+  min-width: 0 !important;
+  width: 0 !important;
+}
+body:not(.stn-shell) #top-settings-holder > [data-stm-menu-hidden] > .drawer-toggle,
+#ai_response_configuration [data-stm-menu-hidden],
+:is(#options .options-content, #extensionsMenu) > :is([data-stm-menu-hidden], [data-stm-menu-folded]),
+#rm_extensions_block :is(#extensions_settings, #extensions_settings2) > [data-stm-menu-hidden]:not([data-stm-menu-reveal]),
+#rm_extensions_block .extensions_block:not([data-stm-searching]) [data-stm-menu-folded]:not([data-stm-menu-reveal]),
+#rm_extensions_block [data-stm-searching] .stm-menu-fold,
+:is(#options .options-content, #extensionsMenu)[data-stm-menu-layout] > hr {
+  display: none !important;
+}
+:is(#options .options-content, #extensionsMenu)[data-stm-menu-layout] {
+  display: flex;
+  flex-direction: column;
+}
+:is(#options .options-content, #extensionsMenu)[data-stm-menu-layout] > * {
+  flex-shrink: 0;
+}
+:is(#options .options-content, #extensionsMenu, #top-settings-holder)[data-stm-menu-layout] > *,
+#extensionsMenu[data-stm-menu-layout] > .extension_container > *,
+#rm_extensions_block [data-stm-menu-layout] :is(#extensions_settings, #extensions_settings2) > *,
+#rm_extensions_block [data-stm-menu-layout] :is(#extensions_settings, #extensions_settings2) > .extension_container > * {
+  order: var(--stm-menu-order, 0);
+}
+#extensionsMenu[data-stm-menu-layout] > .extension_container > * { flex-shrink: 0; }
+body:not(.stn-shell) #rm_extensions_block :is(.stm-ext-search-row, .stm-ext-search-box) {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+body:not(.stn-shell) #rm_extensions_block .stm-ext-search-input { flex: 1; min-width: 0; }
+#rm_extensions_block .stm-ext-search-input::-webkit-search-cancel-button { display: none; }
+body:not(.stn-shell) #rm_extensions_block .stm-ext-search-count { white-space: nowrap; }
+body:not(.stn-shell) #rm_extensions_block [data-stm-ext-filtered] { display: none !important; }
+.stm-menu-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 10px;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+#top-settings-holder #rm_extensions_block > .extensions_block[data-stm-menu-layout] {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(280px, 50% - 6px)), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+#top-settings-holder #rm_extensions_block > .extensions_block[data-stm-menu-layout="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+#rm_extensions_block .extensions_block[data-stm-menu-layout] > :is(#extensions_settings, #extensions_settings2) {
+  display: contents !important;
+}
+#rm_extensions_block [data-stm-menu-layout] > *,
+#rm_extensions_block .stm-menu-fold {
+  grid-column: 1 / -1;
+}
+#rm_extensions_block [data-stm-menu-layout] > :not(#extensions_settings, #extensions_settings2) {
+  order: -100000;
+}
+#rm_extensions_block .extensions_block[data-stm-menu-layout] > #extensions_settings2 ~ * {
+  order: 100000;
+}
+#rm_extensions_block [data-stm-menu-layout] .extension_container:empty { display: none; }
+#rm_extensions_block [data-stm-menu-layout] :is(#extensions_settings, #extensions_settings2) > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stm-gen-sections :is(section, details)[hidden] { display: none !important; }
+.stm-menu-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(240px, 50% - 4px)), 1fr));
+  column-gap: 8px;
+}
+.stm-menu-columns > .stm-menu-fold { grid-column: 1 / -1; }

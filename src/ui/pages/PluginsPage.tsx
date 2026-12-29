@@ -14,7 +14,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { scanOverlappingPlugins } from '../../core/pluginOverlap';
 import { searchKey } from '../../core/text';
 import { IS_PRIVATE_EDITION, privateGalleryAddon } from '../../privateSlot';
-import { openNativeDrawerFromSheet, extButtonHandlers, extDrawers } from '../../shell/drawers';
+import { openNativeDrawerFromSheet, extButtonHandlers, extDrawers, openNativeExtensionSection } from '../../shell/drawers';
+import { currentMenus, menuInventoryRevision, saveMenuLayout } from '../../tools/menuSettings';
+import { menuRows, toggleMenuFold } from '../../core/menuLayout';
 import { loaded, settings, toast } from '../../st/st';
 import { installedExtensions, type ExtInfo } from '../../tools/cards/cards';
 import { installPlugin } from '../../tools/importer';
@@ -72,14 +74,8 @@ function LivePluginSettings({ panel, onUnavailable }: { panel: PluginPanel; onUn
 }
 
 function openNativeSettings(panel?: PluginPanel) {
-  openNativeDrawerFromSheet('extensions');
-  if (!panel) return;
-  const { drawer, body } = panel;
-  setTimeout(() => {
-    if (!drawer.isConnected) return;
-    if (getComputedStyle(body).display === 'none') drawer.querySelector<HTMLElement>(':scope > .inline-drawer-toggle')?.click();
-    drawer.scrollIntoView({ block: 'center' });
-  }, 350);
+  if (panel) openNativeExtensionSection(panel.drawer);
+  else openNativeDrawerFromSheet('extensions');
 }
 
 /** Git 链接安装扩展弹窗 */
@@ -417,7 +413,10 @@ export function PluginsPage() {
   const [extraPanel, setExtraPanel] = useState<SettingsPanel | null>(null);
   const focus = local ? null : requestedPluginFocus.value;
   const privateAddon = IS_PRIVATE_EDITION ? privateGalleryAddon.value : null;
-  const panels = useMemo(() => local ? [] : settingsPanels(list), [local, list, focus, searchOpen]);
+  const menus = currentMenus();
+  const layout = menus.enabled ? menus.extensions : undefined;
+  const inventory = layout ? menuInventoryRevision.value : 0;
+  const panels = useMemo(() => local ? [] : settingsPanels(list), [local, list, focus, searchOpen, inventory]);
   const extras = useMemo(() => [
     ...(local ? [] : hostSettingsLinks()),
     ...(privateAddon ? [{ kind: 'private' as const, title: privateAddon.label, keywords: '图库投递 Discord Webhook 跨设备同步', open: privateAddon.open }] : []),
@@ -481,8 +480,22 @@ export function PluginsPage() {
   );
 
   const qKey = searchKey(q);
-  const otherSettings = batchMode || filter === 'updatable' || catFilter !== 'ALL' ? []
+  const matches = batchMode || filter === 'updatable' || catFilter !== 'ALL' ? []
     : extras.filter(p => !qKey || searchKey(p.title + p.keywords).includes(qKey));
+  const entries = new Map<string, typeof matches>();
+  matches.forEach((item, i) => {
+    const el = item.kind === 'panel' ? item.panel.drawer : item.kind === 'workbench' ? item.button : null;
+    const key = el?.closest<HTMLElement>('[data-stm-menu-key]')?.dataset.stmMenuKey ?? 'unmanaged:' + i;
+    if (!entries.has(key)) entries.set(key, []);
+    entries.get(key)!.push(item);
+  });
+  const ordered = menuRows([...entries.keys()], layout ?? {}).filter(row => !row.hidden);
+  const sections = new Map<string, typeof matches>();
+  for (const { key, group } of ordered) {
+    if (!sections.has(group)) sections.set(group, []);
+    sections.get(group)!.push(...entries.get(key)!);
+  }
+  const settingsCount = [...sections.values()].reduce((n, items) => n + items.length, 0);
   const shown = useMemo(() => {
     return list.filter((e) => {
       const on = e.id in want ? want[e.id] : e.enabled;
@@ -714,7 +727,7 @@ export function PluginsPage() {
         )}
 
         {!shown.length ? (
-          !otherSettings.length && <EmptyPlugins updatable={filter === 'updatable'} />
+          !settingsCount && <EmptyPlugins updatable={filter === 'updatable'} />
         ) : (
           <div class="stm-rsp-list">
             {shown.map((e) => {
@@ -843,9 +856,12 @@ export function PluginsPage() {
         )}
       </section>
 
-      {otherSettings.length > 0 && (
-        <FoldSection key={qKey ? 'search' : 'browse'} title="其他设置" summary={`${otherSettings.length} 项`} defaultOpen={!!qKey}>
-          {otherSettings.map((item, index) => (
+      {settingsCount > 0 && (
+        <FoldSection key={qKey ? 'search' : 'browse'} title="其他设置" summary={`${settingsCount} 项`} defaultOpen={!!qKey}>
+          {[...sections].map(([group, items]) => {
+            const foldable = !!layout && !qKey && group !== '常规' && group !== '常用';
+            const folded = foldable && (layout.folded ?? ['更多']).includes(group);
+            const links = items.map((item, index) => (
             <NavRow key={index} title={item.title} external={item.kind !== 'panel'}
               sub={item.kind === 'workbench' ? '在工作台中打开' : item.kind === 'private' ? '星绘 › 图库投递' : undefined}
               onClick={() => {
@@ -860,7 +876,16 @@ export function PluginsPage() {
                 if (changed.length) { toast('info', '请先保存或撤销扩展开关的改动，再打开工作台。'); return; }
                 closePanelThen(() => { closeSheet(); item.button.click(); });
               }} />
-          ))}
+            ));
+            if (!layout) return links;
+            return <div key={group} class={layout.columns === 2 ? 'stm-menu-columns' : undefined}>
+              {foldable && <button type="button" class="stn-btn stn-btn-ghost stm-menu-fold" aria-expanded={!folded}
+                onClick={() => saveMenuLayout('extensions', toggleMenuFold(layout, group))}>
+                <i class={folded ? 'fa-solid fa-chevron-right' : 'fa-solid fa-chevron-down'} />{group}
+              </button>}
+              {!folded && links}
+            </div>;
+          })}
         </FoldSection>
       )}
       {extraPanel && <RspModal title={extraPanel.title} onClose={() => setExtraPanel(null)}>

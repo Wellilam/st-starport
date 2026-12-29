@@ -70,6 +70,7 @@ function clickToggle(d: DrawerDef): void {
 }
 
 export function openDrawer(key: DrawerKey): void {
+  cancelExtensionJump();
   if (!isOpen(key)) clickToggle(drawerByKey[key]);
 }
 
@@ -89,23 +90,50 @@ export function openNativeFormatting(): void {
   else closePanelThen(() => openNativeDrawerFromSheet('formatting'));
 }
 
-/** 从星航台面板直达酒馆原生「扩展·正则」抽屉内的指定折叠块（如 .regex_settings / #tavern_helper）。 */
-export function openNativeExtensionSection(selector: string): void {
-  closeSheet();
-  openDrawer('extensions');
-  setTimeout(() => {
-    const box = document.querySelector<HTMLElement>(selector);
-    if (!box) return;
-    const content = box.querySelector<HTMLElement>('.inline-drawer-content');
+let extensionJump: { timer: number; observer: MutationObserver; entry?: HTMLElement } | undefined;
+
+export function cancelExtensionJump(): void {
+  if (!extensionJump) return;
+  clearTimeout(extensionJump.timer);
+  extensionJump.observer.disconnect();
+  if (extensionJump.entry) delete extensionJump.entry.dataset.stmMenuReveal;
+  extensionJump = undefined;
+}
+
+/** 只在本次打开期间定位并临时显示指定扩展。 */
+export function openNativeExtensionSection(target: string | HTMLElement): void {
+  openNativeDrawerFromSheet('extensions');
+  const panel = el(drawerByKey.extensions);
+  if (!panel) return;
+  // 宿主可能等上一个抽屉收起后才打开，也可能在同一批 DOM 变更里先关再开。
+  const observer = new MutationObserver(records => {
+    const states = records.map(r => r.oldValue?.split(/\s+/).includes('openDrawer'));
+    states.push(panel.classList.contains('openDrawer'));
+    if (states.some((open, i) => !open && states[i - 1])) cancelExtensionJump();
+  });
+  observer.observe(panel, { attributeFilter: ['class'], attributeOldValue: true });
+  const timer = window.setTimeout(() => {
+    const box = typeof target === 'string' ? panel.querySelector<HTMLElement>(target) : target;
+    if (!panel.isConnected || !panel.classList.contains('openDrawer') || !box || !panel.contains(box)) return cancelExtensionJump();
+    const entry = box.closest<HTMLElement>('[data-stm-menu-key]');
+    if (entry) {
+      extensionJump!.entry = entry;
+      entry.dataset.stmMenuReveal = '';
+      entry.removeAttribute('data-stm-ext-filtered');
+    } else cancelExtensionJump();
+    const plugin = typeof target !== 'string';
+    const content = box.querySelector<HTMLElement>(plugin ? ':scope > .inline-drawer-content' : '.inline-drawer-content');
     if (content && getComputedStyle(content).display === 'none') {
-      box.querySelector<HTMLElement>('.inline-drawer-toggle')?.click();
+      box.querySelector<HTMLElement>(plugin ? ':scope > .inline-drawer-toggle' : '.inline-drawer-toggle')?.click();
     }
-    const head = document.querySelector<HTMLElement>('#rm_extensions_block > .stn-sheet-head');
+    if (plugin) return box.scrollIntoView({ block: 'center' });
+    const head = panel.querySelector<HTMLElement>(':scope > .stn-sheet-head');
     const previous = box.style.scrollMarginTop;
     if (head) box.style.scrollMarginTop = `${head.offsetHeight + 8}px`;
     try { box.scrollIntoView({ block: 'start' }); }
     finally { if (head) box.style.scrollMarginTop = previous; }
   }, 350);
+  extensionJump = { timer, observer };
 }
 
 if (typeof window !== 'undefined') {
@@ -257,6 +285,10 @@ function syncOpenState(): void {
   const ext = extDrawers.value.filter((x) => x.content?.classList.contains('openDrawer')).map((x) => x.id);
   document.body.classList.toggle('stn-open-modal', open.length > 0 || ext.length > 0);
   const prev = openDrawers.value;
+  // 钉住的扩展抽屉在宿主切到其他面板时仍有 openDrawer。
+  if (extensionJump && (open.some(k => k !== 'extensions' && !prev.includes(k)) || ext.some(id => !openExt.value.includes(id)))) {
+    cancelExtensionJump();
+  }
   if (open.length !== prev.length || open.some((k, i) => k !== prev[i])) openDrawers.value = open;
   const prevExt = openExt.value;
   if (ext.length !== prevExt.length || ext.some((k, i) => k !== prevExt[i])) openExt.value = ext;
@@ -438,9 +470,12 @@ function onKeyDown(e: KeyboardEvent): void {
   const open = openDrawers.value;
   const ext = extDrawers.value.filter((x) => openExt.value.includes(x.id));
   if (!open.length && !ext.length) return;
+  // 宿主在 document 冒泡时按 :visible 再点开关，关闭动画中的抽屉仍会被命中。
+  e.stopPropagation();
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
   if (ext.length) clickExtToggle(ext[ext.length - 1].toggle);
   else closeDrawer(open[open.length - 1]);
-  e.preventDefault();
 }
 
 /**
@@ -508,8 +543,8 @@ function mountDrawers() {
     const node = el(d);
     if (node) mo.observe(node, { attributes: true, attributeFilter: ['class'] });
   }
-  // capture：在酒馆自己的 Esc 处理（会先关掉嵌套的那一层）之前判断，免得关完那一层又把面板也关了
-  document.addEventListener('keydown', onKeyDown, { capture: true, signal });
+  // 让搜索框等控件先处理 Esc，再在宿主的 document 快捷键之前接手。
+  document.body.addEventListener('keydown', onKeyDown, { signal });
   document.addEventListener('mousedown', onBackdropDown, { signal });
   // capture：要赶在酒馆（<html> 冒泡阶段）和第三方主题（pointerdown/click）收面板之前
   for (const type of ['pointerdown', 'mousedown', 'touchstart']) {
@@ -573,6 +608,7 @@ function mountDrawers() {
 
   return () => {
     controller.abort();
+    cancelExtensionJump();
     stopExtensions?.();
     extMo?.disconnect();
     extMo = null;

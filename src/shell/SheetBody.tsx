@@ -192,7 +192,7 @@ export function executeShortcutAction(id: ShortcutActionId): void {
     case 'settings':
       recordRecentModule('settings');
       if (sub === 'formatting') openNativeFormatting();
-      else if (sub === 'thinking') openStarPortSettings('thinking');
+      else if (sub === 'thinking' || sub === 'menus') openStarPortSettings(sub);
       else setGlobalTab('settings');
       return;
     case 'backup':

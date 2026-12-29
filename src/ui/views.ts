@@ -201,7 +201,7 @@ export const activeLooksSubMode = signal<LooksSubMode>('lib');
 export const requestedLooksSubMode = signal<LooksSubMode | null>(null);
 export const requestedLooksTopTab = signal<'library' | 'style' | 'layout' | null>(null);
 export const requestedPluginFocus = signal<{ target: string | HTMLElement | { pluginId: string }; seq: number } | null>(null);
-export type SettingsFocus = 'formatting' | 'thinking';
+export type SettingsFocus = 'formatting' | 'thinking' | 'menus';
 export const requestedSettingsFocus = signal<SettingsFocus | null>(null);
 let pluginFocusSeq = 0;
 

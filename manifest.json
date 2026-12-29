@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.5.js",
-  "css": "dist/style-3.8.5.css",
+  "js": "dist/entry-3.8.6.js",
+  "css": "dist/style-3.8.6.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.5",
+  "version": "3.8.6",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复 Luker 新建单聊时开场白和后续消息可能被星港误拦、无法保存的问题。"
+  "stn_whats_new": "新增菜单精简器和 API 配置批量导入导出，支持按权限查看与复制密钥，拦截含凭证的导出地址，修复抽屉遮挡和星绘与柏宝绘 R3 同用时的漏画、重复配图问题。"
 }

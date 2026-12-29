@@ -1,3 +1,5 @@
+import { ApiExportDialog } from './ApiExportDialog';
+import { ApiKeyField } from './ApiKeyField';
 import { lukerNaiV5 } from '../../core/naiTransport';
 import { useEffect, useState } from 'preact/hooks';
 import { isNaiV5 } from '../../core/illust';
@@ -10,7 +12,7 @@ import {
 } from '../../tools/studio/apiVault';
 import { canUseLukerImageKey, naiBinding, supportsNaiSecretId } from '../../tools/studio/naiConnection';
 import { missingShared, naiCredentialVersion, rememberSharedKey, resolveSharedApi, sharedEntry, sharedUrl, vaultRef } from '../../tools/studio/sharedApi';
-import { ApiDialog, ApiSearch } from './ApiV5Parts';
+import { ApiDialog, ApiSearch, useApiDialogOwner } from './ApiV5Parts';
 import { ActionFeedback } from '../common';
 
 type Endpoint = { name: string; url: string; key?: string };
@@ -29,17 +31,6 @@ function useInPaint(entry: ApiVaultEntry, key = '') {
   naiLastSpend.value = null;
   updateIllustConfig({ backend:'novelai', ...naiBinding(entry) });
   toast('success', '已选用 NAI 连接。');
-}
-
-function KeyField({ value, set, placeholder }: { value:string; set:(value:string)=>void; placeholder:string }) {
-  const [visible, show] = useState(false);
-  return <label class="stm-api-v5-field">
-    <span class="stm-api-v5-between">NovelAI 密钥
-      <button type="button" class="link" onClick={()=>show(!visible)}>{visible ? '隐藏' : '显示'}</button>
-    </span>
-    <input type={visible ? 'text' : 'password'} value={value} autoComplete="off" spellcheck={false}
-      onInput={e=>set(e.currentTarget.value)} placeholder={placeholder} />
-  </label>;
 }
 
 function Supplement({ entry, onClose, onDone, replacing }: { entry:ApiVaultEntry; onClose:()=>void; onDone:()=>void; replacing?:boolean }) {
@@ -61,7 +52,7 @@ function Supplement({ entry, onClose, onDone, replacing }: { entry:ApiVaultEntry
       <p class="stm-api-v5-note">{replacing ? '只替换这个页面使用的密钥，不会修改酒馆密钥库。'
         : '填入生图站的密钥，本页即可使用。刷新后需重新填写。'}</p>
       {standard && <small>当前配置可直接点「只用原生代发」。</small>}
-      <KeyField value={key} set={value=>{setKey(value);setError('');}} placeholder="填写这个站点的密钥" />
+      <ApiKeyField label="NovelAI 密钥" source="novelai" value={key} onInput={value=>{setKey(value);setError('');}} placeholder="填写这个站点的密钥" />
     </div>
   </ApiDialog>;
 }
@@ -71,17 +62,19 @@ function NaiEditor({ initial, onClose, onDone, pick }: {
   initial:EditorSeed; onClose:()=>void; onDone:()=>void; pick:boolean;
 }) {
   const [name, setName] = useState(initial.name ?? '');
+  const current = useApiDialogOwner(onClose);
   const [url, setUrl] = useState(initial.url ?? NAI_OFFICIAL_URL);
   const [key, setKey] = useState(initial.apiKey ?? '');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const retain = Boolean(initial.id && initial.secretId && initial.url === naiConnectionUrl(url));
   async function save() {
-    if (busy) return;
+    if (busy || !current()) return;
     setBusy(true);
     setProblem('');
     try {
       const entry = await saveNaiConnection({ id:initial.id, updatedAt:initial.updatedAt, name, url, apiKey:key });
+      if (!current()) return;
       if (key.trim()) rememberSharedKey(entry, key, 'stored');
       if (pick) useInPaint(entry);
       else toast('success', 'NAI 连接已保存。');
@@ -97,13 +90,14 @@ function NaiEditor({ initial, onClose, onDone, pick }: {
       <label>NAI 接口地址<input value={url} spellcheck={false} autoComplete="off" placeholder={NAI_OFFICIAL_URL}
         onInput={e=>{ setUrl(e.currentTarget.value); if (key) setKey(''); }} /></label>
       <small>官方使用 {NAI_OFFICIAL_URL}，中转站填写支持 NovelAI 协议的地址。</small>
-      <KeyField value={key} set={setKey} placeholder={retain ? '留空保留原密钥' : '填写此地址的 API Key 或 Token'} />
+      <ApiKeyField key={url} label="NovelAI 密钥" source="novelai" stored={retain ? initial : undefined} secretId={retain ? initial.secretId : undefined}
+        value={key} onInput={setKey} placeholder={retain ? '留空保留原密钥' : '填写此地址的 API Key 或 Token'} />
       <small>密钥单独存入酒馆密钥库。更改地址需要重填。连接可在星港内复用，不切换主聊天。</small>
     </fieldset>
   </ApiDialog>;
 }
 
-type Panel = { edit:EditorSeed } | { remove:ApiVaultEntry } | { supplement:ApiVaultEntry };
+type Panel = { export: ApiVaultEntry[] } | { edit:EditorSeed } | { remove:ApiVaultEntry } | { supplement:ApiVaultEntry };
 
 export function NaiConnectionLibrary({ onClose, endpoints = [] }: { onClose?:()=>void; endpoints?:Endpoint[] }) {
   void illustTick.value;
@@ -155,6 +149,8 @@ export function NaiConnectionLibrary({ onClose, endpoints = [] }: { onClose?:()=
     <header class="stm-api-v5-between stm-api-v5-library-head">
       <span><strong>NAI 生图</strong> <small>{entries.length} 条</small></span>
       <div data-stn-part="tools" class="stm-api-v5-actions">
+        {!onClose && <button type="button" data-stn-intent="export" disabled={busy || !filtered.length}
+          onClick={() => setPanel({export: filtered})}>导出 TXT</button>}
         {canSave && <button type="button" disabled={busy} onClick={()=>setPanel({edit:{
           name:new URL(cfg.naiApiUrl).hostname, url:cfg.naiApiUrl, apiKey:cfg.naiApiKey,
         }})}>存入星绘当前连接</button>}
@@ -189,6 +185,7 @@ export function NaiConnectionLibrary({ onClose, endpoints = [] }: { onClose?:()=
       </div>)}
     </details>}
   </div>;
+  if (panel && 'export' in panel) return <ApiExportDialog entries={panel.export} onClose={back} />;
   if (panel && 'edit' in panel) return <NaiEditor initial={panel.edit} onClose={back} onDone={done} pick={!!onClose} />;
   if (panel && 'supplement' in panel) return <Supplement entry={panel.supplement} onClose={back} onDone={done} />;
   if (panel && 'remove' in panel) {

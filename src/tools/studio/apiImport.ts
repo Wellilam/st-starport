@@ -1,37 +1,170 @@
 import { ctx } from '../../st/st';
-import { getApiSourceMeta, inferApiGroup, isHttpApiUrl, type ApiVaultEntry } from './apiVault';
+import { API_SOURCES, getApiSourceMeta, inferApiGroup, isHttpApiUrl, type ApiVaultEntry } from './apiVault';
+import { type ApiMode, getAvailableApiSources } from './apiSources';
+import { looksLikeServiceAccount } from './vertex';
 
-const URL = /https?:\/\/[^\s"'<>，。；）)]+/i;
+const URL = /https?:\/\/[^\s"'<>，。；）),;]+/i;
 const MODEL = /\b(?:claude-|gemini-|deepseek-|gpt-|grok-|o[134]-|qwen)[\w.\/-]+\b/i;
 const LABELLED_MODEL = /(?:推荐模型|默认模型|模型(?:[ \t]*(?:id|名称))?|model(?:[ \t]*id)?)[ \t]*[:：=][ \t]*([\w.:/-]+)/i;
 
-export function parseApiPaste(raw: string): Partial<ApiVaultEntry> {
+export function parseApiPaste(raw: string, mode: ApiMode = 'cc'): Partial<ApiVaultEntry> {
+  if (TXT_RECORD.test(raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'))) return parseApiBatch(raw, mode)[0] ?? {};
+  const { keys, metadata } = extractKeys(raw);
+  const parsed = parseMetadata(metadata, keys[0]);
+  if (mode !== 'cc') delete parsed.source;
+  return parsed;
+}
+
+function parseMetadata(raw: string, apiKey = ''): Partial<ApiVaultEntry> {
   const url = (raw.match(URL)?.[0] ?? '').replace(/[.,;，。；]+$/, '');
-  const labelled = raw.match(/(?:api[ _-]*key|access[ _-]*key|secret|password|密码|密钥|\bkey|\btoken|令牌)[ \t]*[:：=][ \t]*(?:Bearer[ \t]+)?([^\s"'<>，。；）)]+)/i)?.[1];
-  const prefixed = raw.match(/\b(?:sk-[\w.-]{12,}|AIza[\w-]{20,}|gsk_[\w-]{16,}|xai-[\w-]{16,}|ak-[\w-]{16,}|Bearer[ \t]+[\w.=+/-]{12,})/i)?.[0];
   const model = raw.match(LABELLED_MODEL)?.[1] || raw.match(MODEL)?.[0] || '';
-  const bare = raw.replace(new RegExp(URL.source, 'gi'), '').split(/[\s,，;；"']+/).find(
-    (token) => token !== model && /^[\w.=+/-]{18,}$/.test(token) && /[a-z]/i.test(token) && /\d/.test(token) && !MODEL.test(token),
-  );
-  const apiKey = ((labelled && !URL.test(labelled) ? labelled : '') || prefixed || bare || '')
-    .replace(/^Bearer[ \t]+/i, '').replace(/[.,;，。；]+$/, '');
   const host = isHttpApiUrl(url) ? new globalThis.URL(url).hostname.toLowerCase() : '';
-  const source = ({
+  const sourceLabel = raw.match(/^来源[：:][ \t]*(.+)$/m)?.[1]?.trim();
+  const declared = API_SOURCES.find(item => item.label === sourceLabel)?.value;
+  const source = declared || ({
     'api.openai.com': 'openai', 'api.anthropic.com': 'claude',
     'generativelanguage.googleapis.com': 'makersuite', 'api.deepseek.com': 'deepseek',
     'api.x.ai': 'xai', 'openrouter.ai': 'openrouter', 'api.siliconflow.cn': 'siliconflow',
   } as Record<string, string>)[host] || 'custom';
-  const label = raw.match(/(?:站点|名称|名字|渠道|name)[ \t]*[:：=][ \t]*([^\r\n]{1,28})/i)?.[1]?.trim();
+  const label = raw.match(/^[ \t]*(?:站点|名称|名字|渠道|name)[ \t]*[:：=][ \t]*([^\r\n]+)/im)?.[1]?.trim();
   const cleanLine = raw.split(/\r?\n/).map((line) => line.trim()).find((line) =>
-    line.length > 0 && line.length <= 28 && !URL.test(line) && !(apiKey && line.includes(apiKey))
-    && !(model && line.includes(model)) && !/^(?:api|地址|接口|base|模型|model|密钥|key)/i.test(line),
+    /[\p{L}\p{N}]/u.test(line) && line.length <= 28 && !URL.test(line) && !(apiKey && line.includes(apiKey))
+    && !(model && line.includes(model)) && !/^(?:api|地址|接口|base|模型|model|密钥|key|分组|来源|[0-9]+[.、:：]?$)/i.test(line),
   );
   const name = (label && !(apiKey && label.includes(apiKey)) ? label : '') || cleanLine?.replace(/^[【[「]|[】\]」]$/g, '') || host;
+  const group = raw.match(/^分组[：:][ \t]*(.+)$/m)?.[1]?.trim();
   if (!url && !apiKey && !model) return {};
   return {
-    ...(name ? { name } : {}), ...(url ? { url, source } : {}), ...(apiKey ? { apiKey } : {}),
-    ...(model ? { model } : {}), group: inferApiGroup(source, model, name),
+    ...(name ? { name } : {}), ...(url || declared ? { url, source } : {}), ...(apiKey ? { apiKey } : {}),
+    ...(model ? { model } : {}), group: group || inferApiGroup(source, model, name),
   };
+}
+
+const KEY_LABEL = /(?:api[ _-]*keys?|access[ _-]*key|secret|password|密码|密钥|\bkeys?|\btoken|令牌)[ \t]*[:：=][ \t]*(?:Bearer[ \t]+)?["']?([^\s"',;<>，。；）)\]]+)/gi;
+const KEY_TOKEN = /(?:Bearer[ \t]+)?([\w.=+/-]+)(?=$|[\s,，;；"'[\]。)）])/i;
+const PREFIX = /^(?:sk-[\w.-]+|AIza[\w-]{20,}|gsk_[\w-]{16,}|xai-[\w-]{16,}|ak-[\w-]{16,})$/i;
+
+const BOUNDARY = /(?:^|[\s,，;；"'\[\]：(（:、])/;
+const CANDIDATE = new RegExp(`${URL.source}|${BOUNDARY.source}(?:${KEY_LABEL.source}|${KEY_TOKEN.source})`, 'gi');
+
+function extractKeys(text: string) {
+  const keys: string[] = [];
+  const model = text.match(LABELLED_MODEL)?.[1];
+  // Strip credentials before deriving names or models. A second key must never become a profile label.
+  const metadata = text.replace(CANDIDATE, (match, labelled?: string, token?: string) => {
+    if (URL.test(match)) return match;
+    const key = (labelled || token || '').replace(/\.$/, '');
+    const bare = key !== model && key.length >= 18 && /[a-z]/i.test(key) && /\d/.test(key) && !MODEL.test(key);
+    if (!labelled && !PREFIX.test(key) && !/\bBearer\s/i.test(match) && !bare) return match;
+    if (key && !/[*•]{3,}/.test(key)) keys.push(key);
+    return ' ';
+  });
+  return { keys, metadata };
+}
+
+export type ApiPasteItem = Partial<ApiVaultEntry> & { apiKey: string };
+
+// Only a complete export record owns the whole key line, including punctuation and spaces.
+const TXT_RECORD = /^名称：(.*)\n来源：(.+)\n(?:接口地址：(.*)\n)?(?:模型：(.*)\n)?(?:分组：(.*)\n)?(?:Cloudflare 账户 ID：(.*)\n)?(?:Azure 部署名称：(.*)\n)?(?:Azure API 版本：(.*)\n)?(?:API Key：(.*)|未导出服务账号|密钥不可读取|未绑定密钥)$/m;
+
+export function apiPasteId(item: ApiPasteItem): string {
+  return JSON.stringify([item.source, item.url, item.model, item.apiKey,
+    item.workersAccountId?.trim(), item.azureDeployment?.trim(), item.azureApiVersion?.trim()]);
+}
+
+export function parseApiBatch(raw: string, mode: ApiMode = 'cc'): ApiPasteItem[] {
+  const text = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const items: ApiPasteItem[] = [];
+  let start = 0;
+  for (const record of text.matchAll(new RegExp(TXT_RECORD.source, 'gm'))) {
+    items.push(...parseFreeText(text.slice(start, record.index), mode));
+    start = record.index + record[0].length;
+    const [, name, label, url = '', model = '', group = '', workersAccountId, azureDeployment, azureApiVersion, apiKey] = record;
+    if (!apiKey || /[*•]{3,}/.test(apiKey) || looksLikeServiceAccount(apiKey)) continue;
+    const sources = mode === 'cc' ? API_SOURCES : getAvailableApiSources(mode);
+    const source = label === 'NovelAI' ? 'novelai' : sources.find(item => item.label === label)?.value;
+    if (source) items.push({ name, source, url, model, group, apiKey,
+      ...(source === 'workers_ai' && workersAccountId ? { workersAccountId } : {}),
+      ...(source === 'azure_openai' ? { azureDeployment, azureApiVersion } : {}),
+    });
+  }
+  items.push(...parseFreeText(text.slice(start), mode));
+  const unique = new Map<string, ApiPasteItem>();
+  for (const item of items) {
+    const id = apiPasteId(item);
+    if (!unique.has(id)) unique.set(id, item);
+  }
+  return [...unique.values()];
+}
+
+/** Split repeated endpoint records, retaining a shared address/model for lists of keys. */
+function parseFreeText(raw: string, mode: ApiMode): ApiPasteItem[] {
+  const blocks: string[] = [];
+  let block = '';
+  let hasUrl = false;
+  let hasHeading = false;
+  const multipleUrls = (raw.match(new RegExp(URL.source, 'gi')) ?? []).length > 1;
+  const lines = raw.replace(/[ \t,，;；]+(?=https?:\/\/)/gi, '\n').split(/\r?\n/);
+  for (const line of lines) {
+    const address = URL.test(line);
+    const heading = /^(?:【|(?:名称|站点|名字|渠道|name)\s*[:：=])/i.test(line.trim());
+    if ((heading && (hasHeading || (hasUrl && multipleUrls))) || (hasUrl && (address || (multipleUrls && !line.trim())))) {
+      blocks.push(block);
+      block = '';
+      hasUrl = false;
+      hasHeading = false;
+    }
+    hasHeading ||= heading;
+    block += line + '\n';
+    hasUrl ||= address;
+  }
+  blocks.push(block);
+
+  const results: ApiPasteItem[] = [];
+  for (const part of blocks) {
+    const { keys, metadata } = extractKeys(part);
+    if (!keys.length) continue;
+    const parsed = parseMetadata(metadata, keys[0]);
+    if (mode !== 'cc') delete parsed.source;
+    for (const apiKey of keys) {
+      results.push({ ...parsed, apiKey });
+    }
+  }
+  return results;
+}
+
+export interface ApiBatchProgress {
+  saved: Set<string>;
+  unchecked: Set<string>;
+}
+
+export type ApiBatchDefaults = Pick<ApiVaultEntry, 'source' | 'url' | 'model' | 'group' | 'name'
+  | 'workersAccountId' | 'azureDeployment' | 'azureApiVersion'>;
+
+export function apiBatchRows(items: ApiPasteItem[], defaults: ApiBatchDefaults,
+  mode: ApiMode, progress: ApiBatchProgress) {
+  const seen = new Set(progress.saved);
+  return items.flatMap((item, index) => {
+    const source = item.source ?? defaults.source;
+    const def = getApiSourceMeta(source, mode);
+    const url = item.url ?? defaults.url.trim();
+    const name = item.name || defaults.name.trim() || (isHttpApiUrl(url) ? new globalThis.URL(url).hostname : def.short);
+    const model = item.model || defaults.model.trim() || (mode === 'cc' ? '' : def.defaultModel ?? '');
+    const group = defaults.group.trim() || (item.source || item.model ? item.group : undefined) || inferApiGroup(source, model, name);
+    const draft = { mode, name, group, source, url, model, apiKey: item.apiKey,
+      ...(source === 'workers_ai' ? {
+        workersAccountId: item.workersAccountId ?? (defaults.source === source ? defaults.workersAccountId : undefined),
+      } : {}),
+      ...(source === 'azure_openai' ? {
+        azureDeployment: item.source ? item.azureDeployment : defaults.azureDeployment,
+        azureApiVersion: item.source ? item.azureApiVersion : defaults.azureApiVersion,
+      } : {}),
+    };
+    const id = apiPasteId(draft);
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return [{ index, id, def, draft, checked: !progress.unchecked.has(apiPasteId(item)) }];
+  });
 }
 
 export interface ScannedApi extends Pick<ApiVaultEntry, 'name' | 'url' | 'apiKey' | 'model' | 'source' | 'group'> {

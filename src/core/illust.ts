@@ -2271,8 +2271,19 @@ export function stripBaiBaiImageLines(text: string): string {
       if (/<\/?bbi_image\b/i.test(body)) return line;
       const sizeAt = body.indexOf('<size>');
       if (sizeAt < 0) return line;
-      const card = /^<size>(?:portrait|landscape)<\/size>(?:<bonus>(\{[^\r\n]*\})<\/bonus>)?$/.exec(body.slice(sizeAt));
+      const card = /^<size>(?:portrait|landscape)<\/size>(?:<bonus>(\{[^\r\n]*\})<\/bonus>)?(?:<prop>(\{[^\r\n]*\})<\/prop>)?$/.exec(body.slice(sizeAt));
       if (!card) return line;
+      if (card[2]) {
+        // R3 沉浸导演可在尺寸后附加道具卡。无效数据仍按正文处理。
+        try {
+          const { title, meta, rows, body, stamp } = JSON.parse(card[2]);
+          if (![title, meta, body, stamp].some(v => typeof v === 'string' && v.trim()) &&
+              !(Array.isArray(rows) && rows.length)) return line;
+        } catch (error) {
+          if (error instanceof SyntaxError) return line;
+          throw error;
+        }
+      }
       if (card[1]) {
         // 与 R3 的盲盒识别条件一致：有效 JSON 对象且有非空标题。
         try {
@@ -6305,6 +6316,16 @@ export function advanceAutoIllustSessionForChat(
   }
 }
 
+/** 事件明确给出的楼号，不对齐到尾楼。 */
+export function autoIllustMessageId(rawMesId: unknown): number {
+  const rawObj = rawMesId && typeof rawMesId === 'object' ? (rawMesId as Record<string, unknown>) : null;
+  return typeof rawMesId === 'number'
+    ? rawMesId
+    : typeof rawMesId === 'string' && rawMesId.trim() !== ''
+      ? Number(rawMesId)
+      : Number(rawObj?.mesId ?? rawObj?.messageId ?? rawObj?.id ?? NaN);
+}
+
 /**
  * 严格判定当前事件指向的候选楼层是否属于「本轮刚生成完毕的最新尾楼 AI 回复」：
  * - 任何落后于当前最新对话尾楼的历史楼层（如最新 `#990` 时传来 `#988`）一律拦截；
@@ -6329,13 +6350,7 @@ export function resolveAutoIllustTargetFloor(opts: {
   const tailFloor = findLatestConversationalFloorIndex(chat);
   if (tailFloor <= 0 || tailFloor >= chat.length) return null;
 
-  const rawObj = rawMesId && typeof rawMesId === 'object' ? (rawMesId as Record<string, unknown>) : null;
-  const directNum =
-    typeof rawMesId === 'number'
-      ? rawMesId
-      : typeof rawMesId === 'string' && rawMesId.trim() !== ''
-        ? Number(rawMesId)
-        : Number(rawObj?.mesId ?? rawObj?.messageId ?? rawObj?.id ?? NaN);
+  const directNum = autoIllustMessageId(rawMesId);
   const hasDirect = Number.isFinite(directNum) && directNum >= 0 && directNum < chat.length;
   const parsedDirect = hasDirect ? Math.floor(directNum) : -1;
 

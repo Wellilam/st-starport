@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { openNativeDrawerFromSheet } from '../../shell/drawers';
 import { currentPresetName } from '../../tools/cards/cards';
+import { currentMenus } from '../../tools/menuSettings';
 import { ctx, toast, type Any } from '../../st/st';
 import type { RefObject } from 'preact';
 import './presetParams.css';
@@ -376,6 +377,8 @@ export function PresetParamsView({
   };
 
   const presetName = currentPresetName();
+  const menus = currentMenus();
+  const hidden = menus.enabled ? menus.preset?.hidden : undefined;
 
   return (
     <div data-stn-frame="none" class="stm-gen-params">
@@ -399,7 +402,7 @@ export function PresetParamsView({
       </header>
 
       <div data-stn-part="card" class="stm-gen-sections">
-        <section>
+        <section hidden={hidden?.includes('params:length')}>
           <h3>
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h11M4 15h13M4 20h7" /></svg>
             长度与流式传输
@@ -416,7 +419,7 @@ export function PresetParamsView({
             checked={snap.stream} onChange={setStream} />
         </section>
 
-        <section>
+        <section hidden={hidden?.includes('params:sampling')}>
           <h3>
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></svg>
             {snap.cc ? '温度、推理与兼容处理' : '温度与采样'}
@@ -433,7 +436,7 @@ export function PresetParamsView({
                 value={snap.postProc} options={snap.postProcOpts} onChange={setPostProc} />
             </>
           )}
-          <details class="stm-gen-advanced">
+          <details class="stm-gen-advanced" hidden={hidden?.includes('params:advanced')}>
             <summary>
               <span>{snap.cc ? '进阶采样与系统消息' : '进阶采样'}</span>
               <small>Top P {snap.topP}{snap.cc && ` · 惩罚 ${snap.freqPen}/${snap.presPen}`}</small>

@@ -58,6 +58,7 @@ import { installModelGuard } from './tools/model';
 import { installCharactersWatch } from './shell/characters';
 import { closeDrawer, installDrawers, openDrawers } from './shell/drawers';
 import { installDrawerPolish } from './shell/drawerPolish';
+import { installMenus } from './tools/menuSettings';
 import { installWorldNote } from './shell/worldNote';
 import { installTTBackdrop } from './shell/ttBackdrop';
 import { installWorldEntries } from './shell/worldEntries';
@@ -242,7 +243,7 @@ function addMenuButton(): boolean {
     });
     menu.append(workbench);
   }
-  if (document.getElementById('stm_menu_button')) return true;
+  if (menu.querySelector('#stm_menu_button') && menu.querySelector('#stm_shell_button')) return true;
   const item = document.createElement('div');
   item.id = 'stm_menu_button';
   item.className = itemClass;
@@ -273,15 +274,22 @@ function addMenuButton(): boolean {
     if (shellOn.value) void leaveShell();
     else setShellEnabled(true, '魔法棒菜单');
   });
-  menu.append(item, ...(moduleEnabled('illust') ? [paint] : []), shell);
+  for (const button of [item, ...(moduleEnabled('illust') ? [paint] : []), shell]) {
+    if (!menu.querySelector('#' + button.id)) menu.append(button);
+  }
   return true;
 }
 
+let settingsDrawer: HTMLElement | undefined;
 /** The one place for the toolbox's switches. */
 function addSettingsDrawer(): boolean {
   const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
   if (!host) return false;
   if (document.getElementById('stm_settings')) return true;
+  if (settingsDrawer) {
+    host.append(settingsDrawer);
+    return true;
+  }
   const wrap = document.createElement('div');
   wrap.id = 'stm_settings';
   const managedChat = virtualChat();
@@ -445,6 +453,7 @@ function addSettingsDrawer(): boolean {
     if (title && v) title.textContent = `有新版本 ${v.version}`;
     wrap.querySelector<HTMLElement>('#stn_update_row')?.toggleAttribute('hidden', !v);
   });
+  settingsDrawer = wrap;
   return true;
 }
 
@@ -814,6 +823,7 @@ async function init(): Promise<void> {
 
   safeInstall('drawers', installDrawers);
   safeInstall('drawerPolish', installDrawerPolish);
+  safeInstall('menus', () => installMenus(ensureEntryPoints));
   safeInstall('recentWatch', installRecentWatch);
   safeInstall('cardScanWatch', installCardScanWatch);
   safeInstall('charactersWatch', installCharactersWatch);
