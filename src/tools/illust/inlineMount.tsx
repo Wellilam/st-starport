@@ -1105,6 +1105,9 @@ function IllustCard({
 
 function StoryDraftCard({ messageId, draft }: { messageId: number; draft: StoryDraft }) {
   const [editing, setEditing] = useState(false);
+  const [modified, setModified] = useState(false);
+  const [showEmpty, setShowEmpty] = useState(false);
+  const touched = useRef(new Set<string>());
   const [plan, setPlan] = useState(draft.plan);
   const [negative, setNegative] = useState(draft.negative ?? '');
   const [action, setAction] = useState('');
@@ -1115,6 +1118,23 @@ function StoryDraftCard({ messageId, draft }: { messageId: number; draft: StoryD
   const pending = busy && draft.state === 'pending';
   const check = needsOrderCheck(draft);
   const current = () => readStoryDrafts(ctx().chat?.[messageId]).includes(draft);
+  const openEditor = (next: typeof draft.plan, preview = false) => {
+    setPlan(next);
+    setNegative(draft.negative ?? '');
+    setModified(preview);
+    touched.current.clear();
+    setShowEmpty(false);
+    setEditing(true);
+  };
+  const closeEditor = () => {
+    setModified(false);
+    setEditing(false);
+  };
+  const toggleEditor = () => {
+    // Folding an unfinished edit must neither save it nor send the old prompt.
+    if (editing || modified) setEditing(!editing);
+    else openEditor(draft.plan);
+  };
   const run = async (label: string, task: () => Promise<unknown>) => {
     if (locked || !current()) return;
     setAction(label);
@@ -1136,32 +1156,64 @@ function StoryDraftCard({ messageId, draft }: { messageId: number; draft: StoryD
     });
     if (!current() || controller.signal.aborted || !stillOnIllustrationTarget(ctx(), target)) return;
     if (!fresh) throw Error('未收到可用的 Tag，原提示词已保留。');
-    setPlan({ ...fresh, anchorText: draft.plan.anchorText, directorModeId: draft.plan.directorModeId });
-    setNegative(draft.negative ?? '');
-    setEditing(true);
+    openEditor({ ...fresh, anchorText: draft.plan.anchorText, directorModeId: draft.plan.directorModeId }, true);
   };
   const save = async () => {
     const synced = plan.presentCharacters?.length ? syncPlanSlotsFromPresentCharacters(plan, plan.presentCharacters, {
       charName: currentCharacter()?.name, userName: activeUserInfo().name,
     }) : {};
     if (await updateStoryDraft(messageId, draft, { plan: { ...plan, ...synced }, negative: negative.trim() || undefined })) {
-      setEditing(false);
+      closeEditor();
     }
   };
-  const field = (label: string, value: string | undefined, change: (text: string) => void) =>
-    <label class="stn-field"><span class="stn-field-label">{label}</span>
+  let hasEmpty = false;
+  const field = (label: string, value: string | undefined, change: (text: string) => void) => {
+    // Never unmount the field under the cursor when its last character is erased.
+    if (!value?.trim() && !touched.current.has(label)) {
+      hasEmpty = true;
+      if (!showEmpty) return null;
+    }
+    return <label class="stn-field" key={label}><span class="stn-field-label">{label}</span>
       <textarea data-stn-part="field" class="text_pole" rows={2} value={value ?? ''} disabled={locked}
-      onInput={e => change(e.currentTarget.value)} /></label>;
-  const status = pending ? '排队或生成中' : draft.state === 'unsaved' ? '未保存'
-    : draft.state === 'ready' ? '待生成' : check ? '请核对订单' : '生图失败';
+        onInput={e => {
+          touched.current.add(label);
+          setModified(true);
+          change(e.currentTarget.value);
+        }} /></label>;
+  };
+  const status = pending ? '生成中' : modified ? '待保存' : draft.state === 'unsaved' ? '未保存'
+    : draft.state === 'ready' ? '待生成' : check ? '核对订单' : '生图失败';
+  const more: MoreItem[] = [
+    { text: '重新提词', icon: 'fa-wand-magic-sparkles', onClick: () => void run('提词中', replan) },
+    { text: '删除', icon: 'fa-trash-can', danger: true, intent: 'delete', onClick: () => void run('删除中', async () => {
+      if (await confirmText('删除这份待画 Tag？', '只删除本张提示词，不影响其他插图或已提交的订单。', '删除')) {
+        await updateStoryDraft(messageId, draft, null);
+      }
+    }) },
+  ];
+  const title = `插图 ${draft.number} · ${draft.plan.captionZh || '剧情配图'}`;
   return (
-    <section data-stn-part="card" class="stm-story-draft" data-draft-id={draft.id}>
+    <section class="stm-story-draft" data-draft-id={draft.id} aria-label={title}>
       <div class="stm-draft-heading">
-        <strong>插图 {draft.number} · {draft.plan.captionZh || '剧情配图'}</strong>
-        <span role="status">{action || status}</span>
+        <span class="stm-draft-status" role="status" title={draft.reason || title}>
+          <span class="stm-draft-prefix">插图 </span>{draft.number} · {action || status}
+        </span>
+        <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" disabled={!!action}
+          aria-expanded={editing} title={editing ? '收起 Tag' : '查看和编辑 Tag'} onClick={toggleEditor}>
+          <i class={`fa-solid fa-caret-${editing ? 'down' : 'right'}`} aria-hidden="true" /> Tag
+        </button>
+        {!pending && <>
+          <button data-stn-intent="retry" type="button" class="stn-btn stn-btn-small" disabled={locked || modified}
+            title={modified ? '先保存或取消修改' : check ? '先核对订单，避免重复扣费' : '沿用已有 Tag 和种子，按当前设置生图'}
+            onClick={() => void run('提交中', () => retryStoryDraft(messageId, draft))}>
+            <i class="fa-solid fa-arrow-rotate-right" aria-hidden="true" />
+            {draft.state === 'ready' ? '生成' : '重试'}
+          </button>
+          <MoreMenu anchored title={title} items={more} disabled={locked || modified} />
+        </>}
       </div>
-      {!pending && <small>{draft.reason || (check ? '上次生成中断，请先查订单，避免重复扣费。' : 'Tag 已保留，可按当前生图设置生成。')}</small>}
-      {editing ? <>
+      {editing && <div class="stm-draft-editor">
+        {!pending && <small>{draft.reason || (check ? '请先核对订单，避免重复扣费。' : 'Tag 已保留。')}</small>}
         {field('场景 Tag', plan.sceneTags, sceneTags => setPlan({ ...plan, sceneTags }))}
         {field('构图与互动', plan.interactionTags, interactionTags => setPlan({ ...plan, interactionTags }))}
         {plan.presentCharacters?.length ? plan.presentCharacters.map((actor, i) => {
@@ -1178,28 +1230,14 @@ function StoryDraftCard({ messageId, draft }: { messageId: number; draft: StoryD
         </>}
         {field('画面描述', plan.nlSummary, nlSummary => setPlan({ ...plan, nlSummary }))}
         {field('自定义负面词（留空沿用设置）', negative, setNegative)}
-        {draft.last && <small>上次使用 {draft.last.model} · {draft.last.width} × {draft.last.height} · 种子 {draft.seed}。重试沿用 Tag 和种子，按当前生图设置提交。</small>}
+        {hasEmpty && <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" aria-expanded={showEmpty}
+          onClick={() => setShowEmpty(!showEmpty)}>{showEmpty ? '收起空字段' : '补充字段'}</button>}
+        {draft.last && <small>{draft.last.model} · {draft.last.width} × {draft.last.height} · 种子 {draft.seed}</small>}
         <div class="stm-floor-err-btns">
           <button data-stn-intent="save" type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={locked}
             onClick={() => void run('保存中', save)}>保存 Tag</button>
-          <button type="button" class="stn-btn stn-btn-small" disabled={locked} onClick={() => setEditing(false)}>取消</button>
+          <button type="button" class="stn-btn stn-btn-small" disabled={locked} onClick={closeEditor}>取消</button>
         </div>
-      </> : !pending && <div class="stm-floor-err-btns">
-        <button data-stn-intent="retry" type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={locked}
-          title="复用本张 Tag 和种子，按当前生图设置提交"
-          onClick={() => void run('提交中', () => retryStoryDraft(messageId, draft))}>
-          {check ? '核对后重试' : draft.state === 'ready' ? '生成图片' : draft.state === 'unsaved' ? '重试保存并生图' : '重试生图'}
-        </button>
-        <button type="button" class="stn-btn stn-btn-small" disabled={locked}
-          onClick={() => { setPlan(draft.plan); setNegative(draft.negative ?? ''); setEditing(true); }}>编辑 Tag</button>
-        <button type="button" class="stn-btn stn-btn-small" disabled={locked} title="单独调用一次 Tag AI，预览后再保存"
-          onClick={() => void run('重新提词中', replan)}>重新提词</button>
-        <button data-stn-intent="delete" type="button" class="stn-btn stn-btn-small stn-btn-quiet" disabled={locked}
-          onClick={() => void run('删除', async () => {
-            if (await confirmText('删除这份待画 Tag？', '只删除本张提示词，不影响其他插图或已提交的订单。', '删除')) {
-              await updateStoryDraft(messageId, draft, null);
-            }
-          })}>删除</button>
       </div>}
     </section>
   );

@@ -52,6 +52,7 @@ function controls(s) {
 // Embedded illustrations and status strips, including the editor, lightbox,
 // version picker, quota and all three bonus decks. Never include gallery/studio pages.
 function artwork(s) {
+  if (s.startsWith('.stm-story-draft ') || s.startsWith('.stm-draft-editor ')) return s;
   if (/^\.stm-(?:mes-illust-btn|illust-(?:mount|status-mount|card|img-wrap|bar|meta|caption|actions|edit|raw-preview|collapsed)|img-|orb-star|card-regen-status|ver-|floor-|stop-btn|card-quota-|lightbox|bbx-)/.test(s)) return s;
   if (/^\.stm-nai-(?:card-spend|quota-items|quota-strip|q-|tier-badge)/.test(s)) return s;
   if (s.startsWith(':is(.stm-illust-studio, .stm-illust-editor-grid,')) {
