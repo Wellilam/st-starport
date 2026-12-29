@@ -735,6 +735,33 @@
   color: #f2a93b;
 }
 
+.stm-illust-mount .stm-story-draft {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 12px;
+  color: var(--t1);
+  font-size: .92em;
+  overflow-wrap: anywhere;
+}
+.stm-story-draft .stm-draft-heading {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.stm-story-draft .stm-draft-heading span, .stm-story-draft small { color: var(--t2); }
+.stm-story-draft label { display: grid; gap: 4px; margin: 0; }
+.stm-story-draft label + label { margin-top: 8px; }
+.stm-story-draft textarea {
+  width: 100%;
+  min-height: 3.6em;
+  resize: vertical;
+  padding: 7px 9px;
+  font: inherit;
+  box-sizing: border-box;
+}
+
 .stm-floor-err-box {
   display: flex;
   flex-direction: column;

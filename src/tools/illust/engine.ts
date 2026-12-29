@@ -17,6 +17,7 @@ const hosted = Symbol('Astra floor image task');
 type GenerationConfig = IllustConfig & {readonly [strictScene]?:()=>void; [hosted]?: SubmitImageTask};
 type GeneratedImage = { base64?: string; remoteUrl?: string; mime: string; model: string; receipt?: TaskReceipt; naiHistory?: NaiGenerationRecord; naiSpend?: NaiGenerationSpend };
 import { BonusBatch, captureIllustrationTarget, stillOnIllustrationTarget, type BonusResult, type IllustrationTarget } from './bonusRun';
+import { newStoryDraft, readStoryDrafts, writeStoryDrafts, needsOrderCheck, type StoryDraft } from './storyDraft';
 import { bonusPlanMatches, bonusOutputMatches } from '../../core/bonusScene';
 import { snapshotNaiRequest, type NaiGenerationRecord } from '../../core/naiHistory';
 import { profileEmpty } from '../env/profile';
@@ -270,6 +271,7 @@ import { markDeleted } from '../../st/store';
 import {
   APP_NAME,
   askText,
+  confirmText,
   ctx,
   currentCharacter,
   flushSettingsNow,
@@ -593,6 +595,10 @@ export function retryFloorIllustration(floor: number, expectBonus = false): Prom
     return Promise.resolve(null);
   }
   const pending = pendingBonusRetries.get(floor);
+  if (!pending && !expectBonus && readStoryDrafts(ctx().chat?.[floor]).length) {
+    toast('info', '请在待画卡片上选择要重试的那一张。');
+    return Promise.resolve(null);
+  }
   if (!pending) return expectBonus ? Promise.resolve(null) : generateIllustrationForMessage(floor);
   if (!stillOnIllustrationTarget(ctx(), pending.target)) {
     dismissFloorError(floor);
@@ -606,6 +612,53 @@ export function retryFloorIllustration(floor: number, expectBonus = false): Prom
   // Keep the exact rolled themes (including a random batch of >3), guests, channel,
   // mood and custom wish. Don't redraw successful cards or reroll a fresh pool.
   return generateIllustrationForMessage(floor, { bonusDraw: pending.draw });
+}
+
+async function saveDraftChat(c: Any): Promise<boolean> {
+  try {
+    if (typeof c.saveChat === 'function') return await c.saveChat() !== false;
+    if (typeof c.saveChatDebounced === 'function') {
+      c.saveChatDebounced();
+      return true;
+    }
+  } catch { /* Keep the draft in memory so the user can retry saving. */ }
+  return false;
+}
+
+export async function updateStoryDraft(floor: number, draft: StoryDraft, edit: {
+  plan: DirectorScenePlan; negative?: string;
+} | null): Promise<boolean> {
+  const c = ctx();
+  const target = captureIllustrationTarget(c, floor);
+  const list = readStoryDrafts(target.msg);
+  if (!list.includes(draft) || activeFloorAborts.has(floor)) return false;
+  const next = edit ? list.map(d => d === draft ? {
+    ...d, plan: edit.plan, negative: edit.negative,
+    state: needsOrderCheck(d) ? d.state : 'ready' as const,
+    reason: needsOrderCheck(d) ? d.reason : undefined,
+  } : d) : list.filter(d => d !== draft);
+  writeStoryDrafts(target.msg, next);
+  const saved = await saveDraftChat(c);
+  if (!stillOnIllustrationTarget(ctx(), target)) return false;
+  if (!saved) {
+    const current = readStoryDrafts(target.msg);
+    if (current.length === next.length && current.every((d, i) => d === next[i])) writeStoryDrafts(target.msg, list);
+    toast('warning', '聊天保存失败，请稍后再试。');
+  }
+  notifyIllustWrite(floor);
+  return saved;
+}
+
+export async function retryStoryDraft(floor: number, draft: StoryDraft) {
+  const target = captureIllustrationTarget(ctx(), floor);
+  if (!readStoryDrafts(target.msg).includes(draft) || activeFloorAborts.has(floor)) return null;
+  if (needsOrderCheck(draft) && !await confirmText('确认再次提交图片？',
+    '上次可能已经扣费。请先查看生图站点的订单或星绘画廊的后台生图，确认没有可领取的图片。再次提交可能重复扣费。', '再次提交')) return null;
+  if (!stillOnIllustrationTarget(ctx(), target) || !readStoryDrafts(target.msg).includes(draft)) return null;
+  return generateIllustrationForMessage(floor, {
+    resumeDraft: draft, overridePlan: draft.plan, negativePrompt: draft.negative,
+    previewStyleIds: [draft.styleId], directorModeId: draft.plan.directorModeId,
+  });
 }
 
 // Free stale UI slots without aborting an already submitted image. The owner
@@ -6713,6 +6766,8 @@ async function generateIllustrationForMessageInternal(
   opts: {
     /** 传入自定义分槽计划时跳过导演大模型，直接硬校验并重绘（用于微调 Tag 重绘） */
     overridePlan?: DirectorScenePlan;
+    /** 已保存的普通插图，只送这一张给生图接口。 */
+    resumeDraft?: StoryDraft;
     negativePrompt?: string;
     /** 传入确认好的多张分槽计划（用于划线生词微调弹窗确认出 1~4 张图，无需二次请求导演模型） */
     overridePlans?: DirectorScenePlan[];
@@ -6767,6 +6822,8 @@ async function generateIllustrationForMessageInternal(
     return null;
   }
   detachMovedIllustrationJobs();
+  if (opts.resumeDraft && !readStoryDrafts(message).includes(opts.resumeDraft)) return null;
+  if (opts.isAutoTrigger && !opts.bonusDraw && readStoryDrafts(message).length) return null;
   const targetIllustId = opts.replaceIllustId ? String(opts.replaceIllustId) : '';
   const redraw = opts.redrawFloor;
   if (redraw) {
@@ -6867,9 +6924,25 @@ async function generateIllustrationForMessageInternal(
   setErr(null);
   if (redraw) setStatus(`整楼重画 · 正在准备 ${redraw.length} 张插图…`);
   let bonusOrderPending = false;
+  const drafts = new Map<number, StoryDraft>();
+  const submitted = new Set<number>();
+  let saveDraftResult = false;
+  const recordDraftFailure = (index: number, error: unknown) => {
+    const d = drafts.get(index);
+    if (!d || !live() || !readStoryDrafts(message).includes(d) || d.state !== 'pending') return;
+    const status = error instanceof IllustHttpError ? error.status : undefined;
+    const refused = status && [400,401,402,403,404,415,422,429].includes(status);
+    d.state = error instanceof ImageDownloadFailed ? 'download'
+      : submitted.has(index) && !refused ? 'check' : 'failed';
+    d.reason = d.state === 'download' ? '已出图，但下载或保存未完成。请先找回原图。'
+      : d.state === 'check' ? '订单结果未确认，可能已扣费。请先查订单。'
+      : status ? '生图接口拒绝了请求（HTTP ' + status + '）' : '提交前准备失败，请检查生图配置。';
+    writeStoryDrafts(message, readStoryDrafts(message));
+    notifyIllustWrite(messageId);
+  };
   try {
     // GPT 通道双保险：若角色库内某角色仅绑定了参考垫图（如只勾了「直接用角色卡封面锁脸」或只传了立绘没点 AI 识图），首次出图自动静默补齐一次五官文字锚点，兼顾真垫图与文字硬锁脸！
-    if (!redraw && cfg.backend === 'openai') {
+    if (!redraw && !opts.resumeDraft && cfg.backend === 'openai') {
       const refOnlyEntries = rosterState.entries.filter(
         (e) =>
           e.enabled !== false &&
@@ -7288,6 +7361,45 @@ async function generateIllustrationForMessageInternal(
       return null;
     }
 
+    // 一批只做一次前置保存。普通剧情图与盲盒、漫画、已有图片的版本历史分开。
+    checkLive();
+    if (opts.resumeDraft) {
+      drafts.set(0, { ...opts.resumeDraft, state: 'pending', reason: undefined });
+    } else if (!redraw && !targetIllustId && !opts.trialStyleIds && !isBonusDraw &&
+        ((!opts.overridePlan && !opts.overridePlans) || opts.previewStyleIds)) {
+      plans.forEach((plan, index) => {
+        if (!planBonusThemes[index] && (plan.directorModeId || effectiveDirectorModeId) !== 'comic') {
+          drafts.set(index, newStoryDraft(message, plan, index, opts.negativePrompt));
+        }
+      });
+    }
+    if (drafts.size) {
+      setStatus('正在保存本楼生图词…');
+      const list = readStoryDrafts(message);
+      if (opts.resumeDraft && !list.includes(opts.resumeDraft)) return null;
+      writeStoryDrafts(message, opts.resumeDraft
+        ? list.map(d => d === opts.resumeDraft ? drafts.get(0)! : d)
+        : [...list, ...drafts.values()]);
+      notifyIllustWrite(messageId);
+      const saved = await saveDraftChat(c);
+      checkLive();
+      if (!saved) {
+        for (const d of drafts.values()) {
+          if (opts.resumeDraft && needsOrderCheck(opts.resumeDraft)) {
+            d.state = 'check';
+            d.reason = '本次保存失败，未重新提交。上次订单仍需核对。';
+            continue;
+          }
+          d.state = 'unsaved';
+          d.reason = '聊天未保存，尚未提交生图。刷新前请重试保存。';
+        }
+        notifyIllustWrite(messageId);
+        toast('warning', 'Tag 暂存在本页，聊天保存失败，未提交生图。');
+        return null;
+      }
+      saveDraftResult = true;
+    }
+
     const singleTarget = targetIllustId
       ? readMessageIllustrations(c.chat?.[messageId] ?? message).find((x) => x.id === targetIllustId)
       : undefined;
@@ -7474,13 +7586,20 @@ async function generateIllustrationForMessageInternal(
       }
       const progressPrefix = trial ? `试串 ${i + 1}/${plans.length} · ${styleName} · ` : plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
       const prevReplacingSeed = existingReplacingTarget?.seed;
-      let actualSeed = sharedSeed ?? (opts.forceRandomSeed || cfg.seed < 0
+      const draft = drafts.get(i);
+      let actualSeed = draft?.seed ?? sharedSeed ?? (opts.forceRandomSeed || cfg.seed < 0
         ? Math.floor(Math.random() * 2147483647)
         : cfg.seed + i);
       if (!trial && replaceId && prevReplacingSeed !== undefined && actualSeed === prevReplacingSeed) {
         actualSeed = Math.floor(Math.random() * 2147483647);
       }
 
+      if (draft) {
+        draft.seed = actualSeed;
+        draft.styleId = style.id;
+        draft.last = { backend: cfg.backend, model: sceneChoice({...sceneResult,cfg,style}).model,
+          width: genSize.width, height: genSize.height, steps: cfg.steps, negative: assembled.negativePrompt };
+      }
       const bundleKey = JSON.stringify([cfg.backend,cfg.naiModel,cfg.naiApiRef,cfg.naiApiUrl,cfg.naiTransport,cfg.activeVibeIds,preferPrecise(cfg,assembled)]);
       if (!bundles.has(bundleKey)) bundles.set(bundleKey,prepareVibes(cfg,assembled,signal));
       const naiVibeBundle = await bundles.get(bundleKey);
@@ -7489,6 +7608,8 @@ async function generateIllustrationForMessageInternal(
         async () => {
           checkLive();
           if(trial || routed || redraw)checkLine();
+          if (draft && !readStoryDrafts(message).includes(draft)) throw makeUserAbortError();
+          submitted.add(i);
           lease?.entered();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
           if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
@@ -7498,7 +7619,7 @@ async function generateIllustrationForMessageInternal(
         },
         {
           concurrency,
-          retryOnlyRateLimit: !!trial || !!routed || cfg.backend === 'novelai' || cfg.backend === 'openai',
+          retryOnlyRateLimit: !!draft || !!trial || !!routed || cfg.backend === 'novelai' || cfg.backend === 'openai',
           minIntervalMs,
           signal,
           onRetry: ({ attempt, maxRetries, waitMs, status }) => {
@@ -7515,7 +7636,7 @@ async function generateIllustrationForMessageInternal(
       const receipt = result.receipt;
       if (receipt) await verifyTaskAccount(receipt.account);
       const saveNow = !!receipt && typeof c.saveChat === 'function';
-      if (!live() || !slotCurrent()) {
+      if (!live() || !slotCurrent() || (draft && !readStoryDrafts(message).includes(draft))) {
         reportDetachedImage(imageUrl);
         if (live() && redraw) throw Error('原图已移除或切换版本，本次结果未写回。');
         throw makeUserAbortError();
@@ -7599,7 +7720,12 @@ async function generateIllustrationForMessageInternal(
           ...(bonusMeta ? { bonusMeta } : {}),
         };
         lastRecord = created;
-        writeMessageIllustrations(messageId, [...existing, created], saveNow);
+        if (draft) {
+          writeStoryDrafts(message, readStoryDrafts(message).filter(d => d !== draft));
+          // Single hosted jobs already have their own save-before-ack protocol.
+          if (saveNow) saveDraftResult = false;
+        }
+        writeMessageIllustrations(messageId, [...existing, created], saveNow || (!!draft && plans.length === 1));
         if (bonusMeta) batch?.record(bonusMeta.themeId, bonusMeta);
       }
       // 仅在原档保存成功后确认。断线、切档或保存失败都保留服务器成品，不重跑生成。
@@ -7644,6 +7770,7 @@ async function generateIllustrationForMessageInternal(
             if (trial) setStatus(`试串 ${idx + 1}/${plans.length} · ${scenes[idx].style.name} · 准备中`);
             await runSceneIndex(idx);
           } catch (err) {
+            recordDraftFailure(idx, err);
             if (signal.aborted || isAbortError(err)) {
               if (!firstError) firstError = err instanceof Error ? err : makeUserAbortError();
               break;
@@ -7694,7 +7821,7 @@ async function generateIllustrationForMessageInternal(
     if (completedCount === 0 && firstError) {
       throw firstError;
     }
-    if (batch && failedStoryCount) {
+    if (batch && failedStoryCount && !drafts.size) {
       setErr(`正文插图中有 ${failedStoryCount} 张未成功。`);
     }
     if (!batch && cfg.backend === 'novelai' && completedCount > 0 && completedCount === plans.length && !firstError) {
@@ -7710,6 +7837,11 @@ async function generateIllustrationForMessageInternal(
       return null;
     }
     const msg = directorFloorError((e as Error).message || String(e));
+    for (const i of drafts.keys()) recordDraftFailure(i, e);
+    if (drafts.size && !batch) {
+      toast('warning', msg, APP_NAME, { escapeHtml: true });
+      return null;
+    }
     if (batch) {
       if (!bonusPlansReceived) {
         for (const theme of batch.themes) batch.record(theme.id, 'director');
@@ -7762,6 +7894,9 @@ async function generateIllustrationForMessageInternal(
         }
       }
     } finally {
+      if (saveDraftResult && live() && !await saveDraftChat(c) && live()) {
+        toast('warning', '本轮结果未确认保存。请先保存聊天或检查角色图库，避免重复出图。');
+      }
       if (ownsSlot()) {
         setStatus(null);
         if (targetIllustId) activeIllustAborts.delete(targetIllustId);
