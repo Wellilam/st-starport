@@ -43,6 +43,7 @@ import {
   OAI_IMAGE_MODELS,
   reconcileContinuedIllustrations,
   resolveAutoIllustTargetFloor,
+  stripBaiBaiImageLines,
   resolveSwipeIllustrations,
   shouldTriggerAutoBonusOnFloor,
   syncPlanSlotsFromPresentCharacters,
@@ -1885,14 +1886,16 @@ export function installIllustChatIntegration(): void {
   }
 
   // 点击「重新生成 (regenerate)」或「swipe 生成」启动瞬间：先确保本存档已有插图已归档进 chatMetadata（防酒馆 regenerate pop 消息后画廊丢图），再清理待生成槽位残留防旧图粘在新正文上
+  // 只有正文请求能建立或取代自动配图会话。辅助请求可能与正文共用事件总线。
+  const storyTypes = new Set(['normal', 'regenerate', 'swipe', 'continue', 'append', 'appendfinal']);
   if (et.GENERATION_STARTED) {
     es?.on(et.GENERATION_STARTED, (type: unknown, _opts: unknown, dryRun: unknown) => {
       if (dryRun) return;
-      const genType = typeof type === 'string' ? type : '';
+      const genType = typeof type === 'string' ? type.trim().toLowerCase() : '';
       const liveCtx = ctx();
       const liveChat: Any[] = Array.isArray(liveCtx?.chat) ? liveCtx.chat : [];
       const scopeKey = currentAutoChatScopeKey(liveCtx);
-      if (genType !== 'quiet' && genType !== 'impersonate') {
+      if (!genType || storyTypes.has(genType)) {
         pendingAuto = null;
         lastGenerationStoppedAt = 0;
         activeAutoSession = createLiveAutoIllustSession({
@@ -1956,7 +1959,7 @@ export function installIllustChatIntegration(): void {
     source: 'received' | 'rendered' | 'ended',
   ): void {
     const evtType = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
-    if (evtType === 'first_message' || evtType === 'impersonate' || evtType === 'quiet') return;
+    if (evtType && !storyTypes.has(evtType)) return;
     const keepImages = preserveContinued();
     if (Date.now() - lastGenerationStoppedAt < 1200) return;
 
@@ -1999,7 +2002,7 @@ export function installIllustChatIntegration(): void {
       autoTriggeredSwipeKeys.add(runKey);
       return;
     }
-    if (pendingAuto?.floor === id && stillOnIllustrationTarget(liveCtx, pendingAuto)) return;
+    if (pendingAuto?.floor === id) return; // 重复结束通知不能把预约换绑到编辑后的正文。
     const target = captureIllustrationTarget(liveCtx, id);
     const session = activeAutoSession;
     pendingAuto = target;
@@ -2010,7 +2013,16 @@ export function installIllustChatIntegration(): void {
       pendingAuto = null;
       if (activeAutoSession !== session || Date.now() - lastGenerationStoppedAt < 1200) return;
       const nowCtx = ctx();
-      if (!stillOnIllustrationTarget(nowCtx, target)) return;
+      // ENDED 可能先于最后一段流式正文。只允许原流的同一楼层、同一分支追加文本。
+      if (!stillOnIllustrationTarget(nowCtx, target)) {
+        const text = nowCtx.chat?.[id]?.mes;
+        if (!isStillStreaming || !session || sp.isStopped ||
+            (nowCtx.streamingProcessor && nowCtx.streamingProcessor !== sp) ||
+            typeof text !== 'string' || typeof target.text !== 'string' ||
+            !stripBaiBaiImageLines(text).startsWith(stripBaiBaiImageLines(target.text)) ||
+            !stillOnIllustrationTarget(nowCtx, { ...target, text })) return;
+        target.text = text;
+      }
       if (isHostStillGeneratingNow(nowCtx)) {
         if (retryDepth < 40 && session) {
           pendingAuto = target;

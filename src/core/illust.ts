@@ -2271,8 +2271,16 @@ export function stripBaiBaiImageLines(text: string): string {
       if (/<\/?bbi_image\b/i.test(body)) return line;
       const sizeAt = body.indexOf('<size>');
       if (sizeAt < 0) return line;
-      const card = /^<size>(?:portrait|landscape)<\/size>(?:<bonus>(\{[^\r\n]*\})<\/bonus>)?$/.exec(body.slice(sizeAt));
+      const card = /^<size>(?:portrait|landscape)<\/size>(?:<bonus>(\{[^\r\n]*\})<\/bonus>)?(?:<prop>(\{[^\r\n]*\})<\/prop>)?$/.exec(body.slice(sizeAt));
       if (!card) return line;
+      if (card[2]) {
+        // R3 沉浸导演可在尺寸后附加道具卡。无效数据仍按正文处理。
+        try {
+          const { title, meta, rows, body, stamp } = JSON.parse(card[2]);
+          if (![title, meta, body, stamp].some(v => typeof v === 'string' && v.trim()) &&
+              !(Array.isArray(rows) && rows.length)) return line;
+        } catch { return line; }
+      }
       if (card[1]) {
         // 与 R3 的盲盒识别条件一致：有效 JSON 对象且有非空标题。
         try {

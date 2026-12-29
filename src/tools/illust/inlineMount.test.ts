@@ -366,3 +366,72 @@ describe('同楼续写保图', () => {
     expect(resolveSwipeIllustrations(room.chat[1], [], true)).toEqual([]);
   });
 });
+
+describe('柏宝绘与星绘并发', () => {
+  const scene = '<bbi_image>rain<size>portrait</size></bbi_image>';
+  const prop = '<bbi_image>ticket<size>portrait</size><prop>{"title":"车票"}</prop></bbi_image>';
+  it.each([scene, prop])('结束前后写入 %s，乱序通知只提交一次', async card => {
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    room.chat[1].extra = { image: 'pending' };
+    emit('MESSAGE_UPDATED', 1);
+    emit('GENERATION_ENDED', 2);
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    room.chat[1].mes += '\n' + card;
+    emit('MESSAGE_UPDATED', 1);
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+  it.each(['quiet', 'background', 'raw'])('辅助请求 %s 不覆盖正文预约', async type => {
+    start();
+    emit('GENERATION_STARTED', type, {}, false);
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+  it('流状态清理前正文仍在追加，等到终稿才提交', async () => {
+    room.streamingProcessor = { isFinished: false };
+    start();
+    room.chat[1].mes += '雨停了。';
+    await tick(270);
+    expect(generate).not.toHaveBeenCalled();
+    room.streamingProcessor.isFinished = true;
+    await tick(600);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+});
+
+describe('并发配图的楼层边界', () => {
+  it.each(['stop', 'character', 'pause', 'edit'])('辅助请求插入后仍尊重 %s', async reason => {
+    start();
+    emit('GENERATION_STARTED', 'raw');
+    if (reason === 'stop') emit('GENERATION_STOPPED');
+    if (reason === 'character') {
+      room.chatId = 'another character';
+      emit('CHAT_CHANGED');
+    }
+    if (reason === 'pause') settings().illust!.autoGeneratePaused = true;
+    if (reason === 'edit') room.chat[1].mes += '手动追加';
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+  });
+  it('后台通知不补历史尾楼，重抽仅提交新分支一次', async () => {
+    room.chat.push(reply());
+    emit('GENERATION_STARTED', 'raw');
+    emit('MESSAGE_RECEIVED', 1, 'raw');
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+    emit('GENERATION_STARTED', 'swipe');
+    room.chat[1].swipe_id = 1;
+    room.chat[1].mes = '一条新的回复。';
+    emit('MESSAGE_RECEIVED', 1, 'swipe');
+    emit('GENERATION_STARTED', 'background');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'swipe');
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+});
