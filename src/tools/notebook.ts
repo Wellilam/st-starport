@@ -181,7 +181,9 @@ export async function copyTextToClipboard(text: string, okMsg = '已复制到剪
     try {
       ta.select();
       ok = document.execCommand('copy');
-    } catch { /* Manual copy remains available. */ }
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+    }
     finally { ta.remove(); }
     if (ok) toast('success', okMsg);
     else toast('error', '复制失败，请手动选中复制');

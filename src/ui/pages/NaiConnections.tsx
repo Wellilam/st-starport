@@ -12,7 +12,7 @@ import {
 } from '../../tools/studio/apiVault';
 import { canUseLukerImageKey, naiBinding, supportsNaiSecretId } from '../../tools/studio/naiConnection';
 import { missingShared, naiCredentialVersion, rememberSharedKey, resolveSharedApi, sharedEntry, sharedUrl, vaultRef } from '../../tools/studio/sharedApi';
-import { ApiDialog, ApiSearch } from './ApiV5Parts';
+import { ApiDialog, ApiSearch, useApiDialogOwner } from './ApiV5Parts';
 import { ActionFeedback } from '../common';
 
 type Endpoint = { name: string; url: string; key?: string };
@@ -62,17 +62,19 @@ function NaiEditor({ initial, onClose, onDone, pick }: {
   initial:EditorSeed; onClose:()=>void; onDone:()=>void; pick:boolean;
 }) {
   const [name, setName] = useState(initial.name ?? '');
+  const current = useApiDialogOwner(onClose);
   const [url, setUrl] = useState(initial.url ?? NAI_OFFICIAL_URL);
   const [key, setKey] = useState(initial.apiKey ?? '');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const retain = Boolean(initial.id && initial.secretId && initial.url === naiConnectionUrl(url));
   async function save() {
-    if (busy) return;
+    if (busy || !current()) return;
     setBusy(true);
     setProblem('');
     try {
       const entry = await saveNaiConnection({ id:initial.id, updatedAt:initial.updatedAt, name, url, apiKey:key });
+      if (!current()) return;
       if (key.trim()) rememberSharedKey(entry, key, 'stored');
       if (pick) useInPaint(entry);
       else toast('success', 'NAI 连接已保存。');
@@ -88,7 +90,7 @@ function NaiEditor({ initial, onClose, onDone, pick }: {
       <label>NAI 接口地址<input value={url} spellcheck={false} autoComplete="off" placeholder={NAI_OFFICIAL_URL}
         onInput={e=>{ setUrl(e.currentTarget.value); if (key) setKey(''); }} /></label>
       <small>官方使用 {NAI_OFFICIAL_URL}，中转站填写支持 NovelAI 协议的地址。</small>
-      <ApiKeyField label="NovelAI 密钥" source="novelai" secretId={retain ? initial.secretId : undefined}
+      <ApiKeyField key={url} label="NovelAI 密钥" source="novelai" stored={retain ? initial : undefined} secretId={retain ? initial.secretId : undefined}
         value={key} onInput={setKey} placeholder={retain ? '留空保留原密钥' : '填写此地址的 API Key 或 Token'} />
       <small>密钥单独存入酒馆密钥库。更改地址需要重填。连接可在星港内复用，不切换主聊天。</small>
     </fieldset>

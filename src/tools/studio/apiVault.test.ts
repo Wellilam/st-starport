@@ -92,6 +92,61 @@ afterEach(() => vi.unstubAllGlobals());
 describe('V5 connection profiles', () => {
   const draft = { name:'新连接', group:'', source:'custom', model:'test', url:'https://demo.invalid/v1', apiKey:'' };
 
+  it.each([
+    { mode: 'cc', source: 'workers_ai', url: '', fields: { workersAccountId: 'account-a' } },
+    { mode: 'embed', source: 'workers_ai', url: '', fields: { workersAccountId: 'account-b' } },
+    { mode: 'cc', source: 'azure_openai', url: draft.url, fields: { azureDeployment: 'private-deploy', azureApiVersion: '2025-01-01-preview' } },
+  ] as const)('retains $source settings through single and batch TXT import in $mode', async ({ mode, source, url, fields }) => {
+    const { apiExportText, currentKeyBinding } = await import('./apiKeyText');
+    const { apiBatchRows, parseApiBatch, parseApiPaste } = await import('./apiImport');
+    const { saveApiVaultEntry } = await import('./apiVault');
+    mockSecretApi();
+    const { text } = await apiExportText([{ ...draft, id: 'original', updatedAt: 1, mode, source, url, ...fields, apiKey: 'synthetic.' }]);
+    const single = parseApiPaste(text, mode);
+    expect(single).toMatchObject({ source, url, ...fields, apiKey: 'synthetic.' });
+    const [row] = apiBatchRows(parseApiBatch(text, mode), draft, mode, { saved: new Set(), unchecked: new Set() });
+    for (const input of [{ ...draft, ...single, mode }, row.draft]) {
+      const saved = await saveApiVaultEntry(input);
+      expect(saved).toMatchObject({ source, mode, url, ...fields });
+      expect(currentKeyBinding(saved)).toBe(true);
+      for (const field of Object.keys(fields)) expect(currentKeyBinding({ ...saved, [field]: 'changed' })).toBe(false);
+    }
+    expect(dependency.context.extensionSettings.connectionManager.selectedProfile).toBe('main');
+  });
+
+  it('invalidates a display or export snapshot after the host changes the endpoint or key', async () => {
+    const { ensureApiVaultLoaded, apiVaultEntries } = await import('./apiVault');
+    const { currentKeyBinding } = await import('./apiKeyText');
+    await ensureApiVaultLoaded();
+    const entry = apiVaultEntries.value[0];
+    expect(currentKeyBinding(entry)).toBe(true);
+    for (const changed of [{ source: 'openai' }, { url: draft.url }, { secretId: 'other' }, { apiKey: 'inline' }]) {
+      expect(currentKeyBinding({ ...entry, ...changed })).toBe(false);
+    }
+  });
+
+  it('rejects queued saves from the previous account before writing any credential', async () => {
+    const { saveApiVaultEntry } = await import('./apiVault');
+    const { calls } = mockSecretApi();
+    const pending = saveApiVaultEntry({ ...draft, apiKey: 'synthetic' });
+    dependency.context.extensionSettings = { connectionManager: { profiles: [] } };
+    await expect(pending).rejects.toThrow('账号已切换');
+    expect(calls).toEqual([]);
+    expect(dependency.context.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('does not write to a new account after reading the previous slot list', async () => {
+    const { saveApiVaultEntry } = await import('./apiVault');
+    const fetch = vi.fn(async () => {
+      dependency.context.extensionSettings = { connectionManager: { profiles: [] } };
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetch);
+    await expect(saveApiVaultEntry({ ...draft, apiKey: 'synthetic' })).rejects.toThrow('账号已切换');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(dependency.context.saveSettings).not.toHaveBeenCalled();
+  });
+
   it('waits for Luker persistence and verifies the host view before reporting a new connection', async () => {
     const host = dependency.context;
     vi.stubGlobal('Luker', { getContext:()=>host });

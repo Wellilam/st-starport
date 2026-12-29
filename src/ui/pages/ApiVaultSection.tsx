@@ -272,7 +272,7 @@ export function ApiVaultSection(props: VaultProps) {
         </>}
       </div>
       {editingList && <div class="stm-api-v5-between stm-api-v5-note">
-        <small>选择要删除的 API 配置</small>
+        <small>选择要导出或删除的 API 配置</small>
         <div data-stn-part="tools" class="stm-api-v5-actions"><button type="button" class="link" onClick={() => {
           const selectable = filtered.filter((entry) => entry.id !== active?.id).map((entry) => entry.id);
           setSelected(selectable.every((id) => selected.includes(id)) ? [] : selectable);

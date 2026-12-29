@@ -6,12 +6,13 @@ import { useEffect, useId, useState } from 'preact/hooks';
 import { toast } from '../../st/st';
 import { rememberSharedKey, sharedUrl, type SharedUse } from '../../tools/studio/sharedApi';
 import { parseApiBatch, parseApiPaste, type ApiPasteItem } from '../../tools/studio/apiImport';
+import { currentKeyBinding } from '../../tools/studio/apiKeyText';
 import {
   activeVertexAccountId, verifyApiSecretBinding, apiModelHistory, applyApiVaultEntry, probeChatConfiguration, saveApiVaultEntry,
   type ApiMode, type ApiVaultEntry,
 } from '../../tools/studio/apiVault';
 import { API_SOURCES, COMMON_API_SOURCE_COUNT, getApiSourceMeta, getAvailableApiSources } from '../../tools/studio/apiSources';
-import { ApiChoiceField, ApiDialog } from './ApiV5Parts';
+import { ApiChoiceField, ApiDialog, useApiDialogOwner } from './ApiV5Parts';
 import { IllustMobileSheet, IllustSheetConfirm } from '../IllustMobileSheet';
 import { ActionFeedback, type ActionResult } from '../common';
 
@@ -31,6 +32,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   onApplyMvu?: (entry: ApiVaultEntry, key: string) => void | Promise<void>;
 }) {
   const fieldId = useId();
+  const current = useApiDialogOwner(onClose);
   const [confirmRemoval,setConfirmRemoval] = useState(false);
   const use = purpose ?? (studioDirector || onApplyMvu ? 'director' : undefined);
   const sources = getAvailableApiSources(mode).filter(({value}) => !use || value === 'custom' || sharedUrl({
@@ -38,13 +40,14 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   }, use));
   const [entry, setEntry] = useState({
     name: '', group: '', model: '', url: '', apiKey: '',
-    source: sources[0]?.value ?? '', ...initial,
+    source: sources[0]?.value ?? '', ...initial, ...(initial?.nativeProfileId ? { apiKey: '' } : {}),
   });
   const [accountJson, setAccountJson] = useState('');
   const [apply, setApply] = useState(Boolean(onApplyMvu));
   const [visible, setVisible] = useState(false);
   const allowBatch = !use && !onStored && !onSaved;
   const [batch, setBatch] = useState<ApiPasteItem[]>([]);
+  const [progress, setProgress] = useState(() => ({ saved: new Set<string>(), unchecked: new Set<string>() }));
   const [raw, setRaw] = useState('');
   const [sample, setSample] = useState(0);
   const [status, setStatus] = useState<ActionResult | null>(null);
@@ -73,6 +76,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   const [pendingList, setPendingList] = useState(false);
   const sourceSupported = sources.some(({ value }) => value === entry.source);
   const changedAddress = Boolean((initial?.id || initial?.secretId || initial?.apiKey) && (entry.source !== initial.source || entry.url.trim() !== (initial.url || '').trim()));
+  const stored = initial?.nativeProfileId && !changedAddress ? initial : undefined;
   const keyHint = changedAddress ? '地址已变，需重新填写密钥' : entry.secretId || entry.id ? '留空保留现有密钥' : '输入密钥';
   const patch = (values: Partial<ApiVaultEntry>) => {
     if (values.source && values.source !== entry.source) {
@@ -81,7 +85,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
     }
     if (('url' in values && values.url !== entry.url) || ('source' in values && values.source !== entry.source)) {
       // An automatic parse or paste can also change the endpoint. Never reuse the previous site's credential.
-      values = {manualModels: [], secretId:undefined, ...((initial?.secretId || initial?.apiKey) ? {apiKey:''} : {}), ...values};
+      values = {manualModels: [], secretId:undefined, apiKey:'', ...values};
     }
     setEntry((old) => ({ ...old, ...values }));
     setStatus(null);
@@ -106,8 +110,12 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   };
   const parse = () => {
     if (looksLikeServiceAccount(raw)) { importAccount(raw); return; }
-    const items = parseApiBatch(raw);
-    if (items.length > 1) {
+    const items = parseApiBatch(raw, mode);
+    if (items.some(item => item.source === 'novelai')) {
+      setStatus({ text: '请在 NAI 生图连接库单独添加 NovelAI 密钥。', tone: 'info' });
+      return;
+    }
+    if (items.length > 1 || (items.length && (progress.saved.size || progress.unchecked.size))) {
       if (!allowBatch || full) {
         setStatus({ text: '识别到多个 Key，请在 API 管理中新建并批量导入。', tone: 'info' });
         return;
@@ -115,9 +123,12 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
       setBatch(items);
       return;
     }
-    const result = items[0] ?? parseApiPaste(raw);
+    const result = items[0] ?? parseApiPaste(raw, mode);
     if (!Object.keys(result).length) { setStatus({ text: '未识别到地址、密钥或模型', tone: 'error' }); return; }
-    if (!chat || !sources.some(({ value }) => value === result.source)) delete result.source;
+    if (result.source && !sources.some(({ value }) => value === result.source)) {
+      setStatus({ text: '当前酒馆不支持这个服务来源，请核对后重试。', tone: 'error' });
+      return;
+    }
     patch({
       ...result,
       ...(result.source && result.source !== entry.source ? { secretId: undefined } : {}),
@@ -127,10 +138,11 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
   };
 
   async function run(action: 'models' | 'test' | 'save') {
-    if (busy) return;
+    if (busy || !current()) return;
     setBusy(action);
     setStatus(null);
     try {
+      if (initial?.nativeProfileId && !currentKeyBinding(initial)) throw new Error('连接已变更，请重新打开。');
       if (action === 'save') {
         if (!sourceSupported) throw new Error('当前酒馆不支持这个服务来源');
         const draft = {id:'', updatedAt:0, ...entry, mode};
@@ -146,6 +158,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
         }
         if (apply && onApplyMvu && !entry.apiKey.trim()) throw new Error('请填写 MVU 副 API 的密钥');
         const saved = await saveApiVaultEntry({ ...entry, mode }, { activate: apply && !onApplyMvu, serviceAccountJson: full ? accountJson : undefined });
+        if (!current()) return;
         if (chat && saved.source === 'custom') rememberSharedKey(saved, entry.apiKey, 'stored');
         setAccountJson('');
         setEntry({...saved,apiKey:entry.apiKey}); // A failed downstream apply must not create a duplicate on retry.
@@ -160,9 +173,8 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
       } else {
         if (full && (accountJson || !entry.secretId)) throw new Error('在线请求需先保存并启用账号。现在可选酒馆模型或手填 ID');
         const history = apiModelHistory({ ...entry, mode });
-        const found = await probeChatConfiguration({ ...entry, model: entry.model.trim() }, action, {
-          useActiveCredentials: Boolean(!vertex && initial?.nativeProfileId && initial.source === entry.source && initial.url === entry.url),
-        });
+        const found = await probeChatConfiguration({ ...entry, apiKey: entry.apiKey || stored?.apiKey || '', model: entry.model.trim() }, action);
+        if (!current()) return;
         if (action === 'models' && found.length) {
           setPendingList(!history.remember(found));
           setModels(found);
@@ -194,8 +206,8 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
       <optgroup label="更多官方来源">{sources.filter((source) => API_SOURCES.indexOf(source) >= COMMON_API_SOURCE_COUNT).map(sourceOption)}</optgroup>
     </> : sources.map(sourceOption)}
   </select>;
-  if (batch.length) return <ApiBatchDialog items={batch} defaults={entry} mode={mode}
-    onBack={() => setBatch([])} onDone={onClose} />;
+  if (batch.length) return <ApiBatchDialog items={batch} defaults={entry} mode={mode} progress={progress} onChange={setProgress} current={current}
+    onBack={(url, model) => { patch({ url, model }); setBatch([]); }} onDone={onClose} />;
   if (studioDirector) {
     const remove = async () => {
       if (!onStudioDelete || busy) return;
@@ -236,7 +248,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
           <input class="sp-im-input" value={entry.workersAccountId??''} onInput={e=>patch({workersAccountId:e.currentTarget.value})}/>
         </label>}
         {(def.secretKey || def.proxyKey) && <ApiKeyField key={entry.url} mobile label="API 密钥 (Key)" source={entry.source}
-          mode={mode} secretId={entry.secretId} value={entry.apiKey} placeholder={keyHint} onInput={apiKey => patch({ apiKey })} />}
+          mode={mode} secretId={entry.secretId} stored={stored} value={entry.apiKey} placeholder={keyHint} onInput={apiKey => patch({ apiKey })} />}
         <div class="sp-im-field">
           <div class="sp-im-between">
             <label htmlFor={`${fieldId}-model`}>模型 ID</label>
@@ -353,7 +365,7 @@ export function ApiV5Editor({ initial, mode = 'cc', onClose, onApplyMvu, onSaved
           <input value={entry.workersAccountId ?? ''} onInput={(event) => patch({ workersAccountId: event.currentTarget.value })} />
         </label>}
         {!full && (def.secretKey || def.proxyKey) && <>
-          <ApiKeyField key={entry.url} label="API Key" source={entry.source} mode={mode} secretId={entry.secretId} value={entry.apiKey}
+          <ApiKeyField key={entry.url} label="API Key" source={entry.source} mode={mode} secretId={entry.secretId} stored={stored} value={entry.apiKey}
             placeholder={vertex ? '输入 API Key，或粘贴服务账号 JSON 自动切换模式' : keyHint}
             onPaste={event => {
               if (!vertex) return;
