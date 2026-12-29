@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.6.js",
-  "css": "dist/style-3.8.6.css",
+  "js": "dist/entry-3.8.7.js",
+  "css": "dist/style-3.8.7.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.6",
+  "version": "3.8.7",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增菜单精简器和 API 配置批量导入导出，支持按权限查看与复制密钥，拦截含凭证的导出地址，修复抽屉遮挡和星绘与柏宝绘 R3 同用时的漏画、重复配图问题。"
+  "stn_whats_new": "星绘支持先保存待画 Tag、原地编辑和单张续画，遇到未确认的订单会提醒核对，手动显示的 API 密钥切到后台后自动遮盖并保留输入。"
 }

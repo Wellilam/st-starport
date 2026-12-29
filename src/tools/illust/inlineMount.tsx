@@ -3,6 +3,7 @@ import { shellActive } from '../../ui/views';
 import { naiUnconfirmedHint } from '../../core/naiTransport';
 import { VersionCompare } from '../../ui/VersionCompare';
 import { bonusPromptChanged, captureIllustrationTarget, stillOnIllustrationTarget } from './bonusRun';
+import { readStoryDrafts, needsOrderCheck, type StoryDraft } from './storyDraft';
 import { staleBonusRedraw } from '../../core/bonusScene';
 /**
  * 聊天消息楼层插图挂载器：
@@ -55,7 +56,7 @@ import {
   type MessageIllustration,
   type SceneCharacterAppearance,
 } from '../../core/illust';
-import { confirmText, ctx, currentCharacter, settings, toast, type Any, type IllustBackendId } from '../../st/st';
+import { APP_NAME, confirmText, ctx, currentCharacter, settings, toast, type Any, type IllustBackendId } from '../../st/st';
 import {
   trialStyles,
   activeUserInfo,
@@ -103,6 +104,8 @@ import {
   pendingBonusCount,
   floorGenerationSignal,
   retryFloorIllustration,
+  retryStoryDraft,
+  updateStoryDraft,
   updateIllustConfig,
 } from './engine';
 import { BonusDeckStage } from './BonusDeckStage';
@@ -1100,6 +1103,146 @@ function IllustCard({
   );
 }
 
+function StoryDraftCard({ messageId, draft }: { messageId: number; draft: StoryDraft }) {
+  const [editing, setEditing] = useState(false);
+  const [modified, setModified] = useState(false);
+  const [showEmpty, setShowEmpty] = useState(false);
+  const touched = useRef(new Set<string>());
+  const [plan, setPlan] = useState(draft.plan);
+  const [negative, setNegative] = useState(draft.negative ?? '');
+  const [action, setAction] = useState('');
+  const rewrite = useRef<AbortController | null>(null);
+  useEffect(() => () => rewrite.current?.abort(), []);
+  const busy = !!generatingFloors.value[messageId];
+  const locked = busy || !!action;
+  const pending = busy && draft.state === 'pending';
+  const check = needsOrderCheck(draft);
+  const current = () => readStoryDrafts(ctx().chat?.[messageId]).includes(draft);
+  const openEditor = (next: typeof draft.plan, preview = false) => {
+    setPlan(next);
+    setNegative(draft.negative ?? '');
+    setModified(preview);
+    touched.current.clear();
+    setShowEmpty(false);
+    setEditing(true);
+  };
+  const closeEditor = () => {
+    setModified(false);
+    setEditing(false);
+  };
+  const toggleEditor = () => {
+    // Folding an unfinished edit must neither save it nor send the old prompt.
+    if (editing || modified) setEditing(!editing);
+    else openEditor(draft.plan);
+  };
+  const run = async (label: string, task: () => Promise<unknown>) => {
+    if (locked || !current()) return;
+    setAction(label);
+    try { await task(); }
+    catch (error) {
+      if (current() && !rewrite.current?.signal.aborted) {
+        toast('warning', error instanceof Error ? error.message : '操作未完成，原 Tag 已保留。', APP_NAME, { escapeHtml: true });
+      }
+    } finally { setAction(''); }
+  };
+  const replan = async () => {
+    const target = captureIllustrationTarget(ctx(), messageId);
+    const controller = rewrite.current = new AbortController();
+    const [fresh] = await generateSelectionPlanDrafts({
+      messageId, selectedText: draft.plan.anchorText || readRenderedStoryTextForFloor(messageId) ||
+        extractStoryBodyForDirector(String(target.text ?? ''), settings().thinkTags),
+      anchorText: draft.plan.anchorText, directorModeId: draft.plan.directorModeId,
+      count: 1, refineOnly: true, signal: controller.signal,
+    });
+    if (!current() || controller.signal.aborted || !stillOnIllustrationTarget(ctx(), target)) return;
+    if (!fresh) throw Error('未收到可用的 Tag，原提示词已保留。');
+    openEditor({ ...fresh, anchorText: draft.plan.anchorText, directorModeId: draft.plan.directorModeId }, true);
+  };
+  const save = async () => {
+    const synced = plan.presentCharacters?.length ? syncPlanSlotsFromPresentCharacters(plan, plan.presentCharacters, {
+      charName: currentCharacter()?.name, userName: activeUserInfo().name,
+    }) : {};
+    if (await updateStoryDraft(messageId, draft, { plan: { ...plan, ...synced }, negative: negative.trim() || undefined })) {
+      closeEditor();
+    }
+  };
+  let hasEmpty = false;
+  const field = (label: string, value: string | undefined, change: (text: string) => void) => {
+    // Never unmount the field under the cursor when its last character is erased.
+    if (!value?.trim() && !touched.current.has(label)) {
+      hasEmpty = true;
+      if (!showEmpty) return null;
+    }
+    return <label class="stn-field" key={label}><span class="stn-field-label">{label}</span>
+      <textarea data-stn-part="field" class="text_pole" rows={2} value={value ?? ''} disabled={locked}
+        onInput={e => {
+          touched.current.add(label);
+          setModified(true);
+          change(e.currentTarget.value);
+        }} /></label>;
+  };
+  const status = pending ? '生成中' : modified ? '待保存' : draft.state === 'unsaved' ? '未保存'
+    : draft.state === 'ready' ? '待生成' : check ? '核对订单' : '生图失败';
+  const more: MoreItem[] = [
+    { text: '重新提词', icon: 'fa-wand-magic-sparkles', onClick: () => void run('提词中', replan) },
+    { text: '删除', icon: 'fa-trash-can', danger: true, intent: 'delete', onClick: () => void run('删除中', async () => {
+      if (await confirmText('删除这份待画 Tag？', '只删除本张提示词，不影响其他插图或已提交的订单。', '删除')) {
+        await updateStoryDraft(messageId, draft, null);
+      }
+    }) },
+  ];
+  const title = `插图 ${draft.number} · ${draft.plan.captionZh || '剧情配图'}`;
+  return (
+    <section class="stm-story-draft" data-draft-id={draft.id} aria-label={title}>
+      <div class="stm-draft-heading">
+        <span class="stm-draft-status" role="status" title={draft.reason || title}>
+          <span class="stm-draft-prefix">插图 </span>{draft.number} · {action || status}
+        </span>
+        <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" disabled={!!action}
+          aria-expanded={editing} title={editing ? '收起 Tag' : '查看和编辑 Tag'} onClick={toggleEditor}>
+          <i class={`fa-solid fa-caret-${editing ? 'down' : 'right'}`} aria-hidden="true" /> Tag
+        </button>
+        {!pending && <>
+          <button data-stn-intent="retry" type="button" class="stn-btn stn-btn-small" disabled={locked || modified}
+            title={modified ? '先保存或取消修改' : check ? '先核对订单，避免重复扣费' : '沿用已有 Tag 和种子，按当前设置生图'}
+            onClick={() => void run('提交中', () => retryStoryDraft(messageId, draft))}>
+            <i class="fa-solid fa-arrow-rotate-right" aria-hidden="true" />
+            {draft.state === 'ready' ? '生成' : '重试'}
+          </button>
+          <MoreMenu anchored title={title} items={more} disabled={locked || modified} />
+        </>}
+      </div>
+      {editing && <div class="stm-draft-editor">
+        {!pending && <small>{draft.reason || (check ? '请先核对订单，避免重复扣费。' : 'Tag 已保留。')}</small>}
+        {field('场景 Tag', plan.sceneTags, sceneTags => setPlan({ ...plan, sceneTags }))}
+        {field('构图与互动', plan.interactionTags, interactionTags => setPlan({ ...plan, interactionTags }))}
+        {plan.presentCharacters?.length ? plan.presentCharacters.map((actor, i) => {
+          const patch = (change: Partial<SceneCharacterAppearance>) => setPlan({ ...plan,
+            presentCharacters: plan.presentCharacters!.map((a, n) => n === i ? { ...a, ...change } : a) });
+          return <div key={i}>
+            {field(actor.name + ' · 动作与外观', actor.dynamicTags, dynamicTags => patch({ dynamicTags }))}
+            {actor.nl !== undefined && field(actor.name + ' · 描述', actor.nl, nl => patch({ nl }))}
+            {actor.negativeTags !== undefined && field(actor.name + ' · 负面词', actor.negativeTags, negativeTags => patch({ negativeTags }))}
+          </div>;
+        }) : plan.cast !== 'scenery' && <>
+          {field('角色 Tag', plan.charDynamicTags, charDynamicTags => setPlan({ ...plan, charDynamicTags }))}
+          {field('玩家 Tag', plan.userDynamicTags, userDynamicTags => setPlan({ ...plan, userDynamicTags }))}
+        </>}
+        {field('画面描述', plan.nlSummary, nlSummary => setPlan({ ...plan, nlSummary }))}
+        {field('自定义负面词（留空沿用设置）', negative, setNegative)}
+        {hasEmpty && <button type="button" class="stn-btn stn-btn-small stn-btn-quiet" aria-expanded={showEmpty}
+          onClick={() => setShowEmpty(!showEmpty)}>{showEmpty ? '收起空字段' : '补充字段'}</button>}
+        {draft.last && <small>{draft.last.model} · {draft.last.width} × {draft.last.height} · 种子 {draft.seed}</small>}
+        <div class="stm-floor-err-btns">
+          <button data-stn-intent="save" type="button" class="stn-btn stn-btn-small stn-btn-primary" disabled={locked}
+            onClick={() => void run('保存中', save)}>保存 Tag</button>
+          <button type="button" class="stn-btn stn-btn-small" disabled={locked} onClick={closeEditor}>取消</button>
+        </div>
+      </div>}
+    </section>
+  );
+}
+
 function FloorStatusBox({ messageId }: { messageId: number }) {
   const cfg = getIllustConfig();
   const busy = generatingFloors.value[messageId];
@@ -1349,6 +1492,7 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
     el.dataset.mesid = String(mesId);
     const busy = Boolean(generatingFloors.value[mesId]);
     const failed = Boolean(floorErrors.value[mesId]);
+    const hasDraft = readStoryDrafts(ctx().chat?.[mesId]).length > 0;
     el.classList.toggle('is-busy', busy);
     el.classList.toggle('is-error', failed && !busy);
     el.classList.toggle('fa-palette', !busy);
@@ -1357,8 +1501,8 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
     el.title = busy
       ? `第 #${mesId} 楼：${generatingFloors.value[mesId]}（点击立即停止）`
       : failed
-        ? `第 #${mesId} 楼提词失败（点击重试）`
-        : `为第 #${mesId} 楼手动生成插图`;
+        ? `第 #${mesId} 楼生成未完成（点击重试）`
+        : hasDraft ? '查看本楼待画的 Tag' : `为第 #${mesId} 楼手动生成插图`;
     el.setAttribute('aria-label', el.title);
   };
 
@@ -1384,7 +1528,10 @@ function ensureMesButton(mesEl: Element, mesId: number, enabled: boolean): void 
       return;
     }
     if (floorErrors.value[id]) void retryFloorIllustration(id);
-    else void generateIllustrationForMessage(id);
+    else if (readStoryDrafts(ctx().chat?.[id]).length) {
+      mesEl.querySelector('.stm-story-draft')?.scrollIntoView({ block: 'center' });
+      toast('info', '本楼有待画 Tag。可单张重试，或在卡片上重新提词。');
+    } else void generateIllustrationForMessage(id);
   });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -1546,8 +1693,9 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
   // 先清理旧挂载，再决定是否需要遍历正文。空楼仍要维护按钮和移除已失效的卡片。
   const hasStatus = Boolean(generatingFloors.value[mesId] || floorErrors.value[mesId]);
   const list = cfg.enabled ? readMessageIllustrations(message) : [];
+  const drafts = cfg.enabled ? readStoryDrafts(message) : [];
   ensureMesExtraButton(mesEl, mesId, list.length > 0 && !generatingFloors.value[mesId], 'redraw');
-  if (!hasStatus && !list.length) {
+  if (!hasStatus && !list.length && !drafts.length) {
     releaseUnused();
     // 正文被改写后挂载点可能暂时为零；撤销编辑也可能只更新 DOM 而没有宿主事件。
     if (cfg.enabled && resolveSwipeIllustrations(message, settings().thinkTags, true).length) watchMounts(mesEl);
@@ -1577,7 +1725,7 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
   }
 
   // 2) 同步本楼层的所有插图卡片（支持轻小说式正文原句下方精准内嵌）
-  if (!list.length) {
+  if (!list.length && !drafts.length) {
     releaseUnused();
     watchMounts(mesEl);
     return;
@@ -1597,6 +1745,15 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
     groupedByPara.set(idx, arr);
   }
 
+  const draftsByPara = new Map<number, StoryDraft[]>();
+  for (const draft of drafts) {
+    const idx = cfg.placement === 'inline'
+      ? findBestParagraphIndex(paraTexts, draft.plan.anchorText, { strict: true }) : -1;
+    if (!groupedByPara.has(idx)) groupedByPara.set(idx, []);
+    const group = draftsByPara.get(idx) ?? [];
+    group.push(draft);
+    draftsByPara.set(idx, group);
+  }
   for (const [pIdx, items] of groupedByPara.entries()) {
     const host = groupHost(`story:${pIdx}`);
     if (pIdx >= 0) segments[pIdx].lastNode.after(host);
@@ -1605,6 +1762,9 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
       <>
         {items.map((it) => (
           <IllustCard key={it.id} messageId={mesId} item={it} />
+        ))}
+        {draftsByPara.get(pIdx)?.map(draft => (
+          <StoryDraftCard key={draft.id} messageId={mesId} draft={draft} />
         ))}
       </>,
       host,
@@ -2124,7 +2284,8 @@ export function installIllustChatIntegration(): void {
       if (!keepImages && autoTriggeredSwipeKeys.has(nowKey)) return;
 
       const existingStoryIllusts = readMessageIllustrations(liveMsg).filter((it) => !it.bonusMeta);
-      if (existingStoryIllusts.length > 0 && nowWantStory && !nowWantBonus && !nowCfg.trackOutfits) {
+      const hasStory = existingStoryIllusts.length > 0 || readStoryDrafts(liveMsg).length > 0;
+      if (hasStory && nowWantStory && !nowWantBonus && !nowCfg.trackOutfits) {
         autoTriggeredSwipeKeys.add(nowKey);
         activeAutoSession = null;
         return;
@@ -2156,7 +2317,7 @@ export function installIllustChatIntegration(): void {
         const triggerBonusNow = shouldTriggerAutoBonusOnFloor(bonusCfg);
         const activeMode = normalizeDirectorPresets(nowCfg.directorPresets).activeModeId;
         const canSameRound =
-          Boolean(nowCfg.autoGenerate) && !existingStoryIllusts.length &&
+          Boolean(nowCfg.autoGenerate) && !hasStory &&
           triggerBonusNow &&
           bonusCfg.apiMode === 'same_round' &&
           activeMode !== 'comic';
@@ -2170,7 +2331,7 @@ export function installIllustChatIntegration(): void {
           return;
         }
 
-        if (nowCfg.autoGenerate && existingStoryIllusts.length === 0) {
+        if (nowCfg.autoGenerate && !hasStory) {
           if (floorGenerationSignal(id)) return;
           const job = generateIllustrationForMessage(id, { isAutoTrigger: true });
           const storySignal = floorGenerationSignal(id);

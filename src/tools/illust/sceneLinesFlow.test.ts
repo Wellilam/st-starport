@@ -5,6 +5,7 @@ import {settings,type Any} from '../../st/st';
 import {apiVaultEntries,ensureApiVaultLoaded} from '../studio/apiVault';
 import {listImageTasks,acknowledgeImageTask,floorImageTask} from './astraImageTasks';
 import {captureIllustrationTarget} from './bonusRun';
+import {readStoryDrafts, needsOrderCheck} from './storyDraft';
 import {emptyRosterFields} from '../../core/charRoster';
 const plan:DirectorScenePlan={cast:'scenery',anchorText:'岸上',captionZh:'港口',sceneTags:'harbor, blue sky, rain, boats',interactionTags:'',charDynamicTags:'',userDynamicTags:''};
 let room:Any,engine:typeof import('./engine');
@@ -45,6 +46,206 @@ beforeEach(async()=>{
  settings().stylePresets={'gpt-rule':{id:'gpt-rule',name:'Rule style',prefixTags:'museum print',negativeTags:'watermark',updatedAt:'2026'}};
 },15000);
 afterEach(()=>{vi.unstubAllGlobals();resetIllustGatesForTest();});
+
+function storyDirector(scenes = [plan]) {
+  room.generateRaw = vi.fn(async () => JSON.stringify({ scenes }));
+  room.saveChat = vi.fn(async () => true);
+  settings().illust!.maxImages = 3;
+  settings().illust!.sceneSettings!.lines = undefined;
+  return room.generateRaw;
+}
+
+it('待画：先保存 Tag，刷新后只补失败图，成功图、原文和重试种子不变', async () => {
+  const director = storyDirector([plan, { ...plan, sceneTags: 'lighthouse, night', anchorText: '夕阳' }]);
+  const original = room.chat[1].mes;
+  const snapshots: string[] = [];
+  room.saveChat = async () => { snapshots.push(JSON.stringify(room.chat[1])); return true; };
+  onGenerate = async () => requested.length === 1 ? Response.json({ data: [{ b64_json: png }] })
+    : new Response('rejected', { status: 403 });
+  await engine.generateIllustrationForMessage(1);
+  expect(snapshots.length).toBeGreaterThan(0);
+  expect(readStoryDrafts(JSON.parse(snapshots[0]))).toHaveLength(2);
+  expect(JSON.stringify(room.chat[1])).not.toContain('initial-not-for-routing');
+  room.chat[1] = JSON.parse(snapshots.at(-1)!);
+  const [failed] = readStoryDrafts(room.chat[1]);
+  expect(failed).toMatchObject({ number: 2, state: 'failed', plan: { sceneTags: 'lighthouse, night' } });
+  expect(failed.last?.model).toBe('gpt-image-2');
+  expect(engine.readMessageIllustrations(room.chat[1])).toHaveLength(1);
+  expect(await engine.generateIllustrationForMessage(1,{isAutoTrigger:true})).toBeNull();
+  onGenerate = async () => Response.json({ data: [{ b64_json: png }] });
+  const [result] = await Promise.all([engine.retryStoryDraft(1,failed), engine.retryStoryDraft(1,failed)]);
+  expect(result?.seed).toBe(failed.seed);
+  expect(result).toBeTruthy();
+  expect(requested).toHaveLength(3);
+  expect(requested[2].prompt).toBe(requested[1].prompt);
+  expect(director).toHaveBeenCalledOnce();
+  expect(room.chat[1].mes).toBe(original);
+  expect(readStoryDrafts(room.chat[1])).toHaveLength(0);
+  expect(engine.readMessageIllustrations(room.chat[1])).toHaveLength(2);
+  expect(readStoryDrafts(JSON.parse(snapshots.at(-1)!))).toHaveLength(0);
+  expect(engine.readMessageIllustrations(JSON.parse(snapshots.at(-1)!))).toHaveLength(2);
+  await engine.retryStoryDraft(1,failed);
+  expect(requested).toHaveLength(3);
+}, 12000);
+
+it('待画：保存失败不提交，修改和删除仅影响当前回复，旧按钮不可用', async () => {
+  storyDirector();
+  room.chat[1].swipe_info = [{extra:{}}];
+  room.saveChat = async () => false;
+  await engine.generateIllustrationForMessage(1);
+  expect(requested).toHaveLength(0);
+  const message = room.chat[1];
+  const [draft] = readStoryDrafts(message);
+  expect(draft.state).toBe('unsaved');
+  room.saveChat = async () => true;
+  message.swipe_id = 1;
+  expect(readStoryDrafts(message)).toHaveLength(0);
+  expect(await engine.retryStoryDraft(1,draft)).toBeNull();
+  message.swipe_id = 0;
+  const text = message.mes;
+  message.mes += '换了剧情';
+  expect(readStoryDrafts(message)).toHaveLength(0);
+  message.mes = text;
+  expect(await engine.updateStoryDraft(1,draft,{plan:{...draft.plan,sceneTags:'sunset'},negative:'blur'})).toBe(true);
+  expect(await engine.updateStoryDraft(1,draft,null)).toBe(false);
+  const [edit] = readStoryDrafts(message);
+  expect(edit.plan.sceneTags).toBe('sunset');
+  expect(edit.negative).toBe('blur');
+  expect(await engine.updateStoryDraft(1,edit,null)).toBe(true);
+  expect(readStoryDrafts(JSON.parse(JSON.stringify(message)))).toEqual([]);
+  expect(requested).toHaveLength(0);
+});
+
+it.each(['pending','disconnect','upload'])('待画：%s 不重复下单，恢复时仍需检查订单', async mode => {
+  const director = storyDirector();
+  onGenerate = async () => {
+    if (mode === 'disconnect') throw new TypeError('test-only-secret');
+    if (mode === 'pending') return Response.json({status:'queued', task_id:'ignored'});
+    return Response.json({data:[{b64_json:png}]});
+  };
+  const originalFetch = fetch;
+  if (mode === 'upload') vi.stubGlobal('fetch', (url:string, opts:RequestInit) =>
+    url === '/api/images/upload' ? new Response(null,{status:413}) : originalFetch(url,opts));
+  await engine.generateIllustrationForMessage(1);
+  const serialized = JSON.stringify(room.chat);
+  expect(serialized).not.toContain('test-only-secret');
+  expect(serialized).not.toContain(png);
+  const [draft] = readStoryDrafts(JSON.parse(serialized)[1]);
+  expect(needsOrderCheck(draft)).toBe(true);
+  expect(draft.state).toBe(mode === 'upload' ? 'download' : 'check');
+  room.Popup = {show:{confirm: vi.fn(async () => false)}};
+  await engine.retryStoryDraft(1,readStoryDrafts(room.chat[1])[0]);
+  expect(room.Popup.show.confirm).toHaveBeenCalledOnce();
+  await engine.retryFloorIllustration(1);
+  // The chat panel must not start a new paid batch over an unresolved order.
+  expect(await engine.generateIllustrationForMessage(1)).toBeNull();
+  expect(requested).toHaveLength(1);
+  expect(director).toHaveBeenCalledOnce();
+});
+
+it('待画：首条回复只有顶层旧图时，保存和删除草稿均保留原图', async () => {
+  storyDirector();
+  const m = room.chat[1];
+  m.extra.starmap_illust = [{id:'legacy',imageUrl:'user/images/fixture/old.png',plan}];
+  const visible = () => engine.readMessageIllustrations(m).map(x => x.id);
+  expect(visible()).toEqual(['legacy']);
+  onGenerate = async () => new Response('rejected',{status:403});
+  await engine.generateIllustrationForMessage(1);
+  expect(visible()).toEqual(['legacy']);
+  const [draft] = readStoryDrafts(m);
+  expect(await engine.updateStoryDraft(1,draft,null)).toBe(true);
+  expect(visible()).toEqual(['legacy']);
+});
+
+it('待画：整楼停止后仅已发请求需核单，发包前已保存种子', async () => {
+  storyDirector([plan, {...plan, anchorText:'夕阳', sceneTags:'sunset, boats'}]);
+  let saved = '';
+  room.saveChat = async () => { saved = JSON.stringify(room.chat[1]); return true; };
+  onGenerate = async () => {
+    engine.cancelFloorGeneration(1, {quiet:true});
+    throw new DOMException('停止', 'AbortError');
+  };
+  await engine.generateIllustrationForMessage(1);
+  expect(requested).toHaveLength(1);
+  const drafts = readStoryDrafts(JSON.parse(saved));
+  expect(drafts.map(needsOrderCheck)).toEqual([true, false]);
+  expect(drafts[0].seed).toEqual(expect.any(Number));
+  expect(drafts[0].seed).toBe(readStoryDrafts(room.chat[1])[0].seed);
+  expect(readStoryDrafts(room.chat[1]).map(needsOrderCheck)).toEqual([true, false]);
+});
+
+it('待画：仅安排延迟保存不算写入成功，不发付费请求', async () => {
+  storyDirector();
+  delete room.saveChat;
+  await engine.generateIllustrationForMessage(1);
+  expect(requested).toHaveLength(0);
+  expect(readStoryDrafts(room.chat[1])).toMatchObject([{state:'unsaved'}]);
+});
+
+it('待画：取得发包名额后保存失败，不提交图片，保留可恢复的 Tag', async () => {
+  storyDirector();
+  room.saveChat = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  await engine.generateIllustrationForMessage(1);
+  expect(requested).toHaveLength(0);
+  expect(readStoryDrafts(room.chat[1])).toMatchObject([{state:'unsaved'}]);
+});
+
+it('待画：同一回复改写后另行生图，恢复正文仍保留先前的失败草稿', async () => {
+  storyDirector();
+  const message = room.chat[1];
+  const original = message.mes;
+  onGenerate = async () => new Response('denied', {status:403});
+  await engine.generateIllustrationForMessage(1);
+  const [draft] = readStoryDrafts(message);
+  message.mes += '晚风吹过。';
+  expect(readStoryDrafts(message)).toEqual([]);
+  resetIllustGatesForTest();
+  onGenerate = async () => Response.json({ data:[{b64_json:png}] });
+  expect(await engine.generateIllustrationForMessage(1)).toBeTruthy();
+  expect(readStoryDrafts(message)).toEqual([]);
+  message.mes = original;
+  expect(readStoryDrafts(JSON.parse(JSON.stringify(message)))).toEqual([draft]);
+});
+
+it('待画：保存期间切换聊天，不出图、不写入新聊天', async () => {
+  storyDirector();
+  room.saveChat = async () => { room.chatId = 'other'; room.chat[1] = msg(); return true; };
+  await engine.generateIllustrationForMessage(1);
+  expect(requested).toHaveLength(0);
+  expect(readStoryDrafts(room.chat[1])).toHaveLength(0);
+});
+
+it('待画：在另一条回复生图后，切回第一条仍可恢复原 Tag', async () => {
+  storyDirector();
+  const m = room.chat[1];
+  onGenerate = async () => new Response('denied', {status:403});
+  await engine.generateIllustrationForMessage(1);
+  const first = readStoryDrafts(m)[0];
+  m.swipe_id = 1;
+  m.extra = structuredClone(m.extra);
+  expect(readStoryDrafts(m)).toEqual([]);
+  resetIllustGatesForTest();
+  await engine.generateIllustrationForMessage(1);
+  const second = readStoryDrafts(m)[0];
+  expect(second.id).not.toBe(first.id);
+  m.swipe_id = 0;
+  m.extra = structuredClone(m.swipe_info[0].extra);
+  expect(readStoryDrafts(m)).toEqual([first]);
+  expect(await engine.retryStoryDraft(1,second)).toBeNull();
+  expect(requested).toHaveLength(2);
+});
+
+it('待画：生图响应晚于换楼时，不把成品或待画 Tag 写入替换消息', async () => {
+  storyDirector();
+  onGenerate = async () => {
+    room.chat[1] = msg();
+    return Response.json({data:[{b64_json:png}]});
+  };
+  expect(await engine.generateIllustrationForMessage(1)).toBeNull();
+  expect(requested).toHaveLength(1);
+  expect(readStoryDrafts(room.chat[1])).toEqual([]);
+  expect(engine.readMessageIllustrations(room.chat[1])).toEqual([]);
+});
 const taskPath = '/api/astra/image-tasks';
 const hostedUrl = '/user/images/astra-illust/550e8400-e29b-41d4-a716-446655440000.png';
 function mockTasks(respond: (path:string, order:Any) => Response | Promise<Response>) {
@@ -501,6 +702,7 @@ it.each([
  ['苏晚独自走到岸边，柳青在灯塔旁向她挥手。',['柳青','晚晚'],['柳青','晚晚']],
  ['苏晚望着柳青独自走到岸边，天已经黑了。',['柳青'],['柳青']],
 ] as const)('只纠正正文明确指名独处者的单人分镜 %s',async (text,actors,expected)=>{
+ room.saveChat=async()=>true;
  room.chat[1].mes=text;
  room.generateRaw=async()=>JSON.stringify({scenes:[{...plan,cast:'char',anchorText:'岸边',
   presentCharacters:actors.map(name=>({name,dynamicTags:'standing'}))}]});

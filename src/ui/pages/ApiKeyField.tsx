@@ -27,7 +27,7 @@ export function ApiKeyField({ label, value, source, mode, secretId, stored, plac
   }, [source, mode, secretId, stored?.apiKey, valid]);
 
   useLayoutEffect(() => {
-    if (!revealed && !reading) return;
+    if (revealed === null && !reading) return;
     const hide = () => {
       if (!document.hidden) return;
       pending.current?.abort();
