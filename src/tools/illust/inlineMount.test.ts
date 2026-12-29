@@ -20,7 +20,10 @@ const events = new Map<string, Handler[]>();
 const emit = (name: string, ...args: unknown[]) => events.get(name)?.forEach(fn => fn(...args));
 const room = {
   chat: [reply('继续', true)], chatId: 'sample::room', chatMetadata: {}, extensionSettings: {},
-  streamingProcessor: null as null | { isFinished: boolean },
+  characterId: 1,
+  streamingProcessor: null as null | {
+    isFinished: boolean; isStopped?: boolean; abortController?: AbortController; messageId?: number; type?: string;
+  },
   eventTypes: new Proxy({}, { get: (_, key) => key }),
   eventSource: { on: (key: string, handler: Handler) => events.set(key, [...(events.get(key) ?? []), handler]) },
 };
@@ -47,6 +50,7 @@ beforeEach(async () => {
   track.mockClear();
   room.chat = [reply('继续', true)];
   room.chatId = 'sample::room';
+  room.characterId = 1;
   room.extensionSettings = {};
   room.streamingProcessor = null;
   busy = false;
@@ -133,6 +137,85 @@ describe('宿主自动配图入口', () => {
     start();
     await tick(270);
     expect(generate).toHaveBeenCalledTimes(1);
+  });
+  it.each(['error', 'early-ended', 'manual'])('中断的普通正文不下单，清流后的迟到通知也不复活 %s', async mode => {
+    settings().illust!.trackOutfits = true;
+    settings().illust!.bonus!.triggerMode = 'always';
+    emit('GENERATION_STARTED', 'normal');
+    const stream = { isFinished: false, isStopped: false, abortController: new AbortController(), messageId: 1 };
+    room.streamingProcessor = stream;
+    room.chat.push(reply());
+    if (mode === 'early-ended') {
+      emit('GENERATION_ENDED', 2);
+      await tick(270);
+    }
+    stream.abortController.abort();
+    stream.isStopped = mode !== 'manual';
+    stream.isFinished = mode === 'manual';
+    if (mode !== 'early-ended') {
+      emit('GENERATION_ENDED', 2);
+      if (mode === 'manual') emit('GENERATION_STOPPED');
+      emit('MESSAGE_RECEIVED', 1, 'normal');
+      emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    }
+    room.streamingProcessor = null;
+    await tick(25000);
+    emit('GENERATION_STARTED', 'quiet');
+    emit('GENERATION_ENDED', 2);
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    await tick(900);
+    expect(track).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+    expect(bonus).not.toHaveBeenCalled();
+    emit('GENERATION_STARTED', 'continue');
+    room.chat[1].mes += '这次续写完整。';
+    emit('MESSAGE_RECEIVED', 1, 'continue');
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ isAutoTrigger: true }));
+  });
+  it.each(['old', 'other-floor', 'quiet', 'new-stream'])('正常回复不受无关中止影响 %s', async mode => {
+    const stale = { isFinished: false, isStopped: true, abortController: new AbortController() };
+    stale.abortController.abort();
+    if (mode === 'old' || mode === 'new-stream') room.streamingProcessor = stale;
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    if (mode === 'other-floor') room.streamingProcessor = { ...stale, messageId: 0 };
+    if (mode === 'quiet') {
+      emit('GENERATION_STARTED', 'quiet');
+      room.streamingProcessor = { ...stale, type: 'quiet' };
+    }
+    if (mode === 'new-stream') room.streamingProcessor = { isFinished: true, messageId: 1 };
+    emit('GENERATION_ENDED', 2);
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+  it('早到预约等到正文流完成后，辅助流的中止不取消它', async () => {
+    const stream = { isFinished: false, messageId: 1 };
+    room.streamingProcessor = stream;
+    start();
+    await tick(270);
+    stream.isFinished = true;
+    emit('GENERATION_STARTED', 'quiet');
+    room.streamingProcessor = { isFinished: false, isStopped: true, type: 'quiet' };
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+  it('中止后切到另一聊天，同号的离线新回复仍能生成', async () => {
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    room.streamingProcessor = { isFinished: false, isStopped: true, messageId: 1 };
+    emit('GENERATION_ENDED', 2);
+    room.chatId = 'other';
+    const offline = { ...reply(), extra: { astraOffline: true } };
+    room.chat = [reply('继续', true), offline];
+    emit('CHAT_CHANGED');
+    emit('astra_offline_reply', offline);
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
   });
   it.each(['edit', 'swipe', 'replace', 'change', 'stop'])('等待宿主期间 %s 不得借重试换绑目标', async reason => {
     busy = true;
@@ -400,6 +483,141 @@ describe('柏宝绘与星绘并发', () => {
     await tick(600);
     expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
   });
+
+  it.each(['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED'])('宿主补闭合的暂稿由同流 %s 确认终稿，只画一次', async event => {
+    settings().illust!.trackOutfits = true;
+    room.streamingProcessor = { isFinished: false };
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply('白鸽飞过潮湿的街道。*松林*'));
+    emit('GENERATION_ENDED', 2);
+    room.chat[1].mes = '白鸽飞过潮湿的街道。*松林在风中摇晃。*';
+    room.streamingProcessor.isFinished = true;
+    emit(event, 1, 'normal');
+    emit('GENERATION_ENDED', 2);
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(track).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: room.chat[1].mes }), expect.anything());
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    await tick(900);
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it('同楼对象通知早于流标志清理，等待期间仍保留终稿', async () => {
+    room.streamingProcessor = { isFinished: false };
+    start();
+    room.chat[1].mes = '松林在风中摇晃。';
+    emit('MESSAGE_RECEIVED', { messageId: 1 }, 'normal');
+    await tick(270);
+    expect(generate).not.toHaveBeenCalled();
+    room.streamingProcessor.isFinished = true;
+    await tick(600);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+
+  it.each([1, 2])('仅有可见楼号的接收通知，按前面 %i 条系统消息确认同流终稿', async count => {
+    settings().illust!.trackOutfits = true;
+    const system = { ...reply('系统通知'), is_system: true };
+    room.chat.unshift(system);
+    if (count === 2) room.chat.unshift({ ...reply('小字通知'), extra: { isSmallSys: true } });
+    room.streamingProcessor = { isFinished: false, messageId: 1 };
+    emit('GENERATION_STARTED', 'normal');
+    const id = room.chat.push(reply('白鸽飞过潮湿的街道。*松林*')) - 1;
+    emit('GENERATION_ENDED', room.chat.length);
+    room.chat[id].mes = '白鸽飞过潮湿的街道。*松林在风中摇晃。*';
+    room.streamingProcessor.isFinished = true;
+    emit('MESSAGE_RECEIVED', id - count, 'normal');
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(id, { isAutoTrigger: true });
+    emit('MESSAGE_RECEIVED', id, 'normal');
+    await tick(900);
+    expect(track).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: room.chat[id].mes }), expect.anything());
+    expect(generate).toHaveBeenCalledExactlyOnceWith(id, { isAutoTrigger: true });
+  });
+
+  it.each(['history', 'collision', 'rendered', 'edit', 'swipe', 'chat', 'stream'])('有系统消息也不接受 %s 换绑终稿', async reason => {
+    const system = { ...reply('系统通知'), is_system: true };
+    room.chat.unshift(system, reply('过去的回复。'));
+    if (reason === 'collision') room.chat[2] = reply('上一条 AI 回复与可见编号重合。');
+    room.streamingProcessor = { isFinished: false };
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply('白鸽飞过潮湿的街道。*松林*'));
+    emit('GENERATION_ENDED', 4);
+    room.chat[3].mes = '白鸽飞过潮湿的街道。*松林在风中摇晃。*';
+    room.streamingProcessor.isFinished = true;
+    if (reason === 'edit') emit('MESSAGE_EDITED', 3);
+    if (reason === 'swipe') room.chat[3].swipe_id++;
+    if (reason === 'chat') room.chatId = 'other';
+    if (reason === 'stream') room.streamingProcessor = { isFinished: true };
+    emit(reason === 'rendered' ? 'CHARACTER_MESSAGE_RENDERED' : 'MESSAGE_RECEIVED', reason === 'history' ? 1 : 2, 'normal');
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('明确编辑撤销早到的预约，重复通知不能复活，真正的新续写仍能画', async () => {
+    room.streamingProcessor = { isFinished: false };
+    start();
+    room.chat[1].mes += '手动追加';
+    emit('MESSAGE_EDITED', 1);
+    room.streamingProcessor.isFinished = true;
+    await tick(900);
+    emit('GENERATION_ENDED', 2);
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+    room.streamingProcessor = null;
+    emit('GENERATION_STARTED', 'continue');
+    room.chat[1].mes += '新的续写。';
+    emit('MESSAGE_RECEIVED', 1, 'continue');
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+
+  it('其他楼编辑和本楼纯图片编辑不取消预约', async () => {
+    room.streamingProcessor = { isFinished: false };
+    start();
+    emit('MESSAGE_EDITED', 0);
+    room.chat[1].mes += '\n' + prop;
+    emit('MESSAGE_EDITED', 1);
+    room.streamingProcessor.isFinished = true;
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+
+  it('删除待画楼后，旧流的完成通知不能给重建的同号楼配图', async () => {
+    room.streamingProcessor = { isFinished: false };
+    start();
+    room.chat.pop();
+    emit('MESSAGE_DELETED', 1);
+    room.chat.push(reply());
+    room.streamingProcessor.isFinished = true;
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it.each(['chat', 'character', 'swipe', 'replace', 'stream', 'stop', 'pause', 'ended', 'raw', 'history'])(
+    '非前缀终稿不能借 %s 换绑或跳过校验', async reason => {
+      room.streamingProcessor = { isFinished: false };
+      start();
+      room.chat[1].mes = '大海在黑夜中泛起微光。';
+      room.streamingProcessor.isFinished = true;
+      if (reason === 'chat') room.chatId = 'another room';
+      if (reason === 'character') room.characterId++;
+      if (reason === 'swipe') room.chat[1].swipe_id++;
+      if (reason === 'replace') room.chat[1] = reply(room.chat[1].mes);
+      if (reason === 'stream') room.streamingProcessor = { isFinished: true };
+      if (reason === 'stop') room.streamingProcessor.isStopped = true;
+      if (reason === 'pause') settings().illust!.autoGeneratePaused = true;
+      if (reason !== 'ended') emit('MESSAGE_RECEIVED', reason === 'history' ? 0 : 1, reason === 'raw' ? 'raw' : 'normal');
+      emit('GENERATION_ENDED', 2);
+      await tick(900);
+      expect(generate).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('并发配图的楼层边界', () => {
