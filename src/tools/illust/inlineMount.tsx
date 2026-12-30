@@ -1945,6 +1945,9 @@ export function installIllustChatIntegration(): void {
     target: ReturnType<typeof captureIllustrationTarget>;
     stream: { isFinished: boolean; isStopped?: boolean } | null;
     cancelled: boolean;
+    // Luker releases the send button before its final message listeners run.
+    // The completed stream is not yet proof that the host has finished the reply.
+    finalization?: { received: boolean; resume: () => void };
   } | null = null;
   const streamStopped = (sp: Any) => sp?.isStopped || sp?.abortController?.signal.aborted;
   let previousStoppedStream: object | null = null;
@@ -2213,15 +2216,31 @@ export function installIllustChatIntegration(): void {
       return;
     }
     if (pendingAuto?.target.floor === id) {
-      const { target, stream, cancelled } = pendingAuto;
+      const { target, stream, cancelled, finalization } = pendingAuto;
       // 暂稿可能被宿主补过 Markdown 闭合符。仅同流的最终消息通知能确认非前缀终稿。
       if (cancelled || source === 'ended' || !stream || streamStopped(stream) ||
           (sp ? sp !== stream : !stream.isFinished)) return;
       const rawId = autoIllustMessageId(rawMesId);
       const confirmed = source === 'received' ? matchesReplyFloor(liveChat, id, rawId) : rawId === id;
       if (confirmed && stillOnIllustrationTarget(liveCtx, { ...target, text: m.mes })) {
-        target.text = m.mes;
-        if (stream.isFinished) pendingAuto.stream = null;
+        if (finalization) {
+          // Luker awaits all MESSAGE_RECEIVED listeners (including reasoning
+          // extraction) before CHARACTER_MESSAGE_RENDERED. A re-render alone
+          // is not an acknowledgment of this reply, even at the same floor.
+          if (source === 'received') {
+            finalization.received = true;
+            target.text = m.mes;
+            return;
+          }
+          if (!finalization.received) return;
+          target.text = m.mes;
+          pendingAuto.stream = null;
+          pendingAuto.finalization = undefined;
+          finalization.resume();
+        } else {
+          target.text = m.mes;
+          if (stream.isFinished) pendingAuto.stream = null;
+        }
       }
       return;
     }
@@ -2229,7 +2248,14 @@ export function installIllustChatIntegration(): void {
     if (isStillStreaming && source !== 'ended') return;
     const target = captureIllustrationTarget(liveCtx, id);
     const session = activeAutoSession;
-    const pending = { target, stream: isStillStreaming && session ? sp : null, cancelled: false };
+    // Luker captures GENERATION_ENDED from hideStopButton after stream.generate()
+    // set isFinished, but before onFinishStreaming emits the final floor events.
+    // Retain that stream identity instead of treating its provisional text as final.
+    const awaitLukerFinal = Boolean((globalThis as Any).Luker && et.MESSAGE_RECEIVED && et.CHARACTER_MESSAGE_RENDERED &&
+      session && sp?.isFinished);
+    const pending: NonNullable<typeof pendingAuto> = {
+      target, stream: session && (isStillStreaming || awaitLukerFinal) ? sp : null, cancelled: false,
+    };
     pendingAuto = pending;
 
     // 多个完成通知共用同一份目标快照。延迟重试不能换绑新消息、其他会话或用户编辑过的正文。
@@ -2350,7 +2376,11 @@ export function installIllustChatIntegration(): void {
         }
       })();
     };
-    setTimeout(() => attempt(), 260);
+    if (awaitLukerFinal) {
+      // No wait timer or polling while host finalization is outstanding. The
+      // authoritative events resume the existing deduped dispatch exactly once.
+      pending.finalization = { received: source === 'received', resume: () => setTimeout(() => attempt(), 260) };
+    } else setTimeout(() => attempt(), 260);
   }
 
   es?.on('astra_offline_reply', (message: Any) => {
