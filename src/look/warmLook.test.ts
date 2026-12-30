@@ -73,9 +73,9 @@ it('keeps text on all solid accent fills readable, including third-party accent 
   expect(onAccent('rgb(219, 183, 224)')).toBe('#000000');
 });
 
-it('keeps mobile ink pairs and the third night independent of desktop and paper presets', () => {
-  compactLayout.value = true;
-  try {
+it('exposes the warm-black night look on both desktop and mobile while keeping legacy 12-slot LOOKS stable', () => {
+  for (const compact of [false, true]) {
+    compactLayout.value = compact;
     const choices = builtInLooks();
     expect(choices).toHaveLength(13);
     expect(choices.slice(10).map(l => l.id)).toEqual(['dark','twilight','warmblack']);
@@ -83,7 +83,7 @@ it('keeps mobile ink pairs and the third night independent of desktop and paper 
     const night = choices[12];
     expect(night.preview.canvas).toBe('#181716');
     for (const ink of Object.values(night.ink!)) expect(contrast(ink,night.preview.canvas)).toBeGreaterThanOrEqual(4.5);
-  } finally { compactLayout.value = false; }
-  expect(builtInLooks()).toBe(LOOKS);
+  }
+  compactLayout.value = false;
   expect(LOOKS).toHaveLength(12);
 });

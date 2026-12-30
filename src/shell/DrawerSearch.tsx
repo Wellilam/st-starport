@@ -140,7 +140,7 @@ async function jump(hit: Hit, valid: () => boolean): Promise<boolean> {
     if (hit.shortcut) {
       const { executeShortcutAction } = await import('./SheetBody');
       if (!valid()) return false;
-      openGlobal();
+      if (hit.shortcut !== 'notebook:theater') openGlobal();
       executeShortcutAction(hit.shortcut);
     } else if (hit.tab) openGlobal(hit.tab);
   } else {

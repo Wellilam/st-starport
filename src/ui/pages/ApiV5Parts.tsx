@@ -42,10 +42,11 @@ export function ApiDialog({ title, children, footer, onClose, busy = false, head
 }
 
 /** Keep the editor mounted while browsing long source and model lists. */
-export function ApiChoiceField({ title, options, value, placeholder, onPick, filter }: {
+export function ApiChoiceField({ title, options, value, placeholder, onPick, filter, searchable }: {
   filter?: boolean;
+  searchable?: boolean;
   title: string;
-  options: readonly { value: string; label: string }[];
+  options: readonly { value: string; label: string; searchText?: string }[];
   value: string;
   placeholder?: string;
   onPick: (value: string) => void;
@@ -59,9 +60,10 @@ export function ApiChoiceField({ title, options, value, placeholder, onPick, fil
     setQuery('');
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
   };
-  const terms = query.trim().normalize('NFKC').toLowerCase().split(/\s+/);
+  const terms = query.trim().normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean);
   const results = open ? options.filter(o => {
-    const text = (o.label + ' ' + o.value).normalize('NFKC').toLowerCase();
+    if (!terms.length) return true;
+    const text = (o.label + ' ' + (o.searchText ?? o.value)).normalize('NFKC').toLowerCase();
     return terms.every(q => text.includes(q));
   }) : [];
   return <>
@@ -70,7 +72,7 @@ export function ApiChoiceField({ title, options, value, placeholder, onPick, fil
       <span>{selected?.label || placeholder || value}</span><span aria-hidden="true">›</span>
     </button>
     {open && <ApiDialog title={title} onClose={close}>
-      {options.length > 5 && <ApiSearch value={query} onChange={setQuery} placeholder={'搜索' + title}/>}
+      {(searchable || options.length > 5) && <ApiSearch value={query} onChange={setQuery} placeholder={'搜索' + title}/>}
       <div data-stn-part="options" class="mem-api-results">
         {results.map(o => <button data-stn-part="option" key={o.value} class="mem-api-choice" type="button" aria-pressed={o.value === value}
           onClick={() => { if (o.value !== value) onPick(o.value); close(); }}>

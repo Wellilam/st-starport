@@ -830,6 +830,8 @@ export interface StnSettings {
   memoGroups?: string[];
   /** 手账 · 划线金句摘录本（键：quote id） */
   quoteMarks: Record<string, QuoteMarkItem>;
+  /** 手账 · 小剧场生成器配置与题库 */
+  theater?: Partial<import('../core/theater').TheaterConfig>;
   /** NovelAI Vibe 氛围参考库（键：vibe id；编码正文存 `/user/files/` 或本地 IndexedDB） */
   vibes: Record<string, VibeItem>;
   vibeGroupPrefs?: {names: string[]; pinned: string[]; recent: string[]};

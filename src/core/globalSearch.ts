@@ -67,6 +67,7 @@ export type ShortcutActionId =
   | 'settings:thinking'
   | 'settings:menus'
   | 'backup:main'
+  | 'notebook:theater'
   | 'notebook:main';
 
 export interface FeatureShortcutDef {
@@ -143,7 +144,15 @@ export const FEATURE_SHORTCUTS: readonly FeatureShortcutDef[] = [
   { id: 'settings:thinking', title: 'Gemini 思考调节', parent: '常规设置', desc: '查看快速上手教程，调低主聊天思考档位、保护正文篇幅', icon: 'fa-sliders', keywords: 'Puppy-ThinkLess poppy thinkless 思考预算 篇幅保护 首字时间' },
   { id: 'settings:formatting', title: '高级格式化设置', parent: '常规设置', desc: '酒馆原生面板、上下文模板、指令模板和系统提示词', icon: 'fa-user-cog', keywords: '格式化 用户设置 常规设置 原版面板 回车' },
   { id: 'backup:main', title: '导出导入与世界书备份', parent: '备份', desc: '跨设备导出导入星港设置与查看世界书自动备份', icon: 'fa-box-archive', keywords: '备份 导出 导入 恢复 换设备 同步 世界书备份' },
-  { id: 'notebook:main', title: '手账小剧场与金句摘录', parent: '手账', desc: '管理常用指令备忘录与聊天划线金句', icon: 'fa-book-open', keywords: '手账 小剧场 备忘 金句 摘录 指令' },
+  {
+    id: 'notebook:theater',
+    title: '小剧场生成器',
+    parent: '输入与快捷回复 · 小剧场',
+    desc: '打开小剧场生成器；平时也可点聊天输入框旁「快捷回复」或楼层 ⋯ 里的面具图标进入',
+    icon: 'fa-masks-theater',
+    keywords: '小剧场 小剧场生成器 番外 盲盒 快捷回复 输入栏 题库 小剧场生成 theater',
+  },
+  { id: 'notebook:main', title: '手账备忘与金句摘录', parent: '手账', desc: '管理常用指令备忘录与聊天划线金句', icon: 'fa-book-open', keywords: '手账 备忘 金句 摘录 指令 小剧场备忘' },
 ];
 
 export interface GlobalSearchResult {

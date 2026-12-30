@@ -1657,7 +1657,8 @@ function syncSingleMessageDom(mesEl: Element, c: ReturnType<typeof ctx>, cfg: Re
     return;
   }
 
-  const floorButtons = cfg.enabled && chatToolEnabled('illust');
+  // 顶栏手动生图（🎨）与楼层 ⋯ 番外盲盒（🎁）均为主动触发入口，关闭三栏进入原生界面时同样保留。
+  const floorButtons = cfg.enabled && chatToolEnabled('illust', true);
   ensureMesButton(mesEl, mesId, floorButtons);
   ensureMesExtraButton(mesEl, mesId, Boolean(floorButtons && !message.is_user && cfg.bonus?.showFloorBtn !== false), 'bonus');
 
@@ -1871,7 +1872,7 @@ export function installIllustChatIntegration(): void {
     if (hasPictures) scheduleReconciliation(700);
   }
   function updateAvailability() {
-    const enabled = chatToolEnabled('illust') || selectionToolEnabled('illust');
+    const enabled = chatToolEnabled('illust', true) || selectionToolEnabled('illust');
     if (chatArtEnabled === enabled) return;
     chatArtEnabled = enabled;
     if (enabled) { protectGallery(); syncAllChatIllustrationsSoon(); return; }

@@ -2355,6 +2355,7 @@ function spliceDirectorIntoPresetChat(
   wiEndMarker: string,
   tailMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   taskReminder = PRESET_DIRECTOR_REMINDER,
+  buildTailMessages?: (presetRenderedText: string) => Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
 ): boolean {
   if (!eventData || typeof eventData !== 'object') return false;
   const rec = eventData as { chat?: unknown; dryRun?: unknown };
@@ -2420,9 +2421,13 @@ function spliceDirectorIntoPresetChat(
     ];
   }
 
+  const resolvedTail = buildTailMessages
+    ? buildTailMessages([...beforeSlot, ...finalAfter].map((m) => textOfChoiceField(m?.content)).join('\n'))
+    : tailMessages;
+
   const nextChat: Array<Record<string, unknown>> = [
     ...beforeSlot,
-    ...tailMessages.map((m) => ({ role: m.role, content: m.content })),
+    ...resolvedTail.map((m) => ({ role: m.role, content: m.content })),
     ...finalAfter,
   ];
   if (nextChat.length > 0) {
@@ -2440,6 +2445,7 @@ function buildNativeActivePresetMessagesFallback(
   c: Any,
   tailMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   taskReminder = PRESET_DIRECTOR_REMINDER,
+  buildTailMessages?: (presetRenderedText: string) => Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
 ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
   const oai = c?.chatCompletionSettings;
   const prompts: Any[] = Array.isArray(oai?.prompts) ? oai.prompts : [];
@@ -2479,9 +2485,12 @@ function buildNativeActivePresetMessagesFallback(
     else before.push({ role, content: text });
   }
   if (!before.length && !after.length) return tailMessages;
+  const resolvedTail = buildTailMessages
+    ? buildTailMessages([...before, ...after].map((m) => m.content).join('\n'))
+    : tailMessages;
   return [
     ...before,
-    ...tailMessages,
+    ...resolvedTail,
     ...after,
     ...(after.length ? [{ role: 'user' as const, content: taskReminder }] : []),
   ];
@@ -2496,6 +2505,10 @@ function buildNativeActivePresetMessagesFallback(
 export async function requestChatViaStPreset(opts: {
   requireCompletePlan?: boolean;
   directorMaxTokens?: number;
+  /** 保留所选酒馆预设自身的温度与采样参数，不用 customChannel.temperature 覆盖 */
+  preservePresetSampling?: boolean;
+  /** 仅借用酒馆预设提示词，剥离预设自带的 top_p/penalties 等采样参数，避免与调用方温度冲突 */
+  stripPresetSampling?: boolean;
   presetMode: 'current-preset' | 'named-preset';
   signal?: AbortSignal;
   presetName?: string;
@@ -2505,6 +2518,8 @@ export async function requestChatViaStPreset(opts: {
   presetTaskReminder?: string;
   lastUserMacroOverride?: string;
   transportBridgeNote?: string;
+  /** 可选：根据预设实际渲染后的前后文重新构建插进 chatHistory 槽位的消息（如自动去重已含角色/世界书） */
+  buildTailMessagesForPreset?: (presetRenderedText: string) => Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   onStreamText?: (partialContent: string) => void;
   /** 星港内部请求审计，会记录阶段和路由摘要，不记录请求/回复正文。 */
   auditSession?: RequestAuditSession;
@@ -2566,7 +2581,9 @@ export async function requestChatViaStPreset(opts: {
         customApi.secret_id = opts.customChannel.customSecretId;
       }
       customApi.model = opts.customChannel.model.trim() || 'gpt-4o-mini';
-      customApi.temperature = opts.customChannel.temperature ?? 1.0;
+      if (!opts.preservePresetSampling) {
+        customApi.temperature = opts.customChannel.temperature ?? 1.0;
+      }
       // 统一走 custom 源透传，避免 Luker 对非官方 OpenAI 模型（如 gemini / claude 反代）+ tools 触发白名单拦截
       customApi.source = 'custom';
       const mergedBody: Record<string, unknown> = {
@@ -2619,14 +2636,14 @@ export async function requestChatViaStPreset(opts: {
     let spliced = false;
 
     const onPromptReady = (ev: unknown) => {
-      if (spliceDirectorIntoPresetChat(ev, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder)) {
+      if (spliceDirectorIntoPresetChat(ev, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder, opts.buildTailMessagesForPreset)) {
         spliced = true;
         restoreGuards();
       }
     };
     const onAfterData = (ev: Any) => {
       if (!spliced && Array.isArray(ev?.prompt)) {
-        spliced = spliceDirectorIntoPresetChat({ chat: ev.prompt, dryRun: false }, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder);
+        spliced = spliceDirectorIntoPresetChat({ chat: ev.prompt, dryRun: false }, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder, opts.buildTailMessagesForPreset);
       }
       if (spliced) restoreGuards();
     };
@@ -2656,8 +2673,16 @@ export async function requestChatViaStPreset(opts: {
             apiKey: ch.apiKey.trim() || undefined, secretId: ch.apiKey.trim() ? undefined : ch.customSecretId,
             headers: ch.customHeaders,
             payload: {
-              model: customApi.model, temperature: customApi.temperature, max_tokens: p.max_tokens,
-              top_p: p.top_p, frequency_penalty: p.frequency_penalty, presence_penalty: p.presence_penalty,
+              model: customApi.model,
+              temperature: opts.preservePresetSampling ? p.temperature : customApi.temperature,
+              max_tokens: p.max_tokens,
+              ...(opts.stripPresetSampling
+                ? {}
+                : {
+                    top_p: p.top_p,
+                    frequency_penalty: p.frequency_penalty,
+                    presence_penalty: p.presence_penalty,
+                  }),
               stop: p.stop, seed: p.seed, tools: p.tools, tool_choice: p.tool_choice, response_format: p.response_format,
               reasoning_effort: ch.reasoningEffort || undefined, ...ch.customBody,
               ...(opts.directorMaxTokens ? { max_tokens: opts.directorMaxTokens } : {}), messages: p.messages, stream: shouldStream,
@@ -2676,6 +2701,17 @@ export async function requestChatViaStPreset(opts: {
           const extraHdrs = opts.customChannel.customHeaders ?? {};
           payload.custom_include_headers = Object.keys(extraHdrs).length > 0 ? JSON.stringify(extraHdrs) : '';
         }
+      }
+
+      if (opts.stripPresetSampling) {
+        delete payload.top_p;
+        delete payload.top_k;
+        delete payload.top_a;
+        delete payload.min_p;
+        delete payload.typical_p;
+        delete payload.frequency_penalty;
+        delete payload.presence_penalty;
+        delete payload.repetition_penalty;
       }
 
       const activeModelForCap = String(payload.model ?? opts.customChannel?.model ?? '');
@@ -2788,7 +2824,7 @@ export async function requestChatViaStPreset(opts: {
 
   const activeTaskReminder = opts.presetTaskReminder ?? PRESET_DIRECTOR_REMINDER;
   // 无酒馆助手时的原生当前预设兜底：读取 chatCompletionSettings.prompts 前后置词条包裹发送，并同步叠加 ToolCall / Tail
-  const wrapped = buildNativeActivePresetMessagesFallback(c, tailMessages, activeTaskReminder);
+  const wrapped = buildNativeActivePresetMessagesFallback(c, tailMessages, activeTaskReminder, opts.buildTailMessagesForPreset);
   // generateRaw accepts messages only. Keep the task in those messages,
   // not in a discarded tool description. Standalone tails still work.
   const hasGuide = wrapped.some(isToolGuide);

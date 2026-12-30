@@ -33,9 +33,11 @@ function controls(s) {
   if (s.startsWith(':is(.mes_text, .TH-streaming)') && s.includes('custom-stn-think')) return s;
   if (s.startsWith('#toast-container .stn-up-') || s.startsWith('#chat .mes .mes_text .stm-para-')) return s;
   if (/^body:not\(\.stn-shell\) \.stm-(?:multisel-bar|voice-player)/.test(s)) return s;
+  if (/^body:not\(\.stn-shell\) #chat \.mes \.mes_buttons/.test(s)) return s;
   if (s.startsWith('#stn-theme-undo-stack') || s.startsWith('.stn-theme-undo-')) return s;
-  if (/^\.stm-(?:voice-player|tts-mes-btn|para-|subapi-|sel-|multisel-|text-btn|rsp-scope-seg|search-box|search-clear)/.test(s)) return s;
-  if (/^\.stn-(?:titlebar|dialog-bar|dialog-actions|menu\b|spin\b|think-spin|task-progress|action-feedback|card-section|field\b|check-text|check-row)/.test(s)) return s;
+  if (/^\.stm-(?:voice-player|tts-mes-btn|para-|subapi-|sel-|multisel-|text-btn|rsp-scope-seg|search-box|search-clear|nb-empty\b|nb-subtabs\b|sub-pills\b|chip-btn\b|group-)/.test(s)) return s;
+  if (/^\.stm-notebook(?:\s+\.stm-nb-subtabs\b|$)/.test(s)) return s;
+  if (/^\.stn-(?:titlebar|dialog-bar|dialog-actions|menu\b|spin\b|think-spin|task-progress|action-feedback|card-section|field\b|check-text|check-row|row-between\b|pre\b|tab-strip\b)/.test(s)) return s;
   if (s === '.stn-scope' || s.startsWith('input.stn-cb') || s.startsWith('.stn-scope input:not(')) return s;
   if (s === ':is(.stn-panel, .stn-scope)') return '.stn-scope';
   if (s.startsWith('.stn-more') || s === '.stn-asheet-wrap') return s;
@@ -81,7 +83,7 @@ export function nativeEntryCss() {
     if (s.includes('body.stn-ink-') && s.endsWith('.stn-scope)')) return s;
   });
   append('ui/illust.css', artwork, [/^stm-(pulse|rail-unfurl|bbx-)/]);
-  append('ui/starmem.css', s => /stm-mem-mes-omit|stn-classic-summary|stn-sjc-clock/.test(s) && s);
+  append('ui/starmem.css', s => /stm-mem-mes-omit|stn-classic-summary|stn-sjc-clock|mem-api-choice|mem-api-results/.test(s) && s);
   append('ui/navigationRefresh.css', s => s.startsWith('.stm-rsp-scope-seg') && s);
   append('ui/studioMobile.css', s => (s.includes('.stm-sel-illust-') || s === '.stn-scope button.stm-subapi-select') && s);
   // Keep command sizing local. The full sheet declares the cap on the host body.
@@ -101,7 +103,7 @@ export function nativeEntryCss() {
     s.includes('.stm-pw-modal-card') || s === 'body:not(.stn-shell) .stm-pw-modal-backdrop') && s);
   append('ui/versionCompare.css', s => s);
   append('ui/illustMobileSheet.css', s => s);
-  append('ui/pages/AppearanceFold.css', s => /^(?:details\.stm-appearance-fold|\.stm-(?:appearance-|fold-actions))/.test(s) && s);
+  append('ui/pages/AppearanceFold.css', s => /^(?:details\.stm-appearance-fold|\.stm-(?:appearance-|fold-actions)|\.stn-ink-editor)/.test(s) && s);
   append('ui/pages/pluginDetail.css', s => s === '#stm_settings .stm-plugin-short' && s);
   append('tools/composer.css', s => s);
   append('tools/perf.css', s => s);

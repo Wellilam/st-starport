@@ -1,11 +1,26 @@
 export type KeyItem = { label: string; before: string; after: string; newline?: boolean; hidden?: boolean; shortcut?: string; custom?: boolean };
+export type ComposerTab = '快捷回复' | '小剧场' | '输入助手' | '设置';
 export type ComposerPrefs = {
   configured?: boolean;
   side?: 'left' | 'right';
   showReplyBar?: boolean;
+  showTheaterTab?: boolean;
+  lastTab?: ComposerTab;
   enabled: boolean; doubleCtrl: boolean; closeAfter: boolean; favorites: string[];
   keys: KeyItem[]; desktop: boolean; mobile: boolean; hiddenGroups: string[]; order: string[];
 };
+export function resolveComposerInitialTab(
+  prefs: Pick<ComposerPrefs, 'showTheaterTab' | 'lastTab'>,
+  requested?: ComposerTab,
+): ComposerTab {
+  const showTheater = prefs.showTheaterTab !== false;
+  const valid: ComposerTab[] = showTheater
+    ? ['快捷回复', '小剧场', '输入助手', '设置']
+    : ['快捷回复', '输入助手', '设置'];
+  if (requested && valid.includes(requested)) return requested;
+  if (prefs.lastTab && valid.includes(prefs.lastTab)) return prefs.lastTab;
+  return '快捷回复';
+}
 export function defaultComposer(): ComposerPrefs {
   return {
     enabled: true, doubleCtrl: false, closeAfter: true, favorites: [], desktop: false, mobile: false,

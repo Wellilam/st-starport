@@ -1491,7 +1491,7 @@ export function LazyFolderList({
 
       {kind === 'theme' && allNames.length > 0 ? (
         <div ref={themeRow} class="stm-theme-search-row">
-          <ImeSearchInput value={query} onSearch={setQuery} placeholder="搜索主题名或作者…" />
+          <ImeSearchInput compact value={query} onSearch={setQuery} placeholder="搜索主题名或作者…" />
           <ThemeOrderMenu order={themeOrder} choose={chooseThemeOrder} unknown={allNames.length - (themeTimes?.size ?? 0)} />
         </div>
       ) : allNames.length > 3 && (

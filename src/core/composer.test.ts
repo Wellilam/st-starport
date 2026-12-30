@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { collectReplies, defaultComposer, insertion } from './composer';
+import { collectReplies, defaultComposer, insertion, resolveComposerInitialTab } from './composer';
 
 describe('输入与快捷回复', () => {
   const keys = defaultComposer().keys;
@@ -51,5 +51,13 @@ describe('输入与快捷回复', () => {
     expect(emit).toHaveBeenCalledWith('b');
     collectReplies(host, emit)[2].run();
     expect(host.xbqte).toHaveBeenCalledWith('整理');
+  });
+
+  it('记住上次停留分页并按小剧场开关过滤有效分页', () => {
+    expect(resolveComposerInitialTab({ lastTab: '小剧场' })).toBe('小剧场');
+    expect(resolveComposerInitialTab({ showTheaterTab: false, lastTab: '小剧场' })).toBe('快捷回复');
+    expect(resolveComposerInitialTab({ showTheaterTab: true, lastTab: '输入助手' })).toBe('输入助手');
+    expect(resolveComposerInitialTab({ showTheaterTab: true, lastTab: '小剧场' }, '快捷回复')).toBe('快捷回复');
+    expect(resolveComposerInitialTab({ showTheaterTab: false, lastTab: '快捷回复' }, '小剧场')).toBe('快捷回复');
   });
 });

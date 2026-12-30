@@ -200,6 +200,11 @@ export function executeShortcutAction(id: ShortcutActionId): void {
       setGlobalTab('backup');
       return;
     case 'notebook':
+      if (sub === 'theater') {
+        closeSheet();
+        void import('../tools/composer').then((m) => m.openComposer('小剧场'));
+        return;
+      }
       recordRecentModule('notebook');
       setGlobalTab('notebook');
       return;

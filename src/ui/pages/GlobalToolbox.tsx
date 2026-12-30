@@ -167,7 +167,7 @@ import {
 } from '../../tools/ecosystem';
 import { CompanionTakeoverBanner, EmbeddedStitcherView, EmbeddedWardrobeView } from '../EmbeddedWorkbenches';
 import { mesLayoutOn, setMesLayout } from '../../shell/mesActions';
-import { compact, shellOn } from '../../shell/Shell';
+import { compact, setShellEnabled, shellOn } from '../../shell/Shell';
 import { PresetScriptsSection, ScriptsPage } from './ScriptsPage';
 import { PersonaWeaverPage } from './PersonaWeaverPage';
 import { LazyErrorFallback, useLazyState, ViewErrorBoundary } from '../LazyMount';
@@ -1824,7 +1824,8 @@ function LooksPage() {
   const bindings = useMemo(() => getPrunedThemeBindMap(), [themeBindTick.value, thTick.value]);
   const savedProfiles = allLookProfiles();
   const cur = currentStTheme();
-  const builtIn = lookOn.value;
+  const inShell = shellOn.value;
+  const builtIn = inShell && lookOn.value;
   const back = GLOBAL_TAB_LABELS.looks;
   const curLook = builtInLooks().find((l) => l.id === lookId.value) ?? LOOKS[0];
   const [exportOnly, setExportOnly] = useState(false);
@@ -1960,16 +1961,36 @@ function LooksPage() {
         <h3 class="stm-lib-card-title">{paperPalette.value ? paperPalette.value + '配色' : '主题配色'}</h3>
         <button type="button" class="stm-rsp-link-btn" onClick={()=>setShopOpen(true)}><i class="fa-solid fa-store" /> 主题商店{hasShopUpdate&&<span class="stm-shop-dot" role="img" aria-label="有更新"/>} ›</button>
       </div>
-      {currentMigration() && <div class="stm-legacy-notice">
-        <small role="status">旧版主题缺少字体和插画。可以直接更新，或手动导入新版。</small>
-        <button type="button" class="stn-btn stn-btn-small" data-stn-action="secondary"
-          onClick={() => { requestedMigration.value = currentMigration(); }}>查看升级提示</button>
-      </div>}
-      <BuiltInLooksPicker />
-      <InkGallery paper={paperReading.value} library/>
-      {paperPalette.value && <CheckRow label="流畅模式"
-        detail="减少阴影和动效，仅在本机生效。"
-        checked={quietPaper.value} onChange={on => changePaperPalette(document.documentElement, paperTone.value, on)} />}
+      {inShell ? (
+        <>
+          {currentMigration() && <div class="stm-legacy-notice">
+            <small role="status">旧版主题缺少字体和插画。可以直接更新，或手动导入新版。</small>
+            <button type="button" class="stn-btn stn-btn-small" data-stn-action="secondary"
+              onClick={() => { requestedMigration.value = currentMigration(); }}>查看升级提示</button>
+          </div>}
+          <BuiltInLooksPicker />
+          <InkGallery paper={paperReading.value} library/>
+          {paperPalette.value && <CheckRow label="流畅模式"
+            detail="减少阴影和动效，仅在本机生效。"
+            checked={quietPaper.value} onChange={on => changePaperPalette(document.documentElement, paperTone.value, on)} />}
+        </>
+      ) : (
+        <>
+          <small class="stn-muted" role="status">
+            原生界面下可在下方正常切换、删除、导出和备份第三方主题；内置配色、纸张主题与大头像需开启三栏界面。
+          </small>
+          <div class="stn-row-between">
+            <small class="stn-muted">当前：原生界面</small>
+            <button
+              type="button"
+              class="stm-rsp-link-btn"
+              onClick={() => setShellEnabled(true, '星港常规设置')}
+            >
+              开启三栏界面 ›
+            </button>
+          </div>
+        </>
+      )}
     </section>
   );
 
@@ -2119,7 +2140,21 @@ function LooksPage() {
       )}
 
       {/* 2. 样式调整（4 子页签：调色 / 字体排版 / 材质效果 / 背景与换图） */}
-      {!org && topTab === 'style' && (
+      {!org && topTab === 'style' && (!inShell ? (
+        <Empty>
+          <p>开启三栏界面后可使用星港调色、字体排版与材质实验室；已保存的设置会自动恢复。第三方主题管理与删除请在「主题库」直接操作。</p>
+          <div class="stn-empty-actions">
+            <button
+              type="button"
+              data-stn-action="secondary"
+              class="stn-btn stn-btn-small"
+              onClick={() => setShellEnabled(true, '星港常规设置')}
+            >
+              开启三栏界面
+            </button>
+          </div>
+        </Empty>
+      ) : (
         <div class="stm-looks-subpage">
           <div data-stn-frame="none" class="stm-rsp-filter-row stm-looks-segments">
             <TabStrip class="stm-rsp-scope-seg" activeClass="on" label="样式调整分类" value={styleTab} onSelect={setStyleTab}
@@ -2147,10 +2182,24 @@ function LooksPage() {
             </div>
           )}
         </div>
-      )}
+      ))}
 
       {/* 3. 布局设置（立绘模式 + 阅读宽度与纯享阅读 + 楼层外观信息） */}
-      {!org && topTab === 'layout' && (
+      {!org && topTab === 'layout' && (!inShell ? (
+        <Empty>
+          <p>开启三栏界面后可调整大头像、正文阅读宽度与楼层信息；已保存的设置会自动恢复。</p>
+          <div class="stn-empty-actions">
+            <button
+              type="button"
+              data-stn-action="secondary"
+              class="stn-btn stn-btn-small"
+              onClick={() => setShellEnabled(true, '星港常规设置')}
+            >
+              开启三栏界面
+            </button>
+          </div>
+        </Empty>
+      ) : (
         <div class="stm-looks-subpage">
           <div data-stn-frame="none" class="stm-rsp-filter-row stm-looks-segments">
             <TabStrip class="stm-rsp-scope-seg" activeClass="on" label="布局设置分类" value={layoutTab} onSelect={setLayoutTab}
@@ -2202,7 +2251,7 @@ function LooksPage() {
           </Section>}
           {layoutTab === '楼层信息' && <FloorMetaDisplayCard />}
         </div>
-      )}
+      ))}
 
       {/* 美化方案抽屉（存为新方案 / 导入 / 应用 / 更新 / 导出 / 删除） */}
       <BottomSheetDrawer open={shopOpen} title="主题商店" onClose={()=>setShopOpen(false)}>
@@ -2391,7 +2440,7 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
     return () => { live = false; };
   }, [row, t]);
   const cur = currentStTheme();
-  const inUse = !lookOn.value && name === cur;
+  const inUse = !(shellOn.value && lookOn.value) && name === cur;
   const [busy, setBusy] = useState(false);
   const previewClose = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => { previewClose.current?.(); previewClose.current = null; }, [name]);
@@ -2473,7 +2522,7 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
             {hasPalMod && <Tag tone="accent">已改色</Tag>}
           </>
         }
-        note={lookOn.value && t ? LOOK_COPY.willTurnOff : undefined}
+        note={shellOn.value && lookOn.value && t ? LOOK_COPY.willTurnOff : undefined}
         primaryAction={t && (<>
           <button type="button" data-stn-action="secondary" class="stn-btn stn-btn-small stm-accent-soft-btn" disabled={busy}
             aria-haspopup="dialog" style={{flex:'1 1 0',minWidth:0,minHeight:36,paddingInline:4,justifyContent:'center',gap:5}}
@@ -3465,7 +3514,7 @@ export function GlobalToolbox() {
   if (t === 'regex') return <RegexPage />;
   if (t === 'scripts') return <ScriptsPage />;
   if (t === 'plugins') return <PluginsPage />;
-  if (t === 'looks') return shellOn.value ? <LooksPage /> : <Empty>开启三栏界面后可使用星港美化和大头像，已保存的设置会自动恢复。</Empty>;
+  if (t === 'looks') return <LooksPage />;
   if (t === 'settings') {
     return (
       <GeneralSettingsPage

@@ -1,9 +1,10 @@
 import { moduleEnabled } from '../../tools/modules';
 import type { CurrentPage } from './navigation';
 
-type Route = CurrentPage | 'catalog' | 'bonus' | 'diagnostics' | 'inspect' | 'folders' | 'writer' | 'orbit';
+type Route = CurrentPage | 'catalog' | 'bonus' | 'theater' | 'diagnostics' | 'inspect' | 'folders' | 'writer' | 'orbit';
 export type Task = { label: string; route: Route; keywords?: string; hint?: string };
 export function taskEnabled({ route }: Task): boolean {
+  if (route === 'theater') return moduleEnabled('notebook');
   if (typeof route === 'string') return moduleEnabled(route);
   if (route.id === 'local') return moduleEnabled(route.view.kind);
   if (route.id === 'pick' && route.field === '角色配音') return moduleEnabled('voice');
@@ -71,6 +72,8 @@ export const taskGroups: Group[] = [
     task('小剧场备忘', { id: 'notes' }, '手账 笔记 记录'),
     task('金句摘录', { id: 'quotes' }, '手账 语录'),
     task('备份与导入', { id: 'noteIO' }, '手账 导出 JSON'),
+  ], search: [
+    task('小剧场生成器', 'theater', '小剧场 番外 盲盒 快捷回复 输入栏 题库', '输入栏快捷入口'),
   ] },
   { name: '用量与变量', desc: '花费、上下文、台账、快照', icon: 'fa-layer-group', entries: [
     task('聊天用量', { id: 'usage' }, 'Token 用量明细 费用 花费 上下文 消耗'),
