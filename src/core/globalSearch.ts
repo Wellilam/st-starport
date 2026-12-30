@@ -13,6 +13,7 @@
  */
 import type { GlobalTab } from '../ui/views';
 import { filterModulesByQuery, type ModuleSearchEntry } from './recentModules';
+import { searchKey } from './text';
 
 export type GlobalSearchKind =
   | 'shortcut'
@@ -26,11 +27,18 @@ export type GlobalSearchKind =
   | 'theme';
 
 export type ShortcutActionId =
+  | 'cards:folders'
+  | 'cards:catalog'
+  | 'writer:studio'
+  | 'orbit:feed'
+  | 'composer:main'
   | 'illust:conn'
   | 'illust:styles'
   | 'illust:director'
   | 'illust:roster'
   | 'illust:gallery'
+  | 'illust:bonus'
+  | 'illust:inspect'
   | 'voice:conn'
   | 'voice:voices'
   | 'voice:cast'
@@ -66,6 +74,10 @@ export type ShortcutActionId =
   | 'settings:perf'
   | 'settings:thinking'
   | 'settings:menus'
+  | 'settings:compass'
+  | 'settings:diagnostics'
+  | 'flow:usage'
+  | 'vars:state'
   | 'backup:main'
   | 'notebook:main';
 
@@ -79,12 +91,21 @@ export interface FeatureShortcutDef {
 }
 
 export const FEATURE_SHORTCUTS: readonly FeatureShortcutDef[] = [
+  // 独立工作台与快捷弹窗
+  { id: 'composer:main', title: '输入与快捷回复（输入助手 / QR）', parent: '输入栏', desc: '打开输入框快捷回复、常用符号输入助手、发图与快捷球设置', icon: 'fa-keyboard', keywords: '快捷回复 输入助手 输入与快捷回复 qr 快捷球 发图片 常用符号 composer' },
+  { id: 'cards:folders', title: '角色分类与标签管理', parent: '角色总表', desc: '管理角色卡分类文件夹、批量移入与标签排序', icon: 'fa-folder-tree', keywords: '角色分类 分类管理 文件夹 标签 角色文件夹 folders' },
+  { id: 'cards:catalog', title: '剧情目录与书签（纯享阅读）', parent: '当前对话', desc: '按楼层浏览剧情目录、管理书签与开启纯享阅读', icon: 'fa-bookmark', keywords: '剧情目录 楼层目录 书签 纯享阅读 阅读目录 定位楼层 catalog' },
+  { id: 'writer:studio', title: '星撰写卡台', parent: '星撰', desc: '打开全屏写卡台，AI 补丁改稿、免建档试跑与整卡体检', icon: 'fa-feather-pointed', keywords: '星撰 写卡 写卡台 改卡 制卡 新建卡 孤岛绿灯 体检 writer xingzhuan cardstudio' },
+  { id: 'orbit:feed', title: '星轨（离场动态与知情边界）', parent: '星轨', desc: '查看离场 NPC 幕后活动、世界动态与角色知情范围', icon: 'fa-compass', keywords: '星轨 npc 离场 幕后 活动 世界动态 知情 orbit' },
+
   // 星绘
   { id: 'illust:conn', title: 'NAI / 生图通道与密钥', parent: '星绘', desc: '配置 NovelAI / OpenAI 生图接口、代理与 API 密钥', icon: 'fa-wand-magic-sparkles', keywords: 'nai novelai 生图通道 绘图 画画 接口 密钥 token key 反代 通道' },
   { id: 'illust:styles', title: '画风与画师串 / Vibe', parent: '星绘', desc: '管理画师串、画风预设、正面负面词与 Vibe 氛围参考', icon: 'fa-palette', keywords: '画师串 画风 风格 vibe 氛围 提示词 tag 负面词 配方' },
   { id: 'illust:director', title: '导演模式与剧情分镜', parent: '星绘', desc: '控制自动配图触发、剧情分镜与镜头规则', icon: 'fa-clapperboard', keywords: '导演 分镜 自动配图 剧情生图 镜头 触发' },
   { id: 'illust:roster', title: '角色外貌与锁脸锚点', parent: '星绘', desc: '固定角色外貌特征、常驻服装与 User 锁脸', icon: 'fa-user-check', keywords: '锁脸 外貌 锚点 角色外貌 换装 人设脸 固定长相' },
   { id: 'illust:gallery', title: '插图画廊与相册', parent: '星绘', desc: '浏览、筛选与导出已生成的剧情插图', icon: 'fa-images', keywords: '画廊 相册 插图 历史图片 导出 图片' },
+  { id: 'illust:bonus', title: '番外工坊 / 番外盲盒', parent: '星绘', desc: '抽取与管理番外特典词库，快速生成番外内容', icon: 'fa-gift', keywords: '番外 番外工坊 番外盲盒 特典 词库 盲盒 抽取 bonus' },
+  { id: 'illust:inspect', title: 'NAI 原图解析台', parent: '星绘', desc: '解析 NovelAI 原图隐写元数据、参数与提示词', icon: 'fa-magnifying-glass-chart', keywords: 'nai 原图解析 解析台 隐写 元数据 提取参数 inspect novelai' },
 
   // 星声
   { id: 'voice:conn', title: '语音通道与 TTS 配置', parent: '星声', desc: '连接 TTS 语音合成服务与配音接口', icon: 'fa-microphone-lines', keywords: 'tts 语音 接口 配音通道 朗读api sovits minimax fish' },
@@ -137,11 +158,15 @@ export const FEATURE_SHORTCUTS: readonly FeatureShortcutDef[] = [
   // 扩展
   { id: 'plugins:manage', title: '扩展设置、查重与更新', parent: '扩展', desc: '点击扩展名称查看设置，支持分类、查重、更新和 Git 安装', icon: 'fa-puzzle-piece', keywords: '扩展 插件 插件设置 扩展功能 第三方扩展面板 查重 冲突 更新插件 安装插件 git 卸载' },
 
-  // 常规设置 / 备份 / 手账
+  // 常规设置 / 当前对话数据 / 备份 / 手账
   { id: 'settings:menus', title: '菜单管理', parent: '常规设置', desc: '整理左下菜单、魔法棒、扩展设置、原版顶栏和预设参数', icon: 'fa-list', keywords: '菜单精简器 界面与布局 更多 常用 置顶 拖动 排序 分组 折叠 隐藏 恢复默认 单栏 双栏' },
+  { id: 'settings:compass', title: '悬浮罗盘设置', parent: '常规设置', desc: '开关边缘吸附的悬浮快捷罗盘，自定义图标与排序', icon: 'fa-compass', keywords: '悬浮罗盘 快捷罗盘 悬浮球 罗盘 快捷入口 compass' },
   { id: 'settings:perf', title: '性能防卡、删楼防跳与快捷发图', parent: '常规设置', desc: '原版界面性能优化、首次加载楼层数、流式限帧、屏外楼层按需渲染、删楼锁定、发图压图与思维链折叠', icon: 'fa-bolt', keywords: '防卡 性能 加速 卡顿 楼层窗口 限帧 FPS 原版 思维链 折叠 think 删楼 锁定 识图 压缩图片 413 快捷发图 图标 图片按钮 发送键' },
   { id: 'settings:thinking', title: 'Gemini 思考调节', parent: '常规设置', desc: '查看快速上手教程，调低主聊天思考档位、保护正文篇幅', icon: 'fa-sliders', keywords: 'Puppy-ThinkLess poppy thinkless 思考预算 篇幅保护 首字时间' },
   { id: 'settings:formatting', title: '高级格式化设置', parent: '常规设置', desc: '酒馆原生面板、上下文模板、指令模板和系统提示词', icon: 'fa-user-cog', keywords: '格式化 用户设置 常规设置 原版面板 回车' },
+  { id: 'settings:diagnostics', title: '导出诊断文件', parent: '常规设置', desc: '导出版本、环境与运行日志用于问题排查', icon: 'fa-file-medical', keywords: '导出诊断 诊断文件 日志 排查 报错 diagnostics' },
+  { id: 'flow:usage', title: '聊天用量与花费明细', parent: '当前对话', desc: '查看本存档 Token 消耗、费用、耗时与下一轮输入预览', icon: 'fa-coins', keywords: '聊天用量 用量明细 花费 费用 token 消耗 上下文 预览下一轮 usage flow' },
+  { id: 'vars:state', title: '变量状态与 MVU 快照', parent: '当前对话', desc: '查看当前聊天变量、剧情台账及 MVU 急救回档快照', icon: 'fa-compass-drafting', keywords: '变量状态 剧情台账 变量急救 快照 回档 重算 mvu vars ledger' },
   { id: 'backup:main', title: '导出导入与世界书备份', parent: '备份', desc: '跨设备导出导入星港设置与查看世界书自动备份', icon: 'fa-box-archive', keywords: '备份 导出 导入 恢复 换设备 同步 世界书备份' },
   { id: 'notebook:main', title: '手账小剧场与金句摘录', parent: '手账', desc: '管理常用指令备忘录与聊天划线金句', icon: 'fa-book-open', keywords: '手账 小剧场 备忘 金句 摘录 指令' },
 ];
@@ -189,12 +214,11 @@ const CAPS: Record<GlobalSearchKind, number> = {
   theme: 4,
 };
 
-function rankMatch(text: string, tokens: string[]): number {
-  const lower = text.toLowerCase();
-  if (!tokens.every((t) => lower.includes(t))) return -1;
-  const first = tokens[0] ?? '';
-  if (lower === first) return 3;
-  if (lower.startsWith(first)) return 2;
+function rankMatch(text: string, tokens: string[], joined: string): number {
+  const hay = searchKey(text);
+  if (!tokens.every((t) => hay.includes(t))) return -1;
+  if (hay === joined) return 3;
+  if (hay.startsWith(joined)) return 2;
   return 1;
 }
 
@@ -202,11 +226,12 @@ function pickTop<T>(
   list: readonly T[],
   textOf: (item: T) => string,
   tokens: string[],
+  joined: string,
   cap: number,
 ): T[] {
   const scored: { item: T; score: number }[] = [];
   for (const item of list) {
-    const score = rankMatch(textOf(item), tokens);
+    const score = rankMatch(textOf(item), tokens, joined);
     if (score > 0) scored.push({ item, score });
   }
   scored.sort((a, b) => b.score - a.score);
@@ -217,9 +242,10 @@ export function searchGlobalResources(
   rawQuery: string,
   sources: GlobalSearchSources,
 ): GlobalSearchGroup[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return [];
-  const tokens = q.split(/\s+/).filter(Boolean);
+  const q = rawQuery.trim();
+  const joined = searchKey(q);
+  if (!joined) return [];
+  const tokens = q.split(/\s+/).map(searchKey).filter(Boolean);
   if (!tokens.length) return [];
 
   const groups: GlobalSearchGroup[] = [];
@@ -228,6 +254,7 @@ export function searchGlobalResources(
     FEATURE_SHORTCUTS,
     (s) => `${s.title} ${s.parent} ${s.desc} ${s.keywords}`,
     tokens,
+    joined,
     CAPS.shortcut,
   );
   if (shortcutHits.length) {
@@ -262,7 +289,7 @@ export function searchGlobalResources(
     });
   }
 
-  const cardHits = pickTop(sources.cards, (c) => `${c.name} ${c.avatar}`, tokens, CAPS.card);
+  const cardHits = pickTop(sources.cards, (c) => `${c.name} ${c.avatar}`, tokens, joined, CAPS.card);
   if (cardHits.length) {
     groups.push({
       kind: 'card',
@@ -279,7 +306,7 @@ export function searchGlobalResources(
     });
   }
 
-  const presetHits = pickTop(sources.presets, (p) => p, tokens, CAPS.preset);
+  const presetHits = pickTop(sources.presets, (p) => p, tokens, joined, CAPS.preset);
   if (presetHits.length) {
     groups.push({
       kind: 'preset',
@@ -296,7 +323,7 @@ export function searchGlobalResources(
     });
   }
 
-  const worldHits = pickTop(sources.worlds, (w) => w, tokens, CAPS.world);
+  const worldHits = pickTop(sources.worlds, (w) => w, tokens, joined, CAPS.world);
   if (worldHits.length) {
     groups.push({
       kind: 'world',
@@ -317,6 +344,7 @@ export function searchGlobalResources(
     sources.personas,
     (p) => `${p.name} ${p.title ?? ''}`,
     tokens,
+    joined,
     CAPS.persona,
   );
   if (personaHits.length) {
@@ -335,7 +363,7 @@ export function searchGlobalResources(
     });
   }
 
-  const regexHits = pickTop(sources.regexes, (r) => r.name, tokens, CAPS.regex);
+  const regexHits = pickTop(sources.regexes, (r) => r.name, tokens, joined, CAPS.regex);
   if (regexHits.length) {
     groups.push({
       kind: 'regex',
@@ -352,7 +380,7 @@ export function searchGlobalResources(
     });
   }
 
-  const pluginHits = pickTop(sources.plugins, (p) => `${p.name} ${p.id}`, tokens, CAPS.plugin);
+  const pluginHits = pickTop(sources.plugins, (p) => `${p.name} ${p.id}`, tokens, joined, CAPS.plugin);
   if (pluginHits.length) {
     groups.push({
       kind: 'plugin',
@@ -369,7 +397,7 @@ export function searchGlobalResources(
     });
   }
 
-  const themeHits = pickTop(sources.themes, (t) => t.name, tokens, CAPS.theme);
+  const themeHits = pickTop(sources.themes, (t) => t.name, tokens, joined, CAPS.theme);
   if (themeHits.length) {
     groups.push({
       kind: 'theme',
