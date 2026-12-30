@@ -7,7 +7,7 @@
  * 所以哪个页面后保存都不会丢东西。打开酒馆时也会先用它把 settings.json 里旧了的部分补回来。
  */
 import { mergeStores, sameStore, STORE_SECTIONS, type StoreSection, type StoreSnapshot } from '../core/store';
-import { toBase64Utf8 } from '../tools/diag';
+import { toBase64Utf8 } from '../core/base64';
 import { ctx, onSaveSettings, settings, toast } from './st';
 
 const FILE = 'starmap-tools.json';

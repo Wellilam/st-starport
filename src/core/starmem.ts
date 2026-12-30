@@ -1,6 +1,6 @@
 import { mergeMemorySlots, normalizeModuleLayout, type ModuleLayout, type MemoryLayoutPlan, type PlacementKey, type PlacedMemory } from './starmemPlacement';
 import { stripStarMemDetailsByTitle } from './starmemDetailFilter';
-import { asksForQuote, historyLimit, knowledgeSource, privatePassage, type PriorStory } from './starMemCare';
+import { asksForHistory, asksForQuote, historyLimit, knowledgeSource, privatePassage, type PriorStory } from './starMemCare';
 import {
   asksRelationshipHistory, rejectsRelationshipHistory, relationshipField, relationshipMentions, relationshipNames,
   relationshipPlan, relationshipSource, renderRelationshipHistory,
@@ -11,6 +11,8 @@ import {
 } from './starMemSchedule';
 export { parseIsoDateFromText } from './starMemSchedule';
 import { eventFingerprint, memoryGraph } from './starMemGraph';
+import { acuHeaders, acuText, readAcuChronicles } from './starMemAcu';
+import { isStarMemExcluded } from './starMemExclusions';
 /**
  * 星港 · 星忆（StarMem）核心纯逻辑引擎（零 DOM 依赖，前后端通用）：
  * 1. 五维结构化活档案：实时舞台时空（含自动第几天与相对天数换算）、人物知情防天眼隔离表、
@@ -224,6 +226,8 @@ export interface StarMemCharacterRecord {
 
 export interface StarMemTimelineEvent {
   publicLine?:string;
+  /** 补全旧纪要保留旧事件 ID，用原行指纹识别后续接管，避免手改后新增副本。 */
+  acuSourceId?: string;
   id: string;
   floor: number;
   time: string;
@@ -893,6 +897,8 @@ export function normalizeStarMemArchive(
         .filter((t) => t && typeof t === 'object' && String(t.summary ?? '').trim())
         .map((t, idx) => ({
           id: String(t.id || `tl_${idx}`),
+          ...(typeof t.acuSourceId === 'string' && /^tl_acu_v2_[0-9a-f]{16}$/.test(t.acuSourceId)
+            ? { acuSourceId: t.acuSourceId } : {}),
           floor: Math.max(0, Math.floor(Number(t.floor) || 0)),
           time: String(t.time ?? '').trim(),
           location: String(t.location ?? '').trim(),
@@ -4770,9 +4776,10 @@ export function buildStarMemInjectionPrompts(
   const layered = !isClassicMode && !opts.config.summaryOnlyMode && sends('recall') && regularLimit > 0 && st.updatedFloor > 0;
   const scheduled = sends('milestones') ? st.milestones.filter(m=>milestoneReminder(m,archive)==='active') : [];
   // 记录可能跨越多个日期。舞台时钟已推进时，旧画面仍可作为历史，不能继续冒充现场。
+  const datesIn = (time: string) => time.match(/\d{4}\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}/g) ?? [];
   const eventDate = (state: StarMemSnapshotState, floor: number) => {
     const time = state.timeline.findLast(ev => ev.floor === floor)?.time ?? '';
-    return parseIsoDateFromText(time.match(/\d{4}\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}/g)?.at(-1) ?? '');
+    return parseIsoDateFromText(datesIn(time).at(-1) ?? '');
   };
   const sceneEndDate = (state: StarMemSnapshotState) =>
     eventDate(state, state.stage.updatedFloor) || parseIsoDateFromText(state.stage.recordedDate ?? '');
@@ -4794,7 +4801,16 @@ export function buildStarMemInjectionPrompts(
     !recentEvidence.has(ev.id) &&
     (ev.floor < st.updatedFloor || ev.floor <= archive.frozenThroughFloor) &&
     Boolean(ev.cause.trim() && ev.effect.trim() && ev.summary.trim());
-  const consequence = (ev: StarMemTimelineEvent) => `#${ev.floor} ${ev.cause} → ${ev.effect}`;
+  // “明晚”等相对时间属于消息发生时。压缩因果和知情条目原本都没有时间头。
+  const timeAnchor = (floor: number, text: string, time?: string) => {
+    if (isClassicMode || !RELATIVE_TIME_RE.test(text)) return '';
+    const times = time === undefined ? archive.timeline.filter(ev => ev.floor === floor).map(ev => ev.time) : [time];
+    const dates = new Set(times.flatMap(datesIn).map(t => parseIsoDateFromText(t)).filter(Boolean));
+    const anchor = dates.size === 1 ? [...dates][0] : '#' + floor + ' 楼当时';
+    return `[时间以${anchor}为准，勿顺延] `;
+  };
+  const consequence = (ev: StarMemTimelineEvent) =>
+    `#${ev.floor} ${timeAnchor(ev.floor, ev.cause + ' ' + ev.effect, ev.time)}${ev.cause} → ${ev.effect}`;
   const originalFrozen = !isClassicMode && sends('timeline') && opts.config.enableStaticEpoch && archive.frozenStaticBlock.trim()
     ? archive.frozenStaticBlock.trim()
     : '';
@@ -4830,23 +4846,28 @@ export function buildStarMemInjectionPrompts(
 
   const baseMemCap = Math.max(1, opts.config.maxMemoriesPerChar || 5);
   const baseSemanticTopK = historyLimit(opts.latestUserInput, regularLimit, opts.config.expandHistory !== false);
-  const expanded = baseSemanticTopK > regularLimit;
   const semanticMinScore = opts.config.vectorMinScore ?? 0.42;
   const normUserInput = opts.latestUserInput.normalize('NFKC').toLowerCase();
   const focus = recallFocus(archive, normUserInput, layered ? opts.recentTurns ?? [] : []);
   const recallInput = focus.context ? focus.context + '\n' + normUserInput : normUserInput;
-  const retrospective = expanded || TEMPORAL_RETROSPECTIVE_RE.test(opts.latestUserInput);
+  // 追问到达扩容上限后仍是复盘。询问当前状态或未来安排也可能带“几次”“分别是什么”。
+  const acceptsHistory = !rejectsRelationshipHistory(normUserInput);
+  const historyQuery = regularLimit > 0 && acceptsHistory && opts.config.expandHistory !== false && asksForHistory(opts.latestUserInput) &&
+    (!/现在|明[天日早晚]|后天|下周|下次|将来|未来|打算|计划/u.test(normUserInput) ||
+      /还记得|历次|曾经|之前|过(?:几|多少)次/u.test(normUserInput));
+  const retrospective = historyQuery || (acceptsHistory && TEMPORAL_RETROSPECTIVE_RE.test(opts.latestUserInput));
   const floors = new Set(Array.from(opts.latestUserInput.matchAll(/#(\d+)|第\s*(\d+)\s*楼/g), m => Number(m[1] ?? m[2])));
   const trails = layered && sends('milestones') && !opts.config.strictPov && st.milestoneHistory?.length
     ? milestoneTrails(st) : [];
   const scheduleOwners = new Map<string,string>();
-  if (trails.length) for (const m of [...st.milestones, ...st.milestoneHistory!.map(c => c.before)]) {
+  const scheduleVersions = trails.length ? [...st.milestones, ...st.milestoneHistory!.map(c => c.before)] : [];
+  for (const m of scheduleVersions) {
     const key = m.event.normalize('NFKC').toLowerCase();
     scheduleOwners.set(key, scheduleOwners.has(key) && scheduleOwners.get(key) !== m.id ? '' : m.id);
   }
   const trace = layered && sends('relationships') && opts.config.relationshipRecall !== false &&
     !floors.size && !opts.quote && asksRelationshipHistory(normUserInput);
-  const declineHistory = layered && focus.relation && rejectsRelationshipHistory(normUserInput);
+  const declineHistory = layered && focus.relation && !acceptsHistory;
   if (trace) {
     // “你为什么开始信任我”只在现场有唯一对话人时消歧，不改舞台或在场名单。
     if (!focus.ambiguous && userClean && focus.names.size < 2 && /我(?!们)/u.test(normUserInput)) {
@@ -5106,8 +5127,8 @@ export function buildStarMemInjectionPrompts(
   const formatKnowing = (k: StarMemKnowingItem, q: DynamicInjectionTierQuotas) => {
     const provenance = knowledgeSource(k);
     const source = (!q.compactFields || k.locked) && k.source ? k.source : provenance;
-    if (layered) return `- ${k.holder} [${k.certainty}]：${k.fact}${source ? `（据：${source}）` : ''}`;
-    return `- ${k.holder} [${k.certainty}]：${k.fact}${source ? `（途径：${source}）` : ''}`;
+    const head = `- ${timeAnchor(k.floor, k.fact)}${k.holder} [${k.certainty}]：${k.fact}`;
+    return source ? head + `（${layered ? '据' : '途径'}：${source}）` : head;
   };
   // 只在同一发送位置引用已选中的同一事件。不同知情、个人判断和手动保护条目独立保留。
   const links = memoryGraph(archive).links;
@@ -5577,7 +5598,7 @@ export function buildStarMemInjectionPrompts(
           const wokeMems = specified.length ? specified.slice(0, rq.memPerChar) : pickCharacterMemories(
             rec.memories,
             queryContext,
-            expanded ? rq.memPerChar : Math.min(3, rq.memPerChar),
+            historyQuery ? rq.memPerChar : Math.min(3, rq.memPerChar),
             1,
             { ...recallBaseOpts, ownerName: rec.name },
           );
@@ -5613,7 +5634,7 @@ export function buildStarMemInjectionPrompts(
           return !layered || m.pinned || m.locked || rec.locked || named || retrospective ||
             matchesTopic(m.summary + ' ' + m.detail) || (effectiveSemanticScores?.get(key) ?? 0) >= semanticMinScore;
         });
-        const liveCap = summaryOnly || expanded || rec.locked ? rq.memPerChar : named ? 2 : 1;
+        const liveCap = summaryOnly || historyQuery || rec.locked ? rq.memPerChar : named ? 2 : 1;
         const specified = namedHistory(rec).filter(m => !stateUsedKeys.has(memoryKey(rec.name, m)));
         if (priorMemory && !floors.size && rec.memories.includes(priorMemory) &&
             !stateUsedKeys.has(memoryKey(rec.name, priorMemory))) specified.push(priorMemory);
@@ -5636,7 +5657,7 @@ export function buildStarMemInjectionPrompts(
             ? `- [#${m.floor} · ${cname}亲历] ${detail}`
             : `- [${cname}亲历] [#${m.floor}] ${detail}`;
           recallLines.push(line);
-          if (!specified.length && detail === m.detail && !expanded && !rec.locked && !m.pinned && !m.locked && !opts.hiddenFloors?.has(m.floor)) {
+          if (!specified.length && detail === m.detail && !historyQuery && !rec.locked && !m.pinned && !m.locked && !opts.hiddenFloors?.has(m.floor)) {
             coverage.push({ floor: m.floor, line, body: m.detail });
           }
         }
@@ -5654,7 +5675,7 @@ export function buildStarMemInjectionPrompts(
       const scores = effectiveSemanticScores!;
       // 本地常规检索先补不同来源，已有本轮亲历的人物用剩余名额。保留回溯和外部排序。
       const recalledOwners = new Set<string>();
-      if (prefilteredSemanticPool && !expanded && !summaryOnly) {
+      if (prefilteredSemanticPool && !historyQuery && !summaryOnly) {
         for (const rec of [...stateOwners, ...mentionedOffStage]) {
           if (rec.memories.some(m => usedKeys.has(memoryKey(rec.name, m)))) recalledOwners.add(rec.name);
         }
@@ -5719,38 +5740,48 @@ export function buildStarMemInjectionPrompts(
                   : d.kind === 'char-mem'
                     ? `${d.owner}亲历`
                     : d.kind === 'knowing'
-                      ? `${d.owner}知情`
+                      ? `${timeAnchor(d.floor, d.text)}${d.owner}知情`
                       : d.kind === 'chapter'
                         ? '章节卷宗'
                         : d.kind === 'thread'
                           ? '伏笔约定'
                           : '事件';
             const line = `- （${kindTag}）${d.text}`;
-            if (d.kind === 'raw' && !expanded && !opts.hiddenFloors?.has(d.floor)) {
+            if (d.kind === 'raw' && !historyQuery && !opts.hiddenFloors?.has(d.floor)) {
               const prefix = `[#${d.floor} ${d.owner}] `;
               if (d.text.startsWith(prefix)) coverage.push({floor: d.floor, line, body: d.text.slice(prefix.length)});
             }
             return line;
           });
         if (semLines.length) bodySections.push(
-          `<相关往事·语义召回>\n说明：以下旧记录与当时原话仅供核对往事。变更后的约定以最新决定为准。只写当前视角能感知的内容，场外事实留在幕后。${expanded ? '回顾时按事件核对，同一件事只计一次，检索条数不等于发生次数。' : ''}\n${semLines.join('\n')}\n</相关往事·语义召回>`,
+          `<相关往事·语义召回>\n说明：以下旧记录与当时原话仅供核对往事。变更后的约定以最新决定为准。只写当前视角能感知的内容，场外事实留在幕后。${historyQuery ? '回顾时按事件核对，同一件事只计一次，检索条数不等于发生次数。' : ''}\n${semLines.join('\n')}\n</相关往事·语义召回>`,
         );
       }
     }
 
     if ((trails.length || promises.length) && hasLiveTurnSignal) {
       const recalled = bodySections.join('\n').normalize('NFKC').toLowerCase();
-      const named = (m: StarMemMilestone) => {
+      // 知情可能只写地点和动作。只追溯实际发送的相对时间记录，且同楼只匹配一件约定。
+      const sentPlans = new Set<StarMemMilestone>();
+      if (trails.length) for (const k of visibleKnowing) {
+        const key = 'know:' + k.id;
+        if (!stateUsedKeys.has(key) && !usedKeys.has(key) && !semanticKeys.includes(key)) continue;
+        if (!RELATIVE_TIME_RE.test(k.fact)) continue;
+        const matches = scheduleVersions.filter(m => m.updatedFloor === k.floor && [...buildCharBigrams(m.event)]
+          .some(word => word.length === 2 && !CONVERSATIONAL_STOPWORDS.has(word) && k.fact.includes(word)));
+        if (matches.length === 1) sentPlans.add(matches[0]!);
+      }
+      const named = (m: StarMemMilestone, completed = false) => {
         const name = m.event.normalize('NFKC').toLowerCase();
         return name.length >= 2 && scheduleOwners.get(name) === m.id &&
-          (normUserInput.includes(name) || recalled.includes(name));
+          (normUserInput.includes(name) || recalled.includes(name) || (completed && sentPlans.has(m)));
       };
       const lookupFloor = floors.size && !asksForQuote(normUserInput);
       const lines: string[] = [];
       const cap = Math.min(regularLimit, rq.semanticTopK, semCapOverride ?? regularLimit);
       for (const { changes, last, current } of trails) {
         if (lines.length >= cap) break;
-        const hit = changes.find(c => named(c.before) ||
+        const hit = changes.find(c => named(c.before, !current && last.action === '已完成') ||
           (c.before.date.length >= 5 && normUserInput.includes(c.before.date) && /约定|安排|改期|取消/.test(normUserInput)) ||
           (lookupFloor && (floors.has(c.floor) || floors.has(c.before.updatedFloor ?? -1))));
         if (!hit && !(current && named(current))) continue;
@@ -5772,7 +5803,7 @@ export function buildStarMemInjectionPrompts(
           ' ' + THREAD_LABELS[current.status] + ' · ' + current.progress;
         if (!privatePassage(line)) lines.push(line);
       }
-      if (lines.length) bodySections.push('<约定变更>\n旧安排仅供回顾，勿按原日期执行。\n' + lines.join('\n') + '\n</约定变更>');
+      if (lines.length) bodySections.push('<约定变更>\n旧安排仅供回顾，勿按原日期执行。已完成的事勿在正文、状态栏或选项中重新安排，除非另有新约。\n' + lines.join('\n') + '\n</约定变更>');
     }
 
     const prompt = bodySections.length > 0 ? `<星忆·本轮往事召回>\n${bodySections.join('\n\n')}\n</星忆·本轮往事召回>` : '';
@@ -7681,7 +7712,8 @@ export function repairConcatenatedTimelineEvents(archive: StarMemArchive): boole
   const nextTimeline: StarMemTimelineEvent[] = [];
 
   for (const ev of archive.timeline) {
-    if (ev.locked) {
+    // 数据库的一行就是一条纪要，正文里的「楼层」「事件」不是星忆记账分隔符。
+    if (ev.locked || ev.id.startsWith('tl_acu_')) {
       nextTimeline.push(ev);
       continue;
     }
@@ -7856,8 +7888,10 @@ export interface LegacyMemoryRawSources {
   baiBaiSnapshot?: Record<string, unknown> | null;
   /** 柏宝书持久化压缩树：`chat_metadata.baibai_book` */
   baiBaiMeta?: Record<string, unknown> | null;
-  /** 龙血数据库实时导出：`window.AutoCardUpdaterAPI?.exportTableAsJson?.()` */
+  /** 由宿主核实属于当前档的龙血数据库实时表。全局导出本身不提供归属凭据。 */
   acuExportedTables?: Record<string, unknown> | null;
+  /** 宿主核对归属后，试算与正式接管共用同一份消息表。 */
+  acuMessageTables?: ReturnType<typeof readAcuMessageTables>;
   /** 聊天消息数组（用于扫描 Horae 事件、柏宝书 `extra.bbs_leaf` 与龙血数据库 `TavernDB_ACU_*` 离线表数据） */
   chatMessages?: ReadonlyArray<Record<string, unknown>> | null;
   userName?: string;
@@ -7878,6 +7912,53 @@ export interface LegacyMemoryImportResult {
 
 function asObj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+export function readAcuMessageTables(chatList: readonly unknown[]) {
+  const sheets = new Map<string, unknown>();
+  let floor = 0;
+  let journal: 'v2' | 'delta' | undefined;
+  let hasTables = false;
+  for (let i = chatList.length - 1; i >= 0; i--) {
+    const msg = asObj(chatList[i]);
+    if (!msg) continue;
+    let isolated = msg.TavernDB_ACU_IsolatedData;
+    if (isolated || msg.TavernDB_ACU_IndependentData || msg.TavernDB_ACU_Data || msg.TavernDB_ACU_SummaryData) hasTables = true;
+    if (msg.is_user || isStarMemExcluded(msg)) continue;
+    if (typeof isolated === 'string') {
+      try { isolated = JSON.parse(isolated); }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        console.warn('[星忆] 龙血数据库隔离表不是有效 JSON，楼层', i);
+      }
+    }
+    // 只读默认槽。遇到日志边界不能越过删除记录取旧基底。
+    const slot = asObj(asObj(isolated)?.['']);
+    if (asObj(slot?.storageFrame)?.version === 2) {
+      journal ??= 'v2';
+      floor = Math.max(floor, i);
+      break;
+    }
+    if (slot?._acu_storage_mode === 'delta') {
+      journal = 'delta';
+      for (const key of Object.keys(asObj(slot.incrementalData) ?? {})) {
+        if (!sheets.has(key)) sheets.set(key, null);
+        floor = Math.max(floor, i);
+      }
+      continue;
+    }
+    const roots = [slot?.independentData];
+    if (!msg.TavernDB_ACU_Identity) roots.push(msg.TavernDB_ACU_IndependentData, msg.TavernDB_ACU_Data, msg.TavernDB_ACU_SummaryData);
+    for (const root of roots) {
+      for (const [key, sheet] of Object.entries(asObj(root) ?? {})) {
+        if (!key.startsWith('sheet_') || sheets.has(key)) continue;
+        sheets.set(key, sheet);
+        if (Array.isArray(asObj(sheet)?.content)) floor = Math.max(floor, i);
+      }
+    }
+  }
+  const local = hasTables && (!journal || [...sheets.values()].some(sheet => Array.isArray(asObj(sheet)?.content)));
+  return { tables: Object.fromEntries(sheets), floor, journal, local };
 }
 
 // 直接读当前聊天的结构化事件。插件停用后旧档也可手动迁移。
@@ -8305,34 +8386,22 @@ export function convertLegacyMemorySourcesToStarMem(
   }
 
   // ── C. 龙血数据库（shujuku / AutoCardUpdater: 实时导出 JSON 或 chat[i].TavernDB_ACU_* 二维表） ──
-  let acuSheetsRoot: Record<string, unknown> | null = asObj(sources.acuExportedTables);
-  let acuMaxFloor = 0;
-  for (let i = chatList.length - 1; i >= 0; i--) {
-    const msg = asObj(chatList[i]);
-    if (!msg) continue;
-    const indep = asObj(msg.TavernDB_ACU_IndependentData) ?? asObj(msg.TavernDB_ACU_Data);
-    const iso = asObj(msg.TavernDB_ACU_IsolatedData);
-    let candidate = indep;
-    if (!candidate && iso) {
-      const firstTag = Object.values(iso).map(asObj).find(Boolean) ?? null;
-      candidate = asObj(firstTag?.independentData) ?? firstTag;
-    }
-    if (candidate && Object.keys(candidate).some((k) => k.startsWith('sheet_') || asObj(candidate![k])?.content)) {
-      acuMaxFloor = Math.max(acuMaxFloor, i);
-      if (!acuSheetsRoot) acuSheetsRoot = candidate;
-      break;
-    }
-  }
-
-  if (acuSheetsRoot) {
+  const offline = sources.acuMessageTables ?? readAcuMessageTables(chatList);
+  const acuMaxFloor = offline.floor;
+  // 当前消息有整表时按整档选源，不能把另一档全局缓存里多出的表混进来。
+  const acuSheets = Object.entries(offline.local ? offline.tables : asObj(sources.acuExportedTables) ?? offline.tables);
+  if (acuSheets.length) {
     let acuHit = false;
-    for (const rawSheet of Object.values(acuSheetsRoot)) {
+    // 旧行号、楼层和前缀不能证明原文或编号。只按已保存的完整来源指纹去重。
+    const events = new Map(archive.timeline.map(t => [t.acuSourceId ?? t.id, t]));
+    for (const [key, rawSheet] of acuSheets) {
       const sheet = asObj(rawSheet);
-      const sheetName = String(sheet?.name ?? '').trim();
+      const sheetName = acuText(sheet?.name);
       const rows = Array.isArray(sheet?.content) ? sheet!.content : [];
       if (!sheetName || rows.length < 2 || !Array.isArray(rows[0])) continue;
 
-      const headers = (rows[0] as unknown[]).map((h) => String(h ?? '').trim());
+      const headers = acuHeaders(rows[0], asObj(sheet?.sourceData)?.hiddenPhysicalColumns);
+      if (!headers.length) continue;
       const colIdx = (pattern: RegExp) => headers.findIndex((h) => pattern.test(h));
 
       if (/全局数据|时空|当前场景/.test(sheetName)) {
@@ -8340,8 +8409,8 @@ export function convertLegacyMemorySourcesToStarMem(
         if (r) {
           const iTime = colIdx(/时间|日期/);
           const iLoc = colIdx(/地点|位置|场景/);
-          const tVal = iTime >= 0 ? String(r[iTime] ?? '').trim() : '';
-          const lVal = iLoc >= 0 ? String(r[iLoc] ?? '').trim() : '';
+          const tVal = acuText(r[iTime]);
+          const lVal = acuText(r[iLoc]);
           if (tVal && !archive.stage.time && !archive.stage.date) {
             const iso = parseIsoDateFromText(tVal);
             if (iso) {
@@ -8360,30 +8429,27 @@ export function convertLegacyMemorySourcesToStarMem(
             acuHit = true;
           }
         }
-      } else if (/纪要|事件日志|历史总结/.test(sheetName)) {
-        const iSum = colIdx(/纪要|内容|事件|详情|描述/);
-        const iTime = colIdx(/时间|日期/);
-        const iLoc = colIdx(/地点|位置/);
-        for (let rIdx = 1; rIdx < rows.length; rIdx++) {
-          const r = rows[rIdx];
-          if (!Array.isArray(r)) continue;
-          const sumText = String(r[iSum >= 0 ? iSum : 1] ?? '').trim();
-          if (!sumText) continue;
-          const estFloor = acuMaxFloor > 0 ? Math.max(1, Math.round((rIdx / (rows.length - 1)) * acuMaxFloor)) : rIdx;
-          if (!archive.timeline.some((t) => t.summary === sumText)) {
-            archive.timeline.push({
-              id: `tl_acu_${rIdx}_${archive.timeline.length}`,
-              floor: estFloor,
-              time: iTime >= 0 ? String(r[iTime] ?? '').trim() : '',
-              location: iLoc >= 0 ? String(r[iLoc] ?? '').trim() : '',
-              present: [],
-              summary: sumText.slice(0, 180),
-              cause: '',
-              effect: '',
-            });
-            res.timelineAdded++;
-            acuHit = true;
+      } else if (/纪要|事件日志|历史总结|^(总结表|总体大纲|chronicle)$/.test(sheetName)) {
+        for (const { index, summary, time, location, code, terms } of readAcuChronicles(headers, rows)) {
+          const floor = acuMaxFloor > 0 ? Math.max(1, Math.round(index / (rows.length - 1) * acuMaxFloor)) : index;
+          const source = JSON.stringify([archive.chatKey, acuText(sheet?.uid) || key, code, time, location, summary]);
+          const id = 'tl_acu_v2_' + computeDualFnv1aHex(source).hex16;
+          const cues = normalizeStarMemCues(terms);
+          const same = events.get(id);
+          if (same) {
+            if (cues.length && !same.cues && !same.locked && !same.present.length && !same.cause && !same.effect
+                && !same.publicLine && same.time === time && same.location === location && same.summary === summary) {
+              same.cues = cues;
+              acuHit = true;
+            }
+            continue;
           }
+          const event = { id, floor, time, location, summary, present: [], cause: '', effect: '',
+            ...(cues.length ? { cues } : {}) };
+          archive.timeline.push(event);
+          events.set(id, event);
+          res.timelineAdded++;
+          acuHit = true;
         }
       } else if (/重要角色|人物|NPC/i.test(sheetName)) {
         const iName = colIdx(/姓名|名字|角色名|名称/);
@@ -8393,13 +8459,21 @@ export function convertLegacyMemorySourcesToStarMem(
         for (let rIdx = 1; rIdx < rows.length; rIdx++) {
           const r = rows[rIdx];
           if (!Array.isArray(r)) continue;
-          const name = cleanCharacterName(String(r[iName >= 0 ? iName : 1] ?? ''));
-          if (!name || name === userClean) continue;
+          const name = cleanCharacterName(acuText(r[iName]));
+          if (!name || name === userClean || name in Object.prototype) continue;
+          const existing = archive.characters[name];
           const rec = ensureLegacyChar(archive, name, acuMaxFloor);
           if (!rec) continue;
-          if (iId >= 0 && !rec.identity && !profileLocked(rec,'identity')) rec.identity = String(r[iId] ?? '').trim();
-          if (iAtt >= 0 && !rec.attitudeToUser && !profileLocked(rec,'attitudeToUser')) rec.attitudeToUser = String(r[iAtt] ?? '').trim();
-          const expText = iExp >= 0 ? String(r[iExp] ?? '').trim() : '';
+          if (!existing) acuHit = true;
+          if (acuText(r[iId]) && !rec.identity && !profileLocked(rec,'identity')) {
+            rec.identity = acuText(r[iId]);
+            acuHit = true;
+          }
+          if (acuText(r[iAtt]) && !rec.attitudeToUser && !profileLocked(rec,'attitudeToUser')) {
+            rec.attitudeToUser = acuText(r[iAtt]);
+            acuHit = true;
+          }
+          const expText = acuText(r[iExp]);
           if (expText && !rec.memories.some((m) => m.detail === expText)) {
             rec.memories.push({
               id: `mem_acu_${rIdx}_${rec.memories.length}`,
@@ -8407,8 +8481,8 @@ export function convertLegacyMemorySourcesToStarMem(
               summary: expText.slice(0, 28),
               detail: expText,
             });
+            acuHit = true;
           }
-          acuHit = true;
         }
       } else if (/任务|伏笔|约定/.test(sheetName)) {
         const iTitle = colIdx(/名称|任务|标题|事项/);
@@ -8417,11 +8491,11 @@ export function convertLegacyMemorySourcesToStarMem(
         for (let rIdx = 1; rIdx < rows.length; rIdx++) {
           const r = rows[rIdx];
           if (!Array.isArray(r)) continue;
-          const title = String(r[iTitle >= 0 ? iTitle : 1] ?? '').trim();
+          const title = acuText(r[iTitle]);
           if (!title) continue;
-          const stRaw = iStatus >= 0 ? String(r[iStatus] ?? '').trim() : '';
+          const stRaw = acuText(r[iStatus]);
           const status = parseThreadStatus(stRaw);
-          const prog = iDesc >= 0 ? String(r[iDesc] ?? '').trim() : stRaw;
+          const prog = iDesc >= 0 ? acuText(r[iDesc]) : stRaw;
           if (!archive.threads.some((t) => t.title === title)) {
             archive.threads.push({
               id: `th_acu_${rIdx}_${archive.threads.length}`,

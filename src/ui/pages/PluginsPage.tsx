@@ -17,7 +17,8 @@ import { IS_PRIVATE_EDITION, privateGalleryAddon } from '../../privateSlot';
 import { openNativeDrawerFromSheet, extButtonHandlers, extDrawers, openNativeExtensionSection } from '../../shell/drawers';
 import { currentMenus, menuInventoryRevision, saveMenuLayout } from '../../tools/menuSettings';
 import { menuRows, toggleMenuFold } from '../../core/menuLayout';
-import { loaded, settings, toast } from '../../st/st';
+import { loaded, settings, stModule, toast } from '../../st/st';
+import { copyTextToClipboard } from '../../tools/notebook';
 import { installedExtensions, type ExtInfo } from '../../tools/cards/cards';
 import { installPlugin } from '../../tools/importer';
 import {
@@ -76,6 +77,48 @@ function LivePluginSettings({ panel, onUnavailable }: { panel: PluginPanel; onUn
 function openNativeSettings(panel?: PluginPanel) {
   if (panel) openNativeExtensionSection(panel.drawer);
   else openNativeDrawerFromSheet('extensions');
+}
+
+function StarPortSlimModal({ id, onClose }: { id: string; onClose: () => void }) {
+  const scope = loaded.extensions?.extensionTypes?.[id];
+  const folder = id.slice('third-party/'.length);
+  const [account, setAccount] = useState('');
+  useEffect(() => {
+    if (scope !== 'local') return;
+    void stModule('/scripts/user.js').then(users => setAccount(users?.getCurrentUserHandle?.() ?? ''));
+  }, [scope]);
+  const location = scope === 'global' ? `public/scripts/extensions/${id}`
+    : scope === 'local' && account ? `data/${account}/extensions/${folder}` : folder;
+  // Run beside the bundled script. Never interpolate host paths or account names into a shell command.
+  const command = 'node ./slim-starport.mjs';
+  return (
+    <RspModal title="星港存储瘦身" onClose={onClose} footer={
+      <button type="button" class="stm-rsp-btn primary"
+        onClick={() => void copyTextToClipboard(command, '命令已复制，请在星港的 scripts 文件夹中运行')}>
+        复制终端命令
+      </button>
+    }>
+      <div class="stm-plugin-slim">
+        <div>清理星港的旧 Git 历史，保留当前版本、标签和一键更新。聊天和设置不受影响。需要完整历史时请勿运行。</div>
+        <div>
+          <b>在运行酒馆的设备上操作</b>
+          <div>先关闭酒馆，再打开星港的 scripts 文件夹。使用云端酒馆请交给管理员操作。</div>
+          <div class="stm-plugin-note">{location === folder ? '查找以下文件夹' : '默认位置（相对酒馆根目录）'}</div>
+          <samp data-stn-part="field">{location}/scripts</samp>
+        </div>
+        <div>
+          <b>Windows</b>
+          <div>双击文件夹里的 <strong>StarPort-Slim.cmd</strong>。</div>
+        </div>
+        <div>
+          <b>macOS、Linux 或 Termux</b>
+          <div>在同一文件夹打开终端，运行下方命令。</div>
+          <samp data-stn-part="field">{command}</samp>
+        </div>
+        <div class="stm-plugin-note">需要 Node.js 20+ 和 Git 2.39+。等窗口显示结果后再启动酒馆。</div>
+      </div>
+    </RspModal>
+  );
 }
 
 /** Git 链接安装扩展弹窗 */
@@ -376,7 +419,8 @@ export function PluginsPage() {
 
   const curVer = installedVersion();
   const states = pluginStates.value;
-  const selfState = states[installedId()?.replace(/^third-party\//, '') ?? ''];
+  const selfId = installedId();
+  const selfState = states[selfId?.replace(/^third-party\//, '') ?? ''];
   const latest = selfState === 'updating' ? null : newVersion.value;
   const checking = checkingUpdate.value;
   const probing = pluginProbing.value;
@@ -405,6 +449,7 @@ export function PluginsPage() {
   }, [reveal]);
 
   const [showDupPanel, setShowDupPanel] = useState(false);
+  const [slimOpen, setSlimOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [catPickerOpen, setCatPickerOpen] = useState(false);
   const [batchCatOpen, setBatchCatOpen] = useState(false);
@@ -598,6 +643,8 @@ export function PluginsPage() {
               <SelfCheckLabel />
             </span>
           )}
+          {selfId && <button type="button" class="stm-rsp-link-btn" aria-haspopup="dialog"
+            disabled={selfState === 'updating'} onClick={() => setSlimOpen(true)}>存储瘦身</button>}
           {!local && <button type="button" class="stm-rsp-link-btn" onClick={() => openNativeDrawerFromSheet('extensions')}>
             原生扩展面板 ↗
           </button>}
@@ -895,6 +942,7 @@ export function PluginsPage() {
         }} />
       </RspModal>}
 
+      {slimOpen && selfId && <StarPortSlimModal id={selfId} onClose={() => setSlimOpen(false)} />}
       {installOpen && <InstallPluginModal onClose={() => setInstallOpen(false)} />}
 
       {catPickerOpen && (

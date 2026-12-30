@@ -16,7 +16,6 @@ vi.mock('./st', () => ({
   onSaveSettings: (fn: () => void) => { save = fn; },
   toast: warn,
 }));
-vi.mock('../tools/diag', () => ({ toBase64Utf8: btoa }));
 
 beforeEach(() => {
   vi.resetModules();

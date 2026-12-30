@@ -42,7 +42,7 @@ import {
 import { saveFiles } from '../../st/saveFile';
 import { ctx, saveSettings, settings, toast, type IllustConfig, type StylePreset } from '../../st/st';
 import { markDeleted } from '../../st/store';
-import { toBase64Utf8 } from '../diag';
+import { toBase64Utf8 } from '../../core/base64';
 
 const STN_VIBE_DB_NAME = 'starmap_illust_vibes';
 const STN_VIBE_STORE = 'vibes';

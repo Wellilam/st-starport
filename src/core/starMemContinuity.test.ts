@@ -40,6 +40,59 @@ it('记录员能按原编号改期或撤销，补记和重复回包不恢复旧�
   expect(prompt(a)).not.toContain('交信');
 });
 
+it('旧知情中的明晚按记账日理解，已过短期窗口的约定仍带回结局', () => {
+  const a = empty();
+  record(a, 4, '【舞台】', '日期：2026-01-01', '约定：市立剧院首演 | 2026-01-02', '- 码头接船 | 2026-01-02',
+    '【伏笔】', '市立剧院首演 | 进行中 | 等开幕 | 约定 | 短期');
+  const [show, boat] = a.stage.milestones;
+  record(a, 8, '【舞台】', '约定：@' + show!.id + ' | 已完成', '- @' + boat!.id + ' | 已完成',
+    '【伏笔】', '市立剧院首演 | 已完成 | 已谢幕 | 约定 | 短期');
+  record(a, 24, '【舞台】', '日期：2026-01-04', '在场：阿清');
+  a.lastRecordedFloor = 24;
+  a.timeline = [{...event(4, '收到两张票', '2026年1月1日 20:30'), effect: '确认明晚行程'}];
+  a.knowing = [{id:'k', floor:4, holder:'阿清', certainty:'确知', source:'电话', fact:'明晚带秋禾去剧院看戏'}];
+  const config = {...createDefaultStarMemConfig(), floorInterval:5, algoRecallEnabled:false};
+  const run = () => buildStarMemInjectionPrompts(a, {
+    config, userName:'秋禾', mainCharName:'阿清', latestUserInput:'我把杯子放好。', latestChatFloor:29,
+  });
+  const before = structuredClone(a);
+  const p = run();
+  expect(p.statePrompt).toMatch(/2026-01-01[^\n]*明晚带秋禾去剧院/);
+  expect(p.statePrompt).toMatch(/2026-01-01[^\n]*确认明晚行程/);
+  expect(p.statePrompt).not.toContain('市立剧院首演');
+  expect(p.recallPrompt).toContain('「市立剧院首演」#8 已完成');
+  expect(p.recallPrompt).not.toMatch(/码头接船|2026-01-02/);
+  expect(a).toEqual(before);
+
+  config.moduleSend.milestones = false;
+  expect(run().recallPrompt).not.toContain('市立剧院首演');
+  config.moduleSend.milestones = true;
+  a.knowing[0]!.fact = '明晚先去码头再去剧院';
+  expect(run().recallPrompt).not.toMatch(/市立剧院首演|码头接船/);
+  a.knowing[0]!.fact = '明晚带秋禾去剧院看戏';
+  a.knowing[0]!.floor = 2;
+  expect(run().statePrompt).toMatch(/#2[^\n]*明晚带秋禾去剧院/);
+  expect(run().recallPrompt).not.toContain('市立剧院首演');
+  a.knowing[0]!.floor = 4;
+  record(a, 26, '【舞台】', '约定：市立剧院首演 | 2026-01-12');
+  expect(run().statePrompt).toContain('2026-01-12');
+  expect(run().recallPrompt).not.toContain('市立剧院首演');
+});
+
+it('同楼跨日时知情只标出处，各事件仍按自己的日期解释相对时间', () => {
+  const a = empty();
+  record(a, 8, '【舞台】', '日期：2026-01-04', '在场：阿清');
+  a.timeline = [
+    {...event(4, '过桥', '2026-01-01 23:00'), effect:'明天还伞'},
+    {...event(4, '抵达', '2026-01-02 01:00'), id:'late', effect:'明早回信'},
+  ];
+  a.knowing = [{id:'k', floor:4, holder:'阿清', certainty:'确知', source:'电话', fact:'明晚有人来访'}];
+  const text = prompt(a);
+  expect(text).toMatch(/#4 楼当时[^\n]*明晚有人来访/);
+  expect(text).toMatch(/2026-01-01[^\n]*明天还伞/);
+  expect(text).toMatch(/2026-01-02[^\n]*明早回信/);
+});
+
 it('同楼撤销再改办另一件事，重发旧指令不能改到新事项', () => {
   const a = empty();
   record(a, 7, '【舞台】', '约定：交信 | 2026-01-04');

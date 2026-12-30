@@ -3,6 +3,14 @@
 .stm-rsp-modal:has(> .stm-plugin-header) .stm-rsp-modal-head { border: 0; padding-bottom: 0; }
 .stm-plugin-header { padding: 1px 15px 8px; flex: none; }
 .stm-plugin-header small, .stm-plugin-note { font-size: 12px; color: var(--t2); }
+.stm-rsp-ver-subbar { flex-wrap: wrap; }
+.stm-rsp-ver-subbar .stm-rsp-link-btn { min-width: max-content; }
+.stm-plugin-slim { display: grid; gap: 16px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; color: var(--t1); }
+.stm-plugin-slim b { display: block; margin-bottom: 4px; }
+.stm-plugin-slim samp {
+  display: block; margin-top: 4px; padding: 8px 12px;
+  font-size: 13px; user-select: text; -webkit-user-select: text;
+}
 .stm-plugin-header small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .stm-plugin-seg { display: flex; padding: 3px; border-radius: 10px; background: var(--g3); margin-top: 13px; }
 .stm-plugin-seg button { flex: 1; padding: 7px 2px; font: inherit; font-size: 13px; color: var(--t2); font-weight: 600; border-radius: 8px; border: 0; background: transparent; cursor: pointer; }

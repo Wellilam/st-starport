@@ -332,7 +332,7 @@ export interface StarMemAlgoRecallResult {
 interface AlgoEntityNode {
   id: string;
   canonical: string;
-  aliases: string[];
+  ambiguousNames: string[];
   confidence: number;
   df: number;
   idf: number;
@@ -355,8 +355,7 @@ interface AlgoGraphEdge {
 interface IndexedAlgoDoc {
   docIndex: number;
   doc: StarMemVectorDoc;
-  headNorm: string;
-  bodyNorm: string;
+  activeCues: string[];
   entityStrengths: Map<string, number>;
   conceptStrengths: Map<string, number>;
   conceptNormSq: number;
@@ -731,23 +730,25 @@ function getOrBuildAlgoPool(
       node = {
         id,
         canonical,
-        aliases: [],
+        ambiguousNames: [],
         confidence,
         df: 0,
         idf: 1.0,
       };
       entitiesById.set(id, node);
       aliasToEntityId.set(normCanon, id);
-    } else if (confidence > node.confidence) {
-      node.confidence = confidence;
+    } else {
+      node.confidence = Math.max(node.confidence, confidence);
+      if (id !== `ent:${normCanon}` && Object.hasOwn(archive.characters, canonical) && !node.ambiguousNames.includes(normCanon)) {
+        node.ambiguousNames.push(normCanon);
+      }
     }
     for (const al of aliasesRaw) {
       const normAl = normalizeSurface(al);
       if (normAl.length < 2 || normAl.length > 18 || normAl === normCanon || excludedSet.has(normAl)) continue;
-      if (!aliasToEntityId.has(normAl)) {
-        aliasToEntityId.set(normAl, id);
-        node.aliases.push(al.trim());
-      }
+      const prior = aliasToEntityId.get(normAl);
+      if (!prior) aliasToEntityId.set(normAl, id);
+      else if (prior !== id) entitiesById.get(prior)!.ambiguousNames.push(normAl);
     }
   };
 
@@ -905,8 +906,7 @@ function getOrBuildAlgoPool(
     indexedDocs.push({
       docIndex: i,
       doc,
-      headNorm,
-      bodyNorm,
+      activeCues,
       entityStrengths,
       conceptStrengths,
       conceptNormSq: 0,
@@ -1129,7 +1129,8 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
   const normCur = normalizeSurface(currentInput);
   const curEnts = matchPoolEntities(normCur, pool.entitySurfacesByFirstChar, pool.aliasToEntityId);
   const curCons = matchConceptSlots(normCur);
-  const curTokens = tokenizeForBm25(maskEntitySpans(normCur, curEnts), excludedSet);
+  const maskedCur = maskEntitySpans(normCur, curEnts);
+  const curTokens = tokenizeForBm25(maskedCur, excludedSet);
 
   for (const m of curEnts) mergeMax(entityWeights, m.entityId, 1.0);
   for (const [cid, count] of curCons) {
@@ -1140,7 +1141,7 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
   const uniqueCurTokenCount = new Set(curTokens).size;
   const singleDfCap = pool.segmenterUsed ? 0.35 : 0.14;
   const qSingles: Array<{ w: string; idf: number }> = extractSingleContentWords(
-    maskSurfaces(maskEntitySpans(normCur, curEnts), [...excludedSet]),
+    maskSurfaces(maskedCur, [...excludedSet]),
   )
     .map((w) => ({ w, df: pool.singleDf.get(w) ?? 0 }))
     .filter((x) => x.df > 0 && (pool.docCount < 6 || x.df / pool.docCount <= singleDfCap))
@@ -1273,10 +1274,17 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
 
   let qEntDenom = 0;
   let maxEntWq = 0;
+  const rareDf = pool.docCount * 0.14;
+  const arcEntities = new Set<string>();
   const qEntities: Array<{ id: string; wq: number; idf: number; wIdf: number }> = [];
   for (const [id, wq] of entityWeights) {
     if (wq > maxEntWq) maxEntWq = wq;
     const ent = pool.entitiesById.get(id);
+    // 只有本轮点名的低频人物可串联远处事件。前文、地点和舞台提示不播种。
+    if (wq === 1 && ent && ent.confidence >= 0.90 && ent.df >= 2 && ent.df <= rareDf &&
+        !ent.ambiguousNames.some(name => normCur.includes(name))) {
+      arcEntities.add(id);
+    }
     const idf = ent?.idf ?? 1.0;
     const wIdf = wq * (ent?.confidence ?? 0.75) * idf;
     qEntDenom += wIdf;
@@ -1355,14 +1363,13 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
   // 稀有语素辅助查询集（仅非闲聊的主输入非实体汉字）
   const qRareChars: Array<{ ch: string; idf: number }> = [];
   if (active.bm25 && !isChitchat && pool.rareCharIdf.size > 0) {
-    const masked = maskEntitySpans(normCur, curEnts);
     const seenRare = new Set<string>();
-    for (let ci = 0; ci < masked.length; ci++) {
-      const ch = masked[ci]!;
+    for (let ci = 0; ci < maskedCur.length; ci++) {
+      const ch = maskedCur[ci]!;
       if (seenRare.has(ch) || !isCjkChar(ch)) continue;
       seenRare.add(ch);
       // 代词、虚词、量词与「狗东西 / 像条狗一样」这类搭配里的字不算稀有线索
-      if (SINGLE_WORD_STOP.has(ch) || isGuardedSingle(masked, ci, ch)) continue;
+      if (SINGLE_WORD_STOP.has(ch) || isGuardedSingle(maskedCur, ci, ch)) continue;
       const idf = pool.rareCharIdf.get(ch);
       if (idf && idf > 0) qRareChars.push({ ch, idf });
     }
@@ -1457,6 +1464,7 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
     let matchedConCount = 0;
     if (active.concept && qConNormSq > 0 && d.conceptStrengths.size > 0) {
       let dot = 0;
+      let exactCos = 0;
       let maxHitWq = 0;
       let minDfRatio = 1;
       for (const qc of qConcepts) {
@@ -1465,10 +1473,17 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
         matchedConCount++;
         if (qc.wq > maxHitWq) maxHitWq = qc.wq;
         if (qc.dfRatio < minDfRatio) minDfRatio = qc.dfRatio;
-        dot += qc.qVal * (md * qc.dScale);
+        const value = md * qc.dScale;
+        dot += qc.qVal * value;
+        // 本轮逐字点中的低频联想词可独立解释对应概念，不让旁支概念稀释它。
+        if (qc.wq >= 1 && d.cueConcepts.has(qc.id) && d.activeCues.some(cue =>
+          maskedCur.includes(cue) && matchConceptSlots(cue).has(qc.id) &&
+          tokenizeForBm25(cue, excludedSet).some(t => pool.bm25Df.get(t)! <= rareDf))) {
+          exactCos = Math.max(exactCos, qc.qVal * value / (regQueryConNorm * Math.sqrt(value * value + 0.05)));
+        }
       }
       if (dot > 0) {
-        let cos = dot / (regQueryConNorm * Math.sqrt(d.conceptNormSq + 0.05));
+        let cos = Math.max(exactCos, dot / (regQueryConNorm * Math.sqrt(d.conceptNormSq + 0.05)));
         if (pool.docCount >= 10 && minDfRatio >= 0.30) {
           const ceiling = Math.max(0.45, Math.min(0.60, 0.72 - 0.42 * minDfRatio));
           if (cos > ceiling) cos = ceiling;
@@ -1643,19 +1658,55 @@ export function runStarMemHybridAlgoRecall(opts: RunStarMemAlgoRecallOptions): S
     .sort((a, b) => b.rawFinal - a.rawFinal)
     .slice(0, 5);
 
-  // Stage 2 叙事弧线邻接内聚抬升：高置信种子前后 4 楼内共享非 Hub 实体或概念的因果相邻条目温和提权
+  // 图谱、前后 4 楼与远距同线证据只取最强一项。
   if (!isChitchat && stage1Seeds.length > 0) {
     const seeds=new Set(stage1Seeds);
     const neighbours=graphNeighbours(opts.archive,candidates.map(c=>c.idxDoc.doc.docKey),candidates.map(c=>seeds.has(c)?c.rawFinal:0));
     const topSeedScore = Math.max(0.01, stage1Seeds[0]!.rawFinal);
+    // 远距串联比普通实体匹配更严格。优先用结构化归属，正文里的称呼两侧须有分隔或虚词，
+    // 避免较长专名中的同名片段与另一个共同物件一起造成误提分。
+    const nameBoundary = (ch: string) => !/[\p{L}\p{N}_]/u.test(ch) || SINGLE_WORD_STOP.has(ch);
+    const namesPerson = (d: IndexedAlgoDoc, id: string) => {
+      if (!d.entityStrengths.has(id)) return false;
+      const text = normalizeSurface(d.doc.text);
+      if (pool.entitiesById.get(id)!.ambiguousNames.some(name => text.includes(name))) return false;
+      if (pool.aliasToEntityId.get(normalizeSurface(d.doc.owner)) === id ||
+          (d.doc.relTarget && pool.aliasToEntityId.get(normalizeSurface(d.doc.relTarget)) === id)) return true;
+      return matchPoolEntities(text, pool.entitySurfacesByFirstChar, pool.aliasToEntityId).some(m =>
+        m.entityId === id && nameBoundary(text.charAt(m.start - 1)) && nameBoundary(text.charAt(m.end)));
+    };
+    // 联想词也进了标题词表，但未遮蔽别名，不能单凭它的碎片证明两件事有关。
+    const inStory = (d: IndexedAlgoDoc, t: string) => d.bodyTf.has(t) || (d.headTf.has(t) && !d.cueTokens.has(t));
+    // 固定第一轮的分数，避免先处理的条目把加分再次传给邻居。
+    const arcSeeds = stage1Seeds.map(({ idxDoc, rawFinal, bm25Score }) => {
+      const ids = idxDoc.nonHubEntities.filter(id => arcEntities.has(id) && namesPerson(idxDoc, id));
+      const terms = new Set<string>();
+      if (ids.length && bm25Score >= 0.22 && curTokens.some(t => inStory(idxDoc, t))) {
+        // 除了同一人，还要共享另一条低频线索。问句中的词和仅由虚词组成的片段不算。
+        for (const t of [...idxDoc.headTf.keys(), ...idxDoc.bodyTf.keys()]) {
+          if (pool.bm25Df.get(t)! <= rareDf && !bm25TermWeights.has(t) && inStory(idxDoc, t) &&
+              [...t].some(ch => !SINGLE_WORD_STOP.has(ch))) terms.add(t);
+        }
+      }
+      return { idxDoc, rawFinal, ids, terms: [...terms] };
+    });
     for (const [idx,c] of candidates.entries()) {
       if (c.rawFinal <= 0.08) continue;
       let arcBoost = neighbours[idx]! * 0.12;
       if(arcBoost>0) c.channels.push('事件关联');
-      for (let s = 0; s < stage1Seeds.length; s++) {
-        const seed = stage1Seeds[s]!;
-        const dist = Math.abs(c.idxDoc.doc.floor - seed.idxDoc.doc.floor);
-        if (dist === 0 || dist > 4) continue;
+      const d = c.idxDoc;
+      for (let s = 0; s < arcSeeds.length; s++) {
+        const seed = arcSeeds[s]!;
+        const dist = Math.abs(d.doc.floor - seed.idxDoc.doc.floor);
+        if (dist > 4) {
+          if (seed.terms.length && c.coreRelevance >= baseGate && c.rawFinal >= baseGate + 0.03 && c.rawFinal < seed.rawFinal &&
+              seed.ids.some(id => namesPerson(d, id)) && seed.terms.some(t => inStory(d, t))) {
+            // 用已有图谱通道的权重限制幅度，最多追上与直接命中之间一半的差距。
+            arcBoost = Math.max(arcBoost, Math.min(baseW.graph * seed.rawFinal / topSeedScore, (seed.rawFinal - c.rawFinal) / 2));
+          }
+          continue;
+        }
+        if (dist === 0) continue;
         const sharesEnt = seed.idxDoc.nonHubEntities.some((eid) => c.idxDoc.entityStrengths.has(eid));
         const sharesCon = !sharesEnt && seed.idxDoc.nonHubConcepts.some((cid) => c.idxDoc.conceptStrengths.has(cid));
         if (sharesEnt || sharesCon) {

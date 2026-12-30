@@ -50,6 +50,7 @@ import {
   computeStarMemVectorHash,
   containsStandaloneClassicSummaryDirective,
   convertLegacyMemorySourcesToStarMem,
+  readAcuMessageTables,
   horaePromptView,
   createEmptyStarMemArchive,
   createStarMemSerialQueue,
@@ -138,7 +139,7 @@ import { currentChatOwnerTarget } from '../chatNotes';
 import { archiveAccount, memoryAccount, memoryRequest } from './astraMemory';
 import { decideRecall } from './decisions';
 import { reconcileMemory, type MemoryDivergence } from '../../core/starMemMerge';
-import { toBase64Utf8 } from '../diag';
+import { toBase64Utf8 } from '../../core/base64';
 import { listSubApiChannelOptions, resolveSubApiEndpoint, type SubApiChannelOption } from '../illust/engine';
 import {
   auxiliaryApiEntries,
@@ -3294,9 +3295,62 @@ export async function importCurrentStarMemJsonText(jsonText: string, mode: 'rest
   });
 }
 
-function collectHostLegacyMemorySources(): LegacyMemoryRawSources {
+// 上下文只描述当前宿主，不能证明全局缓存来自本档。指纹仅用于比较两次读到的内容，不能授予归属。
+type AcuPreview = { chatKey: string; token: number; stamp: number };
+let legacyPreview: AcuPreview | null = null;
+let historyPreview: (AcuPreview & { verified: boolean }) | null = null;
+let warnedAcuToken = -1;
+
+function acuTableStamp(tables: Record<string, unknown>, floor: number) {
+  const rows = Object.keys(tables).sort().flatMap(key => {
+    const sheet = tables[key] as Any;
+    if (!Array.isArray(sheet?.content) || sheet.content.length < 2) return [];
+    return [[key, sheet.uid, sheet.name, sheet.content, sheet.sourceData?.hiddenPhysicalColumns]];
+  });
+  return rows.length ? computeStarMemVectorHash(JSON.stringify([floor, rows])) : 0;
+}
+
+function readLiveAcuTables(c: Any, warn: (message: string) => void): Record<string, unknown> | null {
+  const acu = (globalThis as Any).AutoCardUpdaterAPI;
+  if (typeof acu?.exportTableAsJson !== 'function') return null;
+  try {
+    if (typeof acu.getTableHistoryContext === 'function') {
+      const source = acu.getTableHistoryContext();
+      if (!source || source.isolationKey !== '' || String(source.chatId) !== String(c.getCurrentChatId()) ||
+          String(source.groupId ?? '') !== String(c.groupId ?? '') ||
+          (!c.groupId && String(source.characterId) !== String(c.characterId))) {
+        warn('龙血数据库上下文与当前聊天不符，只读本档消息表');
+        return null;
+      }
+    }
+    const raw = acu.exportTableAsJson();
+    if (typeof raw?.then === 'function') {
+      // 该接口约定同步返回。异步对象不能用于同步预览，也不能在稍后修改已确认的来源。
+      void Promise.resolve(raw).catch(() => console.warn('[星忆] 龙血数据库异步导出失败'));
+      warn('龙血数据库未同步返回导出，只读本档消息表');
+      return null;
+    }
+    const parsed = JSON.parse(typeof raw === 'string' ? raw : JSON.stringify(raw));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    warn('龙血数据库导出格式无效，只读本档消息表');
+  } catch {
+    warn('无法读取龙血数据库上下文或导出，只读本档消息表');
+  }
+  return null;
+}
+
+function collectHostLegacyMemorySources(chatKey: string, confirming: boolean) {
   const c = ctx();
   const g = globalThis as Any;
+  const chatMessages = Array.isArray(c?.chat) ? (c.chat as Array<Record<string, unknown>>) : [];
+  const token = activeLoadToken;
+  const warn = (message: string) => {
+    if (confirming || warnedAcuToken !== token) {
+      warnedAcuToken = token;
+      console.warn('[星忆]', message);
+      toast('warning', message, MEMORY_NAME);
+    }
+  };
   let baiBaiSnapshot: Record<string, unknown> | null = null;
   try {
     if (typeof g?.STBaiBaiBook?.getSnapshot === 'function') {
@@ -3305,23 +3359,73 @@ function collectHostLegacyMemorySources(): LegacyMemoryRawSources {
     }
   } catch { /* ignore */ }
 
-  let acuExportedTables: Record<string, unknown> | null = null;
-  try {
-    if (typeof g?.AutoCardUpdaterAPI?.exportTableAsJson === 'function') {
-      const raw = g.AutoCardUpdaterAPI.exportTableAsJson();
-      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (parsed && typeof parsed === 'object') acuExportedTables = parsed as Record<string, unknown>;
-    }
-  } catch { /* ignore */ }
-
-  return {
+  const live = readLiveAcuTables(c, warn);
+  if (token !== activeLoadToken || currentStarMemChatKey() !== chatKey || ctx().chat !== chatMessages) return null;
+  const offline = readAcuMessageTables(chatMessages);
+  const sources: LegacyMemoryRawSources = {
     littleWhiteBox: (c?.chatMetadata?.extensions?.LittleWhiteBox as Record<string, unknown> | undefined) ?? null,
     baiBaiSnapshot,
     baiBaiMeta: (c?.chatMetadata?.baibai_book as Record<string, unknown> | undefined) ?? null,
-    acuExportedTables,
-    chatMessages: Array.isArray(c?.chat) ? (c.chat as Array<Record<string, unknown>>) : null,
+    acuMessageTables: offline,
+    chatMessages,
     userName: String(c?.name1 || '玩家'),
   };
+  const stamp = acuTableStamp(offline.local || !live ? offline.tables : live, offline.floor);
+  const selection = { sources, stamp: offline.local ? stamp : 0 };
+  if (offline.journal === 'delta') {
+    warn('龙血数据库含未回放的增量记录，仅接管本档可核实的完整表');
+    return selection;
+  }
+  if (offline.local || !live || !stamp) return selection;
+
+  // 只有消息 V2 回放或零层当前分支能独立核对实时表。既不把全局表当凭据，也不从旧楼猜日志。
+  const acu = g.AutoCardUpdaterAPI;
+  const unavailable = '无法核实龙血数据库实时表属于本档，已跳过。请待本档消息表或历史快照就绪后重试';
+  const canRead = offline.journal ? typeof acu?.exportTableSnapshotsAtMessages === 'function'
+    : typeof acu?.zeroLayer?.readTable === 'function';
+  if (!canRead || typeof acu?.getTableHistoryContext !== 'function') {
+    warn(unavailable);
+    return selection;
+  }
+  const readHistory = async () => {
+    let data;
+    try {
+      if (offline.journal) {
+        const result = await acu.exportTableSnapshotsAtMessages([offline.floor]);
+        const snapshot = result?.success && result.snapshots?.[0];
+        if (snapshot?.messageIndex === offline.floor) data = snapshot.data;
+      } else {
+        const result = await acu.zeroLayer.readTable({ version: 1 });
+        if (result?.ok) data = result.value?.tableData;
+      }
+      if (token !== activeLoadToken || currentStarMemChatKey() !== chatKey || ctx().chat !== chatMessages) return null;
+      if (data && acuTableStamp(data, offline.floor) === stamp) return data as Record<string, unknown>;
+    } catch {
+      if (token === activeLoadToken && currentStarMemChatKey() === chatKey) warn('龙血数据库本档历史读取失败，已跳过实时表');
+      return null;
+    }
+    warn(unavailable);
+    return null;
+  };
+  if (confirming) return { sources, stamp, readHistory };
+  // 预览入口同步返回。只读核验完成前不展示孤表；确认时重新读取，绝不拿预览缓存落盘。
+  if (historyPreview?.chatKey !== chatKey || historyPreview.token !== token || historyPreview.stamp !== stamp) {
+    const pending = { chatKey, token, stamp, verified: false };
+    historyPreview = pending;
+    void readHistory().then(data => {
+      if (pending !== historyPreview) return;
+      if (!data) {
+        historyPreview = null;
+        return;
+      }
+      pending.verified = true;
+      bumpStarMem();
+    });
+  } else if (historyPreview.verified) {
+    sources.acuExportedTables = live;
+    selection.stamp = stamp;
+  }
+  return selection;
 }
 
 /**
@@ -3332,7 +3436,14 @@ export function previewLegacyPluginMemories(): LegacyMemoryImportResult {
   const base = starMemActiveArchive.value && starMemActiveArchive.value.chatKey === chatKey
     ? normalizeStarMemArchive(starMemActiveArchive.value)
     : createEmptyStarMemArchive(chatKey || 'preview', currentCardDisplayName());
-  return convertLegacyMemorySourcesToStarMem(collectHostLegacyMemorySources(), base);
+  const collected = collectHostLegacyMemorySources(chatKey, false);
+  const result = convertLegacyMemorySourcesToStarMem(collected?.sources ?? {}, base);
+  // 确认框打开后，页面的自动预览不能换掉待确认的来源。
+  if (legacyPreview?.chatKey !== chatKey || legacyPreview.token !== activeLoadToken) {
+    legacyPreview = collected && result.detectedPlugins.length
+      ? { chatKey, token: activeLoadToken, stamp: collected.stamp } : null;
+  }
+  return result;
 }
 
 /**
@@ -3344,13 +3455,36 @@ export function importLegacyPluginMemoriesNow(): Promise<LegacyMemoryImportResul
     toast('warning', '请先打开一段聊天存档再接管旧插件记忆', MEMORY_NAME);
     return Promise.resolve(null);
   }
+  const preview = legacyPreview;
+  legacyPreview = null;
+  const messages = ctx().chat;
+  let token = activeLoadToken;
+  const isCurrent = () => token === activeLoadToken && currentStarMemChatKey() === chatKey && ctx().chat === messages;
+  const changed = () => {
+    toast('warning', '聊天或龙血数据库来源已变化，已取消接管，请重新预览', MEMORY_NAME);
+    return null;
+  };
+  if (preview && (preview.chatKey !== chatKey || preview.token !== token)) return Promise.resolve(changed());
   abortStarMemAccounting();
   return enqueueStarMemTask(async () => {
-    if (!freshActiveArchive(chatKey)) await loadCurrentChatStarMemArchive();
+    if (!isCurrent()) return changed();
+    if (!freshActiveArchive(chatKey)) {
+      const loading = loadCurrentChatStarMemArchive();
+      token = activeLoadToken;
+      if (!await loading || !isCurrent()) return changed();
+    }
+    const collected = collectHostLegacyMemorySources(chatKey, true);
+    if (!collected || !isCurrent()) return changed();
+    const { sources } = collected;
+    if ('readHistory' in collected && (!preview || preview.stamp)) {
+      sources.acuExportedTables = await collected.readHistory();
+      if (!isCurrent()) return changed();
+      if (!sources.acuExportedTables) historyPreview = null;
+    }
+    const stamp = sources.acuExportedTables || sources.acuMessageTables?.local ? collected.stamp : 0;
+    if (preview && preview.stamp !== stamp) return changed();
     const live = freshActiveArchive(chatKey);
     if (!live) return null;
-
-    const sources = collectHostLegacyMemorySources();
     const probe = convertLegacyMemorySourcesToStarMem(sources, normalizeStarMemArchive(live));
     if (probe.detectedPlugins.length === 0) {
       toast('info', '当前聊天中未检测到小白X、柏宝书、龙血数据库或 Horae 的记忆存档', MEMORY_NAME);
@@ -3358,8 +3492,10 @@ export function importLegacyPluginMemoriesNow(): Promise<LegacyMemoryImportResul
     }
 
     if (probe.detectedPlugins.length === 1 && probe.horae?.added === 0) return probe;
+    if (!isCurrent()) return changed();
     takeStarMemSnapshot(live, live.lastRecordedFloor, `接管 ${probe.detectedPlugins.join('/')} 旧记忆前快照`, 'record');
     const applied = convertLegacyMemorySourcesToStarMem(sources, live);
+    if (!isCurrent()) return changed();
     await saveActiveStarMemArchive(live, { immediateServer: true });
     toast(
       'success',

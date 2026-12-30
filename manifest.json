@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.7.js",
-  "css": "dist/style-3.8.7.css",
+  "js": "dist/entry-3.8.8.js",
+  "css": "dist/style-3.8.8.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.7",
+  "version": "3.8.8",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星绘支持先保存待画 Tag、原地编辑和单张续画，遇到未确认的订单会提醒核对，手动显示的 API 密钥切到后台后自动遮盖并保留输入。"
+  "stn_whats_new": "星忆改进本地召回和已完成约定的识别，修复奶数据库跨存档误读。星绘在 Luker 收到并渲染终稿后再配图。优化更新分包，第三方安装可在星航台查看手动瘦身方法。"
 }

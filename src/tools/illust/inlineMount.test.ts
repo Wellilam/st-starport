@@ -118,6 +118,124 @@ describe('宿主自动配图入口', () => {
     await tick(265);
     expect(generate).toHaveBeenCalledTimes(2);
   });
+  // Luker rc.2: generate() marks the stream finished, onFinishStreaming
+  // persists it, then unblocks the UI (ENDED) before awaiting RECEIVED and RENDERED.
+  // The native reasoning parser and extensions can still change the same message.
+  it.each([0, 25000])('Luker 的已完成流在收信及渲染后才画最终正文，等待 %i ms', async delay => {
+    vi.stubGlobal('Luker', {});
+    settings().illust!.trackOutfits = true;
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply('<think>临时思考</think>\n' + story));
+    room.streamingProcessor = { isFinished: true, messageId: 1, type: 'normal' };
+    emit('GENERATION_ENDED', 2);
+    await tick(delay);
+    expect(generate).not.toHaveBeenCalled();
+    // The real MESSAGE_RECEIVED pipeline strips reasoning in place.
+    room.chat[1].mes = story;
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    await tick(delay);
+    expect(generate).not.toHaveBeenCalled();
+    room.chat[1].mes += ' 雨停了。';
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(track).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: room.chat[1].mes }), expect.anything());
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    emit('GENERATION_ENDED', 2);
+    await tick(900);
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+  it.each(['received-first', 'rendered-first'])('Luker 完成事件缺失或早到 %s 仍由最终收信、渲染确认', async order => {
+    vi.stubGlobal('Luker', {});
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    room.streamingProcessor = { isFinished: true, messageId: 1, type: 'normal' };
+    if (order === 'rendered-first') {
+      emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+      emit('GENERATION_ENDED', 2);
+      await tick(900);
+      expect(generate).not.toHaveBeenCalled();
+    }
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+    room.chat[1].mes += ' 此时才完成插件整理。';
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+  it.each([0, undefined])('Luker 未等到 ENDED 时，首个旧楼或缺号收信 %s 不能确认新楼', async raw => {
+    vi.stubGlobal('Luker', {});
+    room.chat.unshift(reply('上一楼 AI 回复'));
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    room.streamingProcessor = { isFinished: true, messageId: 2, type: 'normal' };
+    emit('MESSAGE_RECEIVED', raw, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 2, 'normal');
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+    emit('MESSAGE_RECEIVED', 2, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 2, 'normal');
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(2, { isAutoTrigger: true });
+  });
+  it('Luker 等待终稿时切换存档，同号旧通知不能触发新存档配图', async () => {
+    vi.stubGlobal('Luker', {});
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    room.streamingProcessor = { isFinished: true, messageId: 1, type: 'normal' };
+    emit('GENERATION_ENDED', 2);
+    room.chatId = 'other';
+    room.chat = [room.chat[0], reply('另一个存档的尾楼')];
+    emit('CHAT_CHANGED');
+    room.streamingProcessor = null;
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+    room.chat[1] = reply('新存档实际收到的新回复');
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    await tick(900);
+    expect(generate).toHaveBeenCalledExactlyOnceWith(1, { isAutoTrigger: true });
+  });
+  it('Luker 手动配图先完成、或已经保存待画词，不重复下单', async () => {
+    vi.stubGlobal('Luker', {});
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    room.streamingProcessor = { isFinished: true, messageId: 1, type: 'normal' };
+    emit('GENERATION_ENDED', 2);
+    const { newStoryDraft, writeStoryDrafts } = await import('./storyDraft');
+    const msg = room.chat[1];
+    writeStoryDrafts(msg, [newStoryDraft(msg, { anchorText: story, sceneTags: 'white dove' } as MessageIllustration['plan'], 0)]);
+    emit('MESSAGE_RECEIVED', 1, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 1, 'normal');
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+  });
+  it.each(['edit', 'swipe', 'chat', 'stop', 'pause', 'history', 'replace'])('Luker 等待最终落楼期间不接受 %s 误触发', async reason => {
+    vi.stubGlobal('Luker', {});
+    room.chat.unshift(reply('上一楼 AI 回复'));
+    emit('GENERATION_STARTED', 'normal');
+    room.chat.push(reply());
+    room.streamingProcessor = { isFinished: true, messageId: 2, type: 'normal' };
+    emit('GENERATION_ENDED', 3);
+    if (reason === 'edit') { room.chat[2].mes += '手动编辑'; emit('MESSAGE_EDITED', 2); }
+    if (reason === 'swipe') room.chat[2].swipe_id++;
+    if (reason === 'chat') room.chatId = 'other';
+    if (reason === 'stop') emit('GENERATION_STOPPED');
+    if (reason === 'pause') settings().illust!.autoGeneratePaused = true;
+    if (reason === 'replace') room.chat[2] = reply('换楼');
+    emit('MESSAGE_RECEIVED', reason === 'history' ? 0 : 2, 'normal');
+    emit('CHARACTER_MESSAGE_RENDERED', 2, 'normal');
+    room.streamingProcessor = null;
+    await tick(900);
+    expect(generate).not.toHaveBeenCalled();
+  });
   it('最后一个 ENDED 比流状态清理早到，等待结束再生成一次', async () => {
     room.streamingProcessor = { isFinished:false };
     start();
