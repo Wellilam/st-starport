@@ -3964,6 +3964,7 @@ function StarMemRecallSummaryView(props: {
 function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
   const { confirmText } = useMemoryQuestion();
   const templateCanClose = useRef<(() => Promise<boolean>) | null>(null);
+  const sharedInstructionCanClose = useRef<(() => Promise<boolean>) | null>(null);
   const filterCanClose = useRef<(() => Promise<boolean>) | null>(null);
   const [injectionTab, setInjectionTab] = useState<'budget'|'position'|'preset'>('budget');
   const [settingsPage, setSettingsPage] = useState<'injection'|'modules'|'modulesFromInjection'|null>(null);
@@ -4520,6 +4521,9 @@ function StarMemSettingsSection({openDream}: {openDream:()=>void}) {
       <section data-stn-part="card" class="stm-mem-card mem-advanced" aria-label="星忆高级设置">
         <MemFold title="进阶设置" meta={advancedSummaryMeta} defaultOpen={isClassicMode}>
           <div class="stm-mem-adv-inner">
+            <MemFold title="共用前置提示词" popup="为星忆的常规 LLM 请求设置处理偏好" meta={cfg.sharedInstructionEnabled && cfg.sharedInstruction ? '已启用' : '未启用'} mayClose={() => sharedInstructionCanClose.current?.() ?? Promise.resolve(true)}>
+              <SharedMemoryInstructions mayClose={sharedInstructionCanClose}/>
+            </MemFold>
             <MemFold popup="编辑总结、睡眠整理和召回规则，切换方案" title="提示词管理" meta="6 类指令与自定义方案" mayClose={() => templateCanClose.current?.() ?? Promise.resolve(true)}>
               <MemoryInstructions mayClose={templateCanClose} />
             </MemFold>
@@ -6798,6 +6802,35 @@ function CopyMemoryText({text,label}:{text:string;label:string}) {
     catch{setStatus('请长按原文复制')}
     setTimeout(()=>setStatus(''),1600);
   }}>{status||label}</button>;
+}
+
+function SharedMemoryInstructions({ mayClose }: { mayClose: { current: (() => Promise<boolean>) | null } }) {
+  const { confirmText } = useMemoryQuestion();
+  void starMemTick.value;
+  const cfg = getStarMemConfig();
+  const [draft, edit] = useState(cfg.sharedInstruction);
+  const [enabled, toggle] = useState(cfg.sharedInstructionEnabled);
+  const dirty = draft.trim() !== cfg.sharedInstruction || enabled !== cfg.sharedInstructionEnabled;
+  useLayoutEffect(() => {
+    mayClose.current = () => dirty
+      ? confirmText('放弃未保存的前置提示词修改？', '上次保存的设置不会变。', '放弃修改', true)
+      : Promise.resolve(true);
+    return () => { mayClose.current = null; };
+  });
+  return <div class="mem-editor">
+    <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>启用共用前置提示词</b>
+      <small>默认关闭。仅适用于五维档案总结、睡眠整理、常规 LLM 召回与检索词扩展。</small>
+    </div><Toggle title="启用共用前置提示词" checked={enabled} onChange={toggle}/></div>
+    <textarea class="text_pole" rows={5} value={draft} maxLength={2000} aria-label="共用前置提示词"
+      placeholder="例如：优先记录已经确认的人物关系和约定。" onInput={e=>edit(e.currentTarget.value)}/>
+    <small>作为任务输入的前置偏好，不改变现有系统模板、结构化输出、星绘、正文、古法摘要或 Decisions 专用评分接口。关闭后保留文本，留空不发送。</small>
+    <div class="mem-commit">
+      <button data-stn-intent="save" type="button" data-stn-action="primary" class="mem-primary" disabled={!dirty} onClick={()=>{
+        const next = updateStarMemConfig(p=>({...p, sharedInstructionEnabled:enabled, sharedInstruction:draft}),{flush:true});
+        edit(next.sharedInstruction);toggle(next.sharedInstructionEnabled);
+      }}>保存并使用</button>
+    </div>
+  </div>;
 }
 
 function MemoryInstructions({ mayClose }: { mayClose: { current: (() => Promise<boolean>) | null } }) {

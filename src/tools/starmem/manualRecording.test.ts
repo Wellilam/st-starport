@@ -6,7 +6,7 @@ import {
   abortStarMemAccounting, currentStarMemChatKey, starMemActiveArchive, starMemBusy, starMemLastError,
   starMemStatusText, triggerManualStarMemAccountLatest, retryPendingStarMemGaps, installStarMemRuntime,
   loadCurrentChatStarMemArchive, saveActiveStarMemArchive, resetCurrentStarMemArchive, mutateActiveStarMemArchive,
-  importCurrentStarMemJsonText, memoryVersions, rollbackCurrentStarMemFloor, computeCurrentStarMemPreview,
+  getStarMemConfig, updateStarMemConfig, importCurrentStarMemJsonText, memoryVersions, rollbackCurrentStarMemFloor, computeCurrentStarMemPreview,
   previewMemoryReview, commitMemoryReview, undoMemoryRepair, reviewSessions, starMemoryVersion, resolveMemoryMerge, pendingMerge, commitRestoredSources,
 } from './engine';
 
@@ -719,6 +719,29 @@ it('断线后重开仍保留待合并版本，确认后再同步，星标不会�
     vi.mocked(idbGet).mockReset();
     vi.mocked(idbSet).mockReset();
   }
+});
+
+it('手动总结的真实 generateRaw 入口读取独立配置，保留系统规范及输入正文', async () => {
+  const { host } = setup(5);
+  const raw = vi.spyOn(host, 'generateRaw');
+  const preference = '重点记录车站约定';
+  const previousIllustration = settings().illust;
+  settings().illust = {...previousIllustration, enableJailbreak: false, jailbreakPrompt: '独立测试标记'};
+  try {
+    updateStarMemConfig(p => ({ ...p, sharedInstructionEnabled: true, sharedInstruction: preference }), {flush:true});
+    settings().starMem = JSON.parse(JSON.stringify(settings().starMem));
+    expect(getStarMemConfig().sharedInstruction).toBe(preference);
+    await triggerManualStarMemAccountLatest();
+    expect(raw).toHaveBeenCalled();
+    const call = raw.mock.calls[0]![0] as { systemPrompt?: string; prompt: string };
+    expect(call.systemPrompt).toBeTruthy();
+    expect(call.systemPrompt).not.toContain(preference);
+    expect(call.prompt.split(preference)).toHaveLength(2);
+    expect(call.prompt).toContain('记录范围：#0');
+    expect(call.prompt).not.toContain('独立测试标记');
+    expect(settings().illust).toMatchObject({enableJailbreak:false, jailbreakPrompt:'独立测试标记'});
+    expect(current().lastRecordedFloor).toBe(3); // #4 是尚未回复的玩家输入。
+  } finally { settings().illust = previousIllustration; }
 });
 
 it('292 楼跑足 30 批，逐批写入，重复点击不重算',async()=>{

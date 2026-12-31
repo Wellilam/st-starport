@@ -310,6 +310,9 @@ export const memoryInstructionKeys = ['customScribePrompt', 'dreamInstruction', 
 export type MemoryInstructionKey = typeof memoryInstructionKeys[number];
 export interface StarMemConfig extends StarMemFilterSettings {
   queryInstruction: string;
+  /** 四类星忆 LLM 任务共享的处理偏好，仅前置于任务输入。 */
+  sharedInstructionEnabled: boolean;
+  sharedInstruction: string;
   /** 完整系统模板与旧版附加要求分开保存，避免升级时覆盖系统指令。 */
   systemTemplates: Partial<Record<MemoryInstructionKey,string>>;
   instructionPresets: Array<{ key: MemoryInstructionKey; name: string; text: string; full?: boolean }>;
@@ -502,6 +505,8 @@ export function createDefaultStarMemConfig(): StarMemConfig {
     customScribePrompt: '',
     recallInstruction: '',
     queryInstruction: '',
+    sharedInstructionEnabled: false,
+    sharedInstruction: '',
     systemTemplates: {},
     instructionPresets: [],
     dreamInstruction: '',
@@ -616,6 +621,8 @@ export function normalizeStarMemConfig(raw: Partial<StarMemConfig> | null | unde
     customScribePrompt: typeof raw.customScribePrompt === 'string' ? raw.customScribePrompt.trim().slice(0, 600) : '',
     recallInstruction: typeof raw.recallInstruction === 'string' ? raw.recallInstruction.trim().slice(0, 2000) : '',
     queryInstruction: typeof raw.queryInstruction === 'string' ? raw.queryInstruction.trim().slice(0, 2000) : '',
+    sharedInstructionEnabled: raw.sharedInstructionEnabled === true,
+    sharedInstruction: typeof raw.sharedInstruction === 'string' ? raw.sharedInstruction.trim().slice(0, 2000) : '',
     systemTemplates: Object.fromEntries(memoryInstructionKeys.slice(0,4).flatMap(key=>{
       const text = raw.systemTemplates?.[key];
       return typeof text==='string' && text.trim() ? [[key,text.trim().slice(0,MEMORY_TEMPLATE_LIMIT)]] : [];
@@ -9474,6 +9481,33 @@ export function defaultMemoryTemplate(key:MemoryInstructionKey,tag='summary'):st
 export function activeMemoryTemplate(cfg:StarMemConfig,key:MemoryInstructionKey):string {
   const override = key==='classicCustomPrompt'||key==='storyClockCustomPrompt' ? cfg[key] : cfg.systemTemplates?.[key];
   return override || defaultMemoryTemplate(key,cfg.classicSummaryTag);
+}
+
+export function effectiveMemoryInstruction(cfg: StarMemConfig): string {
+  return cfg.sharedInstructionEnabled ? cfg.sharedInstruction.trim() : '';
+}
+
+/** Common preferences are task input, not a replacement for any system template. */
+export function memoryRequestMessages(
+  cfg: StarMemConfig,
+  task: '总结' | '睡眠整理' | 'LLM 召回' | '扩展检索词' | '连接测试',
+  messages: Array<{ role: 'system' | 'user'; content: string }>,
+): Array<{ role: 'system' | 'user'; content: string }> {
+  if (task === '连接测试') return messages;
+  const prepared = messages.map(m => m.role === 'system'
+    ? { ...m, content: memoryRequestPrompt(cfg, task, m.content) }
+    : m);
+  const note = effectiveMemoryInstruction(cfg);
+  if (!note) return prepared;
+  const index = prepared.findIndex(m => m.role === 'user');
+  const input = prepared[index];
+  // Avoid repeating an identical legacy preference or a prefix already present.
+  const block = '【常驻记忆处理偏好】请在原任务规范、输出格式及知情边界内参考以下偏好：\n' + note + '\n【偏好结束】';
+  const taskNote = task === '总结' ? cfg.customScribePrompt : task === '睡眠整理' ? cfg.dreamInstruction
+    : task === 'LLM 召回' ? cfg.recallInstruction : cfg.queryInstruction;
+  if (!input || note === taskNote.trim() || input.content.startsWith(block + '\n\n')) return prepared;
+  prepared[index] = { ...input, content: block + '\n\n' + input.content };
+  return prepared;
 }
 
 export function memoryRequestPrompt(cfg:StarMemConfig, task:'总结'|'睡眠整理'|'LLM 召回'|'扩展检索词', original:string):string {
