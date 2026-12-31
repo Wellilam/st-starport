@@ -734,6 +734,12 @@ export function deduplicateTheaterContextAgainstPreset(
 
 const THINKING_PAIRED_RE = /<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const THINKING_PREFILL_CLOSE_RE = /^(?:(?!<(?:think|thinking|thought|reasoning)\b)[\s\S])*?<\/(?:think|thinking|thought|reasoning)\s*>/i;
+const THEATER_WIDGET_TOKEN_RE = /\uE000STN_WIDGET_\d+\uE001/g;
+
+function extractWidgetTokens(raw: string): string[] {
+  const hits = raw.match(THEATER_WIDGET_TOKEN_RE);
+  return hits ? Array.from(new Set(hits)) : [];
+}
 
 function escapeThinkingDelimiter(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -752,9 +758,10 @@ export function stripTheaterThinkingBlocks(
   let out = input;
   let stripped = false;
 
-  const afterPaired = out.replace(THINKING_PAIRED_RE, () => {
+  const afterPaired = out.replace(THINKING_PAIRED_RE, (full) => {
     stripped = true;
-    return '';
+    const kept = extractWidgetTokens(full);
+    return kept.length ? kept.join('\n') : '';
   });
   out = afterPaired;
 
@@ -763,9 +770,10 @@ export function stripTheaterThinkingBlocks(
   if (prefix && suffix) {
     try {
       const customPaired = new RegExp(`${escapeThinkingDelimiter(prefix)}[\\s\\S]*?${escapeThinkingDelimiter(suffix)}`, 'gi');
-      out = out.replace(customPaired, () => {
+      out = out.replace(customPaired, (full) => {
         stripped = true;
-        return '';
+        const kept = extractWidgetTokens(full);
+        return kept.length ? kept.join('\n') : '';
       });
     } catch { /* ignore invalid delimiter */ }
   }
@@ -773,12 +781,17 @@ export function stripTheaterThinkingBlocks(
   // Prefill 风格：模型开头漏出思考内容，直到首个闭合 </think(ing|thought|reasoning)>（且前面无同名开标签）
   const prefillMatch = THINKING_PREFILL_CLOSE_RE.exec(out);
   if (prefillMatch) {
-    out = out.slice(prefillMatch[0].length);
+    const kept = extractWidgetTokens(prefillMatch[0]);
+    const rest = out.slice(prefillMatch[0].length);
+    out = kept.length ? `${kept.join('\n')}\n${rest}` : rest;
     stripped = true;
   } else if (suffix && !out.includes(prefix || '\0') && out.includes(suffix) && /^<\/|\bend[_ -]?of\b|-->/i.test(suffix)) {
     const idx = out.indexOf(suffix);
     if (idx >= 0) {
-      out = out.slice(idx + suffix.length);
+      const cut = out.slice(0, idx + suffix.length);
+      const kept = extractWidgetTokens(cut);
+      const rest = out.slice(idx + suffix.length);
+      out = kept.length ? `${kept.join('\n')}\n${rest}` : rest;
       stripped = true;
     }
   }
@@ -1577,6 +1590,44 @@ export interface ApplyTheaterRegexOptions {
   pausedRuleIds?: ReadonlySet<string>;
   slowThresholdMs?: number;
   now?: () => number;
+  protectHtmlWidgets?: boolean;
+  keepWidgetTokens?: boolean;
+}
+
+const HTML_WIDGET_SIGNATURE_RE = /(?:<!doctype\s+html\b|<html\b|<style\b|<script\b)/i;
+const HTML_WIDGET_CONTAINER_RE = /<(?:div|section|article|table|details|svg|canvas)\b/i;
+const HTML_WIDGET_ATTR_RE = /\b(?:style|class)\s*=/i;
+
+/**
+ * 识别产出完整 HTML 美化卡片 / 独立组件的显示正则规则。
+ * 排除仅做外层包裹的短标签规则（如 `<details><summary>摘要</summary>$1</details>`、`<div style="...">$1</div>`、`Ruby` 注音）。
+ */
+export function isTheaterHtmlWidgetRule(rule: Pick<TheaterRegexRule, 'replaceString'>): boolean {
+  const rep = String(rule.replaceString ?? '');
+  if (!rep.trim()) return false;
+  if (HTML_WIDGET_SIGNATURE_RE.test(rep)) return true;
+  return rep.length >= 240 && HTML_WIDGET_CONTAINER_RE.test(rep) && HTML_WIDGET_ATTR_RE.test(rep);
+}
+
+/** 迭代还原 `applyTheaterRegexRules({ protectHtmlWidgets: true, keepWidgetTokens: true })` 暂存的 HTML 卡片占位符。 */
+export function restoreTheaterProtectedWidgets(
+  text: string,
+  widgets: ReadonlyMap<string, string>,
+): string {
+  let out = String(text ?? '');
+  if (!out || widgets.size === 0) return out;
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    const next = out.replace(THEATER_WIDGET_TOKEN_RE, (token) => {
+      const val = widgets.get(token);
+      if (val === undefined) return token;
+      changed = true;
+      return val;
+    });
+    out = next;
+    if (!changed) break;
+  }
+  return out;
 }
 
 const REGEX_COMPILE_CACHE = new Map<string, RegExp | null>();
@@ -1680,10 +1731,12 @@ export function applyTheaterRegexRules(
   matchedNames: string[];
   slowHits: TheaterSlowRegexHit[];
   skippedPausedNames: string[];
+  protectedWidgets: Map<string, string>;
 } {
   let out = String(text ?? '');
+  const protectedWidgets = new Map<string, string>();
   if (!out || !rules.length) {
-    return { text: out, matchedNames: [], slowHits: [], skippedPausedNames: [] };
+    return { text: out, matchedNames: [], slowHits: [], skippedPausedNames: [], protectedWidgets };
   }
 
   const user = vars?.user?.trim() || 'User';
@@ -1695,6 +1748,8 @@ export function applyTheaterRegexRules(
   ));
   const threshold = opts?.slowThresholdMs ?? THEATER_REGEX_SLOW_THRESHOLD_MS;
   const pausedIds = opts?.pausedRuleIds;
+  const protectWidgets = Boolean(opts?.protectHtmlWidgets);
+  let widgetSeq = 0;
 
   const matchedNames: string[] = [];
   const slowHits: TheaterSlowRegexHit[] = [];
@@ -1722,6 +1777,7 @@ export function applyTheaterRegexRules(
     if (!re) continue;
 
     let hit = false;
+    const isWidgetRule = protectWidgets && isTheaterHtmlWidgetRule(rule);
     const replaceTpl = rule.replaceString
       .replace(/\{\{\s*user\s*\}\}/gi, user)
       .replace(/\{\{\s*char\s*\}\}/gi, char);
@@ -1743,7 +1799,7 @@ export function applyTheaterRegexRules(
           trimmedGroups.push(applyTrimStrings(val, rule.trimStrings));
         }
 
-        return replaceTpl.replace(
+        const replaced = replaceTpl.replace(
           /\{\{\s*match\s*\}\}|\$\$|\$&|\$<([^>]+)>|\$(\d{1,2})/gi,
           (token, named?: string, num?: string) => {
             if (/^\{\{\s*match\s*\}\}$/i.test(token)) return trimmedFull;
@@ -1762,6 +1818,27 @@ export function applyTheaterRegexRules(
             return token;
           },
         );
+
+        if (!protectWidgets) return replaced;
+
+        const existingTokens = extractWidgetTokens(fullMatch);
+        const lostTokens = existingTokens.filter((t) => !replaced.includes(t));
+
+        let outputChunk = replaced;
+        const looksLikeWidget = isWidgetRule && (
+          HTML_WIDGET_SIGNATURE_RE.test(replaced)
+          || (replaced.length >= 240 && HTML_WIDGET_CONTAINER_RE.test(replaced) && HTML_WIDGET_ATTR_RE.test(replaced))
+        );
+        if (looksLikeWidget) {
+          const widgetToken = `\uE000STN_WIDGET_${++widgetSeq}\uE001`;
+          protectedWidgets.set(widgetToken, replaced);
+          outputChunk = widgetToken;
+        }
+
+        if (lostTokens.length > 0) {
+          return outputChunk ? `${lostTokens.join('\n')}\n${outputChunk}` : lostTokens.join('\n');
+        }
+        return outputChunk;
       });
       const elapsed = Math.max(0, now() - t0);
       if (elapsed >= threshold) {
@@ -1777,7 +1854,11 @@ export function applyTheaterRegexRules(
     }
   }
 
-  return { text: out, matchedNames, slowHits, skippedPausedNames };
+  if (protectWidgets && !opts?.keepWidgetTokens && protectedWidgets.size > 0) {
+    out = restoreTheaterProtectedWidgets(out, protectedWidgets);
+  }
+
+  return { text: out, matchedNames, slowHits, skippedPausedNames, protectedWidgets };
 }
 
 /**
@@ -2109,7 +2190,7 @@ export function buildTheaterSandboxSrcdoc(params: {
     return `${html}${heightScript}`;
   }
 
-  return `<!doctype html><html><head><meta charset="utf-8">${policy}${storageShimScript}<meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;height:auto;background:transparent;color:${textColor};font-family:${fontFamily};font-size:14px;line-height:1.65;word-break:break-word;overflow-wrap:anywhere;}body{display:flow-root;}*{box-sizing:border-box;}img,svg,video,canvas{max-width:100%;height:auto;}.stn-theater-prose{margin:0 0 0.75em;}.stn-theater-prose:last-child{margin-bottom:0;}</style></head><body>${html}${heightScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${policy}${storageShimScript}<meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;height:auto;background:transparent;color:${textColor};font-family:${fontFamily};font-size:14px;line-height:1.65;word-break:break-word;overflow-wrap:anywhere;}body{display:flow-root;}*{box-sizing:border-box;}img,svg,video,canvas{max-width:100%;height:auto;}.stn-theater-prose{margin:0.75em 0;}.stn-theater-prose:first-child{margin-top:0;}.stn-theater-prose:last-child{margin-bottom:0;}</style></head><body>${html}${heightScript}</body></html>`;
 }
 
 // ------------------------------------------------ 最近暂存（防刷新丢失） ---

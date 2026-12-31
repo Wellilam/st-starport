@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.10.js",
-  "css": "dist/style-3.8.10.css",
+  "js": "dist/entry-3.8.11.js",
+  "css": "dist/style-3.8.11.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.10",
+  "version": "3.8.11",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复小剧场沙盒预览报错（美乐蒂日程表等卡片现可正常渲染，并支持点击按钮直接填入输入框）；修复切换专用预设时预设正则未生效、思考过程残留及跨预设读取聊天记录规则，新增外链图片字体与外链脚本可选开关。"
+  "stn_whats_new": "修复小剧场同时开启全局/自定义 HTML 美化与预设去思考清理正则时，美化卡片偶尔被后续清理规则误删的问题，并保护卡片内部脚本与样式不被正文清理正则破坏。"
 }

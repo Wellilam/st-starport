@@ -21,6 +21,7 @@ import {
   formatMvuStateSnapshot,
   isMvuUpdateRuleWorldEntry,
   isSafeChatContextPromptRule,
+  isTheaterHtmlWidgetRule,
   joinTheaterContinuation,
   mergeTheaterPrompts,
   mergeTheaterRegexRules,
@@ -33,6 +34,7 @@ import {
   pickAutoTheaterPrompts,
   pickTheaterPrompts,
   removeTheaterRecentDraft,
+  restoreTheaterProtectedWidgets,
   selectWorldBookEntries,
   serializeTheaterPrompts,
   serializeTheaterRegexRules,
@@ -1042,17 +1044,37 @@ export function renderTheaterContent(
 
   const effectiveRules: TheaterRegexRule[] = [];
   if (cfg.applyRegexInRender) {
-    if (cfg.renderUseStGlobalRegex || cfg.renderUseStPresetRegex || cfg.renderUseStCharRegex) {
-      const linked = collectLinkedStRegexRules(cfg, {
-        includeGlobal: cfg.renderUseStGlobalRegex,
-        includePreset: cfg.renderUseStPresetRegex,
-        includeChar: cfg.renderUseStCharRegex,
-      });
-      effectiveRules.push(...filterStRegexRulesForTheater(linked, { stage: 'display', placement: 2, depth: 0 }));
-    }
-    if (cfg.regexRules.length > 0) {
-      effectiveRules.push(...cfg.regexRules);
-    }
+    const customWidgetRules = cfg.regexRules.filter((r) => isTheaterHtmlWidgetRule(r));
+    const customOtherRules = cfg.regexRules.filter((r) => !isTheaterHtmlWidgetRule(r));
+    const globalDisplayRules = cfg.renderUseStGlobalRegex
+      ? filterStRegexRulesForTheater(
+          collectLinkedStRegexRules(cfg, { includeGlobal: true, includePreset: false, includeChar: false }),
+          { stage: 'display', placement: 2, depth: 0 },
+        )
+      : [];
+    const presetDisplayRules = cfg.renderUseStPresetRegex
+      ? filterStRegexRulesForTheater(
+          collectLinkedStRegexRules(cfg, { includeGlobal: false, includePreset: true, includeChar: false }),
+          { stage: 'display', placement: 2, depth: 0 },
+        )
+      : [];
+    const charDisplayRules = cfg.renderUseStCharRegex
+      ? filterStRegexRulesForTheater(
+          collectLinkedStRegexRules(cfg, { includeGlobal: false, includePreset: false, includeChar: true }),
+          { stage: 'display', placement: 2, depth: 0 },
+        )
+      : [];
+    const charWidgetRules = charDisplayRules.filter((r) => isTheaterHtmlWidgetRule(r));
+    const charOtherRules = charDisplayRules.filter((r) => !isTheaterHtmlWidgetRule(r));
+
+    effectiveRules.push(
+      ...customWidgetRules,
+      ...globalDisplayRules,
+      ...charWidgetRules,
+      ...presetDisplayRules,
+      ...charOtherRules,
+      ...customOtherRules,
+    );
   }
 
   const stReasoning = readStReasoningDelimiters();
@@ -1075,6 +1097,7 @@ export function renderTheaterContent(
   let matchedRegexNames: string[] = [];
   let skippedPausedNames: string[] = [];
   let thinkingHidden = false;
+  let protectedWidgets = new Map<string, string>();
   const newlyPausedNames: string[] = [];
   const newlyPausedDetails: string[] = [];
 
@@ -1083,11 +1106,12 @@ export function renderTheaterContent(
       raw,
       effectiveRules,
       { user: userName, char: charName },
-      { pausedRuleIds: effectivePausedIds },
+      { pausedRuleIds: effectivePausedIds, protectHtmlWidgets: true, keepWidgetTokens: true },
     );
     transformedText = applied.text;
     matchedRegexNames = applied.matchedNames;
     skippedPausedNames = applied.skippedPausedNames;
+    protectedWidgets = applied.protectedWidgets;
 
     for (const hit of applied.slowHits) {
       if (allowedSlowRegexIds.has(hit.id)) continue;
@@ -1123,6 +1147,10 @@ export function renderTheaterContent(
       transformedText = stripped.text;
       thinkingHidden = true;
     }
+  }
+
+  if (protectedWidgets.size > 0) {
+    transformedText = restoreTheaterProtectedWidgets(transformedText, protectedWidgets);
   }
 
   const pausedRegexNames = Array.from(new Set([...skippedPausedNames, ...newlyPausedNames]));

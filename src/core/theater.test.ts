@@ -20,6 +20,7 @@ import {
   formatMvuStateSnapshot,
   isMvuUpdateRuleWorldEntry,
   isSafeChatContextPromptRule,
+  isTheaterHtmlWidgetRule,
   joinTheaterContinuation,
   mergeTheaterPrompts,
   mergeTheaterRegexRules,
@@ -34,6 +35,7 @@ import {
   pickAutoTheaterPrompts,
   pickTheaterPrompts,
   removeTheaterRecentDraft,
+  restoreTheaterProtectedWidgets,
   selectWorldBookEntries,
   serializeTheaterPrompts,
   serializeTheaterRegexRules,
@@ -922,5 +924,108 @@ describe('theater core', () => {
     expect(parseSafeTheaterSetInputCommand(`/setinput ${'a'.repeat(THEATER_SETINPUT_MAX_CHARS + 1)}`)).toBeNull();
     expect(parseSafeTheaterSetInputCommand(null)).toBeNull();
     expect(parseSafeTheaterSetInputCommand('/setinput 选项 A｜选项 B')).toBe('选项 A｜选项 B');
+  });
+
+  it('classifies HTML widget rules accurately without catching tiny wrapper rules', () => {
+    expect(isTheaterHtmlWidgetRule({ replaceString: '<!DOCTYPE html><html><body>hi</body></html>' })).toBe(true);
+    expect(isTheaterHtmlWidgetRule({ replaceString: '<style>.a{color:red}</style><div class="a">$1</div>' })).toBe(true);
+    expect(isTheaterHtmlWidgetRule({ replaceString: '<script>console.log(1)</script><div>$1</div>' })).toBe(true);
+    expect(isTheaterHtmlWidgetRule({ replaceString: `<div style="padding:12px">${'x'.repeat(230)}</div>` })).toBe(true);
+
+    // 短包裹/清理规则不应被误判为完整 HTML 卡片
+    expect(isTheaterHtmlWidgetRule({ replaceString: '' })).toBe(false);
+    expect(isTheaterHtmlWidgetRule({ replaceString: '<details><summary>摘要</summary>$1</details>' })).toBe(false);
+    expect(isTheaterHtmlWidgetRule({ replaceString: '<div style="max-width:100%;">$1</div>' })).toBe(false);
+    expect(isTheaterHtmlWidgetRule({ replaceString: '“<ruby>$1<rt>$2</rt></ruby>”' })).toBe(false);
+  });
+
+  it('protects rendered HTML widgets against greedy fake-thinking and prose cleanup regexes', () => {
+    const calendarRule = normalizeTheaterRegexRule({
+      scriptName: '【日程表】卡片美化',
+      findRegex: '/<calendar_widget>([\\s\\S]*?)<\\/calendar_widget>/',
+      replaceString: '<!DOCTYPE html><html><head><style>body{margin:0;}</style></head><body><div class="calendar-card">$1</div><script>/* indent keep */\n  const ok = "极其好看";</script></body></html>',
+      markdownOnly: true,
+      enabled: true,
+    })!;
+    const stripIndent = normalizeTheaterRegexRule({
+      scriptName: '杀全文缩进',
+      findRegex: '/^[ \\t]+/gm',
+      replaceString: '',
+      markdownOnly: true,
+      enabled: true,
+    })!;
+    const stripWord = normalizeTheaterRegexRule({
+      scriptName: '一键去极其',
+      findRegex: '/极其[的地得]?/g',
+      replaceString: '',
+      markdownOnly: true,
+      enabled: true,
+    })!;
+    const stripHtmlComment = normalizeTheaterRegexRule({
+      scriptName: '去除html注释',
+      findRegex: '/<!--[\\s\\S]*?-->/g',
+      replaceString: '',
+      markdownOnly: true,
+      enabled: true,
+    })!;
+
+    const baseSample = [
+      '</details>',
+      '<summary>**✰诗绪里行程**</summary>',
+      '<calendar_widget>',
+      'Date: 8/27|周五',
+      'Event: character|行政楼身份信息核验|去核验|09:00|行政楼|整理手套',
+      '</calendar_widget>',
+      '</details>',
+      '',
+      '<content>',
+      '「时间：4023年08月24日周四 | 20:34」极其安静的房间。',
+    ].join('\n');
+
+    const cleanupVariants = [
+      { name: 'before-content', findRegex: '/^[\\s\\S]*?(?=<content>)/', replaceString: '', input: baseSample, expectedProse: '安静的房间。' },
+      { name: 'until-details', findRegex: '/[\\s\\S]*<\\/details>/', replaceString: '', input: baseSample, expectedProse: '安静的房间。' },
+      { name: 'until-thinking', findRegex: '/^[\\s\\S]*<\\/thinking>/', replaceString: '', input: `${baseSample}\n</thinking>\n正文收尾`, expectedProse: '正文收尾' },
+      { name: 'capture-content-only', findRegex: '/^[\\s\\S]*?(<content>[\\s\\S]*)$/', replaceString: '$1', input: baseSample, expectedProse: '安静的房间。' },
+    ];
+
+    for (const v of cleanupVariants) {
+      const fakeCot = normalizeTheaterRegexRule({
+        scriptName: `【打工喵】去假思维链-${v.name}`,
+        findRegex: v.findRegex,
+        replaceString: v.replaceString,
+        markdownOnly: true,
+        enabled: true,
+      })!;
+      const applied = applyTheaterRegexRules(
+        v.input,
+        [calendarRule, fakeCot, stripIndent, stripWord, stripHtmlComment],
+        undefined,
+        { protectHtmlWidgets: true, keepWidgetTokens: true },
+      );
+      const afterThinking = stripTheaterThinkingBlocks(applied.text);
+      const finalText = restoreTheaterProtectedWidgets(afterThinking.text, applied.protectedWidgets);
+      const detected = detectTheaterHtml(finalText);
+
+      expect(detected.isHtml).toBe(true);
+      expect(detected.html).toContain('<div class="calendar-card">');
+      expect(detected.html).toContain('行政楼身份信息核验');
+      // 卡片内部 JS 缩进和文案不被后续清理正则破坏
+      expect(detected.html).toContain('  const ok = "极其好看";');
+      // 外部多余标签与正文清理生效
+      expect(detected.html).not.toContain('<summary>**✰诗绪里行程**</summary>');
+      expect(detected.html).toContain(v.expectedProse);
+      expect(detected.html).not.toContain('极其安静');
+    }
+
+    // stripTheaterThinkingBlocks 的 prefill 截断跨过受保护卡片时，思考被清理但卡片保留
+    const prefillSample = '分析步骤...\n\uE000STN_WIDGET_1\uE001\n</thinking>\n正式正文';
+    const widgets = new Map([['\uE000STN_WIDGET_1\uE001', '<div class="keep">卡片</div>']]);
+    const stripped = stripTheaterThinkingBlocks(prefillSample);
+    expect(stripped.stripped).toBe(true);
+    const restored = restoreTheaterProtectedWidgets(stripped.text, widgets);
+    expect(restored).toContain('<div class="keep">卡片</div>');
+    expect(restored).toContain('正式正文');
+    expect(restored).not.toContain('分析步骤');
   });
 });
