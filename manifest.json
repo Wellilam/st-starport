@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.8.js",
-  "css": "dist/style-3.8.8.css",
+  "js": "dist/entry-3.8.9.js",
+  "css": "dist/style-3.8.9.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.8",
+  "version": "3.8.9",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "星忆改进本地召回和已完成约定的识别，修复奶数据库跨存档误读。星绘在 Luker 收到并渲染终稿后再配图。优化更新分包，第三方安装可在星航台查看手动瘦身方法。"
+  "stn_whats_new": "新增小剧场生成器，统一侧栏和星航台搜索，修复 Vertex AI 测连成功却发不出消息、星忆把已完成约定反复记成待办的问题。"
 }

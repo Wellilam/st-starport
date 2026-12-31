@@ -14,6 +14,7 @@ const paths = {
   memory: 'M5 5h4v4H5z M15 5h4v4h-4z M10 15h4v4h-4z M9 7h6 M7 9l4 6 M17 9l-4 6',
   catalog: 'M3 5h18 M3 12h14 M3 19h10',
   notebook: 'M5 2h15v20H5z M9 8h7 M9 12h5',
+  theater: 'M4 5h16v11H9l-5 4V5z M12 8v4 M10 10h4',
   search: 'M18 10a8 8 0 1 1-16 0a8 8 0 1 1 16 0 M16 16l6 6',
   shelf: 'M2 4h5v16H2z M10 4v16 M13 5l4-1 5 15-4 1z',
   worlds: 'M4 21V5q0-2 2-2h14v18H6a2 2 0 0 1 0-4h14 M16 10a4 4 0 1 1-8 0a4 4 0 1 1 8 0 M12 6v8 M8 10h8',

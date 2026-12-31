@@ -14,6 +14,7 @@ function visit(route: Task['route']) {
     case 'orbit': return void import('../Orbit').then(m=>m.openOrbit());
     case 'catalog': return openFloorCatalog();
     case 'bonus': return openBonusBoxDialog(undefined, 'draw');
+    case 'theater': return void import('../../tools/composer').then((m) => m.openComposer('小剧场'));
     case 'inspect': return void openNaiInspector({ preferredTab: 'params' });
     case 'folders': return openCharFolderManager();
     case 'writer': return openStarWriter(currentCharacter()?.avatar ? String(currentCharacter()!.avatar) : undefined);

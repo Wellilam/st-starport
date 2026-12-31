@@ -2945,6 +2945,40 @@ const DETAIL_LEVEL_INSTRUCTIONS: Record<StarMemDetailLevel, string> = {
     '【详略档位：详细】细致保留关键对话交锋、礼物与物品流转、生活习惯与相处规矩、过去经历分享、人物态度演变与伏笔细节（事件句 50~90 字，按楼层实际发生密度逐幕收录），重要【亲历记事】可详写至 50~110 字。',
 };
 
+const datesIn = (time: string) => time.match(/\d{4}\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}/g) ?? [];
+const eventDate = (state: StarMemSnapshotState, floor: number) => {
+  const time = state.timeline.findLast(ev => ev.floor === floor)?.time ?? '';
+  return parseIsoDateFromText(datesIn(time).at(-1) ?? '');
+};
+
+// 正文、记录员与睡眠整理共用同一时钟，避免把旧的“明晚”按新日期换算。
+function archiveClock(archive: StarMemArchive, isClassicMode = false) {
+  const sceneEndDate = (state: StarMemSnapshotState) =>
+    eventDate(state, state.stage.updatedFloor) || parseIsoDateFromText(state.stage.recordedDate ?? '');
+  const today = parseIsoDateFromText(archive.stage.date);
+  const sceneDate = sceneEndDate(archive);
+  const laterDay = !isClassicMode && !!sceneDate && today > sceneDate;
+  const previous = archive.snapshots.findLast(s => s.kind === 'record' && s.state.lastRecordedFloor < archive.lastRecordedFloor)?.state;
+  const priorDate = previous && sceneEndDate(previous);
+  const currentMind = (rec: StarMemCharacterRecord) => {
+    if (!rec.unresolvedMind || profileLocked(rec, 'unresolvedMind') || !RELATIVE_TIME_RE.test(rec.unresolvedMind)) return rec.unresolvedMind;
+    const carried = priorDate && today > priorDate && previous?.characters[rec.name]?.unresolvedMind === rec.unresolvedMind;
+    if (!laterDay && !carried) return rec.unresolvedMind;
+    return rec.unresolvedMind.split(/[；;\n]/).filter(item => !RELATIVE_TIME_RE.test(item)).join('；');
+  };
+  return { laterDay, currentMind };
+}
+
+// 日期过去不等于已经兑现。只让唯一同名、同一批建立或后来明确改期的约定退出待办。
+function pastPromises(archive: StarMemArchive) {
+  return new Set(archive.threads.filter(t => {
+    if (t.locked || t.kind !== 'promise' || t.status !== 'active') return false;
+    const matches = archive.stage.milestones.filter(m => m.event === t.title);
+    const [m] = matches;
+    return matches.length === 1 && m && (m.updatedFloor ?? -1) >= t.startedFloor && milestoneReminder(m, archive) === 'past';
+  }));
+}
+
 export function buildStarMemScribeMessages(opts: {
   floor: number;
   startFloor?: number;
@@ -2973,10 +3007,15 @@ export function buildStarMemScribeMessages(opts: {
     .filter(Boolean)
     .join(' ｜ ');
 
+  const { currentMind } = archiveClock(archive);
+  const past = pastPromises(archive);
+  const completed = milestoneTrails(st).filter(t => !t.current && t.last.action === '已完成')
+    .map(({last}) => `- #${last.floor} 已完成 · ${last.before.event}（原定${last.before.date}）`).join('\n');
   const schedules = st.milestones.filter(m => !m.locked)
-    .map(m => '@' + m.id + ' | ' + m.event + ' | ' + m.date).join('\n');
+    .map(m => '@' + m.id + ' | ' + m.event + ' | ' + m.date +
+      (milestoneReminder(m, archive) === 'past' ? '（原定日期已过，勿顺延）' : '')).join('\n');
   const activeThreads = archive.threads
-    .filter((t) => t.status === 'active')
+    .filter((t) => t.status === 'active' && !past.has(t))
     .map((t) => '- @' + t.id + ' | ' + t.title + '：' + t.progress)
     .join('\n');
 
@@ -2994,7 +3033,7 @@ export function buildStarMemScribeMessages(opts: {
         .slice(0, 4)
         .map(([k, v]) => `${k}:${v}`)
         .join('、');
-      return `- ${c.name}${isUser ? `（玩家主控角色${aliasTag}）` : `（${c.identity || '已建档'}${aliasTag}）`}｜${attLabel}：${c.attitudeToUser || '未记'}｜${isUser ? '关注' : '放不下'}：${c.unresolvedMind || '未记'}${relSnap ? `｜此前关系：${relSnap}` : ''}`;
+      return `- ${c.name}${isUser ? `（玩家主控角色${aliasTag}）` : `（${c.identity || '已建档'}${aliasTag}）`}｜${attLabel}：${c.attitudeToUser || '未记'}｜${isUser ? '关注' : '放不下'}：${currentMind(c) || '未记'}${relSnap ? `｜此前关系：${relSnap}` : ''}`;
     })
     .join('\n');
 
@@ -3036,6 +3075,8 @@ export function buildStarMemScribeMessages(opts: {
     customPrompt,
     repairNote,
     stageBrief ? `<既有舞台基准>\n${stageBrief}\n</既有舞台基准>` : '',
+    completed ? `<已履行约定>\n${completed}\n同一件事换个说法仍是旧事。仅在正文明确另约时新建。玩家指出重复时，用各自编号撤销误建的日程、取消对应伏笔，清除相关挂念，保留原结案。\n</已履行约定>` : '',
+    past.size ? `<过期伏笔待核对>\n${[...past].map(t => '@' + t.id + ' | ' + t.title).join('\n')}\n无新证据不要续期，也不要推定已兑现。\n</过期伏笔待核对>` : '',
     schedules ? `<原定日程，按本批正文核对改期与撤销>\n${schedules}\n</原定日程>` : '',
     activeThreads ? `<当前活跃伏笔>\n${activeThreads}\n</当前活跃伏笔>` : '',
     existingCharsBrief ? `<既有角色档案摘要>\n${existingCharsBrief}\n</既有角色档案摘要>` : '',
@@ -3515,8 +3556,6 @@ export function applyStarMemScribeOutput(
       const nextStatus = parseThreadStatus(statusText);
       const kind=parts[3]==='约定'?'promise':parts[3]==='伏笔'?'foreshadow':undefined;
       const scope=parts[4]==='短期'?'immediate':parts[4]==='长期'?'long_term':parts[4]==='阶段'?'arc':undefined;
-      const progress = parts.length === 2 && nextStatus === 'active' ? statusText : kind ? parts[2]! : parts.slice(2).join('|').trim();
-
       const byId = title.startsWith('@');
       const matches = archive.threads.filter(t => byId ? t.id === title.slice(1) : t.title === title);
       if (matches.length > 1 || (byId && !matches.length)) {
@@ -3524,6 +3563,16 @@ export function applyStarMemScribeOutput(
         continue;
       }
       const existing = matches[0];
+      // 有些回包把第四列写成事项标题。“沿用 | 标题 | 短期”不构成新进展。
+      const repeatedTitle = scope && parts[3] === (existing?.title ?? title);
+      const progress = parts.length === 2 && nextStatus === 'active' ? statusText
+        : kind || repeatedTitle ? parts[2]! : parts.slice(2).join('|').trim();
+      if (isBlankFieldValue(statusText) || (existing && nextStatus === 'active' && isBlankFieldValue(progress)) ||
+          (existing && nextStatus === existing.status && progress === existing.progress &&
+            (!kind || kind === existing.kind) && (!scope || scope === existing.scope))) {
+        thExplicitUnchanged = true;
+        continue;
+      }
       if (existing) {
         if (existing.updatedFloor > floor) {
           thExplicitUnchanged = true;
@@ -4775,25 +4824,9 @@ export function buildStarMemInjectionPrompts(
   const st = archive.stage;
   const layered = !isClassicMode && !opts.config.summaryOnlyMode && sends('recall') && regularLimit > 0 && st.updatedFloor > 0;
   const scheduled = sends('milestones') ? st.milestones.filter(m=>milestoneReminder(m,archive)==='active') : [];
-  // 记录可能跨越多个日期。舞台时钟已推进时，旧画面仍可作为历史，不能继续冒充现场。
-  const datesIn = (time: string) => time.match(/\d{4}\s*[年\-/.]\s*\d{1,2}\s*[月\-/.]\s*\d{1,2}/g) ?? [];
-  const eventDate = (state: StarMemSnapshotState, floor: number) => {
-    const time = state.timeline.findLast(ev => ev.floor === floor)?.time ?? '';
-    return parseIsoDateFromText(datesIn(time).at(-1) ?? '');
-  };
-  const sceneEndDate = (state: StarMemSnapshotState) =>
-    eventDate(state, state.stage.updatedFloor) || parseIsoDateFromText(state.stage.recordedDate ?? '');
-  const today = parseIsoDateFromText(st.date);
-  const sceneDate = sceneEndDate(archive);
-  const laterDay = !isClassicMode && !!sceneDate && today > sceneDate;
-  const previous = archive.snapshots.findLast(s => s.kind === 'record' && s.state.lastRecordedFloor < archive.lastRecordedFloor)?.state;
-  const priorDate = previous && sceneEndDate(previous);
-  const currentMind = (rec: StarMemCharacterRecord) => {
-    if (!rec.unresolvedMind || profileLocked(rec, 'unresolvedMind') || !RELATIVE_TIME_RE.test(rec.unresolvedMind)) return rec.unresolvedMind;
-    const carried = priorDate && today > priorDate && previous?.characters[rec.name]?.unresolvedMind === rec.unresolvedMind;
-    if (!laterDay && !carried) return rec.unresolvedMind;
-    return rec.unresolvedMind.split(/[；;\n]/).filter(item => !RELATIVE_TIME_RE.test(item)).join('；');
-  };
+  const { laterDay, currentMind } = archiveClock(archive, isClassicMode);
+  const past = pastPromises(archive);
+  if (past.size) archive = { ...archive, threads: archive.threads.filter(t => !past.has(t)) };
   // 最新一批的关系变化要保留具体动作和条件。只发因果可能丢掉正文里的期限或例外。
   const recentEvidence = new Set(Object.values(archive.characters).flatMap(rec=>
     (rec.relationshipHistory ?? []).filter(r=>r.endFloor >= archive.lastRecordedFloor - (opts.config.floorInterval ?? 0)).map(r=>r.relatedEventId)));
@@ -6604,6 +6637,7 @@ export function inspectStarMemDreamCandidates(
   unlockedKnowing.forEach((k, idx) => knowingRefs.set(`K${idx + 1}`, k.id));
 
   const characterTargets: StarMemDreamCharacterTarget[] = [];
+  const { currentMind } = archiveClock(archive);
   for (const rec of Object.values(archive.characters)) {
     const nonHotMems =
       rec.memories.length > keepRecentMems
@@ -6618,7 +6652,8 @@ export function inspectStarMemDreamCandidates(
     );
     const mergedCandidates =
       candidateMems.length >= 2 ? candidateMems : timeDirtyMems.length > 0 ? timeDirtyMems : [];
-    const mindHasRelTime = !profileLocked(rec,'unresolvedMind') && RELATIVE_TIME_RE.test(rec.unresolvedMind);
+    const mind = currentMind(rec);
+    const mindHasRelTime = !profileLocked(rec,'unresolvedMind') && RELATIVE_TIME_RE.test(mind);
 
     const relHist = Array.isArray(rec.relationshipHistory) ? rec.relationshipHistory : [];
     const nonHotRels = relHist.length > 2 ? relHist.slice(0, relHist.length - 2) : [];
@@ -6637,7 +6672,7 @@ export function inspectStarMemDreamCandidates(
       characterTargets.push({
         name: rec.name,
         identity: rec.identity,
-        unresolvedMind: rec.unresolvedMind,
+        unresolvedMind: mind,
         lockedProfile: profileLocked(rec,'unresolvedMind'),
         candidateMemories: mergedCandidates,
         candidateMemoryIds: new Set(mergedCandidates.map((m) => m.id)),
@@ -7119,7 +7154,7 @@ export function applyStarMemDreamOutput(
           (stats.relationsMerged ?? 0) + Math.max(0, relBefore - rec.relationshipHistory.length) + relRewrites.size;
       }
 
-      if (nextMind !== null && !profileLocked(rec,'unresolvedMind')) rec.unresolvedMind = nextMind;
+      if (nextMind !== null && target.unresolvedMind === rec.unresolvedMind && !profileLocked(rec,'unresolvedMind')) rec.unresolvedMind = nextMind;
     }
   }
 

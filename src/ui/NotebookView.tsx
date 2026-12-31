@@ -41,6 +41,8 @@ import {
   type NotebookSubTab,
 } from '../tools/notebook';
 import { Empty, TabStrip, TextField, Toggle } from './common';
+import { MoreMenu } from './Menu';
+import { openTheaterDialog } from '../tools/theater';
 
 function NotebookDialog({ label, title = label, onClose, children }: {
   label: string;
@@ -283,6 +285,16 @@ export function NotebookView({ mode = 'chat' }: { mode?: 'chat' | 'global' }) {
 
   const [memoPins, setMemoPins] = useState(false);
   const [quotePins, setQuotePins] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const handleNotebookImportFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const res = await importNotebookJsonText(text, 'merge');
+      toast('success', `导入完成：合并了 ${res.memosAdded} 条备忘、${res.quotesAdded} 条金句`);
+    } catch (err) {
+      toast('error', `导入失败：${(err as Error)?.message || String(err)}`);
+    }
+  };
   const shownMemos = useMemo(
     () =>
       filterMemos(allMemos, {
@@ -367,23 +379,61 @@ export function NotebookView({ mode = 'chat' }: { mode?: 'chat' | 'global' }) {
 
         <div class="stm-nb-top-acts">
           {subTab === 'memos' ? (
-            <button data-stn-intent="create"
-              type="button"
-              class="stn-btn stn-btn-small stn-btn-primary"
-              onClick={() => setEditingMemo('new')}
-            >
-              <i class="fa-solid fa-plus" /> 新建备忘
-            </button>
+            <>
+              <button
+                type="button"
+                data-stn-action="secondary"
+                class="stn-btn stn-btn-small"
+                title="结合当前角色与题库生成番外小剧场"
+                onClick={() => openTheaterDialog()}
+              >
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" /> 小剧场
+              </button>
+              <button data-stn-intent="create"
+                type="button"
+                class="stn-btn stn-btn-small stn-btn-primary"
+                onClick={() => setEditingMemo('new')}
+              >
+                <i class="fa-solid fa-plus" /> 新建
+              </button>
+            </>
           ) : (
             <button
               type="button"
               class="stn-btn stn-btn-small"
               onClick={() => setManualQuoteOpen(true)}
             >
-              <i class="fa-solid fa-plus" /> 手动摘录
+              <i class="fa-solid fa-plus" /> 摘录
             </button>
           )}
-          <NotebookBackup />
+          <MoreMenu
+            title="手账操作"
+            items={[
+              {
+                intent: 'export',
+                icon: 'fa-download',
+                text: '备份手账（导出 JSON）',
+                onClick: () => { void exportNotebookJson(); },
+              },
+              {
+                intent: 'import',
+                icon: 'fa-upload',
+                text: '导入手账备份',
+                onClick: () => importInputRef.current?.click(),
+              },
+            ]}
+          />
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = '';
+              if (file) void handleNotebookImportFile(file);
+            }}
+          />
         </div>
       </div>
 

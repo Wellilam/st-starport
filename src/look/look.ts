@@ -1,4 +1,4 @@
-import { shellActive, compactLayout } from '../ui/views';
+import { shellActive } from '../ui/views';
 import { warmBlackInk } from '../core/readingPalette';
 import { paperProfile, paperTone } from './paperLayout';
 import { blockOldPaper,canSelectPaper } from './paperActivation';
@@ -58,15 +58,15 @@ export const LOOKS: {
   { id: 'twilight',    label: '星海暮紫', short: '暮紫', desc: '深空靛紫配星芒薰衣草紫', dark: true,  accent: '#9b87f5', preview: { canvas: '#131422', panel: '#1a1c2e', text: '#e2dbf7', sub: '#bab0d7', accent: '#9b87f5' } },
 ];
 // Installed papers keep their own original tone IDs, including twilight.
-const mobileLooks: typeof LOOKS = [...LOOKS];
-mobileLooks.push({id:'warmblack',label:'暖黑夜',short:'暖黑',desc:'暖黑底纸，象牙白字与淡金对白',dark:true,accent:'#e5c28b',
+const allBuiltInLooks: typeof LOOKS = [...LOOKS];
+allBuiltInLooks.push({id:'warmblack',label:'暖黑夜',short:'暖黑',desc:'暖黑底纸，象牙白字与淡金对白',dark:true,accent:'#e5c28b',
   preview:{canvas:'#181716',panel:'#211f1e',text:'#f2e9db',sub:'#cbbdaa',accent:'#e5c28b'},
   ink:warmBlackInk});
 export function paperLooks() {
-  return paperProfile.value.colors.warmblack ? mobileLooks : LOOKS;
+  return paperProfile.value.colors.warmblack ? allBuiltInLooks : LOOKS;
 }
 export function builtInLooks() {
-  return compactLayout.value ? mobileLooks : LOOKS;
+  return allBuiltInLooks;
 }
 export const lookId = signal('dark');
 
@@ -133,7 +133,7 @@ export function applyLook(): void {
   root.classList.toggle('stn-look', shown);
   const kind = quoteLookKind(eff);
   // Keep shared light-mode selectors while letting each palette override the base tokens.
-  for (const l of mobileLooks) {
+  for (const l of allBuiltInLooks) {
     const enabled = l.id === 'light' ? kind === 'light' : l.id === eff && l.id !== 'dark';
     root.classList.toggle(`stn-look-${l.id}`, shown && enabled);
   }
@@ -545,7 +545,7 @@ export async function activateShopTheme(name:string,guard:(started:boolean)=>voi
   const selection=++themeSelection;
   const check=()=>{
     guard(started);
-    if(!shellActive.peek() || selection!==themeSelection)throw Error('已切换其他主题，本次启用已取消。');
+    if(selection!==themeSelection)throw Error('已切换其他主题，本次启用已取消。');
   };
   const row=stThemes.peek().find(t=>t.name===name&&t.source!=='builtin');
   const doc=await loadThemeDocument(row);
@@ -584,11 +584,10 @@ export async function activateShopTheme(name:string,guard:(started:boolean)=>voi
 
 /** Switch ST's UI theme (美化) by name; two looks at once fight, so the toolbox's own goes off. */
 export async function useStTheme(name: string): Promise<void> {
-  if (!shellActive.peek()) { toast('info','请先开启三栏界面再应用美化。'); return; }
   const $ = window.jQuery;
   if (!$) return;
   const selection = ++themeSelection;
-  if (!await canSelectPaper(name,()=>selection===themeSelection)) return;
+  if (shellActive.peek() && !await canSelectPaper(name,()=>selection===themeSelection)) return;
   if (!(await warnThirdParty(name)) || selection !== themeSelection) return;
   switching = true;
   try {
@@ -596,10 +595,15 @@ export async function useStTheme(name: string): Promise<void> {
     const matching = Array.from(options ?? []).filter(o => !o.disabled && o.dataset.themeName === name);
     const named = matching.find(o => o.dataset.themeSource === 'user') ?? matching[0];
     const target = named?.value ?? name;
-    rememberShellTheme(document.querySelector<HTMLSelectElement>('#themes'),target);
+    if (shellActive.peek()) {
+      rememberShellTheme(document.querySelector<HTMLSelectElement>('#themes'),target);
+    } else if (settings().shellThemePair) {
+      delete settings().shellThemePair;
+      saveSettings();
+    }
     $('#themes').val(target).trigger('change');
   } finally { switching = false; }
-  if (lookOn.value) setLook(false);
+  if (shellActive.peek() && lookOn.value) setLook(false);
   themeTick.value++;
 }
 

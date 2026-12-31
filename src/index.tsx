@@ -138,6 +138,7 @@ import { installPersonaWeaverAutoWatch } from './tools/studio/personaWeaver';
 import { PersonaWeaverAutoConfirmHost } from './ui/pages/PersonaWeaverConfirm';
 import { installStarMemRuntime, isStarMemActiveNow, playerArchive, starMemStaleFromFloor, starMemRecallDebug, starMemTick } from './tools/starmem/engine';
 import { requestedModelsTab, openStarPortSettings } from './ui/views';
+import { closeTheaterDialog, installTheaterChatIntegration, openTheaterDialog, theaterDialogOpen } from './tools/theater';
 
 const loadImportDialog = () => import('./ui/ImportDialog');
 const loadNaiInspector = () => import('./ui/NaiInspectorDialog');
@@ -146,6 +147,7 @@ const loadSelectionIllust = () => import('./ui/SelectionIllustDialog');
 const loadGachaDialog = () => import('./ui/GachaDialog');
 const loadCharFolderModal = () => import('./ui/CharFolderModal');
 const loadBonusBoxDialog = () => import('./ui/BonusBoxDialog');
+const loadTheaterDialog = () => import('./ui/TheaterDialog');
 
 class HostIsolationBoundary extends Component<
   { name: string; onFault?: () => void; children: ComponentChildren },
@@ -221,6 +223,17 @@ function LazyBonusBoxHost() {
       )}
     </ViewErrorBoundary>
   </div>;
+}
+
+function LazyTheaterHost() {
+  const open = theaterDialogOpen.value;
+  const { Comp, error, retry } = useLazyState(open, loadTheaterDialog);
+  if (!open) return null;
+  return <ViewErrorBoundary onClose={closeTheaterDialog}>
+    {Comp ? <Comp /> : error ? (
+      <LazyErrorFallback title="小剧场生成器未能载入" onRetry={retry} onClose={closeTheaterDialog} />
+    ) : null}
+  </ViewErrorBoundary>;
 }
 
 /** 换卡时最多让酒馆等工具箱多久（见 init 里的 onSwitch） */
@@ -564,6 +577,7 @@ function installTauriTavernBackBridge(): void {
     if (lightboxIllust.value) { lightboxIllust.value = null; return true; }
     if (personaPopoverOpen()) { closePersonaPopover(); return true; }
     if (bonusBoxDialogState.value.open) { closeBonusBoxDialog(); return true; }
+    if (theaterDialogOpen.value) { closeTheaterDialog(); return true; }
     if (selectionIllustOpen()) { closeSelectionIllust(); return true; }
     if (paraEditorOpen()) { closeParaEditor(); return true; }
     if (naiInspectorOpen()) { closeNaiInspector(); return true; }
@@ -761,6 +775,7 @@ async function init(): Promise<void> {
       <HostIsolationBoundary name="LazyParagraphEditorHost"><LazyParagraphEditorHost /></HostIsolationBoundary>
       {paintOn && <HostIsolationBoundary name="LazySelectionIllustHost"><LazySelectionIllustHost /></HostIsolationBoundary>}
       {paintOn && <HostIsolationBoundary name="LazyBonusBoxHost"><LazyBonusBoxHost /></HostIsolationBoundary>}
+      <HostIsolationBoundary name="LazyTheaterHost"><LazyTheaterHost /></HostIsolationBoundary>
       {paintOn && <HostIsolationBoundary name="IllustLightbox"><IllustLightbox /></HostIsolationBoundary>}
       {voiceOn && <HostIsolationBoundary name="TtsMiniPlayer"><TtsMiniPlayer floating /></HostIsolationBoundary>}
       <HostIsolationBoundary name="PureReadingHost"><PureReadingHost /></HostIsolationBoundary>
@@ -771,7 +786,7 @@ async function init(): Promise<void> {
   performance.mark('starport:rendered');
 
   // Debug handle & public gallery compatibility bridge (e.g. ST-Bai-Discord-Gallery & private edition slot)
-  const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openStarMemory, openStarOrbit, openStarWriter, openFloorCatalog, setShellEnabled: (on: boolean) => setShellEnabled(on, '外部接口'), reloadChatSafe };
+  const debugApi = { captures, openPanel, openView, openGlobal, openStarPaint, openStarMemory, openStarOrbit, openStarWriter, openFloorCatalog, openTheaterDialog, setShellEnabled: (on: boolean) => setShellEnabled(on, '外部接口'), reloadChatSafe };
   const starMapBridge = {
     openConnections() {
       requestedModelsTab.value = 'connections';
@@ -893,6 +908,7 @@ async function init(): Promise<void> {
   safeInstall('readingExperience', installReadingExperience);
   safeInstall('chatVision', installChatVision);
   safeInstall('composer', installComposer);
+  safeInstall('theaterChatIntegration', installTheaterChatIntegration);
   // 回复开头的思考过程收进框里，也不再发给 AI（只改显示和发出去的那份）
   safeInstall('thinkFold', installThinkFold);
   safeInstall('thoughtLook', installThoughtLook);

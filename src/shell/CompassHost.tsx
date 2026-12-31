@@ -1,5 +1,6 @@
 import { ctx } from '../st/st';
 import { bonusBoxDialogState, openBonusBoxDialog } from '../tools/illust/engine';
+import { openTheaterDialog, theaterDialogOpen } from '../tools/theater';
 import { panelOpen, openPanel } from '../ui/Panel';
 import { openGlobal, openStarMemory, openStarPaint, openStarVoice, sheetOpen, gachaOpen } from '../ui/views';
 import { floorCatalogOpen, openFloorCatalog, pureReadingActive } from '../ui/FloorCatalogDialog';
@@ -24,6 +25,7 @@ function navigate(key: CompassKey) {
     case 'memory': return openStarMemory();
     case 'bonus': return openBonusBoxDialog();
     case 'catalog': return openFloorCatalog();
+    case 'theater': return openTheaterDialog();
     case 'notebook': case 'vars': case 'flow': return openPanel(key);
     case 'hub': return openGlobal();
     case 'search': return openShellSearch();
@@ -36,7 +38,7 @@ export function CompassHost() {
   const prefs = compass.value;
   if (!prefs.enabled || homeActive.value || pureReadingActive.value || navOpen.value || openDrawers.value.length ||
       sheetOpen.value || panelOpen.value || floorCatalogOpen.value || importModalActive.value ||
-      gachaOpen.value || bonusBoxDialogState.value.open || openExt.value.length || lightboxIllust.value ||
+      gachaOpen.value || bonusBoxDialogState.value.open || theaterDialogOpen.value || openExt.value.length || lightboxIllust.value ||
       personaPopoverOpen() || paraEditorOpen() || selectionIllustOpen() || naiInspectorOpen()) return null;
   return <Compass key={chatTick.value} prefs={prefs} shell={shellOn.value} onChange={updateCompass} onOpen={navigate} />;
 }

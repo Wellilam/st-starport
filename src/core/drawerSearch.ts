@@ -4,10 +4,27 @@ import type { GlobalTab } from '../ui/views';
 import type { ShortcutActionId } from './globalSearch';
 
 export const labels = {
-  card: '角色', chat: '对话', preset: '预设', prompt: '预设条目', world: '世界书', entry: '世界书条目',
-  scripts: '脚本', regex: '正则', plugins: '扩展', feature: '功能',
+  feature: '功能', card: '角色', chat: '对话', preset: '预设', prompt: '预设条目', world: '世界书', entry: '世界书条目',
+  persona: '人设', regex: '正则', scripts: '脚本', plugins: '扩展', theme: '主题',
 };
 export type Kind = keyof typeof labels;
+export const UNIFIED_GROUP_ORDER: readonly Kind[] = [
+  'feature', 'card', 'chat', 'preset', 'prompt', 'world', 'entry', 'persona', 'regex', 'scripts', 'plugins', 'theme',
+];
+export const UNIFIED_GROUP_CAPS: Partial<Record<Kind, number>> = {
+  feature: 8,
+  card: 5,
+  chat: 5,
+  preset: 5,
+  prompt: 6,
+  world: 5,
+  entry: 6,
+  persona: 4,
+  regex: 4,
+  scripts: 4,
+  plugins: 4,
+  theme: 4,
+};
 export interface RowTarget {
   tab: 'scripts' | 'regex' | 'plugins';
   scope: 'global' | 'preset' | 'card';
@@ -28,28 +45,44 @@ export interface Hit {
   body?: () => string;
   shortcut?: ShortcutActionId;
   tab?: GlobalTab;
+  thumb?: string;
+  icon?: string;
+  featureKind?: 'shortcut' | 'module';
+}
+
+export interface UnifiedGroup {
+  kind: Kind;
+  label: string;
+  items: Hit[];
 }
 
 // Hits are immutable snapshots. Remember only normalized names/aliases, never body text.
-const keys = new WeakMap<Hit, { title: string; alias: string }>();
+const keys = new WeakMap<Hit, { title: string; alias: string; combined: string }>();
 export function createMatcher(query: string, bodies = false) {
-  const q = searchKey(query);
+  const raw = query.trim();
+  const q = searchKey(raw);
+  const tokens = raw.split(/\s+/).map(searchKey).filter(Boolean);
+  const firstRaw = raw.split(/\s+/).filter(Boolean)[0] ?? raw;
   const scores: Hit[][] = [[], [], [], [], []];
   function add(item: Hit) {
-    if (!q) return;
+    if (!q || !tokens.length) return;
     let key = keys.get(item);
     if (!key) {
-      key = { title: searchKey(item.title), alias: item.alias ? searchKey(item.alias) : '' };
+      const title = searchKey(item.title);
+      const alias = item.alias ? searchKey(item.alias) : '';
+      const note = item.note ? searchKey(item.note) : '';
+      key = { title, alias, combined: [title, alias, note].filter(Boolean).join('\n') };
       keys.set(item, key);
     }
     if (key.title === q) scores[0].push(item);
     else if (key.title.startsWith(q)) scores[1].push(item);
     else if (key.title.includes(q)) scores[2].push(item);
-    else if (key.alias.includes(q)) scores[3].push(item);
+    else if (key.alias.includes(q) || (tokens.length > 1 && tokens.every(t => key!.combined.includes(t)))) scores[3].push(item);
     else if (bodies && item.body && (item.kind === 'entry' || item.kind === 'prompt')) {
       const text = item.body();
-      if (searchKey(text).includes(q)) {
-        const i = Math.max(0, text.toLowerCase().indexOf(query.trim().toLowerCase()) - 10);
+      const bodyKey = searchKey(text);
+      if (tokens.every(t => bodyKey.includes(t))) {
+        const i = Math.max(0, text.toLowerCase().indexOf(firstRaw.toLowerCase()) - 10);
         scores[4].push({ ...item, body: undefined, note: item.parent + ' · 正文：' + text.slice(i, i + 48).replace(/\s+/g, ' ') });
       }
     }
@@ -58,12 +91,45 @@ export function createMatcher(query: string, bodies = false) {
 }
 
 // Merge only hits, never rescan the previous batches when a new book arrives.
+// Feature shortcuts & modules are kept alongside resource matches so both
+// left-drawer and hub spotlight return the exact same searchable results.
 export function mergeScores(...sources: Hit[][][]): Hit[] {
-  const hits: Hit[] = [], features: Hit[] = [];
+  const out: Hit[] = [];
   for (let i = 0; i < 5; i++) for (const source of sources) {
-    for (const hit of source[i] ?? []) (hit.kind === 'feature' ? features : hits).push(hit);
+    for (const hit of source[i] ?? []) out.push(hit);
   }
-  return hits.length ? hits : features;
+  return out;
+}
+
+/** Float matching feature shortcuts/modules to the top (capped at 6) when showing all kinds. */
+export function orderUnifiedHits(list: readonly Hit[], featureCap = 6): Hit[] {
+  const features: Hit[] = [];
+  const rest: Hit[] = [];
+  for (const hit of list) {
+    if (hit.kind === 'feature' && features.length < featureCap) features.push(hit);
+    else rest.push(hit);
+  }
+  return features.length ? [...features, ...rest] : rest;
+}
+
+/** Group ranked hits in canonical order for grouped spotlight views. */
+export function groupUnifiedHits(
+  list: readonly Hit[],
+  caps: Partial<Record<Kind, number>> = UNIFIED_GROUP_CAPS,
+): UnifiedGroup[] {
+  const buckets = new Map<Kind, Hit[]>();
+  for (const hit of list) {
+    let arr = buckets.get(hit.kind);
+    if (!arr) { arr = []; buckets.set(hit.kind, arr); }
+    const cap = caps[hit.kind];
+    if (cap === undefined || arr.length < cap) arr.push(hit);
+  }
+  const out: UnifiedGroup[] = [];
+  for (const kind of UNIFIED_GROUP_ORDER) {
+    const items = buckets.get(kind);
+    if (items?.length) out.push({ kind, label: labels[kind], items });
+  }
+  return out;
 }
 
 export function rankHits(list: readonly Hit[], query: string, bodies = false): Hit[] {

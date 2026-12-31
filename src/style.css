@@ -13623,6 +13623,7 @@ html.stn-look .stn-theme-undo-bar {
 }
 .stm-api-v5-card > .stm-sub-tabs { --t2: var(--api-muted); --hair: var(--api-line); }
 .stm-api-v5-card :is(b, strong), .stm-api-v5-dialog :is(b, strong) { color: inherit; }
+dialog.stm-api-v5-dialog { --t1: var(--api-text); --t2: var(--api-muted); --accent: var(--stnd-accent, #387ee9); --hair: var(--api-line); }
 .stm-api-v5-card small, .stm-api-v5-dialog small, .stm-api-v5-caption { color: var(--api-muted); }
 :is(.stm-api-v5, .stm-api-v5-dialog) :is(button:where(:not([role="tab"])), input, select, textarea, fieldset) { box-sizing: border-box; min-width: 0; font: inherit; }
 :is(.stm-api-v5, .stm-api-v5-dialog) button:not([role="tab"], .stn-titlebar-x) {
@@ -13637,7 +13638,7 @@ html.stn-look .stn-theme-undo-bar {
 :is(.stm-api-v5, .stm-api-v5-dialog) button:not([role="tab"]):disabled { opacity: .52; cursor: default; }
 :is(.stm-api-v5, .stm-api-v5-dialog) button.primary {
   background: var(--api-accent);
-  color: #fff;
+  color: var(--stnd-on-accent, #fff);
   font-weight: 650;
 }
 :is(.stm-api-v5, .stm-api-v5-dialog) button.danger { color: var(--api-red); }
@@ -15701,6 +15702,10 @@ html.stn-look:is(.stn-look-warm, .stn-look-twilight, .stn-look-warmblack) .stm-r
 .stm-group-rail { width:100%; flex:none; }
 .stm-group-track { position:relative; flex:1; overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; }
 .stm-group-track::-webkit-scrollbar { display:none; }
+@media (hover: hover) and (pointer: fine) {
+  .stm-group-track { scrollbar-width:thin; scrollbar-color:var(--hair, currentColor) transparent; padding-bottom:2px; }
+  .stm-group-track::-webkit-scrollbar { display:block; height:4px; }
+}
 .stm-group-rail button {
   display:inline-flex; flex:none; align-items:center; justify-content:center; gap:5px;
   height:34px; min-width:32px; padding:0 6px; font:inherit; font-size:13px; color:var(--t2);
@@ -15737,7 +15742,9 @@ html.stn-look:is(.stn-look-warm, .stn-look-twilight, .stn-look-warmblack) .stm-r
   content:""; position:absolute; bottom:0; left:50%; transform:translateX(-50%);
   height:3px; width:22px; border-radius:5px; background:currentColor;
 }
-.stm-notebook .stm-nb-top-acts { padding:7px 0; gap:4px; }
+.stm-notebook .stm-nb-top-acts { padding:8px 4px; gap:8px; }
+.stm-notebook .stm-nb-topbar { gap:12px; }
+.stm-notebook .stm-nb-grid { margin-top:12px; }
 .stm-notebook .stm-nb-top-acts .stn-btn {
   background:transparent; border:0; box-shadow:none; font-size:13px; color:var(--t2);
   padding:0 6px; min-height:34px; gap:5px; white-space:nowrap;
@@ -15847,3 +15854,145 @@ dialog.stn-export-choice.stm-api-v5-dialog { width:min(380px,92vw); height:auto;
 .stn-export-choice .stm-api-v5-dialog-inner { grid-template-rows:auto; padding:18px; gap:12px; overflow:auto; max-height:85dvh; }
 .stn-export-choice .stn-btn { display:grid; gap:4px; padding:12px; text-align:left; justify-content:stretch; white-space:normal; height:auto; }
 .stn-export-choice small { opacity:.8; line-height:1.5; }
+
+/* 原生界面窄屏下允许楼层操作栏自动换行，避免左侧插入的小剧场 / 盲盒 / 插图按钮被裁剪 */
+body:not(.stn-shell) #chat .mes .mes_buttons {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  min-width: 0;
+}
+body:not(.stn-shell) #chat .mes .mes_buttons .extraMesButtons {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* 弹窗内的「⋯」菜单保持扁平透明行与细分隔线，避免被通用按钮底色裹成套娃药丸 */
+.stm-api-v5-dialog .stn-more-menu {
+  padding: 6px;
+  gap: 0;
+}
+.stm-api-v5-dialog .stn-more-menu > button[role="menuitem"] {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 6px 10px;
+  gap: 8px;
+}
+.stm-api-v5-dialog .stn-more-menu > button[role="menuitem"] > i {
+  margin-top: 0;
+  width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.stm-api-v5-dialog .stn-more-menu > button[role="menuitem"]:hover:not(:disabled) {
+  color: var(--api-accent);
+}
+.stm-api-v5-dialog .stn-more-menu > button[role="menuitem"].danger:hover:not(:disabled) {
+  color: var(--api-red);
+  opacity: 0.8;
+}
+.stm-api-v5-dialog .stn-more-menu > hr {
+  width: auto;
+  margin: 4px 8px;
+  border: 0;
+  border-top: 1px solid var(--api-line, var(--hair, var(--stnd-hairline)));
+}
+
+/* 资源/主题库卡片顶栏操作与排序保持扁平无框、统一 32px 高度，避免多组灰/白框错落堆叠 */
+.stm-lib-card .stm-lib-card-acts > .stn-btn {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  min-height: 32px;
+  height: 32px;
+  padding-inline: 8px;
+  color: var(--stnd-accent, var(--accent, #5975a8));
+}
+.stm-lib-card .stm-lib-card-acts > .stn-btn:hover:not(:disabled) {
+  opacity: 0.78;
+}
+.stm-lib-card .stm-lib-card-acts .stm-icon-32.stm-overflow-btn {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.stm-lib-card .stm-theme-search-row {
+  align-items: center;
+}
+.stm-lib-card .stm-theme-search-row .stm-theme-sort-trigger:not([aria-expanded="true"]) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--t2, var(--stnd-text2));
+}
+.stm-lib-card .stm-theme-search-row .stm-theme-sort-trigger {
+  min-height: 32px;
+  height: 32px;
+  padding-inline: 6px;
+}
+.stm-lib-card .stm-theme-search-row .stm-theme-sort-trigger:hover:not(:disabled) {
+  color: var(--t1, var(--stnd-text1));
+}
+
+/* 弹窗内「⋯」触发按钮去框透明、与紧凑搜索栏及主按钮 32px 等高对齐 */
+.stm-api-v5-dialog .stn-more > .stn-more-btn {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--api-muted);
+}
+.stm-api-v5-dialog .stn-more > .stn-more-btn:hover:not(:disabled) {
+  color: var(--api-text);
+}
+
+/* 小剧场内轻量筛选条：去掉粗硬椭圆框与方框打架，改为安静的文字切换态 */
+.stm-api-v5-dialog .stm-sub-pills > button[role="tab"].stm-chip-btn {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  min-height: 28px;
+  padding: 0 2px;
+  color: var(--api-muted);
+  font-weight: 400;
+}
+.stm-api-v5-dialog .stm-sub-pills > button[role="tab"].stm-chip-btn.is-active {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid var(--api-accent);
+  color: var(--api-accent);
+  font-weight: 600;
+}
+.stm-api-v5-dialog .stm-sub-pills {
+  gap: 14px;
+}
+.stm-api-v5-dialog button.stn-quiet-toggle {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0 4px;
+  min-height: 28px;
+  font-size: 12.5px;
+  color: var(--api-muted);
+  white-space: nowrap;
+}
+.stm-api-v5-dialog button.stn-quiet-toggle[aria-pressed="true"] {
+  color: var(--api-accent);
+  font-weight: 600;
+}
+
+/* 手机窄屏手账顶栏按钮不竖排折字 */
+.stm-notebook .stm-nb-top-acts > .stn-btn {
+  white-space: nowrap;
+  flex: none;
+}

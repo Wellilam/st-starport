@@ -3,16 +3,16 @@ import { FloatingQrSettings, floatingReplies, syncFloatingBalls } from './floati
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { ctx, settings, saveSettings, toast } from '../st/st';
-import { collectReplies, defaultComposer, insertion, type KeyItem, type Reply } from '../core/composer';
+import { collectReplies, defaultComposer, insertion, resolveComposerInitialTab, type ComposerTab, type KeyItem, type Reply } from '../core/composer';
 import { ApiDialog, ApiSearch } from '../ui/pages/ApiV5Parts';
 import { AppearanceFold, AppearanceFoldActions } from '../ui/pages/AppearanceFold';
 import { Section } from '../ui/pages/parts';
 import { CheckRow, SegmentChoices } from '../ui/common';
+import { LazyErrorFallback, useLazyState, ViewErrorBoundary } from '../ui/LazyMount';
 import './composer.css';
 import { openImagePicker } from './chatVision';
 
-const tabs = [['快捷回复','快捷回复'],['输入助手','输入助手'],['设置','设置']] as const;
-type Tab = typeof tabs[number][0];
+const loadTheaterWorkspace = () => import('../ui/TheaterDialog').then((m) => ({ default: m.TheaterWorkspace }));
 const root = document.createElement('div');
 const narrow = matchMedia('(max-width: 1000px)');
 // Do not persist the shell default simply by rendering or opening settings.
@@ -115,26 +115,40 @@ export function installComposer() {
   c.eventSource.on(c.eventTypes.APP_READY, sync);
   c.eventSource.on(c.eventTypes.CHAT_CHANGED, () => { close(); sync(); });
 }
-export function openComposer(tab: Tab = '快捷回复') {
+export function openComposer(tab?: ComposerTab) {
   close();
   syncFloatingBalls();
+  const initial = resolveComposerInitialTab(prefs(), tab);
   const el = input();
   if (el) selection = { el, text: el.value, start: el.selectionStart, end: el.selectionEnd };
-  render(<Composer initial={tab} />, root);
+  render(<Composer initial={initial} />, root);
 }
 
-function Composer({ initial }: { initial: Tab }) {
+function Composer({ initial }: { initial: ComposerTab }) {
   const p = prefs();
-  const [tab, setTab] = useState(initial);
+  const showTheaterTab = p.showTheaterTab !== false;
+  const visibleTabs: readonly (readonly [ComposerTab, string])[] = showTheaterTab
+    ? [['快捷回复', '快捷回复'], ['小剧场', '小剧场'], ['输入助手', '输入助手'], ['设置', '设置']]
+    : [['快捷回复', '快捷回复'], ['输入助手', '输入助手'], ['设置', '设置']];
+  const [tab, setTab] = useState<ComposerTab>(initial);
   const [query, search] = useState('');
   const [onlyStars, filterStars] = useState(false);
   const [edit, setEdit] = useState<number | null>(null);
   const [draft, setDraft] = useState<KeyItem>({ label: '', before: '', after: '' });
   const [error, setError] = useState('');
   const [, refresh] = useState(0);
+  const theaterLazy = useLazyState(tab === '小剧场', loadTheaterWorkspace);
+  function selectTab(next: ComposerTab) {
+    setTab(next);
+    if (next !== '设置' && p.lastTab !== next) {
+      p.lastTab = next;
+      settings().composer = { ...p, configured: true };
+      saveSettings();
+    }
+  }
   useEffect(() => {
     const form = document.getElementById('send_form') ?? document.getElementById('form_sheld');
-    if (!form || tab === '输入助手') return;
+    if (!form || tab === '输入助手' || tab === '小剧场') return;
     const observer = new MutationObserver(changes => {
       if (changes.some(change => [...change.addedNodes, ...change.removedNodes].some(node =>
         node instanceof Element && (node.matches('.qr--button') || node.querySelector('.qr--button'))))) {
@@ -146,9 +160,10 @@ function Composer({ initial }: { initial: Tab }) {
   }, [tab]);
   function save() { settings().composer = { ...p, configured: true }; saveSettings(); sync(); refresh(n => n + 1); }
   const c = ctx();
-  const replies = tab === '输入助手' ? [] : collectReplies(window as Parameters<typeof collectReplies>[0],
+  const skipReplies = tab === '输入助手' || tab === '小剧场';
+  const replies = skipReplies ? [] : collectReplies(window as Parameters<typeof collectReplies>[0],
     id => c.eventSource.emit(id), c.extensionSettings.LittleWhiteBox);
-  if(tab !== '输入助手') replies.unshift(...floatingReplies.value);
+  if (!skipReplies) replies.unshift(...floatingReplies.value);
   const groups = [...new Set([...p.order, ...replies.map(r => r.group)])].filter(g => replies.some(r => r.group === g));
   const filtering = onlyStars || !!query.trim();
   const shown = replies.filter(r => (r.id.startsWith('ball:') || !p.hiddenGroups.includes(r.group)) && (!onlyStars || p.favorites.includes(r.id))
@@ -175,12 +190,23 @@ function Composer({ initial }: { initial: Tab }) {
   const btn = 'stn-btn stn-btn-small';
   const showImage = settings().chatVisionQuickBtn !== false;
   return <ApiDialog className="stn-composer-dialog" title="输入与快捷回复" onClose={close}
-    headerAction={showImage && <button type="button" class="link" data-stn-action="text"
+    headerAction={showImage ? <button type="button" class="link" data-stn-action="text"
       onClick={() => { close(); openImagePicker(); }}>
       <i class="fa-solid fa-image" aria-hidden="true" /> 发图片
-    </button>}>
+    </button> : undefined}>
     <div class="stn-composer" data-fold-scope="replies">
-      <SegmentChoices label="输入与快捷回复分类" options={tabs} value={tab} onSelect={setTab}/>
+      <SegmentChoices<ComposerTab> label="输入与快捷回复分类" options={visibleTabs} value={tab} onSelect={selectTab}/>
+      {tab === '小剧场' && (
+        <ViewErrorBoundary onClose={close}>
+          {theaterLazy.Comp ? (
+            <theaterLazy.Comp embedded onClose={close} />
+          ) : theaterLazy.error ? (
+            <LazyErrorFallback title="小剧场未能载入" onRetry={theaterLazy.retry} onClose={close} />
+          ) : (
+            <p role="status">正在载入小剧场…</p>
+          )}
+        </ViewErrorBoundary>
+      )}
       {tab === '快捷回复' && <>
         <FloatingQrSettings/>
         <div class="stn-composer-line">
@@ -254,6 +280,13 @@ function Composer({ initial }: { initial: Tab }) {
             value={p.side ?? 'right'} onSelect={side => { p.side = side; save(); }}/>
           <CheckRow label="在弹窗中显示「发图片」" detail="关闭后仍可粘贴图片或使用酒馆附件。" checked={showImage}
             onChange={v => { settings().chatVisionQuickBtn = v; save(); }} />
+          <CheckRow label="在弹窗中显示「小剧场」分页" detail="开启后点键盘按钮会记住上次停留的分页，下次直接跳回小剧场，无需二次点击。"
+            checked={showTheaterTab}
+            onChange={v => {
+              p.showTheaterTab = v;
+              if (!v && p.lastTab === '小剧场') p.lastTab = '快捷回复';
+              save();
+            }} />
           <CheckRow label="在输入框上方显示快捷回复" detail="关闭时，点键盘按钮查看快捷回复和脚本指令。符号栏可单独开启。"
             checked={!!p.showReplyBar} onChange={v => { p.showReplyBar = v; save(); }} />
           <CheckRow label="电脑端在输入框上方显示符号栏" detail="窗口宽度超过 1000 像素时使用。" checked={p.desktop} onChange={v => { p.desktop = v; save(); }} />

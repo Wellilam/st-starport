@@ -74,6 +74,19 @@ describe('searchGlobalResources', () => {
       ['快捷发图', 'settings:perf'],
       ['高级格式化', 'settings:formatting'],
       ['扩展设置', 'plugins:manage'],
+      ['快捷回复', 'composer:main'],
+      ['输入助手', 'composer:main'],
+      ['番外盲盒', 'illust:bonus'],
+      ['小剧场', 'notebook:theater'],
+      ['原图解析', 'illust:inspect'],
+      ['写卡台', 'writer:studio'],
+      ['星轨', 'orbit:feed'],
+      ['角色分类', 'cards:folders'],
+      ['剧情目录', 'cards:catalog'],
+      ['悬浮罗盘', 'settings:compass'],
+      ['诊断文件', 'settings:diagnostics'],
+      ['聊天用量', 'flow:usage'],
+      ['变量状态', 'vars:state'],
     ];
     for (const [query, expectedShortcut] of cases) {
       const group = searchGlobalResources(query, SOURCES).find((g) => g.kind === 'shortcut');
@@ -82,9 +95,11 @@ describe('searchGlobalResources', () => {
     }
   });
 
-  it('matches across multiple categories simultaneously and prioritizes exact/prefix matches', () => {
+  it('matches across multiple categories simultaneously and normalizes punctuation/full-width input', () => {
     const groups = searchGlobalResources('api', SOURCES);
     expect(groups.map((g) => g.kind)).toEqual(['shortcut', 'module']);
     expect(groups[1].items[0].tab).toBe('models');
+    expect(searchGlobalResources('浮游乡·世界观', SOURCES).find(g => g.kind === 'world')).toBeDefined();
+    expect(searchGlobalResources("t'h'i'n'k", SOURCES).find(g => g.kind === 'regex')).toBeDefined();
   });
 });

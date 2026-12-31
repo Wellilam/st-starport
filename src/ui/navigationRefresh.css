@@ -855,6 +855,30 @@ html.stn-look:is(.stn-look-light, .stn-look-warm, .stn-look-twilight) .st-ps-wb-
   box-shadow: 0 16px 40px rgba(60, 42, 20, 0.18), 0 2px 6px rgba(60, 42, 20, 0.07);
 }
 
+html.stn-look.stn-look-warmblack :is(.stm-pquick-card, .st-ps-wb-help-card) {
+  --stnd-bg1: inherit;
+  --stnd-bg2: inherit;
+  --stnd-bg2-hover: inherit;
+  --stnd-bg3: inherit;
+  --stnd-text1: inherit;
+  --stnd-text2: inherit;
+  --stnd-text3: inherit;
+  --stnd-hairline: inherit;
+  --stnd-line: inherit;
+  --SmartThemeBodyColor: var(--stnd-text1);
+  --t1: var(--stnd-text1);
+  --t2: var(--stnd-text2);
+  --t3: var(--stnd-text3);
+  --g1: var(--stnd-bg1);
+  --g2: var(--stnd-bg2);
+  --g2h: var(--stnd-bg2-hover);
+  --g3: var(--stnd-bg3);
+  --hair: var(--stnd-hairline);
+  --accent: var(--stnd-accent);
+  --stm-gold: inherit;
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
 html[data-stm-surface="light"]:not(.stn-look) .stm-pquick-card {
   box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
 }

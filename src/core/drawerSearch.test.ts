@@ -1,19 +1,35 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BookTitles, detailIndex, createMatcher, mergeScores, timeSlice, entryHits, rankHits, readBooks, rowKey, type Hit } from './drawerSearch';
+import { BookTitles, detailIndex, createMatcher, groupUnifiedHits, mergeScores, orderUnifiedHits, timeSlice, entryHits, rankHits, readBooks, rowKey, type Hit } from './drawerSearch';
 import { closeSheet, openStarPortPreset, openStarPortWorldbook, requestedPreset, requestedWorldBook, requestedDrawerRow } from '../ui/views';
 
 describe('侧栏统一搜索', () => {
-  it('标题精确 > 前缀 > 子串 > 备注；功能仅在没有对象时出现', () => {
+  it('标题精确 > 前缀 > 子串 > 备注/多词；功能直达与对象命中同时保留', () => {
     const items: Hit[] = [
-      { kind: 'feature', id: 'a', title: '去京腔' },
+      { kind: 'feature', id: 'a', title: '去京腔', alias: '风格 滤镜' },
       { kind: 'chat', id: 'b', title: '测试', alias: '备注：去京腔' },
       { kind: 'scripts', id: 'c', title: '对白去京腔助手' },
       { kind: 'regex', id: 'd', title: '去京腔与儿化音' },
       { kind: 'prompt', id: 'e', title: '去京腔' },
+      { kind: 'persona', id: 'p1', title: '林知夏', alias: '医学生' },
+      { kind: 'theme', id: 't1', title: '月色书房' },
     ];
-    expect(rankHits(items, '去 京腔').map(h => h.id)).toEqual(['e','d','c','b']);
-    expect(rankHits(items.slice(0,1), '去京腔')).toHaveLength(1);
+    expect(rankHits(items, '去 京腔').map(h => h.id)).toEqual(['a', 'e', 'd', 'c', 'b']);
+    expect(rankHits(items, '滤镜 去京腔').map(h => h.id)).toEqual(['a']);
+    expect(rankHits(items, '医学生').map(h => h.id)).toEqual(['p1']);
+    expect(rankHits(items, '月色').map(h => h.id)).toEqual(['t1']);
     expect(rankHits(items, ' ')).toEqual([]);
+  });
+
+  it('orderUnifiedHits 与 groupUnifiedHits 保持功能置顶及统一分组顺序', () => {
+    const hits: Hit[] = [
+      { kind: 'world', id: 'w1', title: '世界书' },
+      { kind: 'persona', id: 'p1', title: '人设' },
+      { kind: 'theme', id: 't1', title: '主题' },
+      { kind: 'feature', id: 'f1', title: '功能直达' },
+      { kind: 'card', id: 'c1', title: '角色' },
+    ];
+    expect(orderUnifiedHits(hits).map(h => h.id)).toEqual(['f1', 'w1', 'p1', 't1', 'c1']);
+    expect(groupUnifiedHits(hits).map(g => g.kind)).toEqual(['feature', 'card', 'world', 'persona', 'theme']);
   });
 
   it('正文只在明确请求时读取；不查聊天历史、脚本代码和正则正文', () => {
@@ -66,14 +82,14 @@ describe('侧栏统一搜索', () => {
     closeSheet(); expect(requestedDrawerRow.value).toBeNull(); expect(requestedWorldBook.value).toBeNull();
   });
 
-  it('分批加入标题仍保留原排序、归一化与功能兜底逻辑', () => {
+  it('分批加入标题仍保留原排序、归一化并同步保留功能直达', () => {
     const main = createMatcher('京腔'), secondary = createMatcher('京腔');
     main.add({ kind: 'feature', title: '京腔', id: 'f' });
     expect(mergeScores(main.scores)[0].kind).toBe('feature');
     main.add({ kind: 'chat', title: '聊天', alias: '京腔', id: 'chat' });
     secondary.add({ kind: 'entry', id: 'e', title: '去京腔' });
     secondary.add({ kind: 'prompt', id: 'p', title: '京·腔' });
-    expect(mergeScores(main.scores, secondary.scores).map(x => x.id)).toEqual(['p', 'e', 'chat']);
+    expect(mergeScores(main.scores, secondary.scores).map(x => x.id)).toEqual(['f', 'p', 'e', 'chat']);
   });
 
   it('跨次搜索复用书名下的轻量条目，改动只重读一本，正文按需读取且不在缓存驻留', async () => {

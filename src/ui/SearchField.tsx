@@ -75,9 +75,9 @@ export function SearchBox({ value, onSearch, placeholder, ariaLabel, className =
   );
 }
 
-export function ApiSearch({ value, onChange, placeholder, disabled }: {
-  value: string; onChange: (value: string) => void; placeholder: string; disabled?: boolean;
+export function ApiSearch({ value, onChange, placeholder, disabled, compact }: {
+  value: string; onChange: (value: string) => void; placeholder: string; disabled?: boolean; compact?: boolean;
 }) {
   return <SearchBox className="stm-api-v5-search" value={value} onSearch={onChange}
-    placeholder={placeholder} disabled={disabled} />;
+    placeholder={placeholder} disabled={disabled} compact={compact} />;
 }

@@ -51,7 +51,9 @@ import {
   unpinGlobalTab,
   type GlobalTabPrefs,
 } from '../../core/tabPrefs';
-import { recordRecentModule, type ModuleSearchEntry } from '../../core/recentModules';
+import { recordRecentModule } from '../../core/recentModules';
+import { GLOBAL_TAB_CATEGORY_LABEL, GLOBAL_TAB_SEARCH_META, HORIZONTAL_GLOBAL_TABS } from '../../core/moduleSearchMeta';
+export { GLOBAL_TAB_SEARCH_META };
 import { APP_NAME, askText, confirmText, ctx, currentCharacter, loaded, saveSettings, settings, toast, type Any } from '../../st/st';
 import { createPersona, currentPersona, deletePersona, lockChatPersona, personaCards, personaDesc, personaImage, personaLabel, personaName, personaThumb, personaTitle, pickAvatar, renamePersona, setPersonaAvatar, setPersonaDesc, setPersonaTitle, switchUserAvatarSafely, type PickedAvatar } from '../../st/personas';
 import {
@@ -167,7 +169,7 @@ import {
 } from '../../tools/ecosystem';
 import { CompanionTakeoverBanner, EmbeddedStitcherView, EmbeddedWardrobeView } from '../EmbeddedWorkbenches';
 import { mesLayoutOn, setMesLayout } from '../../shell/mesActions';
-import { compact, shellOn } from '../../shell/Shell';
+import { compact, setShellEnabled, shellOn } from '../../shell/Shell';
 import { PresetScriptsSection, ScriptsPage } from './ScriptsPage';
 import { PersonaWeaverPage } from './PersonaWeaverPage';
 import { LazyErrorFallback, useLazyState, ViewErrorBoundary } from '../LazyMount';
@@ -1824,7 +1826,8 @@ function LooksPage() {
   const bindings = useMemo(() => getPrunedThemeBindMap(), [themeBindTick.value, thTick.value]);
   const savedProfiles = allLookProfiles();
   const cur = currentStTheme();
-  const builtIn = lookOn.value;
+  const inShell = shellOn.value;
+  const builtIn = inShell && lookOn.value;
   const back = GLOBAL_TAB_LABELS.looks;
   const curLook = builtInLooks().find((l) => l.id === lookId.value) ?? LOOKS[0];
   const [exportOnly, setExportOnly] = useState(false);
@@ -1960,16 +1963,36 @@ function LooksPage() {
         <h3 class="stm-lib-card-title">{paperPalette.value ? paperPalette.value + '配色' : '主题配色'}</h3>
         <button type="button" class="stm-rsp-link-btn" onClick={()=>setShopOpen(true)}><i class="fa-solid fa-store" /> 主题商店{hasShopUpdate&&<span class="stm-shop-dot" role="img" aria-label="有更新"/>} ›</button>
       </div>
-      {currentMigration() && <div class="stm-legacy-notice">
-        <small role="status">旧版主题缺少字体和插画。可以直接更新，或手动导入新版。</small>
-        <button type="button" class="stn-btn stn-btn-small" data-stn-action="secondary"
-          onClick={() => { requestedMigration.value = currentMigration(); }}>查看升级提示</button>
-      </div>}
-      <BuiltInLooksPicker />
-      <InkGallery paper={paperReading.value} library/>
-      {paperPalette.value && <CheckRow label="流畅模式"
-        detail="减少阴影和动效，仅在本机生效。"
-        checked={quietPaper.value} onChange={on => changePaperPalette(document.documentElement, paperTone.value, on)} />}
+      {inShell ? (
+        <>
+          {currentMigration() && <div class="stm-legacy-notice">
+            <small role="status">旧版主题缺少字体和插画。可以直接更新，或手动导入新版。</small>
+            <button type="button" class="stn-btn stn-btn-small" data-stn-action="secondary"
+              onClick={() => { requestedMigration.value = currentMigration(); }}>查看升级提示</button>
+          </div>}
+          <BuiltInLooksPicker />
+          <InkGallery paper={paperReading.value} library/>
+          {paperPalette.value && <CheckRow label="流畅模式"
+            detail="减少阴影和动效，仅在本机生效。"
+            checked={quietPaper.value} onChange={on => changePaperPalette(document.documentElement, paperTone.value, on)} />}
+        </>
+      ) : (
+        <>
+          <small class="stn-muted" role="status">
+            原生界面下可在下方正常切换、删除、导出和备份第三方主题；内置配色、纸张主题与大头像需开启三栏界面。
+          </small>
+          <div class="stn-row-between">
+            <small class="stn-muted">当前：原生界面</small>
+            <button
+              type="button"
+              class="stm-rsp-link-btn"
+              onClick={() => setShellEnabled(true, '星港常规设置')}
+            >
+              开启三栏界面 ›
+            </button>
+          </div>
+        </>
+      )}
     </section>
   );
 
@@ -2119,7 +2142,21 @@ function LooksPage() {
       )}
 
       {/* 2. 样式调整（4 子页签：调色 / 字体排版 / 材质效果 / 背景与换图） */}
-      {!org && topTab === 'style' && (
+      {!org && topTab === 'style' && (!inShell ? (
+        <Empty>
+          <p>开启三栏界面后可使用星港调色、字体排版与材质实验室；已保存的设置会自动恢复。第三方主题管理与删除请在「主题库」直接操作。</p>
+          <div class="stn-empty-actions">
+            <button
+              type="button"
+              data-stn-action="secondary"
+              class="stn-btn stn-btn-small"
+              onClick={() => setShellEnabled(true, '星港常规设置')}
+            >
+              开启三栏界面
+            </button>
+          </div>
+        </Empty>
+      ) : (
         <div class="stm-looks-subpage">
           <div data-stn-frame="none" class="stm-rsp-filter-row stm-looks-segments">
             <TabStrip class="stm-rsp-scope-seg" activeClass="on" label="样式调整分类" value={styleTab} onSelect={setStyleTab}
@@ -2147,10 +2184,24 @@ function LooksPage() {
             </div>
           )}
         </div>
-      )}
+      ))}
 
       {/* 3. 布局设置（立绘模式 + 阅读宽度与纯享阅读 + 楼层外观信息） */}
-      {!org && topTab === 'layout' && (
+      {!org && topTab === 'layout' && (!inShell ? (
+        <Empty>
+          <p>开启三栏界面后可调整大头像、正文阅读宽度与楼层信息；已保存的设置会自动恢复。</p>
+          <div class="stn-empty-actions">
+            <button
+              type="button"
+              data-stn-action="secondary"
+              class="stn-btn stn-btn-small"
+              onClick={() => setShellEnabled(true, '星港常规设置')}
+            >
+              开启三栏界面
+            </button>
+          </div>
+        </Empty>
+      ) : (
         <div class="stm-looks-subpage">
           <div data-stn-frame="none" class="stm-rsp-filter-row stm-looks-segments">
             <TabStrip class="stm-rsp-scope-seg" activeClass="on" label="布局设置分类" value={layoutTab} onSelect={setLayoutTab}
@@ -2202,7 +2253,7 @@ function LooksPage() {
           </Section>}
           {layoutTab === '楼层信息' && <FloorMetaDisplayCard />}
         </div>
-      )}
+      ))}
 
       {/* 美化方案抽屉（存为新方案 / 导入 / 应用 / 更新 / 导出 / 删除） */}
       <BottomSheetDrawer open={shopOpen} title="主题商店" onClose={()=>setShopOpen(false)}>
@@ -2391,7 +2442,7 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
     return () => { live = false; };
   }, [row, t]);
   const cur = currentStTheme();
-  const inUse = !lookOn.value && name === cur;
+  const inUse = !(shellOn.value && lookOn.value) && name === cur;
   const [busy, setBusy] = useState(false);
   const previewClose = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => { previewClose.current?.(); previewClose.current = null; }, [name]);
@@ -2473,7 +2524,7 @@ function ThemeDetail({ name, onDeleted }: { name: string; onDeleted?: () => void
             {hasPalMod && <Tag tone="accent">已改色</Tag>}
           </>
         }
-        note={lookOn.value && t ? LOOK_COPY.willTurnOff : undefined}
+        note={shellOn.value && lookOn.value && t ? LOOK_COPY.willTurnOff : undefined}
         primaryAction={t && (<>
           <button type="button" data-stn-action="secondary" class="stn-btn stn-btn-small stm-accent-soft-btn" disabled={busy}
             aria-haspopup="dialog" style={{flex:'1 1 0',minWidth:0,minHeight:36,paddingInline:4,justifyContent:'center',gap:5}}
@@ -2604,88 +2655,12 @@ const DEFAULT_PINNED_GLOBAL_TABS: GlobalTab[] = [
   'looks',
 ];
 
-const HORIZONTAL_GLOBAL_TABS: GlobalTab[] = [
-  'personas',
-  'presets',
-  'worlds',
-  'models',
-  'illust',
-  'looks',
-  'cards',
-  'writer',
-  'memory',
-  'voice',
-  'regex',
-  'plugins',
-  'scripts',
-  'settings',
-  'notebook',
-  'backup',
-  'wishes',
-];
-
 const DESKTOP_GLOBAL_TABS = GLOBAL_TAB_GROUPS.flatMap((group) => group.tabs);
 
 const TAB_PREF_OPTIONS = {
   defaultPinned: DEFAULT_PINNED_GLOBAL_TABS,
   maxPinned: MAX_PINNED_GLOBAL_TABS,
 } as const;
-
-const GLOBAL_TAB_CATEGORY_LABEL: Record<GlobalTab, string> = (() => {
-  const map = {} as Record<GlobalTab, string>;
-  for (const g of GLOBAL_TAB_GROUPS) {
-    for (const t of g.tabs) map[t] = g.label;
-  }
-  return map;
-})();
-
-const GLOBAL_TAB_SEARCH_ALIASES: Partial<Record<GlobalTab, string>> = {
-  cards: '角色 卡片 书架 列表 分组 角色总表 cards',
-  writer: '星撰 写卡 写卡台 改卡 制卡 角色卡创作 孤岛绿灯 体检 导出 writer xingzhuan cardstudio',
-  personas: '人设 衣柜 快照 编织 生成器 npc 开场白 user persona wardrobe weaver',
-  illust: '星绘 生图 画图 插图 锁脸 画师串 nai illust',
-  voice: '星声 配音 语音 音色 tts voice',
-  memory: '星忆 记忆 总结 记账 防天眼 知情 时间线 伏笔 快照 召回 memory starmem',
-  presets: '预设 提示词 缝合 生成参数 prompt preset',
-  worlds: '世界书 设定 词条 lorebook wi world',
-  models: '模型 api 接口 连接 副api 副 api mvu 嵌入 重排序 配置 model',
-  regex: '正则 替换 隐藏思考 清理 regex',
-  looks: '主题 美化 外观 样式 背景 字体 css theme look',
-  plugins: '扩展 插件 查重 更新 安装 extension plugin',
-  scripts: '脚本 酒馆助手 前端 script',
-  settings: '常规设置 酒馆设置 原版面板 格式化 用户设置 功能开关 模块 停用 启用 general settings',
-  notebook: '手账 笔记 备忘 金句 记录 notebook',
-  backup: '备份 导出 恢复 存档 backup',
-  wishes: '许愿池 抽卡 反馈 wish',
-};
-
-const GLOBAL_TAB_DESCRIPTIONS: Record<GlobalTab, string> = {
-  cards: '角色卡总览、分类文件夹与配套管理',
-  writer: '角色卡全屏写卡台、AI 红绿补丁改稿、免建档试跑与整卡体检',
-  personas: 'User 人设衣柜、状态快照与 AI 人设/NPC/开场白编织',
-  illust: '剧情配图、画师串、Vibe 与角色锁脸',
-  voice: '角色音色配置、群像分角色与剧情朗读',
-  memory: '五维防天眼叙事活档案、后台自动记录与保缓存混合召回',
-  presets: '提示词排序管理、双栏缝合与生成参数',
-  worlds: '世界书条目管理、双栏缝合与全局世界书',
-  models: '对话/嵌入/重排序连接库、模型绑定与 MVU 副 API',
-  regex: '全局/预设/角色卡正则快切、分组与批量整理',
-  looks: '主题美化库、配色排版工坊与聊天背景',
-  plugins: '扩展启用停用、版本更新与同类插件查重',
-  scripts: '酒馆助手全局/预设/角色卡脚本开关与管理',
-  settings: '酒馆常用设置、原版面板与开关总览',
-  notebook: '小剧场指令备忘录与聊天金句摘录',
-  backup: '星港配置导出导入与世界书备份记录',
-  wishes: '向开发者投递需求与问题反馈',
-};
-
-export const GLOBAL_TAB_SEARCH_META: readonly ModuleSearchEntry[] = HORIZONTAL_GLOBAL_TABS.map((id) => ({
-  id,
-  label: GLOBAL_TAB_LABELS[id],
-  group: GLOBAL_TAB_CATEGORY_LABEL[id] ?? '',
-  desc: GLOBAL_TAB_DESCRIPTIONS[id] ?? '',
-  aliases: GLOBAL_TAB_SEARCH_ALIASES[id] ?? '',
-}));
 
 const globalTabPrefsTick = signal(0);
 
@@ -3465,7 +3440,7 @@ export function GlobalToolbox() {
   if (t === 'regex') return <RegexPage />;
   if (t === 'scripts') return <ScriptsPage />;
   if (t === 'plugins') return <PluginsPage />;
-  if (t === 'looks') return shellOn.value ? <LooksPage /> : <Empty>开启三栏界面后可使用星港美化和大头像，已保存的设置会自动恢复。</Empty>;
+  if (t === 'looks') return <LooksPage />;
   if (t === 'settings') {
     return (
       <GeneralSettingsPage

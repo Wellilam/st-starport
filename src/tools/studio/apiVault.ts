@@ -155,12 +155,26 @@ function resolveSource(profile: NativeProfile, mode: ApiMode): string {
   return api === 'google' ? 'makersuite' : api === 'oai' ? 'openai' : api;
 }
 
+// Luker stores the Vertex region in api-url. Older profiles may use that slot for a proxy.
+function nativeVertexRegion(profile: NativeProfile): string | undefined {
+  const value = String(profile['api-url'] ?? '').trim();
+  return /^[a-z0-9-]+$/.test(value) ? value : undefined;
+}
+
+function lukerVertexFields(auth: ApiVaultEntry['vertexAuth'], region?: string) {
+  return {
+    ...(auth ? { 'vertexai-auth-mode': auth } : {}),
+    ...(region ? { 'api-url': region } : {}),
+  };
+}
+
 function profileUrl(profile: NativeProfile, source: string, mode: ApiMode): string {
   if (mode !== 'cc') return String(profile['api-url'] ?? '');
   const def = getApiSourceMeta(source);
   if (def.urlMode === 'required') return String(profile['api-url'] ?? profile['base-url'] ?? '');
   if (def.urlMode === 'hidden') return '';
-  const explicit = profile['proxy-url'] ?? profile['api-url'] ?? profile['base-url'];
+  const apiUrl = source === 'vertexai' && nativeVertexRegion(profile) ? undefined : profile['api-url'];
+  const explicit = profile['proxy-url'] ?? apiUrl ?? profile['base-url'];
   if (explicit !== undefined) return String(explicit);
   const proxies = loaded.openai?.proxies ?? ctx().chatCompletionSettings?.proxies;
   const proxy = Array.isArray(proxies) ? proxies.find((item: Any) => item.name === profile.proxy) : undefined;
@@ -182,6 +196,7 @@ function syncEntries(): void {
     const source = resolveSource(profile, mode);
     const model = String(profile.model ?? '');
     const extra = meta?.profiles?.[profile.id];
+    const nativeAuth = profile['vertexai-auth-mode'];
     const secretId = String(profile['secret-id'] ?? '');
     const def = getApiSourceMeta(source, mode);
     const proxyPresets = loaded.openai?.proxies;
@@ -198,7 +213,8 @@ function syncEntries(): void {
       manualModels: extra?.manualModels,
       group: extra?.group || inferApiGroup(source, model, profile.name),
       ...(source === 'vertexai' && mode === 'cc' ? {
-        vertexAuth: extra?.vertexAuth, vertexRegion: extra?.vertexRegion,
+        vertexAuth: extra?.vertexAuth ?? (nativeAuth === 'full' || nativeAuth === 'express' ? nativeAuth : undefined),
+        vertexRegion: extra?.vertexRegion ?? nativeVertexRegion(profile),
       } : {}),
       ...(source === 'azure_openai' ? {
         azureDeployment: String(profile['azure-deployment-name'] ?? ''),
@@ -909,9 +925,12 @@ export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions =
     const rawKey = account && options.serviceAccountJson?.trim()
       ? validateVertexAccount(options.serviceAccountJson) : input.apiKey.trim();
     const credential = account ? vertexAccountKey : def.secretKey;
+    let vertexAuth = input.vertexAuth;
     if (vertex && !rawKey && input.secretId) {
       const actual = await verifyApiSecretBinding(input.source, input.secretId);
       if (input.vertexAuth && actual !== credential) throw new Error('验证模式与已存密钥不匹配，请重新选择密钥');
+      vertexAuth = actual === vertexAccountKey ? 'full' : 'express';
+      if (actual === vertexAccountKey && url) throw new Error('服务账号请使用官方直连');
     }
     if (account && !rawKey && !input.secretId) throw new Error('请导入服务账号 JSON 或使用酒馆已启用的服务账号');
     if (vertex && input.vertexRegion && !/^[a-z0-9-]+$/.test(input.vertexRegion.trim())) throw new Error('请填写有效的 Vertex 地区');
@@ -923,6 +942,8 @@ export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions =
       else delete patch['api-url'];
       if (def.urlMode === 'proxy') patch['proxy-url'] = url;
       else delete patch['proxy-url'];
+      if (vertex && isLukerApiHost()) Object.assign(patch, lukerVertexFields(vertexAuth, input.vertexRegion?.trim()));
+      else if (!vertex) delete patch['vertexai-auth-mode'];
       if (input.source === 'azure_openai') {
         patch['azure-deployment-name'] = input.azureDeployment?.trim() || old?.['azure-deployment-name'] || model;
         patch['azure-api-version'] = input.azureApiVersion?.trim() || old?.['azure-api-version'] || '2024-02-15-preview';
@@ -976,7 +997,7 @@ export async function saveApiVaultEntry(input: SaveEntry, options: SaveOptions =
       // syncEntries discards this if the binding or saved model changed.
       lastChoice: previousMeta?.lastChoice,
       manualModels: manualModels.length ? manualModels : undefined,
-      ...(vertex ? { vertexAuth: input.vertexAuth, vertexRegion: input.vertexRegion?.trim() } : {}),
+      ...(vertex ? { vertexAuth, vertexRegion: input.vertexRegion?.trim() } : {}),
       managed: true,
     };
     if (options.legacyId) state.legacyIds[options.legacyId] = id;
@@ -1307,7 +1328,7 @@ async function selectNativeProfile(profile: NativeProfile, waitForConnection: bo
 
 type ManagedApiField = [name: string, value: string, selector: string];
 
-function managedApiFields(entry: ApiVaultEntry, proxyKey: string, secretKey: string): ManagedApiField[] {
+function managedApiFields(entry: ApiVaultEntry, proxyKey: string, vertexAuth: ApiVaultEntry['vertexAuth']): ManagedApiField[] {
   const def = getApiSourceMeta(entry.source);
   const responses = entry.source === 'openai_responses';
   const fields: ManagedApiField[] = [
@@ -1318,9 +1339,9 @@ function managedApiFields(entry: ApiVaultEntry, proxyKey: string, secretKey: str
   else if (def.urlField && def.urlSel && def.urlField !== 'reverse_proxy') {
     fields.push([def.urlField, entry.url, def.urlSel]);
   }
-  if (entry.source === 'vertexai' && (secretKey || entry.vertexAuth)) {
+  if (entry.source === 'vertexai' && vertexAuth) {
     if (entry.vertexRegion) fields.push(['vertexai_region', entry.vertexRegion, '#vertexai_region']);
-    fields.push(['vertexai_auth_mode', secretKey === 'vertexai_service_account_json' ? 'full' : 'express', '#vertexai_auth_mode']);
+    fields.push(['vertexai_auth_mode', vertexAuth, '#vertexai_auth_mode']);
   }
   if (entry.source === 'azure_openai') {
     fields.push(
@@ -1388,7 +1409,8 @@ export async function switchNativeProfile(profileId: string, suppliedKey = '', e
         const state: SecretState = entry.secretId ? await getSecretState() : {};
         const key = entry.secretId ? boundSecretKey(entry.source, entry.secretId, state) : '';
         if (key === vertexAccountKey && entry.url) throw new Error('服务账号请使用官方直连');
-        const fields = managedApiFields(entry, proxyKey, key);
+        const vertexAuth = key ? (key === vertexAccountKey ? 'full' : 'express') : entry.vertexAuth;
+        const fields = managedApiFields(entry, proxyKey, vertexAuth);
         if (key && entry.secretId) {
           const activeId = state[key]?.find((item) => item.active)?.id ?? '';
           const secrets = await stModule('/scripts/secrets.js');
@@ -1406,6 +1428,21 @@ export async function switchNativeProfile(profileId: string, suppliedKey = '', e
         // Stage the target URL and credential together before allowing the host to connect.
         undoFields = stageManagedApiFields(oai, fields, def.keySel);
         ensureModelOption(entry.source, model);
+        // Luker's /profile reads these fields again before resolving secret-id.
+        if (entry.source === 'vertexai' && isLukerApiHost()) {
+          const patch: Record<string, string> = lukerVertexFields(vertexAuth, entry.vertexRegion);
+          if (entry.url && profile['proxy-url'] == null) patch['proxy-url'] = entry.url;
+          const before = { ...profile };
+          const undoLive = undoFields;
+          undoFields = () => {
+            undoLive();
+            for (const field of Object.keys(patch)) {
+              if (Object.hasOwn(before, field)) profile[field] = before[field];
+              else delete profile[field];
+            }
+          };
+          Object.assign(profile, patch);
+        }
         await selectNativeProfile(profile, false);
         selected = String(manager()?.selectedProfile ?? '') === profileId;
         if (!selected) throw new Error('酒馆未切换到所选连接');
@@ -2355,6 +2392,7 @@ function spliceDirectorIntoPresetChat(
   wiEndMarker: string,
   tailMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   taskReminder = PRESET_DIRECTOR_REMINDER,
+  buildTailMessages?: (presetRenderedText: string) => Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
 ): boolean {
   if (!eventData || typeof eventData !== 'object') return false;
   const rec = eventData as { chat?: unknown; dryRun?: unknown };
@@ -2420,9 +2458,13 @@ function spliceDirectorIntoPresetChat(
     ];
   }
 
+  const resolvedTail = buildTailMessages
+    ? buildTailMessages([...beforeSlot, ...finalAfter].map((m) => textOfChoiceField(m?.content)).join('\n'))
+    : tailMessages;
+
   const nextChat: Array<Record<string, unknown>> = [
     ...beforeSlot,
-    ...tailMessages.map((m) => ({ role: m.role, content: m.content })),
+    ...resolvedTail.map((m) => ({ role: m.role, content: m.content })),
     ...finalAfter,
   ];
   if (nextChat.length > 0) {
@@ -2440,6 +2482,7 @@ function buildNativeActivePresetMessagesFallback(
   c: Any,
   tailMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   taskReminder = PRESET_DIRECTOR_REMINDER,
+  buildTailMessages?: (presetRenderedText: string) => Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
 ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
   const oai = c?.chatCompletionSettings;
   const prompts: Any[] = Array.isArray(oai?.prompts) ? oai.prompts : [];
@@ -2479,9 +2522,12 @@ function buildNativeActivePresetMessagesFallback(
     else before.push({ role, content: text });
   }
   if (!before.length && !after.length) return tailMessages;
+  const resolvedTail = buildTailMessages
+    ? buildTailMessages([...before, ...after].map((m) => m.content).join('\n'))
+    : tailMessages;
   return [
     ...before,
-    ...tailMessages,
+    ...resolvedTail,
     ...after,
     ...(after.length ? [{ role: 'user' as const, content: taskReminder }] : []),
   ];
@@ -2496,6 +2542,10 @@ function buildNativeActivePresetMessagesFallback(
 export async function requestChatViaStPreset(opts: {
   requireCompletePlan?: boolean;
   directorMaxTokens?: number;
+  /** 保留所选酒馆预设自身的温度与采样参数，不用 customChannel.temperature 覆盖 */
+  preservePresetSampling?: boolean;
+  /** 仅借用酒馆预设提示词，剥离预设自带的 top_p/penalties 等采样参数，避免与调用方温度冲突 */
+  stripPresetSampling?: boolean;
   presetMode: 'current-preset' | 'named-preset';
   signal?: AbortSignal;
   presetName?: string;
@@ -2505,6 +2555,8 @@ export async function requestChatViaStPreset(opts: {
   presetTaskReminder?: string;
   lastUserMacroOverride?: string;
   transportBridgeNote?: string;
+  /** 可选：根据预设实际渲染后的前后文重新构建插进 chatHistory 槽位的消息（如自动去重已含角色/世界书） */
+  buildTailMessagesForPreset?: (presetRenderedText: string) => Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   onStreamText?: (partialContent: string) => void;
   /** 星港内部请求审计，会记录阶段和路由摘要，不记录请求/回复正文。 */
   auditSession?: RequestAuditSession;
@@ -2566,7 +2618,9 @@ export async function requestChatViaStPreset(opts: {
         customApi.secret_id = opts.customChannel.customSecretId;
       }
       customApi.model = opts.customChannel.model.trim() || 'gpt-4o-mini';
-      customApi.temperature = opts.customChannel.temperature ?? 1.0;
+      if (!opts.preservePresetSampling) {
+        customApi.temperature = opts.customChannel.temperature ?? 1.0;
+      }
       // 统一走 custom 源透传，避免 Luker 对非官方 OpenAI 模型（如 gemini / claude 反代）+ tools 触发白名单拦截
       customApi.source = 'custom';
       const mergedBody: Record<string, unknown> = {
@@ -2619,14 +2673,14 @@ export async function requestChatViaStPreset(opts: {
     let spliced = false;
 
     const onPromptReady = (ev: unknown) => {
-      if (spliceDirectorIntoPresetChat(ev, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder)) {
+      if (spliceDirectorIntoPresetChat(ev, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder, opts.buildTailMessagesForPreset)) {
         spliced = true;
         restoreGuards();
       }
     };
     const onAfterData = (ev: Any) => {
       if (!spliced && Array.isArray(ev?.prompt)) {
-        spliced = spliceDirectorIntoPresetChat({ chat: ev.prompt, dryRun: false }, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder);
+        spliced = spliceDirectorIntoPresetChat({ chat: ev.prompt, dryRun: false }, reqMarker, wiMarker, wiEndMarker, tailMessages, activeTaskReminder, opts.buildTailMessagesForPreset);
       }
       if (spliced) restoreGuards();
     };
@@ -2656,8 +2710,16 @@ export async function requestChatViaStPreset(opts: {
             apiKey: ch.apiKey.trim() || undefined, secretId: ch.apiKey.trim() ? undefined : ch.customSecretId,
             headers: ch.customHeaders,
             payload: {
-              model: customApi.model, temperature: customApi.temperature, max_tokens: p.max_tokens,
-              top_p: p.top_p, frequency_penalty: p.frequency_penalty, presence_penalty: p.presence_penalty,
+              model: customApi.model,
+              temperature: opts.preservePresetSampling ? p.temperature : customApi.temperature,
+              max_tokens: p.max_tokens,
+              ...(opts.stripPresetSampling
+                ? {}
+                : {
+                    top_p: p.top_p,
+                    frequency_penalty: p.frequency_penalty,
+                    presence_penalty: p.presence_penalty,
+                  }),
               stop: p.stop, seed: p.seed, tools: p.tools, tool_choice: p.tool_choice, response_format: p.response_format,
               reasoning_effort: ch.reasoningEffort || undefined, ...ch.customBody,
               ...(opts.directorMaxTokens ? { max_tokens: opts.directorMaxTokens } : {}), messages: p.messages, stream: shouldStream,
@@ -2676,6 +2738,17 @@ export async function requestChatViaStPreset(opts: {
           const extraHdrs = opts.customChannel.customHeaders ?? {};
           payload.custom_include_headers = Object.keys(extraHdrs).length > 0 ? JSON.stringify(extraHdrs) : '';
         }
+      }
+
+      if (opts.stripPresetSampling) {
+        delete payload.top_p;
+        delete payload.top_k;
+        delete payload.top_a;
+        delete payload.min_p;
+        delete payload.typical_p;
+        delete payload.frequency_penalty;
+        delete payload.presence_penalty;
+        delete payload.repetition_penalty;
       }
 
       const activeModelForCap = String(payload.model ?? opts.customChannel?.model ?? '');
@@ -2788,7 +2861,7 @@ export async function requestChatViaStPreset(opts: {
 
   const activeTaskReminder = opts.presetTaskReminder ?? PRESET_DIRECTOR_REMINDER;
   // 无酒馆助手时的原生当前预设兜底：读取 chatCompletionSettings.prompts 前后置词条包裹发送，并同步叠加 ToolCall / Tail
-  const wrapped = buildNativeActivePresetMessagesFallback(c, tailMessages, activeTaskReminder);
+  const wrapped = buildNativeActivePresetMessagesFallback(c, tailMessages, activeTaskReminder, opts.buildTailMessagesForPreset);
   // generateRaw accepts messages only. Keep the task in those messages,
   // not in a discarded tool description. Standalone tails still work.
   const hasGuide = wrapped.some(isToolGuide);

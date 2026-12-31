@@ -399,6 +399,10 @@ html.stn-look.stn-has-bg.stn-look-twilight #chat {
   --stnd-photo-em: #cec6d6;
   --stnd-photo-quote: #f2eff4;
 }
+html.stn-look.stn-has-bg.stn-look-warmblack #chat {
+  --stnd-photo-em: #cbbdaa;
+  --stnd-photo-quote: #e5c28b;
+}
 html.stn-look.stn-has-bg #chat {
   color-scheme: dark;
   --stnd-text1: #ececf1;

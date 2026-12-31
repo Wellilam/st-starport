@@ -262,6 +262,59 @@ it('旧档只从同一承诺的快照查进展，原条件不上屏，重修之�
   expect(promiseTrails(a)).toEqual([]);
 });
 
+it('已办约定随记录员上下文发送，沿用和重复进展都不续期或重开', () => {
+  const a = empty();
+  record(a, 4, '【舞台】', '约定：剧院首演 | 2026-02-02', '【伏笔】', '剧院首演 | 进行中 | 有票 | 约定 | 短期');
+  record(a, 8, '【舞台】', '约定：@' + a.stage.milestones[0]!.id + ' | 已完成', '【伏笔】', '剧院首演 | 已完成 | 谢幕 | 约定 | 短期');
+  const scribe = buildStarMemScribeMessages({
+    floor:32, userName:'秋禾', charName:'阿清', archive:a, slice:planStarMemScribeSlices([])[0]!,
+  })[1]!.content;
+  expect(scribe).toContain('剧院首演');
+  expect(scribe).toContain('#8 已完成');
+  record(a, 32, '【伏笔】', '明晚去剧院 | 进行中 | 带两张票 | 约定 | 短期');
+  const before = structuredClone(a.threads);
+  const id = a.threads[1]!.id;
+  record(a, 36, '【伏笔】', '@'+id+' | 进行中 | 带两张票 | 明晚去剧院 | 短期', '剧院首演 | 沿用 | 无');
+  record(a, 40, '【伏笔】', '@'+id+' | 进行中 | 沿用 | 明晚去剧院 | 短期', '剧院首演 | 进行中 | 沿用 | 约定 | 短期');
+  expect(a.threads).toEqual(before);
+  record(a, 44, '【伏笔】', '@'+id+' | 已取消 | 玩家纠正为旧事 | 约定 | 短期');
+  expect(a.threads[1]).toMatchObject({status:'cancelled', updatedFloor:44});
+});
+
+it('已过原定日期的同名约定不再从活跃伏笔、旧向量或睡眠整理滚到明晚', () => {
+  const a = empty();
+  record(a, 32, '【舞台】', '日期：2026-02-01', '约定：明晚去剧院 | 2026-02-02',
+    '【伏笔】','明晚去剧院 | 进行中 | 带两张票 | 约定 | 短期','等待回信 | 进行中 | 邮件 | 伏笔 | 长期',
+    '【角色·秋禾】','放不下：明晚去剧院；等回信');
+  a.timeline.push(event(32,'收票','2026-02-01'));
+  a.lastRecordedFloor = 32;
+  expect(prompt(a)).toContain('明晚去剧院');
+  takeStarMemSnapshot(a,36,'记录前','record');
+  a.stage.date = '2026-02-03';
+  a.lastRecordedFloor = a.stage.updatedFloor = 36;
+  a.timeline.push(event(36,'回家','2026-02-02'));
+  const t = a.threads[0]!;
+  t.updatedFloor = 36;
+  t.progress = '沿用|明晚去剧院|短期';
+  const before = structuredClone(a);
+  const result = buildStarMemInjectionPrompts(a,{config:createDefaultStarMemConfig(), userName:'秋禾', mainCharName:'阿清',
+    latestUserInput:'现在做什么？', semanticDocs:collectStarMemVectorDocs(a), semanticScores:new Map([['th:'+t.id,1]])});
+  expect(result.dynamicPrompt).not.toContain('明晚去剧院');
+  expect(result.statePrompt).toContain('等待回信');
+  const scribe = buildStarMemScribeMessages({floor:40, userName:'秋禾',charName:'阿清',archive:a,
+    slice:planStarMemScribeSlices([])[0]!})[1]!.content;
+  expect(scribe).not.toMatch(/<当前活跃伏笔>[^<]*明晚去剧院|关注：明晚去剧院/);
+  expect(scribe).toContain('原定日期已过');
+  const dream = inspectStarMemDreamCandidates(a);
+  expect(dream.characterTargets.some(c=>c.unresolvedMind.includes('明晚去剧院'))).toBe(false);
+  expect(a).toEqual(before);
+  a.stage.milestones[0]!.date = '2026-02-05';
+  expect(prompt(a)).toContain('明晚去剧院');
+  a.stage.milestones[0]!.date = '2026-02-02';
+  t.locked = true;
+  expect(prompt(a)).toContain('明晚去剧院');
+});
+
 it('挂念沿用和解除分开处理，较早楼层和手动锁不受影响', () => {
   const a = empty();
   record(a, 3, '【角色·秋禾】', '放不下：明天取货');

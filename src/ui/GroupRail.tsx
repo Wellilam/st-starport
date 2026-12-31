@@ -27,7 +27,19 @@ export function GroupRail({ title, allLabel, selected, options, onSelect, action
   }, [selected, open]);
 
   return <div class="stm-group-rail" role="group" aria-label={title}>
-    <div data-stn-part="segments" class="stm-group-track" ref={track}>
+    <div
+      data-stn-part="segments"
+      class="stm-group-track"
+      ref={track}
+      onWheel={(e) => {
+        const el = track.current;
+        if (!el || el.scrollWidth <= el.clientWidth) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          el.scrollLeft += e.deltaY;
+        }
+      }}
+    >
       {[all, ...quick].map(o => <button type="button" key={o.value} title={o.label}
         aria-pressed={selected === o.value} onClick={() => onSelect(selected === o.value ? 'all' : o.value)}>
         <span>{o.label}</span>{o.count !== undefined && <small>{o.count}</small>}

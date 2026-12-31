@@ -1209,6 +1209,11 @@ describe('Vertex service accounts and manual models', () => {
     const v = await import('./apiVault');
     const entry = await v.saveApiVaultEntry(draft, {serviceAccountJson: account});
     expect(entry).toMatchObject({secretId:'account-id', apiKey:'', vertexAuth:'full', vertexRegion:'global', manualModels:['gemini-example','other-id']});
+    if (host === 'Luker') {
+      expect(c.extensionSettings.connectionManager.profiles.at(-1)).toMatchObject({
+        'vertexai-auth-mode': 'full', 'api-url': 'global', 'proxy-url': '', 'secret-id': 'account-id',
+      });
+    }
     expect(JSON.stringify(c.extensionSettings)).not.toContain('fake-test-material');
     expect(await v.activeVertexAccountId()).toBe('account-id');
     c.SlashCommandParser = { commands: { profile: { callback: () => {
@@ -1220,6 +1225,49 @@ describe('Vertex service accounts and manual models', () => {
     expect(await v.probeChatConfiguration(entry,'models')).toEqual(['gemini-example']);
     v.apiModelHistory(entry).remember(['from-site']);
     expect(v.findApiVaultEntry(entry.id)?.manualModels).toEqual(['gemini-example','other-id']);
+  });
+
+  it.each([
+    ['full', 'vertexai_service_account_json', 'global'],
+    ['express', 'api_key_vertexai', 'eu'],
+  ])('repairs legacy Luker %s profiles before native discovery, keeping the same credential', async (auth, key, region) => {
+    const c = dependency.context;
+    const cm = c.extensionSettings.connectionManager;
+    const profile = { id:'old', mode:'cc', api:'vertexai', name:'Vertex', model:draft.model, 'secret-id':'bound', 'proxy-url':'' };
+    cm.profiles.push(profile);
+    c.extensionSettings.starmap_api_connections_v5 = {
+      profiles: { old: { managed:true, vertexAuth:auth, vertexRegion:region } }, legacyIds:{},
+    };
+    vi.stubGlobal('Luker', { getContext: () => c });
+    c.getRequestHeaders = () => ({});
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      expect(path).toMatch(/secrets\/read$/);
+      return Response.json({ [key]: [{id:'bound',active:true}] });
+    }));
+    const v = await import('./apiVault');
+    await v.ensureApiVaultLoaded();
+    const before = { ...profile };
+    c.SlashCommandParser = { commands: { profile: { callback: () => '' } } };
+    expect(await v.switchNativeProfile(profile.id)).toBe(false);
+    expect(profile).toStrictEqual(before);
+    let native;
+    c.SlashCommandParser = { commands: { profile: { callback: () => {
+      native = { ...profile };
+      cm.selectedProfile = profile.id;
+      return profile.name;
+    } } } };
+    expect(await v.switchNativeProfile(profile.id)).toBe(true);
+    expect(native).toMatchObject({ 'vertexai-auth-mode':auth, 'api-url':region, 'secret-id':'bound' });
+    expect(c.chatCompletionSettings).toMatchObject({ vertexai_auth_mode:auth, vertexai_region:region, reverse_proxy:'' });
+    expect(c.saveSettingsDebounced).toHaveBeenCalled();
+  });
+
+  it('reads the Luker native Vertex region separately from a reverse proxy URL', async () => {
+    const cm = dependency.context.extensionSettings.connectionManager;
+    cm.profiles.push({ id:'native', name:'Vertex', mode:'cc', api:'vertexai', 'vertexai-auth-mode':'full', 'api-url':'global' });
+    const v = await import('./apiVault');
+    await v.ensureApiVaultLoaded();
+    expect(v.findApiVaultEntry('native')).toMatchObject({ url:'', vertexAuth:'full', vertexRegion:'global' });
   });
 
   it('rejects malformed accounts and proxy mixing before any network request', async () => {
