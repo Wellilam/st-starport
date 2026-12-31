@@ -1052,12 +1052,16 @@ export function renderTheaterContent(
           { stage: 'display', placement: 2, depth: 0 },
         )
       : [];
+    const globalWidgetRules = globalDisplayRules.filter((r) => isTheaterHtmlWidgetRule(r));
+    const globalOtherRules = globalDisplayRules.filter((r) => !isTheaterHtmlWidgetRule(r));
     const presetDisplayRules = cfg.renderUseStPresetRegex
       ? filterStRegexRulesForTheater(
           collectLinkedStRegexRules(cfg, { includeGlobal: false, includePreset: true, includeChar: false }),
           { stage: 'display', placement: 2, depth: 0 },
         )
       : [];
+    const presetWidgetRules = presetDisplayRules.filter((r) => isTheaterHtmlWidgetRule(r));
+    const presetOtherRules = presetDisplayRules.filter((r) => !isTheaterHtmlWidgetRule(r));
     const charDisplayRules = cfg.renderUseStCharRegex
       ? filterStRegexRulesForTheater(
           collectLinkedStRegexRules(cfg, { includeGlobal: false, includePreset: false, includeChar: true }),
@@ -1069,9 +1073,11 @@ export function renderTheaterContent(
 
     effectiveRules.push(
       ...customWidgetRules,
-      ...globalDisplayRules,
+      ...globalWidgetRules,
       ...charWidgetRules,
-      ...presetDisplayRules,
+      ...presetWidgetRules,
+      ...globalOtherRules,
+      ...presetOtherRules,
       ...charOtherRules,
       ...customOtherRules,
     );
