@@ -263,4 +263,87 @@ describe('小剧场预设正则水合与思考清理', () => {
     expect(folded.thinkingHidden).toBe(false);
     expect(folded.html).toContain('<details><summary>思考</summary>内部推演</details>');
   });
+
+  it('全局或自定义 HTML 美化卡片不会被专用预设的去假思维链正则误删', () => {
+    const calendarScript = {
+      scriptName: '【日程表】卡片美化',
+      findRegex: '/<calendar_widget>([\\s\\S]*?)<\\/calendar_widget>/',
+      replaceString: '<!DOCTYPE html><html><head><style>body{margin:0;}</style></head><body><div class="calendar-card">$1</div></body></html>',
+      markdownOnly: true,
+      promptOnly: false,
+      placement: [2],
+      disabled: false,
+    };
+    const fakeCotRule = {
+      scriptName: '【打工喵】去假思维链',
+      findRegex: '/^[\\s\\S]*?(?=<content>)/',
+      replaceString: '',
+      markdownOnly: true,
+      promptOnly: false,
+      placement: [2],
+      disabled: false,
+    };
+    const sample = [
+      '</details>',
+      '<summary>**✰诗绪里行程**</summary>',
+      '<calendar_widget>',
+      'Date: 8/27|周五',
+      'Event: character|行政楼身份信息核验|去核验|09:00|行政楼|整理手套',
+      '</calendar_widget>',
+      '</details>',
+      '',
+      '<content>',
+      '「时间：4023年08月24日周四 | 20:34」',
+      '你那卷着浴巾的手指还来不及完全扯上。',
+    ].join('\n');
+
+    host.presetRegexMap = {
+      主预设A: [],
+      打工喵预设B: [fakeCotRule],
+    };
+    host.hydratedPresets.add('打工喵预设B');
+
+    // 场景 1：卡片规则在全局正则 + 去假思维链在专用预设正则
+    host.globalRegex = [calendarScript];
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      presetMode: 'named-preset',
+      presetName: '打工喵预设B',
+      applyRegexInRender: true,
+      renderUseStGlobalRegex: true,
+      renderUseStPresetRegex: true,
+      hideThinkingInRender: true,
+      regexRules: [],
+    };
+    const resGlobal = renderTheaterContent(sample, getTheaterConfig());
+    expect(resGlobal.isHtml).toBe(true);
+    expect(resGlobal.matchedRegexNames).toEqual(['【日程表】卡片美化', '【打工喵】去假思维链']);
+    expect(resGlobal.html).toContain('calendar-card');
+    expect(resGlobal.html).toContain('行政楼身份信息核验');
+    expect(resGlobal.html).not.toContain('✰诗绪里行程');
+    expect(resGlobal.html).toContain('你那卷着浴巾的手指还来不及完全扯上。');
+
+    // 场景 2：卡片规则放在小剧场自定义正则（cfg.regexRules）+ 去假思维链在专用预设正则
+    host.globalRegex = [];
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      renderUseStGlobalRegex: false,
+      regexRules: [{
+        id: 'calendar_custom',
+        name: '【日程表】卡片美化',
+        findRegex: calendarScript.findRegex,
+        replaceString: calendarScript.replaceString,
+        trimStrings: [],
+        enabled: true,
+        substituteRegex: 0,
+      }],
+    };
+    const resCustom = renderTheaterContent(sample, getTheaterConfig());
+    expect(resCustom.isHtml).toBe(true);
+    expect(resCustom.matchedRegexNames).toEqual(['【日程表】卡片美化', '【打工喵】去假思维链']);
+    expect(resCustom.html).toContain('calendar-card');
+    expect(resCustom.html).toContain('行政楼身份信息核验');
+    expect(resCustom.html).not.toContain('✰诗绪里行程');
+    expect(resCustom.html).toContain('你那卷着浴巾的手指还来不及完全扯上。');
+  });
 });
