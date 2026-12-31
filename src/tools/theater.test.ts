@@ -346,4 +346,106 @@ describe('小剧场预设正则水合与思考清理', () => {
     expect(resCustom.html).not.toContain('✰诗绪里行程');
     expect(resCustom.html).toContain('你那卷着浴巾的手指还来不及完全扯上。');
   });
+
+  it('全局或预设同组内去假思维链排在 HTML 美化卡片之前时，仍优先渲染并保护卡片', () => {
+    const widgetRule = {
+      scriptName: '日程卡片美化',
+      findRegex: '/<calendar_widget>([\\s\\S]*?)<\\/calendar_widget>/',
+      replaceString: '<!DOCTYPE html><html><head><style>body{margin:0;}</style></head><body><div class="calendar-card">$1</div></body></html>',
+      markdownOnly: true,
+      promptOnly: false,
+      placement: [2],
+      disabled: false,
+    };
+    const stripBeforeThinkingRule = {
+      scriptName: '去假思维链',
+      findRegex: '/^[\\s\\S]*?<\\/thinking>/',
+      replaceString: '',
+      markdownOnly: true,
+      promptOnly: false,
+      placement: [2],
+      disabled: false,
+    };
+    const cardBeforeThinkingSample = [
+      '<details>',
+      '<summary>行程</summary>',
+      '<calendar_widget>',
+      'Date: 8/27|周五',
+      'Event: character|日程示例|整理材料|09:00|会议室|准备记录',
+      '</calendar_widget>',
+      '</details>',
+      '',
+      '<thinking>',
+      '内部推演',
+      '</thinking>',
+      '',
+      '<content>',
+      '正式正文',
+    ].join('\n');
+    const normalOrderSample = [
+      '<thinking>',
+      '内部推演',
+      '</thinking>',
+      '',
+      '<details>',
+      '<summary>行程</summary>',
+      '<calendar_widget>',
+      'Date: 8/27|周五',
+      'Event: character|日程示例|整理材料|09:00|会议室|准备记录',
+      '</calendar_widget>',
+      '</details>',
+      '',
+      '<content>',
+      '正式正文',
+    ].join('\n');
+
+    // 场景 1：同组全局正则，去假思维链排在卡片正则之前（卡片在 </thinking> 之前）
+    host.globalRegex = [stripBeforeThinkingRule, widgetRule];
+    host.presetRegexMap = { 主预设A: [], 专用预设B: [] };
+    host.hydratedPresets.add('专用预设B');
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      presetMode: 'named-preset',
+      presetName: '专用预设B',
+      applyRegexInRender: true,
+      renderUseStGlobalRegex: true,
+      renderUseStPresetRegex: false,
+      hideThinkingInRender: true,
+      regexRules: [],
+    };
+    const resGlobalSameGroup = renderTheaterContent(cardBeforeThinkingSample, getTheaterConfig());
+    expect(resGlobalSameGroup.isHtml).toBe(true);
+    expect(resGlobalSameGroup.matchedRegexNames).toEqual(['日程卡片美化', '去假思维链']);
+    expect(resGlobalSameGroup.html).toContain('calendar-card');
+    expect(resGlobalSameGroup.html).toContain('日程示例');
+    expect(resGlobalSameGroup.html).not.toContain('内部推演');
+    expect(resGlobalSameGroup.html).not.toContain('<summary>行程</summary>');
+    expect(resGlobalSameGroup.html).toContain('正式正文');
+
+    // 场景 2：同组预设正则，去假思维链排在卡片正则之前（卡片在 </thinking> 之前）
+    host.globalRegex = [];
+    host.presetRegexMap = { 主预设A: [], 专用预设B: [stripBeforeThinkingRule, widgetRule] };
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      renderUseStGlobalRegex: false,
+      renderUseStPresetRegex: true,
+    };
+    const resPresetSameGroup = renderTheaterContent(cardBeforeThinkingSample, getTheaterConfig());
+    expect(resPresetSameGroup.isHtml).toBe(true);
+    expect(resPresetSameGroup.matchedRegexNames).toEqual(['日程卡片美化', '去假思维链']);
+    expect(resPresetSameGroup.html).toContain('calendar-card');
+    expect(resPresetSameGroup.html).toContain('日程示例');
+    expect(resPresetSameGroup.html).not.toContain('内部推演');
+    expect(resPresetSameGroup.html).not.toContain('<summary>行程</summary>');
+    expect(resPresetSameGroup.html).toContain('正式正文');
+
+    // 场景 3：正常顺序（</thinking> 在卡片之前），同组规则同样正常工作
+    const resNormalOrder = renderTheaterContent(normalOrderSample, getTheaterConfig());
+    expect(resNormalOrder.isHtml).toBe(true);
+    expect(resNormalOrder.matchedRegexNames).toEqual(['日程卡片美化', '去假思维链']);
+    expect(resNormalOrder.html).toContain('calendar-card');
+    expect(resNormalOrder.html).toContain('日程示例');
+    expect(resNormalOrder.html).not.toContain('内部推演');
+    expect(resNormalOrder.html).toContain('正式正文');
+  });
 });

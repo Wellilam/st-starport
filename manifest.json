@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.11.js",
-  "css": "dist/style-3.8.11.css",
+  "js": "dist/entry-3.8.12.js",
+  "css": "dist/style-3.8.12.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.11",
+  "version": "3.8.12",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "修复小剧场同时开启全局/自定义 HTML 美化与预设去思考清理正则时，美化卡片偶尔被后续清理规则误删的问题，并保护卡片内部脚本与样式不被正文清理正则破坏。"
+  "stn_whats_new": "补齐小剧场全局正则与预设正则同组内部顺序保护：即使去思考/清理正则排在同组 HTML 美化卡片正则之前，卡片也会先渲染并进入保活，避免卡片输出在 </thinking> 之前时被误删。"
 }
