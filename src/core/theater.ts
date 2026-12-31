@@ -101,6 +101,12 @@ export interface TheaterConfig {
   autoRenderHtml: boolean;
   /** 渲染前先执行小剧场正则美化规则（兼容酒馆正则语法） */
   applyRegexInRender: boolean;
+  /** 预览渲染时在预设/自建正则后自动隐藏残留的 <think> / <thinking> 等常见思考过程，不影响源码与保存 */
+  hideThinkingInRender: boolean;
+  /** 允许小剧场沙盒预览加载外链 HTTPS 图片、字体与样式表（默认关闭；仍禁外链脚本与接口请求） */
+  allowExternalRenderAssets: boolean;
+  /** 允许小剧场沙盒预览加载外链 HTTPS 脚本与发起联网请求（默认关闭；沙盒仍不带 allow-same-origin） */
+  allowExternalRenderScripts: boolean;
   /** 预览渲染时是否同时生效酒馆全局正则（隔离运行，不影响主聊天楼层） */
   renderUseStGlobalRegex: boolean;
   /** 预览渲染时是否同时生效当前 / 所选预设自带正则 */
@@ -234,6 +240,9 @@ export const DEFAULT_THEATER_CONFIG: TheaterConfig = {
   autoSaveToNotebook: false,
   autoRenderHtml: true,
   applyRegexInRender: true,
+  hideThinkingInRender: true,
+  allowExternalRenderAssets: false,
+  allowExternalRenderScripts: false,
   renderUseStGlobalRegex: false,
   renderUseStPresetRegex: false,
   renderUseStCharRegex: false,
@@ -414,6 +423,9 @@ export function normalizeTheaterConfig(raw?: Partial<TheaterConfig> | null): The
     autoSaveToNotebook: src.autoSaveToNotebook === true,
     autoRenderHtml: src.autoRenderHtml !== false,
     applyRegexInRender: src.applyRegexInRender !== false,
+    hideThinkingInRender: src.hideThinkingInRender !== false,
+    allowExternalRenderAssets: src.allowExternalRenderAssets === true,
+    allowExternalRenderScripts: src.allowExternalRenderScripts === true,
     renderUseStGlobalRegex: src.renderUseStGlobalRegex === true,
     renderUseStPresetRegex: src.renderUseStPresetRegex === true,
     renderUseStCharRegex: src.renderUseStCharRegex === true,
@@ -720,14 +732,106 @@ export function deduplicateTheaterContextAgainstPreset(
   };
 }
 
+const THINKING_PAIRED_RE = /<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const THINKING_PREFILL_CLOSE_RE = /^(?:(?!<(?:think|thinking|thought|reasoning)\b)[\s\S])*?<\/(?:think|thinking|thought|reasoning)\s*>/i;
+
+function escapeThinkingDelimiter(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * 兜底清洗近期聊天楼层文本：剥离常见思维链与 MVU 变量更新协议块，保留纯剧情正文。
+ * 清理文本中的常见思考过程（支持成对 `<think>`/`<thinking>`/`<thought>`/`<reasoning>`、
+ * ST 自定义 reasoning 分隔符，以及预设 prefill 预填开标签导致正文开头只剩闭合标签 `... </thinking>` 的情况）。
  */
-export function cleanTheaterChatSnippet(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/<(think|thinking|thought|reasoning|UpdateVariable|UpdateAnalysis|mvu_update|StatusPlaceHolderImpl)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+export function stripTheaterThinkingBlocks(
+  raw: string,
+  opts?: { prefix?: string; suffix?: string },
+): { text: string; stripped: boolean } {
+  const input = String(raw ?? '');
+  if (!input) return { text: input, stripped: false };
+  let out = input;
+  let stripped = false;
+
+  const afterPaired = out.replace(THINKING_PAIRED_RE, () => {
+    stripped = true;
+    return '';
+  });
+  out = afterPaired;
+
+  const prefix = typeof opts?.prefix === 'string' ? opts.prefix.trim() : '';
+  const suffix = typeof opts?.suffix === 'string' ? opts.suffix.trim() : '';
+  if (prefix && suffix) {
+    try {
+      const customPaired = new RegExp(`${escapeThinkingDelimiter(prefix)}[\\s\\S]*?${escapeThinkingDelimiter(suffix)}`, 'gi');
+      out = out.replace(customPaired, () => {
+        stripped = true;
+        return '';
+      });
+    } catch { /* ignore invalid delimiter */ }
+  }
+
+  // Prefill 风格：模型开头漏出思考内容，直到首个闭合 </think(ing|thought|reasoning)>（且前面无同名开标签）
+  const prefillMatch = THINKING_PREFILL_CLOSE_RE.exec(out);
+  if (prefillMatch) {
+    out = out.slice(prefillMatch[0].length);
+    stripped = true;
+  } else if (suffix && !out.includes(prefix || '\0') && out.includes(suffix) && /^<\/|\bend[_ -]?of\b|-->/i.test(suffix)) {
+    const idx = out.indexOf(suffix);
+    if (idx >= 0) {
+      out = out.slice(idx + suffix.length);
+      stripped = true;
+    }
+  }
+
+  if (!stripped) return { text: input, stripped: false };
+  return {
+    text: out.replace(/^\s*\n+/, '').trim(),
+    stripped: true,
+  };
+}
+
+/**
+ * 兜底清洗近期聊天楼层文本：剥离常见思维链（含 prefill 与自定义 reasoning 标记）与 MVU 变量更新协议块，保留纯剧情正文。
+ */
+export function cleanTheaterChatSnippet(
+  raw: unknown,
+  reasoningDelimiters?: { prefix?: string; suffix?: string },
+): string {
+  const withoutThinking = stripTheaterThinkingBlocks(String(raw ?? ''), reasoningDelimiters).text;
+  return withoutThinking
+    .replace(/<(UpdateVariable|UpdateAnalysis|mvu_update|StatusPlaceHolderImpl)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<StatusPlaceHolderImpl\b[^>]*\/?>/gi, '')
     .trim();
+}
+
+const WHOLE_MESSAGE_WILDCARD_RE = /^\^?\s*\(?(?:\[\\s\\S\]|\.)\*\??\)?\s*\$?$/;
+
+function unwrapRegexBody(raw: string): string {
+  const input = String(raw ?? '').trim();
+  if (input.startsWith('/')) {
+    const lastSlash = input.lastIndexOf('/');
+    if (lastSlash > 0 && /^[dgimsuvy]*$/i.test(input.slice(lastSlash + 1))) {
+      return input.slice(1, lastSlash).trim();
+    }
+  }
+  return input;
+}
+
+/**
+ * 判断一条 `promptOnly` 正则是否适合在读取小剧场 `<recent_chat_reference>` 时执行：
+ * - 无条件整楼通配 `^([\s\S]*)$` / `^(.*)$`：
+ *   - 替换为空（如“不发历史用户输入”）一律跳过，避免把参考聊天记录清空；
+ *   - 跨预设时替换非空（如主预设私有包裹标签 `<latest_user_input>` / `<ai_last_output>` / `<peip>`）跳过，避免污染小剧场预设。
+ */
+export function isSafeChatContextPromptRule(
+  rule: TheaterRegexRule,
+  opts?: { crossPreset?: boolean },
+): boolean {
+  const body = unwrapRegexBody(rule.findRegex);
+  if (!WHOLE_MESSAGE_WILDCARD_RE.test(body)) return true;
+  if (!rule.replaceString.trim()) return false;
+  if (opts?.crossPreset) return false;
+  return true;
 }
 
 const MVU_TITLE_INIT_RE = /^\s*\[?\s*init\s*var\s*\]?(?:\s|$|[:：\-_])/i;
@@ -1371,20 +1475,44 @@ export function normalizeTheaterRegexRule(raw: unknown, idx = 0): TheaterRegexRu
   if (typeof obj.enabled === 'boolean') enabled = obj.enabled;
   else if (typeof obj.disabled === 'boolean') enabled = !obj.disabled;
 
-  const placement = Array.isArray(obj.placement)
-    ? obj.placement.map((v) => Number(v)).filter((n) => Number.isInteger(n))
+  let placement: number[] | undefined;
+  if (Array.isArray(obj.placement)) {
+    placement = obj.placement.map((v) => Number(v)).filter((n) => Number.isInteger(n));
+  } else if (obj.source && typeof obj.source === 'object') {
+    const src = obj.source as Record<string, unknown>;
+    const mapped: number[] = [];
+    if (src.user_input) mapped.push(1);
+    if (src.ai_output) mapped.push(2);
+    if (src.slash_command) mapped.push(3);
+    if (src.world_info) mapped.push(5);
+    if (src.reasoning) mapped.push(6);
+    placement = mapped;
+  }
+
+  const dest = obj.destination && typeof obj.destination === 'object'
+    ? (obj.destination as Record<string, unknown>)
     : undefined;
-  const promptOnly = typeof obj.promptOnly === 'boolean' ? obj.promptOnly : undefined;
-  const markdownOnly = typeof obj.markdownOnly === 'boolean' ? obj.markdownOnly : undefined;
-  const minDepth = obj.minDepth === null
-    ? null
-    : typeof obj.minDepth === 'number' && Number.isFinite(obj.minDepth)
-      ? obj.minDepth
+  const promptOnly = typeof obj.promptOnly === 'boolean'
+    ? obj.promptOnly
+    : dest && typeof dest.prompt === 'boolean'
+      ? dest.prompt
       : undefined;
-  const maxDepth = obj.maxDepth === null
+  const markdownOnly = typeof obj.markdownOnly === 'boolean'
+    ? obj.markdownOnly
+    : dest && typeof dest.display === 'boolean'
+      ? dest.display
+      : undefined;
+  const rawMinDepth = obj.minDepth !== undefined ? obj.minDepth : obj.min_depth;
+  const minDepth = rawMinDepth === null
     ? null
-    : typeof obj.maxDepth === 'number' && Number.isFinite(obj.maxDepth)
-      ? obj.maxDepth
+    : typeof rawMinDepth === 'number' && Number.isFinite(rawMinDepth)
+      ? rawMinDepth
+      : undefined;
+  const rawMaxDepth = obj.maxDepth !== undefined ? obj.maxDepth : obj.max_depth;
+  const maxDepth = rawMaxDepth === null
+    ? null
+    : typeof rawMaxDepth === 'number' && Number.isFinite(rawMaxDepth)
+      ? rawMaxDepth
       : undefined;
 
   return {
@@ -1615,9 +1743,10 @@ export function applyTheaterRegexRules(
           trimmedGroups.push(applyTrimStrings(val, rule.trimStrings));
         }
 
-        return replaceTpl
-          .replace(/\{\{\s*match\s*\}\}/gi, trimmedFull)
-          .replace(/\$\$|\$&|\$<([^>]+)>|\$(\d{1,2})/g, (token, named?: string, num?: string) => {
+        return replaceTpl.replace(
+          /\{\{\s*match\s*\}\}|\$\$|\$&|\$<([^>]+)>|\$(\d{1,2})/gi,
+          (token, named?: string, num?: string) => {
+            if (/^\{\{\s*match\s*\}\}$/i.test(token)) return trimmedFull;
             if (token === '$$') return '$';
             if (token === '$&') return trimmedFull;
             if (named !== undefined) {
@@ -1631,7 +1760,8 @@ export function applyTheaterRegexRules(
               return '';
             }
             return token;
-          });
+          },
+        );
       });
       const elapsed = Math.max(0, now() - t0);
       if (elapsed >= threshold) {
@@ -1748,23 +1878,52 @@ function wrapTheaterProse(text: string): string {
     .join('\n');
 }
 
-const FENCED_HTML_RE = /```(?:html?|HTML?)\s*\r?\n([\s\S]*?)```/g;
+const FENCED_HTML_RE = /(`{3,})(html?|HTML?)?[ \t]*\r?\n([\s\S]*?)\1/g;
 const FULL_DOC_RE = /^(?:<!doctype\s+html\b|<html\b)/i;
 const STRUCTURAL_HTML_RE =
   /<(?:style|script|div|section|article|main|header|footer|nav|aside|figure|details|table|svg|canvas|iframe|form|button)\b[^>]*>/i;
+const EMBEDDED_DOC_OR_DETAILS_RE =
+  /<details\b[\s\S]*?<\/details>|(?:<!doctype\s+html[^>]*>\s*)?<html\b[\s\S]*?<\/html>/gi;
 
 /**
  * 识别小剧场输出是否包含可渲染的 HTML 美化代码：
- * - `document`：完整 HTML 文档（`<!doctype html>` 或 `<html>`）
- * - `fragment`：`` ```html `` 代码块（外侧普通文字自动转义保留）或结构化 HTML 片段（如正则替换后的卡片）
+ * - `document`：整段就是完整 HTML 文档（`<!doctype html>` 或 `<html>`）
+ * - `fragment`：围栏 HTML 代码块（兼容 3+ 反引号及无语言标的 HTML 块）、正文与嵌入式 `<details>`/`<html>` 混排（外侧纯文字自动转义保留换行）或结构化 HTML 片段
  * - `none`：普通纯文本
  */
 function stripStrayHtmlFences(input: string): string {
   return String(input ?? '')
-    .replace(/^\s*```(?:html?|HTML?)?\s*(?:\r?\n|$)/, '')
-    .replace(/(?:\r?\n)?\s*```\s*$/, '')
-    .replace(/(?:^|\r?\n)\s*```(?:html?|HTML?)?\s*(?=\r?\n)/g, '\n')
+    .replace(/^\s*`{3,}(?:html?|HTML?)?\s*(?:\r?\n|$)/, '')
+    .replace(/(?:\r?\n)?\s*`{3,}\s*$/, '')
+    .replace(/(?:^|\r?\n)\s*`{3,}(?:html?|HTML?)?\s*(?=\r?\n)/g, '\n')
     .trim();
+}
+
+function formatOutsideSegment(segment: string): string {
+  const trimmed = segment.trim();
+  if (!trimmed) return '';
+  if (!STRUCTURAL_HTML_RE.test(trimmed)) return wrapTheaterProse(segment);
+
+  const parts: string[] = [];
+  let cursor = 0;
+  let foundEmbed = false;
+  let m: RegExpExecArray | null;
+  EMBEDDED_DOC_OR_DETAILS_RE.lastIndex = 0;
+  while ((m = EMBEDDED_DOC_OR_DETAILS_RE.exec(segment)) !== null) {
+    foundEmbed = true;
+    const before = segment.slice(cursor, m.index);
+    if (before.trim()) {
+      parts.push(STRUCTURAL_HTML_RE.test(before) ? before.trim() : wrapTheaterProse(before));
+    }
+    parts.push(m[0].trim());
+    cursor = m.index + m[0].length;
+  }
+  if (!foundEmbed) return trimmed;
+  const after = segment.slice(cursor);
+  if (after.trim()) {
+    parts.push(STRUCTURAL_HTML_RE.test(after) ? after.trim() : wrapTheaterProse(after));
+  }
+  return parts.join('\n').trim();
 }
 
 export function detectTheaterHtml(text: string): {
@@ -1775,46 +1934,103 @@ export function detectTheaterHtml(text: string): {
   const raw = String(text ?? '').trim();
   if (!raw) return { isHtml: false, mode: 'none', html: '' };
 
-  // 1. 检查是否整段就是一个 ```html ... ``` 代码块
-  const singleFence = /^```(?:html?|HTML?)\s*\r?\n([\s\S]*?)```\s*$/.exec(raw);
+  // 1. 检查是否整段就是一个围栏代码块（支持 ```html / ````html / ```\n<!DOCTYPE html>...）
+  const singleFence = /^(`{3,})(html?|HTML?)?[ \t]*\r?\n([\s\S]*?)\1\s*$/.exec(raw);
   if (singleFence) {
-    const inner = singleFence[1].trim();
+    const hasHtmlLang = Boolean(singleFence[2]);
+    const inner = singleFence[3].trim();
     if (!inner) return { isHtml: false, mode: 'none', html: '' };
-    if (FULL_DOC_RE.test(inner)) {
-      return { isHtml: true, mode: 'document', html: inner };
+    if (hasHtmlLang || FULL_DOC_RE.test(inner) || STRUCTURAL_HTML_RE.test(inner)) {
+      if (FULL_DOC_RE.test(inner)) {
+        return { isHtml: true, mode: 'document', html: inner };
+      }
+      return { isHtml: true, mode: 'fragment', html: inner };
     }
-    return { isHtml: true, mode: 'fragment', html: inner };
   }
 
-  // 2. 原始完整 HTML 文档（清理残余未闭合的 ```html 围栏）
-  if (FULL_DOC_RE.test(raw) || (/<html\b/i.test(raw) && /<\/html>/i.test(raw))) {
-    const cleaned = stripStrayHtmlFences(raw);
-    return { isHtml: true, mode: 'document', html: cleaned || raw };
+  // 2. 整段本身就是独立完整 HTML 文档（若 </html> 之后还有正文，则走下方混排分支）
+  const cleanedFull = stripStrayHtmlFences(raw);
+  if (FULL_DOC_RE.test(cleanedFull)) {
+    const closeMatch = /<\/html\s*>/i.exec(cleanedFull);
+    const trailing = closeMatch ? cleanedFull.slice(closeMatch.index + closeMatch[0].length).trim() : '';
+    if (!trailing) {
+      return { isHtml: true, mode: 'document', html: cleanedFull || raw };
+    }
   }
 
-  // 3. 正文中夹带一个或多个 ```html ... ``` 代码块
+  // 3. 正文中夹带一个或多个围栏 HTML 代码块（兼容 3+ 反引号与无语言标 HTML 文档/片段）
   FENCED_HTML_RE.lastIndex = 0;
-  if (FENCED_HTML_RE.test(raw)) {
-    FENCED_HTML_RE.lastIndex = 0;
-    const parts: string[] = [];
-    let cursor = 0;
-    let m: RegExpExecArray | null;
-    while ((m = FENCED_HTML_RE.exec(raw)) !== null) {
-      const before = raw.slice(cursor, m.index);
-      if (before.trim()) parts.push(wrapTheaterProse(before));
-      const code = m[1].trim();
-      if (code) parts.push(code);
-      cursor = m.index + m[0].length;
-    }
-    const after = raw.slice(cursor);
-    if (after.trim()) parts.push(wrapTheaterProse(after));
-    const joined = parts.join('\n').trim();
+  let fenceMatch: RegExpExecArray | null;
+  let hasHtmlFence = false;
+  const fencedParts: string[] = [];
+  let cursor = 0;
+  while ((fenceMatch = FENCED_HTML_RE.exec(raw)) !== null) {
+    const hasLang = Boolean(fenceMatch[2]);
+    const code = fenceMatch[3].trim();
+    const isHtmlCode = hasLang || (code.length > 0 && (FULL_DOC_RE.test(code) || STRUCTURAL_HTML_RE.test(code)));
+    if (!isHtmlCode) continue;
+    hasHtmlFence = true;
+    const before = formatOutsideSegment(raw.slice(cursor, fenceMatch.index));
+    if (before) fencedParts.push(before);
+    if (code) fencedParts.push(code);
+    cursor = fenceMatch.index + fenceMatch[0].length;
+  }
+  if (hasHtmlFence) {
+    const after = formatOutsideSegment(raw.slice(cursor));
+    if (after) fencedParts.push(after);
+    const joined = fencedParts.join('\n').trim();
     if (joined) {
       return { isHtml: true, mode: 'fragment', html: joined };
     }
   }
 
-  // 4. 结构化 HTML 片段（常见于模型直出 HTML 卡片或正则替换后的结果，顺带剔除未闭合的 ```html 围栏）
+  // 4. 正文与嵌入式 <details>...</details> 或 <!DOCTYPE html>...</html> 混排：保留外侧纯文本段落换行
+  EMBEDDED_DOC_OR_DETAILS_RE.lastIndex = 0;
+  const embedParts: string[] = [];
+  let embedCursor = 0;
+  let hasEmbedBlock = false;
+  let hasOuterProse = false;
+  let embedMatch: RegExpExecArray | null;
+  while ((embedMatch = EMBEDDED_DOC_OR_DETAILS_RE.exec(raw)) !== null) {
+    hasEmbedBlock = true;
+    const before = raw.slice(embedCursor, embedMatch.index);
+    if (before.trim()) {
+      const cleanBefore = stripStrayHtmlFences(before);
+      if (cleanBefore) {
+        if (STRUCTURAL_HTML_RE.test(cleanBefore)) {
+          embedParts.push(cleanBefore);
+        } else {
+          hasOuterProse = true;
+          embedParts.push(wrapTheaterProse(cleanBefore));
+        }
+      }
+    }
+    const block = stripStrayHtmlFences(embedMatch[0]);
+    if (block) embedParts.push(block);
+    embedCursor = embedMatch.index + embedMatch[0].length;
+  }
+  if (hasEmbedBlock) {
+    const after = raw.slice(embedCursor);
+    if (after.trim()) {
+      const cleanAfter = stripStrayHtmlFences(after);
+      if (cleanAfter) {
+        if (STRUCTURAL_HTML_RE.test(cleanAfter)) {
+          embedParts.push(cleanAfter);
+        } else {
+          hasOuterProse = true;
+          embedParts.push(wrapTheaterProse(cleanAfter));
+        }
+      }
+    }
+    if (hasOuterProse) {
+      const joined = embedParts.join('\n').trim();
+      if (joined) {
+        return { isHtml: true, mode: 'fragment', html: joined };
+      }
+    }
+  }
+
+  // 5. 结构化 HTML 片段（常见于模型直出 HTML 卡片或正则替换后的结果，顺带剔除未闭合的 ```html 围栏）
   if (STRUCTURAL_HTML_RE.test(raw)) {
     const cleaned = stripStrayHtmlFences(raw);
     return { isHtml: true, mode: 'fragment', html: cleaned || raw };
@@ -1832,9 +2048,28 @@ function sanitizeCssValue(value: string | undefined, fallback: string): string {
   return s.replace(/[<>;"'{}]/g, '');
 }
 
+export const THEATER_SETINPUT_MAX_CHARS = 20_000;
+
+/**
+ * 校验小剧场沙盒发来的受限 `triggerSlash('/setinput ...')` 命令：
+ * - 只允许 `/setinput ` 写入输入框，拒绝 `/send`、`/del` 等其他命令；
+ * - 拒绝任何管道拼接子命令（`| /xxx`、`|| /xxx`）；
+ * - 限制最大字符数，防止恶意超长灌入。
+ */
+export function parseSafeTheaterSetInputCommand(rawCmd: unknown): string | null {
+  if (typeof rawCmd !== 'string') return null;
+  const match = /^\s*\/setinput\s+([\s\S]+)$/i.exec(rawCmd);
+  if (!match) return null;
+  const body = match[1];
+  if (/(?:^|[^\\])\|+\s*\/[a-z_]/i.test(body)) return null;
+  const trimmed = body.trim();
+  if (!trimmed || trimmed.length > THEATER_SETINPUT_MAX_CHARS) return null;
+  return trimmed;
+}
+
 /**
  * 构建用于 `<iframe sandbox="allow-scripts" srcdoc={...}>` 的安全隔离文档（绝不带 `allow-same-origin`）。
- * 自动注入高度上报脚本，父窗口校验 `ev.source` 与 `frameId` 后自适应高度。
+ * 自动注入高度上报脚本、隔离内存存储垫片与受限 `/setinput` 填入桥接，父窗口校验 `ev.source` 与 `frameId`。
  */
 export function buildTheaterSandboxSrcdoc(params: {
   html: string;
@@ -1842,14 +2077,20 @@ export function buildTheaterSandboxSrcdoc(params: {
   frameId: string;
   textColor?: string;
   fontFamily?: string;
+  allowExternalAssets?: boolean;
+  allowExternalScripts?: boolean;
 }): string {
-  const { mode, frameId } = params;
-  // Apply the same resource policy before any model-provided markup in both preview modes.
-  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:">`;
-  const html = mode === 'document'
-    ? '<!doctype html>' + policy + params.html.replace(/^\s*<!doctype html>/i, '')
-    : params.html;
+  const { mode, frameId, allowExternalAssets, allowExternalScripts } = params;
   const safeFrameId = JSON.stringify(String(frameId ?? ''));
+  // Apply the same resource policy before any model-provided markup in both preview modes.
+  const policy = (!allowExternalAssets && !allowExternalScripts)
+    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:">`
+    : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src ${allowExternalScripts ? 'https: wss:' : "'none'"}; script-src ${allowExternalScripts ? "'unsafe-inline' 'unsafe-eval' https:" : "'unsafe-inline'"}; style-src ${allowExternalAssets ? "'unsafe-inline' https:" : "'unsafe-inline'"}; img-src ${allowExternalAssets ? 'https: data: blob:' : 'data: blob:'}; media-src ${allowExternalAssets ? 'https: data: blob:' : 'data: blob:'}; font-src ${allowExternalAssets ? 'https: data:' : 'data:'}"><meta name="referrer" content="no-referrer">`;
+  // Provide isolated in-memory Web Storage, cookie shim, and restricted /setinput-only triggerSlash bridge inside sandbox="allow-scripts".
+  const storageShimScript = `<script>(function(){var fid=${safeFrameId},lastAct=0,seq=0,pending={};function s(){var m=Object.create(null);return{get length(){return Object.keys(m).length;},key:function(i){var k=Object.keys(m);return i>=0&&i<k.length?k[i]:null;},getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m=Object.create(null);}};}['localStorage','sessionStorage'].forEach(function(n){try{window[n].getItem('__stn_probe__');}catch(_){try{Object.defineProperty(window,n,{value:s(),configurable:true,writable:true});}catch(__){}}});try{void document.cookie;}catch(_){var c='';try{Object.defineProperty(document,'cookie',{get:function(){return c;},set:function(v){c=String(v);},configurable:true});}catch(__){}}function mark(){lastAct=Date.now();}['pointerdown','click','keydown'].forEach(function(t){document.addEventListener(t,mark,true);});window.addEventListener('message',function(ev){if(ev.source!==parent)return;var d=ev.data;if(!d||d.type!=='stn-theater-setinput-ack'||d.frameId!==fid)return;var cb=pending[d.reqId];if(!cb)return;delete pending[d.reqId];clearTimeout(cb.t);if(d.ok)cb.res('');else cb.rej(new Error('setinput rejected'));});if(typeof window.triggerSlash!=='function'){window.triggerSlash=function(cmd){return new Promise(function(res,rej){var active=(navigator.userActivation&&navigator.userActivation.isActive)||(Date.now()-lastAct<=2500);if(!active){rej(new Error('triggerSlash requires user click'));return;}if(typeof cmd!=='string'){rej(new Error('invalid command'));return;}var m=/^\\s*\\/setinput\\s+([\\s\\S]+)$/i.exec(cmd);if(!m||/(?:^|[^\\\\])\\|+\\s*\\/[a-z_]/i.test(m[1])){rej(new Error('only /setinput is allowed'));return;}var reqId='si_'+(++seq);var timer=setTimeout(function(){if(pending[reqId]){delete pending[reqId];rej(new Error('setinput timeout'));}},2000);pending[reqId]={res:res,rej:rej,t:timer};try{parent.postMessage({type:'stn-theater-setinput',frameId:fid,reqId:reqId,command:cmd},'*');}catch(e){delete pending[reqId];clearTimeout(timer);rej(e);}});};}})();<\/script>`;
+  const html = mode === 'document'
+    ? '<!doctype html>' + policy + storageShimScript + params.html.replace(/^\s*<!doctype html>/i, '')
+    : params.html;
   const textColor = sanitizeCssValue(params.textColor, '#1f2329');
   const fontFamily = sanitizeCssValue(
     params.fontFamily,
@@ -1868,7 +2109,7 @@ export function buildTheaterSandboxSrcdoc(params: {
     return `${html}${heightScript}`;
   }
 
-  return `<!doctype html><html><head><meta charset="utf-8">${policy}<meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;height:auto;background:transparent;color:${textColor};font-family:${fontFamily};font-size:14px;line-height:1.65;word-break:break-word;overflow-wrap:anywhere;}body{display:flow-root;}*{box-sizing:border-box;}img,svg,video,canvas{max-width:100%;height:auto;}.stn-theater-prose{margin:0 0 0.75em;}.stn-theater-prose:last-child{margin-bottom:0;}</style></head><body>${html}${heightScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${policy}${storageShimScript}<meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;height:auto;background:transparent;color:${textColor};font-family:${fontFamily};font-size:14px;line-height:1.65;word-break:break-word;overflow-wrap:anywhere;}body{display:flow-root;}*{box-sizing:border-box;}img,svg,video,canvas{max-width:100%;height:auto;}.stn-theater-prose{margin:0 0 0.75em;}.stn-theater-prose:last-child{margin-bottom:0;}</style></head><body>${html}${heightScript}</body></html>`;
 }
 
 // ------------------------------------------------ 最近暂存（防刷新丢失） ---

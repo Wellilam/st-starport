@@ -4,11 +4,38 @@ const host = vi.hoisted(() => ({
   chatId: 'A', avatar: 'one.png', chat: [] as Record<string, unknown>[],
   saveChat: vi.fn(), addOneMessage: vi.fn(), updateMessageBlock: vi.fn(),
   toast: vi.fn(), memo: vi.fn(), request: vi.fn(),
+  selectedPreset: '主预设A',
+  presetRegexMap: {} as Record<string, Record<string, unknown>[]>,
+  hydratedPresets: new Set<string>(['主预设A']),
+  ensurePresetHydrated: vi.fn(async (name: string) => {
+    host.hydratedPresets.add(name);
+    return {};
+  }),
+  theaterSettings: {
+    includeWorldbook: false, includeChat: false, includeMvuState: false,
+    autoSaveToNotebook: true, stream: true, drawMode: 'adhoc',
+  } as Record<string, unknown>,
+  globalRegex: [] as Record<string, unknown>[],
+  powerUserSettings: {} as Record<string, unknown>,
+  getPresetManager: () => ({
+    getSelectedPresetName: () => host.selectedPreset,
+    ensurePresetHydrated: host.ensurePresetHydrated,
+    readPresetExtensionField: ({ name, path }: { name?: string; path: string }) => {
+      const target = name || host.selectedPreset;
+      if (path !== 'regex_scripts') return null;
+      if (!host.hydratedPresets.has(target)) return null;
+      return host.presetRegexMap[target] ?? [];
+    },
+    getCompletionPresetByName: (name: string) => (
+      host.hydratedPresets.has(name)
+        ? { extensions: { regex_scripts: host.presetRegexMap[name] ?? [] } }
+        : { _summary: true }
+    ),
+  }),
 }));
 vi.mock('../st/st', () => ({
   ctx: () => host, currentCharacter: () => ({ avatar: host.avatar, name: '测试' }),
-  settings: () => ({ theater: { includeWorldbook: false, includeChat: false, includeMvuState: false,
-    autoSaveToNotebook: true, stream: true, drawMode: 'adhoc' } }),
+  settings: () => ({ theater: host.theaterSettings }),
   toast: host.toast,
 }));
 vi.mock('../st/personas', () => ({ currentPersona: () => '' }));
@@ -17,24 +44,37 @@ vi.mock('../core/requestAudit', () => ({ startRequestAudit: () => ({ complete: v
 vi.mock('./notebook', () => ({ upsertMemo: host.memo }));
 vi.mock('./studio/apiVault', () => ({
   ensureApiVaultLoaded: async () => {}, subApiAuth: async () => ({}),
+  getLoadedStChatPresetName: () => host.selectedPreset,
   requestChatViaStProxy: host.request, requestChatViaStPreset: host.request,
 }));
 vi.mock('./illust/engine', () => ({ resolveSubApiEndpoint: () => ({ model: 'test' }) }));
-vi.mock('./cards/cards', () => ({}));
+vi.mock('./cards/cards', () => ({ globalRegexScripts: () => host.globalRegex }));
 vi.mock('./studio/personaWeaver', () => ({}));
 vi.mock('./vars/vars', () => ({}));
 
 import {
-  clearTheaterRecentDrafts, continueTheaterGeneration, generateTheater, injectTheaterIntoChat,
-  stopTheaterGeneration, theaterBusy, theaterOutput, theaterRecentDrafts, theaterSurfaceVisible,
+  clearTheaterRecentDrafts, collectTheaterContext, continueTheaterGeneration, generateTheater,
+  getChatPromptRegexStatus, getLinkedPresetRegexStatus, getTheaterConfig, hydrateTheaterPreset, injectTheaterIntoChat,
+  renderTheaterContent, resetTheaterRegexRuntimeState, stopTheaterGeneration,
+  theaterBusy, theaterOutput, theaterRecentDrafts, theaterSurfaceVisible,
 } from './theater';
 
 beforeEach(() => {
   vi.clearAllMocks();
   host.chatId = 'A';
   host.avatar = 'one.png';
+  host.selectedPreset = '主预设A';
+  host.presetRegexMap = {};
+  host.hydratedPresets = new Set(['主预设A']);
+  host.globalRegex = [];
+  host.powerUserSettings = {};
+  host.theaterSettings = {
+    includeWorldbook: false, includeChat: false, includeMvuState: false,
+    autoSaveToNotebook: true, stream: true, drawMode: 'adhoc',
+  };
   host.chat = [{ mes: '原文', swipes: ['原文'], swipe_id: 0, swipe_info: [{}] }];
   theaterSurfaceVisible.value = true;
+  resetTheaterRegexRuntimeState();
   clearTheaterRecentDrafts();
 });
 
@@ -99,5 +139,128 @@ describe('小剧场存档归属', () => {
     resolveNew('新稿完成');
     await second;
     expect(theaterRecentDrafts.value.map(d => [d.status, d.content])).toEqual([['done', '新稿完成'], ['stopped', '旧稿']]);
+  });
+});
+
+describe('小剧场预设正则水合与思考清理', () => {
+  it('主预设与小剧场预设不同时，水合后严格应用小剧场预设的正则而不是主预设', async () => {
+    host.selectedPreset = '主预设A';
+    host.presetRegexMap = {
+      主预设A: [{
+        scriptName: 'A专属',
+        findRegex: '/<tag>([\\s\\S]*?)<\\/tag>/g',
+        replaceString: '<div class="from-a">$1</div>',
+        markdownOnly: true,
+        promptOnly: false,
+        placement: [2],
+        disabled: false,
+      }],
+      打工喵预设B: [{
+        scriptName: 'B专属',
+        findRegex: '/<tag>([\\s\\S]*?)<\\/tag>/g',
+        replaceString: '<div class="from-b">$1</div>',
+        markdownOnly: true,
+        promptOnly: false,
+        placement: [2],
+        disabled: false,
+      }],
+    };
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      presetMode: 'named-preset',
+      presetName: '打工喵预设B',
+      applyRegexInRender: true,
+      renderUseStPresetRegex: true,
+      hideThinkingInRender: true,
+    };
+
+    const cfg = getTheaterConfig();
+    // 初始未水合：不会误用主预设 A
+    const before = renderTheaterContent('<tag>内容</tag>', cfg);
+    expect(before.matchedRegexNames).toEqual([]);
+    expect(before.html).not.toContain('from-a');
+
+    // 等待惰性预设水合完成
+    await hydrateTheaterPreset('打工喵预设B');
+    expect(host.ensurePresetHydrated).toHaveBeenCalledWith('打工喵预设B');
+
+    const status = getLinkedPresetRegexStatus(cfg);
+    expect(status).toMatchObject({ presetName: '打工喵预设B', isDedicatedPreset: true, activeDisplayCount: 1 });
+
+    const after = renderTheaterContent('<tag>内容</tag>', cfg);
+    expect(after.matchedRegexNames).toEqual(['B专属']);
+    expect(after.html).toContain('from-b');
+    expect(after.html).not.toContain('from-a');
+  });
+
+  it('跨预设读取聊天记录时保留 CoT 清理并拦截主预设整楼清空和私有包裹标签', async () => {
+    host.selectedPreset = '主预设A';
+    host.chat = [
+      { is_user: true, is_system: false, name: '小橘', mes: '今晚想吃什么？' },
+      { is_user: false, is_system: false, name: '林深', mes: '<cot_a>思考中</cot_a>我们去吃关东煮吧。' },
+    ];
+    host.presetRegexMap = {
+      主预设A: [
+        { scriptName: '不发历史用户输入', findRegex: '^([\\s\\S]*)$', replaceString: '', promptOnly: true, placement: [1], minDepth: 1 },
+        { scriptName: '包裹最新输入', findRegex: '/^([\\s\\S]*)$/', replaceString: '<a_only>$1</a_only>', promptOnly: true, placement: [1] },
+        { scriptName: '清理A思考', findRegex: '/<cot_a>[\\s\\S]*?<\\/cot_a>/g', replaceString: '', promptOnly: true, placement: [2] },
+      ],
+      打工喵预设B: [],
+    };
+    host.hydratedPresets.add('打工喵预设B');
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      presetMode: 'named-preset',
+      presetName: '打工喵预设B',
+      includeChat: true,
+      chatLimit: 6,
+      applyStPromptRegexToChat: true,
+    };
+
+    const promptStatus = getChatPromptRegexStatus(getTheaterConfig());
+    expect(promptStatus).toMatchObject({ mainPresetName: '主预设A', mainPromptCount: 1, totalPromptCount: 1 });
+
+    const snap = await collectTheaterContext(getTheaterConfig());
+    expect(snap.recentMessages).toHaveLength(2);
+    expect(snap.recentMessages[0].text).toBe('今晚想吃什么？');
+    expect(snap.recentMessages[0].text).not.toContain('<a_only>');
+    expect(snap.recentMessages[1].text).toBe('我们去吃关东煮吧。');
+  });
+
+  it('hideThinkingInRender 优先保留预设自定义折叠美化，无预设规则时自动隐藏残留思考', () => {
+    const sample = '<thinking>内部推演</thinking>\n\n小剧场正式正文。';
+    // 默认开启兜底隐藏
+    const hidden = renderTheaterContent(sample, getTheaterConfig());
+    expect(hidden.thinkingHidden).toBe(true);
+    expect(hidden.transformedText).toBe('小剧场正式正文。');
+
+    // 关闭开关时保留原文
+    host.theaterSettings = { ...host.theaterSettings, hideThinkingInRender: false };
+    const kept = renderTheaterContent(sample, getTheaterConfig());
+    expect(kept.thinkingHidden).toBe(false);
+    expect(kept.transformedText).toContain('<thinking>内部推演</thinking>');
+
+    // 预设自带 CoT 折叠美化时优先执行预设正则
+    host.presetRegexMap = {
+      主预设A: [{
+        scriptName: '折叠思考',
+        findRegex: '/<thinking>([\\s\\S]*?)<\\/thinking>/g',
+        replaceString: '<details><summary>思考</summary>$1</details>',
+        markdownOnly: true,
+        promptOnly: false,
+        placement: [2],
+        disabled: false,
+      }],
+    };
+    host.theaterSettings = {
+      ...host.theaterSettings,
+      presetMode: 'current-preset',
+      renderUseStPresetRegex: true,
+      hideThinkingInRender: true,
+    };
+    const folded = renderTheaterContent(sample, getTheaterConfig());
+    expect(folded.matchedRegexNames).toEqual(['折叠思考']);
+    expect(folded.thinkingHidden).toBe(false);
+    expect(folded.html).toContain('<details><summary>思考</summary>内部推演</details>');
   });
 });

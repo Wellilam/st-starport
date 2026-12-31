@@ -20,6 +20,7 @@ import {
   filterStRegexRulesForTheater,
   formatMvuStateSnapshot,
   isMvuUpdateRuleWorldEntry,
+  isSafeChatContextPromptRule,
   joinTheaterContinuation,
   mergeTheaterPrompts,
   mergeTheaterRegexRules,
@@ -35,6 +36,7 @@ import {
   selectWorldBookEntries,
   serializeTheaterPrompts,
   serializeTheaterRegexRules,
+  stripTheaterThinkingBlocks,
   THEATER_DRAFT_HISTORY_MAX,
   trimTheaterContextToBudget,
   upsertTheaterRecentDraft,
@@ -52,6 +54,7 @@ import {
 } from '../core/theater';
 import { startRequestAudit } from '../core/requestAudit';
 import { currentPersona, personaDesc, personaName } from '../st/personas';
+import { ensurePresetReady } from '../st/presetSlots';
 import { saveFiles } from '../st/saveFile';
 import { ctx, currentCharacter, saveSettings, settings, toast, type Any } from '../st/st';
 import { globalRegexScripts, worldNames } from './cards/cards';
@@ -105,9 +108,24 @@ export interface TheaterRenderedContent {
   transformedText: string;
   matchedRegexNames: string[];
   pausedRegexNames: string[];
+  thinkingHidden: boolean;
   isHtml: boolean;
   html: string;
   htmlMode: 'document' | 'fragment' | 'none';
+}
+
+export interface LinkedPresetRegexStatus {
+  presetName: string;
+  isDedicatedPreset: boolean;
+  totalCount: number;
+  activeDisplayCount: number;
+  loading: boolean;
+}
+
+export interface ChatPromptRegexStatus {
+  mainPresetName: string;
+  mainPromptCount: number;
+  totalPromptCount: number;
 }
 
 const THEATER_RENDER_CACHE_MAX = 256;
@@ -660,22 +678,181 @@ function resolveTargetPresetName(cfg?: TheaterConfig, explicitPresetName?: strin
   return getLoadedStChatPresetName();
 }
 
-function readPresetRegexScripts(presetName?: string): unknown[] {
-  const target = String(presetName ?? '').trim() || getLoadedStChatPresetName();
-  if (!target) return [];
+const presetHydratePromises = new Map<string, Promise<boolean>>();
+const presetHydrateState = new Map<string, 'loading' | 'ready' | 'failed'>();
+
+function readStReasoningDelimiters(): { prefix?: string; suffix?: string } | undefined {
+  try {
+    const r = ctx()?.powerUserSettings?.reasoning;
+    if (!r || typeof r !== 'object') return undefined;
+    const prefix = typeof r.prefix === 'string' ? r.prefix.trim() : '';
+    const suffix = typeof r.suffix === 'string' ? r.suffix.trim() : '';
+    if (!prefix && !suffix) return undefined;
+    return { prefix: prefix || undefined, suffix: suffix || undefined };
+  } catch {
+    return undefined;
+  }
+}
+
+export function isTheaterPresetHydrating(presetName: string): boolean {
+  const clean = String(presetName ?? '').trim();
+  return Boolean(clean && presetHydrateState.get(clean) === 'loading');
+}
+
+/** 异步水合非当前预设（兼容 Luker 惰性预设），水合完成后清空渲染缓存并触发界面刷新。 */
+export function hydrateTheaterPreset(presetName?: string): Promise<boolean> {
+  const target = String(presetName ?? '').trim();
+  if (!target) return Promise.resolve(true);
+
+  let pm: Any = null;
   try {
     const c = ctx();
-    const pmOpenai = c.getPresetManager?.('openai');
-    const pmDefault = c.getPresetManager?.();
-    const fromOpenai = pmOpenai?.readPresetExtensionField?.({ name: target, path: 'regex_scripts' });
-    if (Array.isArray(fromOpenai)) return fromOpenai;
-    const fromDefault = pmDefault?.readPresetExtensionField?.({ name: target, path: 'regex_scripts' });
-    if (Array.isArray(fromDefault)) return fromDefault;
-    const presetObj = pmOpenai?.getCompletionPresetByName?.(target) ?? pmDefault?.getCompletionPresetByName?.(target);
-    const fallback = presetObj?.extensions?.regex_scripts;
-    if (Array.isArray(fallback)) return fallback;
+    pm = c.getPresetManager?.('openai') ?? c.getPresetManager?.();
+  } catch {
+    return Promise.resolve(false);
+  }
+  const selected = String(pm?.getSelectedPresetName?.() ?? getLoadedStChatPresetName() ?? '').trim();
+  if (target === selected || typeof pm?.ensurePresetHydrated !== 'function') {
+    presetHydrateState.set(target, 'ready');
+    return Promise.resolve(true);
+  }
+  if (presetHydrateState.get(target) === 'ready') return Promise.resolve(true);
+  const inflight = presetHydratePromises.get(target);
+  if (inflight) return inflight;
+
+  presetHydrateState.set(target, 'loading');
+  const task = ensurePresetReady(pm, target)
+    .then(() => {
+      presetHydrateState.set(target, 'ready');
+      THEATER_RENDER_CACHE.clear();
+      bumpTheater();
+      return true;
+    })
+    .catch(() => {
+      presetHydrateState.set(target, 'failed');
+      bumpTheater();
+      return false;
+    })
+    .finally(() => {
+      presetHydratePromises.delete(target);
+    });
+  presetHydratePromises.set(target, task);
+  return task;
+}
+
+function readPresetRegexScripts(presetName?: string, opts?: { triggerHydrate?: boolean }): unknown[] {
+  const target = String(presetName ?? '').trim() || getLoadedStChatPresetName();
+  if (!target) return [];
+  const unwrapObj = (obj: Any): unknown[] | null => {
+    if (!obj || typeof obj !== 'object' || obj._summary) return null;
+    const rx = obj?.extensions?.regex_scripts;
+    return Array.isArray(rx) ? rx : null;
+  };
+  let foundEmpty = false;
+  let pmOpenai: Any = null;
+  let pmDefault: Any = null;
+  try {
+    const c = ctx();
+    pmOpenai = c.getPresetManager?.('openai');
+    pmDefault = c.getPresetManager?.();
+    const candidates: Array<unknown> = [
+      pmOpenai?.readPresetExtensionField?.({ name: target, path: 'regex_scripts' }),
+      pmDefault?.readPresetExtensionField?.({ name: target, path: 'regex_scripts' }),
+      unwrapObj(pmOpenai?.getCompletionPresetByName?.(target)),
+      unwrapObj(pmDefault?.getCompletionPresetByName?.(target)),
+      (typeof window !== 'undefined' ? (window as Any).TavernHelper?.getPreset?.(target)?.extensions?.regex_scripts : null),
+    ];
+    for (const cand of candidates) {
+      if (Array.isArray(cand)) {
+        if (cand.length > 0) return cand;
+        foundEmpty = true;
+      }
+    }
   } catch { /* ignore */ }
-  return [];
+
+  if (opts?.triggerHydrate !== false && typeof pmOpenai?.ensurePresetHydrated === 'function') {
+    const selected = String(pmOpenai?.getSelectedPresetName?.() ?? getLoadedStChatPresetName() ?? '').trim();
+    if (target !== selected && !presetHydrateState.has(target)) {
+      void hydrateTheaterPreset(target);
+    }
+  }
+  return foundEmpty ? [] : [];
+}
+
+/** 获取小剧场当前联动预设的正则统计信息（明确区分是否跟随专用预设）。 */
+export function getLinkedPresetRegexStatus(cfg: TheaterConfig = getTheaterConfig()): LinkedPresetRegexStatus {
+  const mainPreset = getLoadedStChatPresetName();
+  const presetName = resolveTargetPresetName(cfg);
+  const isDedicatedPreset = cfg.presetMode === 'named-preset' && Boolean(cfg.presetName.trim()) && cfg.presetName.trim() !== mainPreset;
+  if (!presetName) {
+    return { presetName: '', isDedicatedPreset: false, totalCount: 0, activeDisplayCount: 0, loading: false };
+  }
+  const rawList = readPresetRegexScripts(presetName);
+  const normalized: TheaterRegexRule[] = [];
+  rawList.forEach((raw, idx) => {
+    const r = normalizeTheaterRegexRule(raw, idx);
+    if (r) normalized.push(r);
+  });
+  const activeDisplayCount = filterStRegexRulesForTheater(normalized, {
+    stage: 'display',
+    placement: 2,
+    depth: 0,
+  }).length;
+  return {
+    presetName,
+    isDedicatedPreset,
+    totalCount: normalized.length,
+    activeDisplayCount,
+    loading: isTheaterPresetHydrating(presetName),
+  };
+}
+
+/** 统计读取最近聊天记录时会套用的酒馆「仅提示词」安全清理正则条数（含主预设名与规则数）。 */
+export function getChatPromptRegexStatus(cfg: TheaterConfig = getTheaterConfig()): ChatPromptRegexStatus {
+  const mainPresetName = getLoadedStChatPresetName();
+  const theaterPreset = resolveTargetPresetName(cfg);
+  const seenSig = new Set<string>();
+  let totalPromptCount = 0;
+  let mainPromptCount = 0;
+
+  const countSafe = (rules: readonly TheaterRegexRule[], crossPreset: boolean, isMain: boolean) => {
+    for (const r of rules) {
+      if (!r.enabled || !r.promptOnly || !r.findRegex.trim()) continue;
+      if (!isSafeChatContextPromptRule(r, { crossPreset })) continue;
+      if (isMain) mainPromptCount++;
+      const sig = `${r.findRegex}::${r.replaceString}`;
+      if (seenSig.has(sig)) continue;
+      seenSig.add(sig);
+      totalPromptCount++;
+    }
+  };
+
+  countSafe(collectLinkedStRegexRules(cfg, { includeGlobal: true, includePreset: false, includeChar: false }), false, false);
+
+  if (mainPresetName) {
+    const isCross = Boolean(theaterPreset && theaterPreset !== mainPresetName);
+    const mainRaw = readPresetRegexScripts(mainPresetName, { triggerHydrate: false });
+    const mainNorm: TheaterRegexRule[] = [];
+    mainRaw.forEach((raw, idx) => {
+      const rule = normalizeTheaterRegexRule(raw, idx);
+      if (rule && rule.enabled) mainNorm.push(rule);
+    });
+    countSafe(mainNorm, isCross, true);
+  }
+
+  if (theaterPreset && theaterPreset !== mainPresetName) {
+    const theaterRaw = readPresetRegexScripts(theaterPreset, { triggerHydrate: false });
+    const theaterNorm: TheaterRegexRule[] = [];
+    theaterRaw.forEach((raw, idx) => {
+      const rule = normalizeTheaterRegexRule(raw, idx);
+      if (rule && rule.enabled) theaterNorm.push(rule);
+    });
+    countSafe(theaterNorm, false, false);
+  }
+
+  countSafe(collectLinkedStRegexRules(cfg, { includeGlobal: false, includePreset: false, includeChar: true }), false, false);
+
+  return { mainPresetName, mainPromptCount, totalPromptCount };
 }
 
 function collectLinkedStRegexRules(
@@ -878,12 +1055,14 @@ export function renderTheaterContent(
     }
   }
 
-  const cacheKey = `${buildTheaterRegexSignature(
+  const stReasoning = readStReasoningDelimiters();
+  const sigBase = buildTheaterRegexSignature(
     cfg.applyRegexInRender,
     effectiveRules,
     effectivePausedIds,
     { user: userName, char: charName },
-  )}::${raw.length}::${raw}`;
+  );
+  const cacheKey = `${sigBase}::ht:${cfg.hideThinkingInRender ? 1 : 0}::rs:${stReasoning?.prefix ?? ''}|${stReasoning?.suffix ?? ''}::${raw.length}::${raw}`;
 
   if (THEATER_RENDER_CACHE.has(cacheKey)) {
     const cached = THEATER_RENDER_CACHE.get(cacheKey)!;
@@ -895,6 +1074,7 @@ export function renderTheaterContent(
   let transformedText = raw;
   let matchedRegexNames: string[] = [];
   let skippedPausedNames: string[] = [];
+  let thinkingHidden = false;
   const newlyPausedNames: string[] = [];
   const newlyPausedDetails: string[] = [];
 
@@ -937,6 +1117,14 @@ export function renderTheaterContent(
     }
   }
 
+  if (cfg.hideThinkingInRender && transformedText) {
+    const stripped = stripTheaterThinkingBlocks(transformedText, stReasoning);
+    if (stripped.stripped) {
+      transformedText = stripped.text;
+      thinkingHidden = true;
+    }
+  }
+
   const pausedRegexNames = Array.from(new Set([...skippedPausedNames, ...newlyPausedNames]));
   const detected = detectTheaterHtml(transformedText);
   const result: TheaterRenderedContent = {
@@ -944,6 +1132,7 @@ export function renderTheaterContent(
     transformedText,
     matchedRegexNames,
     pausedRegexNames,
+    thinkingHidden,
     isHtml: detected.isHtml,
     html: detected.html,
     htmlMode: detected.mode,
@@ -1015,9 +1204,54 @@ export async function collectTheaterContext(
 
   const recentMessages: TheaterContextSnapshot['recentMessages'] = [];
   if (cfg.includeChat && cfg.chatLimit > 0 && chatArr.length > 0) {
-    const stPromptRules = cfg.applyStPromptRegexToChat
-      ? collectLinkedStRegexRules(cfg, { includeGlobal: true, includePreset: true, includeChar: true })
-      : [];
+    const stReasoning = readStReasoningDelimiters();
+    let stPromptRules: TheaterRegexRule[] = [];
+    if (cfg.applyStPromptRegexToChat) {
+      const mainPreset = getLoadedStChatPresetName();
+      const theaterPreset = resolveTargetPresetName(cfg);
+      if (theaterPreset) await hydrateTheaterPreset(theaterPreset);
+
+      const seenRuleSig = new Set<string>();
+      const pushSafe = (rules: readonly TheaterRegexRule[], crossPreset: boolean) => {
+        for (const r of rules) {
+          if (!r.enabled || !r.findRegex.trim()) continue;
+          if (!isSafeChatContextPromptRule(r, { crossPreset })) continue;
+          const sig = `${r.findRegex}::${r.replaceString}`;
+          if (seenRuleSig.has(sig)) continue;
+          seenRuleSig.add(sig);
+          stPromptRules.push(r);
+        }
+      };
+
+      pushSafe(collectLinkedStRegexRules(cfg, { includeGlobal: true, includePreset: false, includeChar: false }), false);
+
+      if (mainPreset) {
+        const isCross = Boolean(theaterPreset && theaterPreset !== mainPreset);
+        const mainRaw = readPresetRegexScripts(mainPreset, { triggerHydrate: false });
+        const mainNorm: TheaterRegexRule[] = [];
+        mainRaw.forEach((raw, idx) => {
+          const rule = normalizeTheaterRegexRule(raw, idx);
+          if (rule && rule.enabled) {
+            mainNorm.push({ ...rule, id: `st_main_preset::${mainPreset}::${idx}::${rule.name}` });
+          }
+        });
+        pushSafe(mainNorm, isCross);
+      }
+
+      if (theaterPreset && theaterPreset !== mainPreset) {
+        const theaterRaw = readPresetRegexScripts(theaterPreset, { triggerHydrate: false });
+        const theaterNorm: TheaterRegexRule[] = [];
+        theaterRaw.forEach((raw, idx) => {
+          const rule = normalizeTheaterRegexRule(raw, idx);
+          if (rule && rule.enabled) {
+            theaterNorm.push({ ...rule, id: `st_preset::${theaterPreset}::${idx}::${rule.name}` });
+          }
+        });
+        pushSafe(theaterNorm, false);
+      }
+
+      pushSafe(collectLinkedStRegexRules(cfg, { includeGlobal: false, includePreset: false, includeChar: true }), false);
+    }
     const effectivePausedIds = new Set<string>();
     for (const id of pausedTheaterRegexMap.keys()) {
       if (!allowedSlowRegexIds.has(id)) effectivePausedIds.add(id);
@@ -1065,7 +1299,7 @@ export async function collectTheaterContext(
           }
         }
       }
-      const text = cleanTheaterChatSnippet(rawText);
+      const text = cleanTheaterChatSnippet(rawText, stReasoning);
       if (!text) continue;
       const name = String(m.name || (isUser ? userName : charName)).trim();
       picked.push({ name, isUser, text });
@@ -1227,6 +1461,11 @@ export async function generateTheater(
 
   try {
     const usePreset = cfg.presetMode === 'current-preset' || cfg.presetMode === 'named-preset';
+    if (usePreset || cfg.renderUseStPresetRegex) {
+      const targetPreset = resolveTargetPresetName(cfg);
+      if (targetPreset) await hydrateTheaterPreset(targetPreset);
+      if (!ownsChat()) return '';
+    }
     const rawContext = await collectTheaterContext(cfg, effectiveFloor, { skipBudgetTrim: usePreset });
     if (!ownsChat()) return '';
     if (rawContext.charName) draftCharName = rawContext.charName;

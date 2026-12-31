@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.9.js",
-  "css": "dist/style-3.8.9.css",
+  "js": "dist/entry-3.8.10.js",
+  "css": "dist/style-3.8.10.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.9",
+  "version": "3.8.10",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "新增小剧场生成器，统一侧栏和星航台搜索，修复 Vertex AI 测连成功却发不出消息、星忆把已完成约定反复记成待办的问题。"
+  "stn_whats_new": "修复小剧场沙盒预览报错（美乐蒂日程表等卡片现可正常渲染，并支持点击按钮直接填入输入框）；修复切换专用预设时预设正则未生效、思考过程残留及跨预设读取聊天记录规则，新增外链图片字体与外链脚本可选开关。"
 }

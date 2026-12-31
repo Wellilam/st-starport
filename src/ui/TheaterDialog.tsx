@@ -13,6 +13,7 @@ import {
   filterTheaterPrompts,
   isMvuUpdateRuleWorldEntry,
   normalizeTheaterTags,
+  parseSafeTheaterSetInputCommand,
   parseTheaterTextImport,
   type TheaterAutoPromptMode,
   type TheaterDrawMode,
@@ -48,9 +49,12 @@ import {
   exportTheaterRegexJson,
   fetchTheaterChannelModels,
   generateTheater,
+  getChatPromptRegexStatus,
   getCurrentStPresetName,
+  getLinkedPresetRegexStatus,
   getTheaterConfig,
   getTheaterEndpointSummary,
+  hydrateTheaterPreset,
   importStRegexToTheater,
   importTheaterFileContent,
   importTheaterRegexJson,
@@ -415,12 +419,16 @@ function TheaterHtmlFrame({
   title,
   minHeight = 120,
   maxHeight = 680,
+  allowExternalAssets = false,
+  allowExternalScripts = false,
 }: {
   html: string;
   mode: 'document' | 'fragment';
   title: string;
   minHeight?: number;
   maxHeight?: number;
+  allowExternalAssets?: boolean;
+  allowExternalScripts?: boolean;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameIdRef = useRef('');
@@ -452,8 +460,10 @@ function TheaterHtmlFrame({
       frameId,
       textColor: themeHints.textColor,
       fontFamily: themeHints.fontFamily,
+      allowExternalAssets,
+      allowExternalScripts,
     }),
-    [html, mode, frameId, themeHints.textColor, themeHints.fontFamily],
+    [html, mode, frameId, themeHints.textColor, themeHints.fontFamily, allowExternalAssets, allowExternalScripts],
   );
 
   useEffect(() => {
@@ -463,11 +473,30 @@ function TheaterHtmlFrame({
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       if (ev.source !== iframeRef.current?.contentWindow) return;
-      const data = ev.data as { type?: unknown; frameId?: unknown; height?: unknown } | null;
-      if (!data || data.type !== 'stn-theater-height' || data.frameId !== frameId) return;
-      const next = Number(data.height);
-      if (!Number.isFinite(next)) return;
-      setHeight(Math.min(maxHeight, Math.max(minHeight, Math.ceil(next))));
+      const data = ev.data as {
+        type?: unknown;
+        frameId?: unknown;
+        height?: unknown;
+        reqId?: unknown;
+        command?: unknown;
+      } | null;
+      if (!data || data.frameId !== frameId) return;
+      if (data.type === 'stn-theater-height') {
+        const next = Number(data.height);
+        if (!Number.isFinite(next)) return;
+        setHeight(Math.min(maxHeight, Math.max(minHeight, Math.ceil(next))));
+        return;
+      }
+      if (data.type === 'stn-theater-setinput') {
+        const text = parseSafeTheaterSetInputCommand(data.command);
+        const ok = text !== null ? insertTheaterIntoInput(text, 'replace') : false;
+        try {
+          (ev.source as Window | null)?.postMessage(
+            { type: 'stn-theater-setinput-ack', frameId, reqId: data.reqId, ok },
+            '*',
+          );
+        } catch { /* ignore */ }
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -565,6 +594,7 @@ export function TheaterWorkspace({
   );
   const presetNames = useMemo(() => listTheaterPresetNames(), [theaterTick.value]);
   const activeStPreset = useMemo(() => getCurrentStPresetName(), [theaterTick.value]);
+  const targetPresetName = cfg.presetMode === 'named-preset' ? cfg.presetName.trim() : activeStPreset;
   const activeWorldBooks = useMemo(
     () => listActiveTheaterWorldBooks(cfg),
     [cfg.extraWorldBooks.join('\n'), char?.avatar, theaterTick.value],
@@ -593,6 +623,13 @@ export function TheaterWorkspace({
       theaterRequestedTab.value = null;
     }
   }, [reqTab]);
+
+  useEffect(() => {
+    if (!targetPresetName) return;
+    if (cfg.renderUseStPresetRegex || tab === 'settings' || cfg.presetMode === 'named-preset') {
+      void hydrateTheaterPreset(targetPresetName);
+    }
+  }, [targetPresetName, cfg.renderUseStPresetRegex, tab, cfg.presetMode]);
 
   // 收藏页筛选与展开状态（与手账「小剧场」分组实时共用同一份数据）
   const [favQuery, setFavQuery] = useState('');
@@ -664,12 +701,14 @@ export function TheaterWorkspace({
       busy,
       output,
       cfg.applyRegexInRender,
+      cfg.hideThinkingInRender,
       cfg.renderUseStGlobalRegex,
       cfg.renderUseStPresetRegex,
       cfg.renderUseStCharRegex,
       cfg.presetMode,
       cfg.presetName,
       cfg.regexRules,
+      theaterTick.value,
     ],
   );
   const renderedRegexTest = useMemo(
@@ -677,12 +716,14 @@ export function TheaterWorkspace({
     [
       regexTestSubmitted,
       cfg.applyRegexInRender,
+      cfg.hideThinkingInRender,
       cfg.renderUseStGlobalRegex,
       cfg.renderUseStPresetRegex,
       cfg.renderUseStCharRegex,
       cfg.presetMode,
       cfg.presetName,
       cfg.regexRules,
+      theaterTick.value,
     ],
   );
 
@@ -1181,9 +1222,14 @@ export function TheaterWorkspace({
     cfg.includeChat ? (anchorFloor !== null ? `至 #${anchorFloor} 楼近 ${cfg.chatLimit} 楼` : `近 ${cfg.chatLimit} 楼`) : '',
     cfg.includeWorldbook ? `世界书(${activeWorldBooks.length})` : '',
   ].filter(Boolean).join(' · ') || '未带入上下文';
-  const linkedPresetLabel = cfg.presetMode === 'named-preset'
-    ? (cfg.presetName || '未选预设')
-    : (activeStPreset || '当前预设');
+  const linkedPresetStatus = useMemo(
+    () => getLinkedPresetRegexStatus(cfg),
+    [cfg.presetMode, cfg.presetName, theaterTick.value],
+  );
+  const chatPromptStatus = useMemo(
+    () => getChatPromptRegexStatus(cfg),
+    [cfg.presetMode, cfg.presetName, activeStPreset, char?.avatar, theaterTick.value],
+  );
   const linkedPausedRegexes = pausedRegexes.filter((p) => !cfg.regexRules.some((r) => r.id === p.id));
 
   return (
@@ -1473,6 +1519,9 @@ export function TheaterWorkspace({
                 ) : (
                   !busy && renderedOutput?.isHtml && <Tag tone="ok">HTML 美化</Tag>
                 )}
+                {!busy && renderedOutput?.thinkingHidden && outputViewMode === 'render' && (
+                  <Tag>已隐藏思考</Tag>
+                )}
               </>
             }
             actions={output ? <Tag>{output.length} 字</Tag> : undefined}
@@ -1547,11 +1596,11 @@ export function TheaterWorkspace({
                     text={`正则「${renderedOutput.pausedRegexNames.join('、')}」运行过慢，已临时跳过以防卡顿；可在「偏好」里修改或重新开启。`}
                   />
                 )}
-                {!busy && renderedOutput && (renderedOutput.isHtml || renderedOutput.matchedRegexNames.length > 0) && (
+                {!busy && renderedOutput && (renderedOutput.isHtml || renderedOutput.matchedRegexNames.length > 0 || renderedOutput.transformedText !== output) && (
                   <>
                     <div class="stn-row-between">
                       <div class="stn-composer-line">
-                        {renderedOutput.isHtml && (
+                        {(renderedOutput.isHtml || renderedOutput.transformedText !== output) && (
                           <button
                             type="button"
                             class="link"
@@ -1604,19 +1653,23 @@ export function TheaterWorkspace({
                     title={usedTitles[0] || '小剧场 HTML 预览'}
                     minHeight={120}
                     maxHeight={640}
+                    allowExternalAssets={cfg.allowExternalRenderAssets}
+                    allowExternalScripts={cfg.allowExternalRenderScripts}
                   />
                 ) : (
                   <div data-stn-part="viewer" class="stn-pre">
-                    {output.split(/\n{2,}/).map((para, idx) => (
-                      <p key={idx}>
-                        {para.split('\n').map((line, lineIdx) => (
-                          <span key={lineIdx}>
-                            {lineIdx > 0 && <br />}
-                            {line}
-                          </span>
-                        ))}
-                      </p>
-                    ))}
+                    {(!busy && renderedOutput && outputViewMode === 'render' ? renderedOutput.transformedText : output)
+                      .split(/\n{2,}/)
+                      .map((para, idx) => (
+                        <p key={idx}>
+                          {para.split('\n').map((line, lineIdx) => (
+                            <span key={lineIdx}>
+                              {lineIdx > 0 && <br />}
+                              {line}
+                            </span>
+                          ))}
+                        </p>
+                      ))}
                   </div>
                 )}
                 <div data-stn-part="tools" role="toolbar" aria-label="小剧场结果操作" class="stn-composer-line">
@@ -1743,11 +1796,14 @@ export function TheaterWorkspace({
                   const isOpen = Boolean(openFavIds[item.id]);
                   const rendered = isOpen ? renderTheaterContent(item.content, cfg) : null;
                   const isPreviewing = Boolean(rendered?.isHtml && activeFavPreviewId === item.id);
+                  const favShowSource = activeFavPreviewId === `source:${item.id}`;
                   const isEditingThis = editingFav?.id === item.id;
                   const showRegexes = Boolean(showFavRegexIds[item.id]);
-                  const long = item.content.length > 220;
+                  const hasTextTransform = Boolean(rendered && rendered.transformedText !== item.content);
+                  const baseFavText = rendered && !favShowSource ? rendered.transformedText : item.content;
+                  const long = baseFavText.length > 220;
                   const expanded = expandedFavId === item.id;
-                  const previewText = long && !expanded ? `${item.content.slice(0, 220)}…` : item.content;
+                  const previewText = long && !expanded ? `${baseFavText.slice(0, 220)}…` : baseFavText;
                   const summary = [
                     item.pinned ? '置顶' : '',
                     item.cardName || '',
@@ -1779,6 +1835,7 @@ export function TheaterWorkspace({
                         ) : (
                           rendered?.isHtml && <Tag tone="ok">HTML 美化</Tag>
                         )}
+                        {rendered?.thinkingHidden && !favShowSource && <Tag>已隐藏思考</Tag>}
                         {item.cardName && <Tag>{item.cardName}</Tag>}
                       </div>
                       <div class="stn-composer-line">
@@ -1843,11 +1900,11 @@ export function TheaterWorkspace({
                       </>
                     ) : (
                       <>
-                        {rendered && (rendered.isHtml || rendered.matchedRegexNames.length > 0) && (
+                        {rendered && (rendered.isHtml || rendered.matchedRegexNames.length > 0 || hasTextTransform) && (
                           <>
                             <div class="stn-row-between">
                               <div class="stn-composer-line">
-                                {rendered.isHtml && (
+                                {rendered.isHtml ? (
                                   <button
                                     type="button"
                                     class="link"
@@ -1855,6 +1912,15 @@ export function TheaterWorkspace({
                                     onClick={() => setActiveFavPreviewId(isPreviewing ? null : item.id)}
                                   >
                                     {isPreviewing ? '查看源码' : '渲染预览'}
+                                  </button>
+                                ) : hasTextTransform && (
+                                  <button
+                                    type="button"
+                                    class="link"
+                                    data-stn-action="text"
+                                    onClick={() => setActiveFavPreviewId(favShowSource ? null : `source:${item.id}`)}
+                                  >
+                                    {favShowSource ? '返回预览' : '查看源码'}
                                   </button>
                                 )}
                                 {rendered.matchedRegexNames.length > 0 && (
@@ -1900,6 +1966,8 @@ export function TheaterWorkspace({
                             title={item.title}
                             minHeight={72}
                             maxHeight={520}
+                            allowExternalAssets={cfg.allowExternalRenderAssets}
+                            allowExternalScripts={cfg.allowExternalRenderScripts}
                           />
                         ) : (
                           <div data-stn-part="viewer" class="stn-pre">
@@ -2516,8 +2584,12 @@ export function TheaterWorkspace({
                   />
                 </label>
                 <CheckRow
-                  label="清理聊天记录里的思考过程与杂项标签"
-                  detail="读取近期对话前，按当前酒馆规则自动滤掉思考过程、水印和变量更新代码，让小剧场只参考正文剧情"
+                  label={
+                    chatPromptStatus.mainPresetName
+                      ? `读取聊天记录时应用主预设提示词正则（${chatPromptStatus.mainPresetName} · ${chatPromptStatus.mainPromptCount} 条）`
+                      : `读取聊天记录时应用酒馆提示词正则（${chatPromptStatus.totalPromptCount} 条）`
+                  }
+                  detail="发给小剧场参考前，会同时套用当前酒馆主预设、全局与角色卡里的「仅提示词」正则（按楼层深度生效，如去除历史思维链、N 楼外只保留摘要、过滤杂项与变量代码），让小剧场只参考干净剧情"
                   checked={cfg.applyStPromptRegexToChat}
                   onChange={(applyStPromptRegexToChat) => updateTheaterConfig({ applyStPromptRegexToChat })}
                 />
@@ -2750,6 +2822,28 @@ export function TheaterWorkspace({
               checked={cfg.applyRegexInRender}
               onChange={(applyRegexInRender) => updateTheaterConfig({ applyRegexInRender })}
             />
+            <CheckRow
+              label="自动隐藏常见思考过程"
+              detail="若所选预设没有自带思考折叠美化，预览时自动隐藏 <think> / <thinking> 等思维链（点「查看源码」仍可看原文，不影响保存）"
+              checked={cfg.hideThinkingInRender}
+              onChange={(hideThinkingInRender) => updateTheaterConfig({ hideThinkingInRender })}
+            />
+            <CheckRow
+              label="允许预览加载外链图片与字体"
+              detail="开启后可加载美化卡片里的外链图床图片与网络字体。注意：加载外链会向图床/字体站暴露访问 IP，仅建议在信任的美化正则下开启。"
+              checked={cfg.allowExternalRenderAssets}
+              onChange={(allowExternalRenderAssets) => updateTheaterConfig({ allowExternalRenderAssets })}
+            />
+            <CheckRow
+              label="允许预览加载外链脚本与联网请求"
+              detail="开启后可运行需要外链脚本或联网接口的卡片（如音乐播放器等；沙盒仍与酒馆主界面和密钥隔离）。注意：会允许远程脚本执行与联网请求，可能暴露访问 IP 或外传当前小剧场内容，仅建议在完全信任的美化卡下开启。"
+              checked={cfg.allowExternalRenderScripts}
+              onChange={(on) => updateTheaterConfig(
+                on
+                  ? { allowExternalRenderScripts: true, allowExternalRenderAssets: true }
+                  : { allowExternalRenderScripts: false },
+              )}
+            />
             {cfg.applyRegexInRender && (
               <>
                 <CheckRow
@@ -2759,8 +2853,12 @@ export function TheaterWorkspace({
                   onChange={(renderUseStGlobalRegex) => updateTheaterConfig({ renderUseStGlobalRegex })}
                 />
                 <CheckRow
-                  label={`同时应用预设自带正则（${linkedPresetLabel}）`}
-                  detail="让小剧场预览也使用这套预设的排版美化，并自动隐藏或折叠预设的思考过程"
+                  label={`同时应用预设自带正则（${linkedPresetStatus.presetName || '当前预设'} · ${linkedPresetStatus.loading ? '读取中…' : `${linkedPresetStatus.activeDisplayCount} 条显示规则`}）`}
+                  detail={
+                    linkedPresetStatus.isDedicatedPreset
+                      ? '跟随小剧场选用的预设（不随酒馆主聊天预设变动），用于套用该预设的排版美化并隐藏其思考过程'
+                      : '让小剧场预览也使用这套预设的排版美化，并自动隐藏或折叠预设的思考过程'
+                  }
                   checked={cfg.renderUseStPresetRegex}
                   onChange={(renderUseStPresetRegex) => updateTheaterConfig({ renderUseStPresetRegex })}
                 />
@@ -3045,6 +3143,8 @@ export function TheaterWorkspace({
                       title="正则试跑预览"
                       minHeight={72}
                       maxHeight={420}
+                      allowExternalAssets={cfg.allowExternalRenderAssets}
+                      allowExternalScripts={cfg.allowExternalRenderScripts}
                     />
                   ) : (
                     <div data-stn-part="viewer" class="stn-pre">
@@ -3273,6 +3373,8 @@ export function TheaterWorkspace({
             title={fullscreenHtml.title}
             minHeight={260}
             maxHeight={4000}
+            allowExternalAssets={cfg.allowExternalRenderAssets}
+            allowExternalScripts={cfg.allowExternalRenderScripts}
           />
         </ApiDialog>
       )}

@@ -19,6 +19,7 @@ import {
   filterTheaterPrompts,
   formatMvuStateSnapshot,
   isMvuUpdateRuleWorldEntry,
+  isSafeChatContextPromptRule,
   joinTheaterContinuation,
   mergeTheaterPrompts,
   mergeTheaterRegexRules,
@@ -26,6 +27,7 @@ import {
   normalizeTheaterRecentDrafts,
   normalizeTheaterRegexRule,
   parseStRegexLiteral,
+  parseSafeTheaterSetInputCommand,
   parseTheaterPromptsImport,
   parseTheaterRegexImport,
   parseTheaterTextImport,
@@ -35,8 +37,10 @@ import {
   selectWorldBookEntries,
   serializeTheaterPrompts,
   serializeTheaterRegexRules,
+  stripTheaterThinkingBlocks,
   THEATER_DRAFT_HISTORY_MAX,
   THEATER_DRAFT_MAX_CHARS,
+  THEATER_SETINPUT_MAX_CHARS,
   upsertTheaterRecentDraft,
   THEATER_REGEX_SLOW_THRESHOLD_MS,
   trimTheaterContextToBudget,
@@ -731,5 +735,192 @@ describe('theater core', () => {
     const afterRemove = removeTheaterRecentDraft(list, list[0].id);
     expect(afterRemove).toHaveLength(THEATER_DRAFT_HISTORY_MAX - 1);
     expect(afterRemove.some((d) => d.id === list[0].id)).toBe(false);
+  });
+
+  it('injects isolated in-memory storage shim without relaxing CSP in both sandbox modes', () => {
+    expect(DEFAULT_THEATER_CONFIG.allowExternalRenderAssets).toBe(false);
+    expect(DEFAULT_THEATER_CONFIG.allowExternalRenderScripts).toBe(false);
+    expect(normalizeTheaterConfig({ allowExternalRenderAssets: true }).allowExternalRenderAssets).toBe(true);
+    expect(normalizeTheaterConfig({ allowExternalRenderScripts: true }).allowExternalRenderScripts).toBe(true);
+
+    const docHtml = '<!doctype html><html><head><style>.a{color:red}</style></head><body><script>localStorage.setItem("k","v")</script></body></html>';
+    for (const [mode, html] of [['document', docHtml], ['fragment', '<div class="x">hi</div>']] as const) {
+      const srcdoc = buildTheaterSandboxSrcdoc({ html, mode, frameId: `shim_${mode}` });
+      expect(srcdoc).toContain("default-src 'none'");
+      expect(srcdoc).not.toContain('https:');
+      expect(srcdoc).not.toContain('unsafe-eval');
+      expect(srcdoc).toContain('img-src data: blob:');
+      expect(srcdoc).toContain('font-src data:');
+      expect(srcdoc).toContain('localStorage');
+      expect(srcdoc).toContain('sessionStorage');
+      expect(srcdoc).toContain('document.cookie');
+      expect(srcdoc).toContain('triggerSlash');
+      expect(srcdoc).toContain('stn-theater-setinput');
+      expect(srcdoc.indexOf('Content-Security-Policy')).toBeLessThan(srcdoc.indexOf('__stn_probe__'));
+      expect(srcdoc.indexOf('__stn_probe__')).toBeLessThan(srcdoc.indexOf('<style>'));
+
+      const extDoc = buildTheaterSandboxSrcdoc({ html, mode, frameId: `ext_${mode}`, allowExternalAssets: true });
+      expect(extDoc).toContain("img-src https: data: blob:");
+      expect(extDoc).toContain("font-src https: data:");
+      expect(extDoc).toContain("style-src 'unsafe-inline' https:");
+      expect(extDoc).toContain("connect-src 'none'");
+      expect(extDoc).toContain("script-src 'unsafe-inline'");
+      expect(extDoc).not.toContain("script-src 'unsafe-inline' https:");
+      expect(extDoc).toContain('<meta name="referrer" content="no-referrer">');
+      expect(extDoc.indexOf('Content-Security-Policy')).toBeLessThan(extDoc.indexOf('__stn_probe__'));
+      expect(extDoc.indexOf('__stn_probe__')).toBeLessThan(extDoc.indexOf('<style>'));
+
+      const scriptDoc = buildTheaterSandboxSrcdoc({ html, mode, frameId: `scr_${mode}`, allowExternalScripts: true });
+      expect(scriptDoc).toContain("script-src 'unsafe-inline' 'unsafe-eval' https:");
+      expect(scriptDoc).toContain("connect-src https: wss:");
+      expect(scriptDoc).toContain("object-src 'none'");
+      expect(scriptDoc).toContain("frame-src 'none'");
+      expect(scriptDoc).toContain('<meta name="referrer" content="no-referrer">');
+      expect(scriptDoc.indexOf('Content-Security-Policy')).toBeLessThan(scriptDoc.indexOf('__stn_probe__'));
+      expect(scriptDoc.indexOf('__stn_probe__')).toBeLessThan(scriptDoc.indexOf('<style>'));
+    }
+  });
+
+  it('strips paired, prefill-style, and custom reasoning delimiters without harming prose', () => {
+    expect(DEFAULT_THEATER_CONFIG.hideThinkingInRender).toBe(true);
+    expect(normalizeTheaterConfig({ hideThinkingInRender: false }).hideThinkingInRender).toBe(false);
+
+    // Paired <thinking> / <think>
+    const paired = stripTheaterThinkingBlocks('<thinking>\n分析一下\n</thinking>\n\n真正的小剧场正文。');
+    expect(paired).toEqual({ text: '真正的小剧场正文。', stripped: true });
+
+    // Prefill 风格：开标签在 preset 预填中，模型返回直接以思考内容开头并以 </thinking> 结束
+    const prefill = stripTheaterThinkingBlocks('# Phase.捕捉输入 - 输入分析：诗绪里\n\n</thinking>\n\n窗外下着细雨。');
+    expect(prefill).toEqual({ text: '窗外下着细雨。', stripped: true });
+
+    // ST 自定义 reasoning 分隔符
+    const custom = stripTheaterThinkingBlocks('[[COT]]步骤1[[/COT]]\n\n正文开始。', { prefix: '[[COT]]', suffix: '[[/COT]]' });
+    expect(custom).toEqual({ text: '正文开始。', stripped: true });
+
+    // 无思考标签时不误伤正文
+    const clean = stripTheaterThinkingBlocks('只是普通的小剧场故事。');
+    expect(clean).toEqual({ text: '只是普通的小剧场故事。', stripped: false });
+
+    // cleanTheaterChatSnippet 同步剥离 prefill 思维链 + MVU 协议块
+    expect(cleanTheaterChatSnippet('推理...\n</think>\n剧情正文。<UpdateVariable>_.set("a",1)</UpdateVariable>')).toBe('剧情正文。');
+  });
+
+  it('guards cross-preset chat cleanup rules and maps TavernHelper regex metadata', () => {
+    const wipeUser = normalizeTheaterRegexRule({
+      scriptName: '不发历史用户输入',
+      findRegex: '^([\\s\\S]*)$',
+      replaceString: '',
+      promptOnly: true,
+      placement: [1],
+    })!;
+    const wrapTag = normalizeTheaterRegexRule({
+      scriptName: '包裹最新输入',
+      findRegex: '/^([\\s\\S]*)$/',
+      replaceString: '<latest_user_input>\n$1\n</latest_user_input>',
+      promptOnly: true,
+      placement: [1],
+    })!;
+    const stripCot = normalizeTheaterRegexRule({
+      scriptName: '隐藏思考',
+      findRegex: '/<cot>[\\s\\S]*?<\\/cot>/g',
+      replaceString: '',
+      promptOnly: true,
+      placement: [2],
+    })!;
+
+    expect(isSafeChatContextPromptRule(wipeUser, { crossPreset: false })).toBe(false);
+    expect(isSafeChatContextPromptRule(wipeUser, { crossPreset: true })).toBe(false);
+    expect(isSafeChatContextPromptRule(wrapTag, { crossPreset: false })).toBe(true);
+    expect(isSafeChatContextPromptRule(wrapTag, { crossPreset: true })).toBe(false);
+    expect(isSafeChatContextPromptRule(stripCot, { crossPreset: true })).toBe(true);
+
+    // TavernHelper TavernRegex object mapping
+    const thRule = normalizeTheaterRegexRule({
+      script_name: '助手格式正则',
+      find_regex: '/<card>(.*?)<\\/card>/g',
+      replace_string: '<div>$1</div>',
+      source: { user_input: false, ai_output: true, world_info: true },
+      destination: { display: true, prompt: false },
+      min_depth: 1,
+      max_depth: 5,
+    })!;
+    expect(thRule.placement).toEqual([2, 5]);
+    expect(thRule.markdownOnly).toBe(true);
+    expect(thRule.promptOnly).toBe(false);
+    expect(thRule.minDepth).toBe(1);
+    expect(thRule.maxDepth).toBe(5);
+  });
+
+  it('replaces {{match}} in a single pass and handles mixed prose with embedded HTML documents and fences', () => {
+    const priceRule = normalizeTheaterRegexRule({
+      name: '小票',
+      findRegex: '/<r>([\\s\\S]*?)<\\/r>/g',
+      replaceString: '<div class="r">{{match}}</div>',
+      enabled: true,
+    })!;
+    const priceOut = applyTheaterRegexRules('<r>总价 $16.00 与 $1 券</r>', [priceRule]);
+    expect(priceOut.text).toBe('<div class="r"><r>总价 $16.00 与 $1 券</r></div>');
+
+    // 无语言标签的 ```\n<!DOCTYPE html>...``` 围栏
+    const bareDocFence = '前情提要\n\n```\n<!DOCTYPE html><html><body><h1>Hi</h1></body></html>\n```\n\n后记';
+    const bareRes = detectTheaterHtml(bareDocFence);
+    expect(bareRes.isHtml).toBe(true);
+    expect(bareRes.mode).toBe('fragment');
+    expect(bareRes.html).toContain('<p class="stn-theater-prose">前情提要</p>');
+    expect(bareRes.html).toContain('<h1>Hi</h1>');
+    expect(bareRes.html).toContain('<p class="stn-theater-prose">后记</p>');
+    expect(bareRes.html).not.toContain('```');
+
+    // 4 反引号围栏 ````html
+    const fourFence = '````html\n<div class="card">四反引号</div>\n````';
+    const fourRes = detectTheaterHtml(fourFence);
+    expect(fourRes).toMatchObject({ isHtml: true, mode: 'fragment', html: '<div class="card">四反引号</div>' });
+
+    // 嵌入式 <details> 包裹完整 HTML 文档 + 外侧多段纯文本正文
+    const mixedDetailsDoc = [
+      '<details><summary><b>日程表</b></summary>',
+      '<!DOCTYPE html><html><body><div id="cal">ok</div></body></html>',
+      '</details>',
+      '',
+      '第一段小说正文。',
+      '',
+      '第二段小说正文。',
+    ].join('\n');
+    const mixedRes = detectTheaterHtml(mixedDetailsDoc);
+    expect(mixedRes.isHtml).toBe(true);
+    expect(mixedRes.mode).toBe('fragment');
+    expect(mixedRes.html).toContain('<details><summary><b>日程表</b></summary>');
+    expect(mixedRes.html).toContain('<p class="stn-theater-prose">第一段小说正文。</p>');
+    expect(mixedRes.html).toContain('<p class="stn-theater-prose">第二段小说正文。</p>');
+
+    // 同预设多条美化混排：未加围栏的 CoT/折叠卡片 + 纯文本 + 带围栏的 HTML 文档，不能把已有 HTML 标签转义成 &lt;div
+    const combo = [
+      '<div class="cot-card">思考</div>',
+      '',
+      '正片第一段。',
+      '',
+      '```',
+      '<!DOCTYPE html><html><body><div>选项栏</div></body></html>',
+      '```',
+    ].join('\n');
+    const comboRes = detectTheaterHtml(combo);
+    expect(comboRes.isHtml).toBe(true);
+    expect(comboRes.mode).toBe('fragment');
+    expect(comboRes.html).toContain('<div class="cot-card">思考</div>');
+    expect(comboRes.html).not.toContain('&lt;div');
+    expect(comboRes.html).toContain('<div>选项栏</div>');
+  });
+
+  it('validates restricted /setinput commands strictly for sandboxed triggerSlash bridge', () => {
+    expect(parseSafeTheaterSetInputCommand('/setinput 请推进日程\n第二行')).toBe('请推进日程\n第二行');
+    expect(parseSafeTheaterSetInputCommand('  /SETINPUT 你好  ')).toBe('你好');
+    expect(parseSafeTheaterSetInputCommand('/send 越权发送')).toBeNull();
+    expect(parseSafeTheaterSetInputCommand('/del 0')).toBeNull();
+    expect(parseSafeTheaterSetInputCommand('/setinput hi | /trigger')).toBeNull();
+    expect(parseSafeTheaterSetInputCommand('/setinput hi || /send')).toBeNull();
+    expect(parseSafeTheaterSetInputCommand('/setinput    ')).toBeNull();
+    expect(parseSafeTheaterSetInputCommand(`/setinput ${'a'.repeat(THEATER_SETINPUT_MAX_CHARS + 1)}`)).toBeNull();
+    expect(parseSafeTheaterSetInputCommand(null)).toBeNull();
+    expect(parseSafeTheaterSetInputCommand('/setinput 选项 A｜选项 B')).toBe('选项 A｜选项 B');
   });
 });
