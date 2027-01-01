@@ -185,8 +185,8 @@ export function ThemeShop(){
     <CheckRow
      label={LOOK_NAME}
      detail={lookOn.value
-      ? '关闭后保留三栏外壳，直接沿用酒馆当前主题或外部脚本美化并自动适配配色。'
-      : '已关闭内置美化，当前保留三栏外壳并自动适配外部主题配色。'}
+      ? '关闭后保留三栏，直接跟随酒馆当前主题或外部脚本配色'
+      : '已关闭，保留三栏并自动跟随当前主题配色'}
      checked={lookOn.value}
      onChange={(on) => {
       if (on) void useBuiltInLook(lookId.value);

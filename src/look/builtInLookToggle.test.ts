@@ -34,8 +34,8 @@ describe('built-in look toggle in theme library and theme shop', () => {
     expect(toolboxTsx).toContain('else setLook(false);');
     expect(toolboxTsx).toContain('pauseAvatars.value ? (');
     expect(toolboxTsx).toContain('pauseThoughts.value ? (');
-    expect(toolboxTsx).toContain('仍在此主题启用星港头像款式');
-    expect(toolboxTsx).toContain('仍在此主题启用星港思维链美化');
+    expect(toolboxTsx).toContain('单独启用头像款式');
+    expect(toolboxTsx).toContain('单独启用思维链');
 
     expect(shopTsx).toContain('shellOn.value && !paperLayout.value');
     expect(shopTsx).toContain('label={LOOK_NAME}');

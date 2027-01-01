@@ -1979,8 +1979,8 @@ function LooksPage() {
             <CheckRow
               label={LOOK_NAME}
               detail={lookOn.value
-                ? '关闭后保留三栏外壳，改用酒馆当前主题或外部脚本美化并自动适配配色。'
-                : '已关闭内置美化，三栏与面板自动跟随酒馆当前主题或外部脚本美化配色。'}
+                ? '关闭后保留三栏，跟随酒馆当前主题或外部脚本配色'
+                : '已关闭，三栏与面板自动跟随当前主题配色'}
               checked={lookOn.value}
               onChange={(on) => {
                 if (on) void useBuiltInLook(lookId.value);
@@ -2226,9 +2226,9 @@ function LooksPage() {
               items={['消息外观', '正文阅读', '楼层信息'].map(title => ({ id: title, title }))} />
           </div>
           {layoutTab === '消息外观' && <>
-            <Section title="第三方主题兼容" hint="使用第三方主题、脚本美化或关闭内置美化时，默认暂停并封存星港头像款式与思维链美化，以完整跟随当前主题；主题自带的头像版式或思考计时仍可独立启用，切回内置美化自动恢复原设置。">
-              <CheckRow label="暂停头像款式" detail={pauseAvatars.value?'当前已暂停并封存下方设置（跟随当前主题）':'非内置美化下默认暂停，不覆盖当前主题头像'} checked={settings().pauseExternalAvatar??true} onChange={v=>{settings().pauseExternalAvatar=v;policyTick.value++;saveSettings()}}/>
-              <CheckRow label="暂停思维链美化" detail={pauseThoughts.value?'当前已暂停并封存下方设置（跟随当前主题）':'非内置美化下默认暂停，不影响思考内容与折叠偏好'} checked={settings().pauseExternalThought??true} onChange={v=>{settings().pauseExternalThought=v;policyTick.value++;saveSettings()}}/>
+            <Section title="第三方主题兼容" hint="非内置美化下默认暂停并封存下方两项，完整跟随当前主题；主题自带版式不受影响，切回内置美化自动恢复。">
+              <CheckRow label="暂停头像款式" detail={pauseAvatars.value?'当前已暂停（跟随当前主题）':'非内置美化下默认暂停，主题自带版式不受影响'} checked={settings().pauseExternalAvatar??true} onChange={v=>{settings().pauseExternalAvatar=v;policyTick.value++;saveSettings()}}/>
+              <CheckRow label="暂停思维链美化" detail={pauseThoughts.value?'当前已暂停（跟随当前主题）':'非内置美化下默认暂停，不影响思考内容与折叠'} checked={settings().pauseExternalThought??true} onChange={v=>{settings().pauseExternalThought=v;policyTick.value++;saveSettings()}}/>
             </Section>
             {paperProfile.value.headers && compact.value && <label class="stn-frow">
               <span class="stn-frow-k">聊天顶栏排版</span>
@@ -2242,7 +2242,7 @@ function LooksPage() {
               pauseAvatars.value ? (
                 <Section title="头像选择和设置">
                   <Empty>
-                    <p>当前未启用「{LOOK_NAME}」，星港头像款式已暂停并封存，聊天头像完全跟随当前主题。你之前的设置已保留，切回内置美化时会自动恢复。</p>
+                    <p>当前未启用「{LOOK_NAME}」，星港头像款式已暂停并封存，完全跟随当前主题。原有设置已保留，切回内置美化自动恢复。</p>
                     <div class="stn-empty-actions">
                       <button
                         type="button"
@@ -2254,7 +2254,7 @@ function LooksPage() {
                           saveSettings();
                         }}
                       >
-                        仍在此主题启用星港头像款式
+                        单独启用头像款式
                       </button>
                     </div>
                   </Empty>
@@ -2266,7 +2266,7 @@ function LooksPage() {
               pauseThoughts.value ? (
                 <Section title="思维链样式">
                   <Empty>
-                    <p>当前未启用「{LOOK_NAME}」，星港思维链美化已暂停并封存，完全跟随当前主题。你之前的设置已保留，切回内置美化时会自动恢复。</p>
+                    <p>当前未启用「{LOOK_NAME}」，星港思维链美化已暂停并封存，完全跟随当前主题。原有设置已保留，切回内置美化自动恢复。</p>
                     <div class="stn-empty-actions">
                       <button
                         type="button"
@@ -2278,7 +2278,7 @@ function LooksPage() {
                           saveSettings();
                         }}
                       >
-                        仍在此主题启用星港思维链美化
+                        单独启用思维链
                       </button>
                     </div>
                   </Empty>
