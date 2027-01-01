@@ -5,7 +5,6 @@ import {
   assignMessageAvatar, AVATAR_ROTATION_FOLDER, avatarRotationImagePath, DEFAULT_AVATAR_ROTATION,
   latestMessageAvatar, messageAvatar, type AvatarRotation, type AvatarRotationTarget, type RotationImage,
 } from '../core/avatarRotation';
-import { compressChatImageFile } from '../core/chatVision';
 import { uint8ToBase64 } from '../core/illust';
 import { resolveHighResAvatarUrl } from '../core/themeCssScan';
 import { currentPersona, extractAvatarIdFromForceAvatar } from './personas';
@@ -52,9 +51,7 @@ export function currentRotationImage(target: AvatarRotationTarget): string | und
 const FORMATS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 
 export async function uploadRotationImage(file: File): Promise<RotationImage> {
-  if (!Object.hasOwn(FORMATS, file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
-  const { file: image } = await compressChatImageFile(file, { maxEdge: 768 });
-  return restoreRotationImage(image, file.name);
+  return restoreRotationImage(file, file.name);
 }
 
 /** Store the same image bytes when importing a portable rotation pool. */
@@ -81,7 +78,9 @@ export async function restoreRotationImage(image: File, name = image.name): Prom
 export async function copyCurrentRotationImage(source: string): Promise<RotationImage> {
   const url = new URL(source, location.href);
   if (!['https:', 'http:', 'blob:', 'data:'].includes(url.protocol)) throw new Error('读不到当前头像。');
-  const response = await fetch(url, { referrerPolicy: 'no-referrer' });
+  const highRes = url.origin === location.origin ? resolveHighResAvatarUrl(url.href) : null;
+  let response = highRes ? await fetch(highRes, { referrerPolicy: 'no-referrer' }) : undefined;
+  if (!response?.ok) response = await fetch(url, { referrerPolicy: 'no-referrer' });
   if (!response.ok) throw new Error('读不到当前头像。');
   const image = await response.blob();
   const copy = await uploadRotationImage(new File([image], '当前头像', { type: image.type }));
