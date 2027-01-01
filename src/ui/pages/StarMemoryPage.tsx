@@ -6821,7 +6821,7 @@ function SharedMemoryInstructions({ mayClose }: { mayClose: { current: (() => Pr
     <div class="stm-mem-set-row"><div class="stm-mem-set-text"><b>启用共用前置提示词</b>
       <small>默认关闭。仅适用于五维档案总结、睡眠整理、常规 LLM 召回与检索词扩展。</small>
     </div><Toggle title="启用共用前置提示词" checked={enabled} onChange={toggle}/></div>
-    <textarea class="text_pole" rows={5} value={draft} maxLength={2000} aria-label="共用前置提示词"
+    <textarea class="text_pole" rows={5} value={draft} aria-label="共用前置提示词"
       placeholder="例如：优先记录已经确认的人物关系和约定。" onInput={e=>edit(e.currentTarget.value)}/>
     <small>作为任务输入的前置偏好，不改变现有系统模板、结构化输出、星绘、正文、古法摘要或 Decisions 专用评分接口。关闭后保留文本，留空不发送。</small>
     <div class="mem-commit">

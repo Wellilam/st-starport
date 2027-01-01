@@ -2,11 +2,12 @@
  * 智绘姬 (`st-chatu8`) 插图只读桥接器：
  * - 同时兼容智绘姬的两种存储模式：
  *   1. 默认浏览器本地 IndexedDB 模式（`jiuguanchucun !== "true"`，库名 `chatu8_gallery` 或旧版 `tupian`，表 `tupianhuancun`）；
- *   2. 酒馆服务端目录模式（`jiuguanchucun === "true"`，`extension_settings["st-chatu8"].jiuguanStorage` + `/user/images/chatu8/...`）；
+ *   2. 酒馆服务端目录模式（chatu8List 外置索引与旧设置 jiuguanStorage，存图开关不影响历史图）；
  * - 自动扫描当前聊天各楼层 `extra.images`（含所有 Swipe）与正文内联 `<image>...</image>` / 自定义起止标签，按 MD5(tag) 还原插图进星绘画廊与配图抽屉；
  * - 自动过滤智绘姬内部伪装配置目录（`chatu8_config`、`chatu8List`）与 256px 重复缩略图（`thumb_*`），并在全角色相册提供「智绘姬本地图库」虚拟相册。
  */
 import type { AssembledPrompt, DirectorScenePlan, IllustrationVersion, MessageIllustration } from '../../core/illust';
+import { parseLocalUserImageRef } from '../../core/illust';
 import { ctx, type Any } from '../../st/st';
 
 export const CHATU8_LOCAL_ALBUM_FOLDER = '智绘姬本地图库';
@@ -241,6 +242,85 @@ function readChatu8ExtSettings(): Record<string, Any> | null {
   }
 }
 
+interface ServerIndex {
+  cfg: Record<string, Any>;
+  store: unknown;
+  handle?: string;
+  groups: Map<string, Chatu8StoredGroup | undefined>;
+  wanted: Set<string>;
+  checkedAt: number;
+  request?: Promise<Record<string, Chatu8StoredGroup> | undefined>;
+  notify?: () => void;
+}
+let serverIndex: ServerIndex | undefined;
+
+function currentServerIndex(cfg: Record<string, Any>): ServerIndex {
+  const { accountStorage: store, currentUser } = ctx();
+  const handle = currentUser?.handle;
+  if (!serverIndex || serverIndex.cfg !== cfg || serverIndex.store !== store || serverIndex.handle !== handle) {
+    serverIndex = { cfg, store, handle, groups: new Map(), wanted: new Set(), checkedAt: 0 };
+  }
+  return serverIndex;
+}
+
+async function fetchServerGroups(): Promise<Record<string, Chatu8StoredGroup> | undefined> {
+  const res = await fetch('/user/images/chatu8List/图片缓存列表.png', {
+    method: 'GET', headers: ctx().getRequestHeaders(), credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+  });
+  if (res.status === 404) return {};
+  if (!res.ok) {
+    console.warn('[星绘] 智绘姬服务器索引暂不可读，继续使用已有图库。HTTP', res.status);
+    return;
+  }
+  // 上游用图片上传接口保存 UTF-8 JSON，旧文件也可能仍是 Base64。
+  let raw = (await res.text()).trim();
+  if (!raw.startsWith('{')) {
+    const binary = atob(raw.replace(/^data:[^,]*,/i, ''));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    raw = new TextDecoder().decode(bytes);
+  }
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('无效索引');
+  return parsed;
+}
+
+function stillCurrent(index: ServerIndex) {
+  const { extensionSettings, accountStorage, currentUser } = ctx();
+  return serverIndex === index && extensionSettings?.['st-chatu8'] === index.cfg
+    && accountStorage === index.store && currentUser?.handle === index.handle;
+}
+
+// 并发扫描共用下载。只保留最新聊天需要的组，整份索引在请求完成后释放。
+function loadServerIndex(index: ServerIndex) {
+  return index.request ??= fetchServerGroups().catch((error: unknown) => {
+    // JSON 解析错误可能包含提示词，日志仅记错误类别。
+    console.warn('[星绘] 智绘姬服务器索引暂不可读，继续使用已有图库。', error instanceof Error ? error.name : '读取失败');
+    return undefined;
+  }).then(data => {
+    if (!stillCurrent(index)) return;
+    const groups = new Map<string, Chatu8StoredGroup | undefined>();
+    for (const key of index.wanted) {
+      const group = data ? data[key] : index.groups.get(key);
+      groups.set(key, Array.isArray(group?.images) ? group : undefined);
+    }
+    index.groups = groups;
+    index.checkedAt = Date.now();
+    if (data && index.wanted.size) index.notify?.();
+    return data;
+  }).finally(() => { index.request = undefined; });
+}
+
+/** 仅在跨目录扫描时合并所有组，不写入设置。 */
+export async function listChatu8ServerGroups(): Promise<Chatu8StoredGroup[]> {
+  const cfg = readChatu8ExtSettings();
+  if (!cfg) return [];
+  const index = currentServerIndex(cfg);
+  const data = await loadServerIndex(index);
+  if (!stillCurrent(index)) return [];
+  return Object.values({ ...cfg.jiuguanStorage, ...data });
+}
+
 function sniffImageMime(bytes: Uint8Array, formatHint?: string): { mime: string; ext: string } {
   if (
     bytes.length >= 8
@@ -385,6 +465,7 @@ async function loadAllChatu8IdbMetadata(force = false): Promise<Map<string, Reco
 
 export function invalidateChatu8GalleryCache(): void {
   idbLastProbedAt = 0;
+  serverIndex = undefined;
 }
 
 async function resolveIdbBlobUrl(dbName: string, uuid: string, formatHint?: string): Promise<string> {
@@ -486,10 +567,10 @@ function summarizeChatu8PromptCaption(tag: string): string {
 }
 
 function parseTimestamp(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+  if (typeof val === 'number' && val > 0 && Number.isFinite(new Date(val).getTime())) return val;
   if (typeof val === 'string' && val.trim()) {
     const n = Number(val);
-    if (Number.isFinite(n) && n > 0) return n;
+    if (n > 0 && Number.isFinite(new Date(n).getTime())) return n;
     const parsed = Date.parse(val);
     if (!Number.isNaN(parsed)) return parsed;
   }
@@ -576,7 +657,7 @@ function buildChatu8MessageIllustration(opts: {
 
 /**
  * 收集当前聊天各楼层中的智绘姬插图（同步返回已就绪的服务端图与已缓存的 IndexedDB 图；
- * 若发现未解码的 IndexedDB 图，自动在后台异步解码并通过 `onAsyncHydrated` 触发界面刷新）。
+ * 外置索引和 IndexedDB 图片就绪后通知调用方重新扫描当前聊天）。
  */
 export function collectChatu8ChatIllustrations(
   chat: Any[],
@@ -584,6 +665,8 @@ export function collectChatu8ChatIllustrations(
 ): Array<{ floor: number; item: MessageIllustration; isHistory: boolean }> {
   if (!Array.isArray(chat) || chat.length === 0) return [];
   const cfg = readChatu8ExtSettings();
+  const index = cfg ? currentServerIndex(cfg) : null;
+  const wanted = new Set<string>();
   const jgStorage =
     cfg?.jiuguanStorage && typeof cfg.jiuguanStorage === 'object'
       ? (cfg.jiuguanStorage as Record<string, Chatu8StoredGroup>)
@@ -610,19 +693,26 @@ export function collectChatu8ChatIllustrations(
       const hExact = md5Hex(tag);
       const hTrim = tag.trim() === tag ? hExact : md5Hex(tag.trim());
 
-      // 1) 优先匹配酒馆服务端存储 (jiuguanStorage)
-      const serverGroup = jgStorage?.[hExact] ?? jgStorage?.[hTrim];
-      const serverHash = jgStorage?.[hExact] ? hExact : hTrim;
+      // 与上游迁移规则一致，同一个标签优先取外置组，旧设置只补缺组。
+      wanted.add(hExact);
+      wanted.add(hTrim);
+      const serverHash = (index?.groups.get(hExact) ?? jgStorage?.[hExact]) ? hExact : hTrim;
+      const external = index?.groups.get(serverHash);
+      const serverGroup = external ?? jgStorage?.[serverHash];
       if (serverGroup && Array.isArray(serverGroup.images)) {
-        const valid = serverGroup.images
-          .filter((im) => im && !im.isVideo && typeof im.path === 'string' && im.path.trim())
-          .map((im) => ({ meta: im, url: normalizeServerUserImageUrl(im.path!) }))
-          .filter((x) => Boolean(x.url));
+        const valid = serverGroup.images.flatMap((meta, position) => {
+          if (!meta || meta.isVideo || typeof meta.path !== 'string' || !meta.path.trim()) return [];
+          if (!external) {
+            const url = normalizeServerUserImageUrl(meta.path);
+            return url ? [{ meta, position, url }] : [];
+          }
+          const ref = parseLocalUserImageRef(meta.path, window.location.origin);
+          if (!ref || isChatu8InternalFolder(ref.folder) || isChatu8ThumbnailFile(ref.fileName)) return [];
+          return [{ meta, position, url: ref.src }];
+        });
         if (valid.length > 0) {
-          const rawIdx = typeof serverGroup.index === 'number' ? serverGroup.index : valid.length - 1;
-          const activeIdx = Math.min(Math.max(0, rawIdx), valid.length - 1);
-          const active = valid[activeIdx];
-          const others = valid.filter((_, i) => i !== activeIdx);
+          const active = valid.find(x => x.position === serverGroup.index) ?? valid[valid.length - 1];
+          const others = valid.filter(x => x !== active);
           out.push({
             floor,
             isHistory,
@@ -683,6 +773,14 @@ export function collectChatu8ChatIllustrations(
     }
   }
 
+  if (index && wanted.size) {
+    index.wanted = wanted;
+    index.notify = onAsyncHydrated;
+    // 只在读取画廊时复核。上游连续生图会合并 15 秒内的索引上传。
+    if (Date.now() - index.checkedAt >= 15_000 || [...wanted].some(k => !index.groups.has(k))) {
+      void loadServerIndex(index);
+    }
+  }
   if (pendingBlobs.length > 0) {
     scheduleHydrateIdbBlobs(pendingBlobs, onAsyncHydrated);
   }

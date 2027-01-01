@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applySwipeIllustrationsToMessage, findIllustrationParagraph, resolveSwipeIllustrations, type MessageIllustration, defaultBonusSettings, defaultIllustConfig } from '../../core/illust';
 import { settings } from '../../st/st';
 
-// 走实际宿主事件绑定和目标校验，只截断付费的生成调用。
+// 使用真实事件绑定、目标校验和图片操作。这里没有可渲染的楼层，不加载记录面板。
+vi.mock('../../ui/GenerationRecord', () => ({}));
 const generate = vi.hoisted(() => vi.fn(async () => null));
 const bonus = vi.hoisted(() => vi.fn(async () => null));
 const track = vi.hoisted(() => vi.fn(async () => undefined));

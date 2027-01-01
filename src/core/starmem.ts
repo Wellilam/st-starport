@@ -622,7 +622,7 @@ export function normalizeStarMemConfig(raw: Partial<StarMemConfig> | null | unde
     recallInstruction: typeof raw.recallInstruction === 'string' ? raw.recallInstruction.trim().slice(0, 2000) : '',
     queryInstruction: typeof raw.queryInstruction === 'string' ? raw.queryInstruction.trim().slice(0, 2000) : '',
     sharedInstructionEnabled: raw.sharedInstructionEnabled === true,
-    sharedInstruction: typeof raw.sharedInstruction === 'string' ? raw.sharedInstruction.trim().slice(0, 2000) : '',
+    sharedInstruction: typeof raw.sharedInstruction === 'string' ? raw.sharedInstruction.trim() : '',
     systemTemplates: Object.fromEntries(memoryInstructionKeys.slice(0,4).flatMap(key=>{
       const text = raw.systemTemplates?.[key];
       return typeof text==='string' && text.trim() ? [[key,text.trim().slice(0,MEMORY_TEMPLATE_LIMIT)]] : [];

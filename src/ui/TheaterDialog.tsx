@@ -517,6 +517,8 @@ function TheaterHtmlFrame({
         height: `${height}px`,
         display: 'block',
         border: 0,
+        // 片段文档采用浏览器默认色系。两侧一致时，深色宿主才会透过透明画布。
+        colorScheme: mode === 'fragment' ? 'normal' : undefined,
         background: 'transparent',
       }}
     />

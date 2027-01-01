@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createEmptyStarMemArchive, normalizeStarMemConfig } from '../../core/starmem';
 
+// 宏注册不打开抽屉，也不调用生图与人设生成。避免每次重置注册表都加载整套界面。
+vi.mock('../../shell/drawers', () => ({}));
+vi.mock('../illust/engine', () => ({}));
+vi.mock('../studio/personaWeaver', () => ({}));
+
 const names = ['starmem_static', 'starmem_state', 'starmem_recall', 'starmem_dynamic', 'starmem', 'starmem_clock'];
 type Macro = { handler: () => string; description: string };
 

@@ -7,6 +7,13 @@ const note = '优先记录已确认的约定。';
 const input = [{ role: 'system' as const, content: '原任务规范' }, { role: 'user' as const, content: '本轮资料' }];
 
 describe('星忆共用前置处理偏好', () => {
+  it('长偏好保存和发送时保留末段', () => {
+    const text = '记忆偏好。'.repeat(420) + '末段标记';
+    const cfg = normalizeStarMemConfig({ sharedInstructionEnabled: true, sharedInstruction: text });
+    expect(cfg.sharedInstruction.endsWith('末段标记')).toBe(true);
+    expect(memoryRequestMessages(cfg, '总结', input)[1]!.content).toContain(text);
+  });
+
   it('旧配置与默认值关闭、空白不发送，关闭后保存原文本', () => {
     expect(createDefaultStarMemConfig()).toMatchObject({ sharedInstructionEnabled: false, sharedInstruction: '' });
     const old = normalizeStarMemConfig({ customScribePrompt: '旧叮嘱' });

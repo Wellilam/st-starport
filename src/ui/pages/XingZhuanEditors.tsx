@@ -26,6 +26,7 @@ import {
 } from '../../core/xingzhuan/cardModel';
 import { getFieldRevisions, type FieldHistoryMap } from '../../core/xingzhuan/history';
 import { thumbnailUrl } from '../../tools/cards/cards';
+import { illustTick } from '../../tools/illust/engine';
 import {
   applyActiveHabitatGuide,
   applyCoverFromImageUrl,
@@ -161,7 +162,9 @@ export function MetaModuleEditor({
 
   const coverUrl =
     xzActiveCoverUrl.value || (draft.sourceAvatar ? thumbnailUrl(draft.sourceAvatar) : '');
-  const galleryRefs = useMemo(() => listRecentChatCoverCandidates(), [draft.updatedAt]);
+  const showGallery = !mobile || coverOpen;
+  const galleryRefs = useMemo(() => showGallery ? listRecentChatCoverCandidates() : [],
+    [showGallery, draft.updatedAt, showGallery && illustTick.value]);
 
   const setMetaField = (
     key: 'name' | 'creator' | 'creator_notes' | 'character_version',

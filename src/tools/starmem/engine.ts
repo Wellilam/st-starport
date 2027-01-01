@@ -2057,10 +2057,10 @@ async function dispatchScribeRequest(
   messages: Array<{ role: 'system' | 'user'; content: string }>,
   abort: AbortSignal,
   task: '总结' | '睡眠整理' | 'LLM 召回' | '扩展检索词' | '连接测试' = '总结',
+  cfg = getStarMemConfig(),
   retryWithSafeParams = false,
 ): Promise<string> {
   const chatKey = currentStarMemChatKey();
-  const cfg = getStarMemConfig();
   const request = memoryRequestMessages(cfg, task, messages);
   const result = await requestMemoryModel(channelId, request, abort, task === '总结', retryWithSafeParams);
   if (!abort.aborted && task !== '连接测试' && currentStarMemChatKey() === chatKey) {
@@ -2620,7 +2620,7 @@ async function runStarMemBatchesNow(
           });
           let raw: string;
           try {
-            raw = await dispatchScribeRequest(cfg.channelId, messages, ctrl.signal, '总结', retryWithSafeParams);
+            raw = await dispatchScribeRequest(cfg.channelId, messages, ctrl.signal, '总结', cfg, retryWithSafeParams);
           } catch (err) {
             if (ctrl.signal.aborted) throw err;
             if(splitAt!==undefined && /\b413\b|context[_ ]length|context window|too many (?:input )?tokens|maximum context|上下文.{0,8}(?:超|长)/i.test(String(err))) {

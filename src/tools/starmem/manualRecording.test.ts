@@ -721,6 +721,25 @@ it('断线后重开仍保留待合并版本，确认后再同步，星标不会�
   }
 });
 
+it('总结重试期间修改单项叮嘱，已开始的任务仍只带一次原有共用偏好', async () => {
+  const preference = '仅保留双方已确认的约定';
+  const prompts: string[] = [];
+  setup(5, 1, (start, count, prompt) => {
+    prompts.push(prompt);
+    if (count === 1) {
+      updateStarMemConfig(p => ({ ...p, customScribePrompt: preference }), { flush: true });
+      throw new Error('HTTP 502');
+    }
+    return ok(start);
+  });
+  updateStarMemConfig(p => ({ ...p, sharedInstructionEnabled: true, sharedInstruction: preference, customScribePrompt: '记录天气变化' }), { flush: true });
+  const task = triggerManualStarMemAccountLatest();
+  await vi.runAllTimersAsync();
+  await task;
+  expect(prompts.map(p => p.split(preference).length - 1)).toEqual([1, 1]);
+  expect(prompts[1]).toContain('记录天气变化');
+});
+
 it('手动总结的真实 generateRaw 入口读取独立配置，保留系统规范及输入正文', async () => {
   const { host } = setup(5);
   const raw = vi.spyOn(host, 'generateRaw');

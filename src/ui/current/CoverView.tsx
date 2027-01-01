@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ctx, currentCharacter, toast } from '../../st/st';
-import { listCurrentChatGalleryIllustrations, listServerFolderImages, listServerImageFolders } from '../../tools/illust/engine';
+import { illustTick, listCurrentChatGalleryIllustrations, listServerFolderImages, listServerImageFolders } from '../../tools/illust/engine';
 import { collectCardArchives } from './galleryIndex';
 import { DrawSheet } from './DrawSheet';
 
@@ -18,7 +18,13 @@ export function CoverView({ avatar, name, upload, rotate }: {
   const [gallery, browse] = useState(false);
   const [folders, setFolders] = useState<string[]>([]);
   const [folder, select] = useState('');
-  const [images, setImages] = useState<string[]>([]);
+  const [savedImages, setImages] = useState<string[]>([]);
+  const includeChat = gallery && !folder && currentCharacter()?.avatar === avatar;
+  const images = useMemo(() => {
+    if (!includeChat) return savedImages;
+    const current = listCurrentChatGalleryIllustrations().map(x => x.item.imageUrl).filter(localImage);
+    return [...new Set([...current, ...savedImages])];
+  }, [includeChat, savedImages, includeChat && illustTick.value, includeChat && ctx().chatId]);
   const [preview, pick] = useState('');
   const [loading, load] = useState(false);
   const [busy, wait] = useState(false);
@@ -41,7 +47,6 @@ export function CoverView({ avatar, name, upload, rotate }: {
         if (folder) urls.push(...(await listServerFolderImages(folder)).map(x => x.url));
         else {
           const c = ctx();
-          if (currentCharacter()?.avatar === avatar) urls.push(...listCurrentChatGalleryIllustrations().map(x => x.item.imageUrl));
           const res = await fetch('/api/characters/chats', {
             method: 'POST', headers: c.getRequestHeaders(), signal: ac.signal,
             body: JSON.stringify({ avatar_url: avatar, metadata: true }),

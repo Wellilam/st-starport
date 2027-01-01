@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.12.js",
-  "css": "dist/style-3.8.12.css",
+  "js": "dist/entry-3.8.13.js",
+  "css": "dist/style-3.8.13.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.12",
+  "version": "3.8.13",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "补齐小剧场全局正则与预设正则同组内部顺序保护：即使去思考/清理正则排在同组 HTML 美化卡片正则之前，卡片也会先渲染并进入保活，避免卡片输出在 </thinking> 之前时被误删。"
+  "stn_whats_new": "星忆新增可开关的共用前置提示词，星绘画廊和封面支持智绘姬新版图库，并修复小剧场深色预览白底。"
 }
