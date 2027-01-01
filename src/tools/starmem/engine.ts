@@ -22,7 +22,8 @@ import { MEMORY_NAME } from '../../core/name';
 import {
   DEFAULT_SJC_STORY_CLOCK_PROMPT,
   QUERY_SYSTEM_PROMPT,
-  memoryRequestPrompt,
+  memoryRequestMessages,
+  effectiveMemoryInstruction,
   applyFloorStoryTimesToArchive,
   applyStarMemDreamOutput,
   applyStarMemScribeOutput,
@@ -326,7 +327,14 @@ export function updateStarMemConfig(
   }
   if (opts.flush) void flushSettingsNow();
   else saveSettings();
+  const commonInstructionChanged = effectiveMemoryInstruction(prev) !== effectiveMemoryInstruction(next);
+  if (commonInstructionChanged) {
+    filterEpoch++;
+    semanticInflight?.controller.abort();
+    semanticInflight = null;
+  }
   if (
+    commonInstructionChanged ||
     prev.systemTemplates.queryInstruction !== next.systemTemplates.queryInstruction ||
     prev.systemTemplates.recallInstruction !== next.systemTemplates.recallInstruction ||
     prev.queryInstruction !== next.queryInstruction ||
@@ -2053,9 +2061,7 @@ async function dispatchScribeRequest(
 ): Promise<string> {
   const chatKey = currentStarMemChatKey();
   const cfg = getStarMemConfig();
-  const request = task==='连接测试' ? messages : messages.map(m => m.role !== 'system' ? m : {
-    ...m, content: memoryRequestPrompt(cfg,task,m.content),
-  });
+  const request = memoryRequestMessages(cfg, task, messages);
   const result = await requestMemoryModel(channelId, request, abort, task === '总结', retryWithSafeParams);
   if (!abort.aborted && task !== '连接测试' && currentStarMemChatKey() === chatKey) {
     lastMemoryRequest.value = { chatKey, task, input: estimateTokens(request.map(m => m.content).join('\n')), output: estimateTokens(result) };
@@ -4421,7 +4427,7 @@ function vectorConfigFingerprint(cfg: StarMemConfig): string {
     cfg.vectorQueryRewrite ? 'rw' : 'norw',
     cfg.conditionalRecall ? 'conditional':'always',
     cfg.decisionsRecall ? 'decisions':'chat',
-    computeStarMemVectorHash(JSON.stringify([cfg.queryInstruction,cfg.recallInstruction,cfg.systemTemplates.queryInstruction,cfg.systemTemplates.recallInstruction])),
+    computeStarMemVectorHash(JSON.stringify([cfg.queryInstruction,cfg.recallInstruction,cfg.systemTemplates.queryInstruction,cfg.systemTemplates.recallInstruction,effectiveMemoryInstruction(cfg)])),
     cfg.llmRecallEnabled
       ? `llm:${resolveEffectiveLlmRecallChannelId(cfg)}:${cfg.llmRecallCandidateLimit}`
       : 'nollm',
@@ -4437,7 +4443,7 @@ function useSceneVectorFilter(cfg: StarMemConfig): boolean {
 function semanticFilterFingerprint(cfg = getStarMemConfig(), archive = starMemActiveArchive.value): string {
   const filter = activeFilterFingerprint(cfg);
   if (!archive) return filter;
-  return JSON.stringify([filter, cfg.strictPov, archive.revision, archive.updatedAt, archive.lastRecordedFloor,
+  return JSON.stringify([filter, cfg.strictPov, effectiveMemoryInstruction(cfg), archive.revision, archive.updatedAt, archive.lastRecordedFloor,
     archive.stage.present, ctx().name1, currentCardDisplayName()]);
 }
 
