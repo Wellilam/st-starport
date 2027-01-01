@@ -1,7 +1,7 @@
 import { syncShopStyle } from './shopLive';
 import { PAPER_MEDIA } from '../core/paperViewport';
 import { batch, effect, untracked } from '@preact/signals';
-import { currentStTheme, lookShown, themeTick, stThemeHasCss } from './look';
+import { currentStTheme, lookShown, themeTick } from './look';
 import { appliedCardTheme } from './cardLook';
 import { ctx, settings } from '../st/st';
 import { shellOn } from '../shell/Shell';
@@ -57,7 +57,7 @@ export function installStorePolicy() {
       const root = document.documentElement;
       const selected = document.querySelector<HTMLSelectElement>('#themes')?.selectedOptions[0];
       const native = selected?.dataset.themeSource === 'builtin' && (selected.dataset.themeName || selected.value) === name;
-      const external = !!card || (!native && (selected?.dataset.themeSource === 'user' || stThemeHasCss()));
+      const external = !builtin;
       const media = enabled && typeof matchMedia === 'function' ? matchMedia(PAPER_MEDIA) : null;
       const sync = () => batch(() => {
         const prev = paperProfile.peek();

@@ -209,7 +209,7 @@ import { MoreMenu } from '../Menu';
 import { applyStoredLookProfile, allLookProfiles, deleteLookProfile, importLookProfileJson, lookProfilesTick, saveCurrentAsLookProfile } from '../../tools/lookProfiles';
 import { serializeLookProfile, type LookProfile } from '../../core/lookProfile';
 import {
-  currentStTheme, loadThemes, LOOKS, paperLooks, builtInLooks, lookId, lookOn, READ_WIDTHS, readWidth, setReadWidth, setStChatWidth, stChatWidth, stThemes, themeHasCss, themesLoading,
+  currentStTheme, loadThemes, LOOKS, paperLooks, builtInLooks, lookId, lookOn, READ_WIDTHS, readWidth, setLook, setReadWidth, setStChatWidth, stChatWidth, stThemes, themeHasCss, themesLoading,
   useBuiltInLook, useStTheme, type StTheme,
 } from '../../look/look';
 
@@ -1886,6 +1886,11 @@ function LooksPage() {
   };
 
   const canOpenCurrent = !builtIn && !!cur && themeByName.has(cur);
+  const externalSub = !cur
+    ? '酒馆默认主题'
+    : themeByName.has(cur)
+      ? (themeByName.get(cur)?.source === 'builtin' ? '酒馆原生主题' : '第三方界面主题')
+      : '外部 / 脚本美化';
   const journal = paperLayout.value;
   const profilesButton = (
     <button type="button" class={journal ? 'stm-paper-profiles' : 'stn-btn stn-btn-small'} onClick={() => setProfilesOpen(true)}>
@@ -1932,7 +1937,7 @@ function LooksPage() {
         <div class="stm-look-hero-main">
           <div class="stm-look-hero-name">{journal && cur ? cur.split('·')[0].trim() : builtIn ? curLook.label : (cur || '酒馆默认')}</div>
           <div class="stm-look-hero-sub">
-            <span>{journal && cur ? (cur.split('·')[1]?.trim() || '手账主题') : builtIn ? LOOK_NAME : '第三方界面主题'}</span>
+            <span>{journal && cur ? (cur.split('·')[1]?.trim() || '手账主题') : builtIn ? LOOK_NAME : externalSub}</span>
             {journal && canOpenCurrent && <button type="button" class="stm-paper-info" aria-label={`查看「${cur}」主题详情`} onClick={() => openThemePick(cur)}>详情 ›</button>}
           </div>
         </div>
@@ -1970,6 +1975,19 @@ function LooksPage() {
             <button type="button" class="stn-btn stn-btn-small" data-stn-action="secondary"
               onClick={() => { requestedMigration.value = currentMigration(); }}>查看升级提示</button>
           </div>}
+          {!paperPalette.value && (
+            <CheckRow
+              label={LOOK_NAME}
+              detail={lookOn.value
+                ? '关闭后保留三栏，跟随酒馆当前主题或外部脚本配色'
+                : '已关闭，三栏与面板自动跟随当前主题配色'}
+              checked={lookOn.value}
+              onChange={(on) => {
+                if (on) void useBuiltInLook(lookId.value);
+                else setLook(false);
+              }}
+            />
+          )}
           <BuiltInLooksPicker />
           <InkGallery paper={paperReading.value} library/>
           {paperPalette.value && <CheckRow label="流畅模式"
@@ -2208,9 +2226,9 @@ function LooksPage() {
               items={['消息外观', '正文阅读', '楼层信息'].map(title => ({ id: title, title }))} />
           </div>
           {layoutTab === '消息外观' && <>
-            <Section title="第三方主题兼容" hint="主题自带的头像版式和思考计时可独立启用。其余主题沿用下方暂停设置。">
-              <CheckRow label="暂停头像款式" detail={pauseAvatars.value?'当前已暂停':'对未提供头像版式的第三方主题生效'} checked={settings().pauseExternalAvatar??true} onChange={v=>{settings().pauseExternalAvatar=v;policyTick.value++;saveSettings()}}/>
-              <CheckRow label="暂停思维链美化" detail={pauseThoughts.value?'当前已暂停':'不影响思考内容与折叠偏好'} checked={settings().pauseExternalThought??true} onChange={v=>{settings().pauseExternalThought=v;policyTick.value++;saveSettings()}}/>
+            <Section title="第三方主题兼容" hint="非内置美化下默认暂停并封存下方两项，完整跟随当前主题；主题自带版式不受影响，切回内置美化自动恢复。">
+              <CheckRow label="暂停头像款式" detail={pauseAvatars.value?'当前已暂停（跟随当前主题）':'非内置美化下默认暂停，主题自带版式不受影响'} checked={settings().pauseExternalAvatar??true} onChange={v=>{settings().pauseExternalAvatar=v;policyTick.value++;saveSettings()}}/>
+              <CheckRow label="暂停思维链美化" detail={pauseThoughts.value?'当前已暂停（跟随当前主题）':'非内置美化下默认暂停，不影响思考内容与折叠'} checked={settings().pauseExternalThought??true} onChange={v=>{settings().pauseExternalThought=v;policyTick.value++;saveSettings()}}/>
             </Section>
             {paperProfile.value.headers && compact.value && <label class="stn-frow">
               <span class="stn-frow-k">聊天顶栏排版</span>
@@ -2220,7 +2238,55 @@ function LooksPage() {
               </select>
             </label>}
             <div data-stn-part="segments" class="stm-rsp-scope-seg">{['头像选择和设置','思维链'].map(v=><button type="button" key={v} class={appearance===v?'on':''} aria-pressed={appearance===v} onClick={()=>setAppearance(v)}>{v}</button>)}</div>
-            {appearance==='头像选择和设置'?<BigAvatarStudioCard/>:<ThoughtPicker/>}
+            {appearance==='头像选择和设置' ? (
+              pauseAvatars.value ? (
+                <Section title="头像选择和设置">
+                  <Empty>
+                    <p>当前未启用「{LOOK_NAME}」，星港头像款式已暂停并封存，完全跟随当前主题。原有设置已保留，切回内置美化自动恢复。</p>
+                    <div class="stn-empty-actions">
+                      <button
+                        type="button"
+                        data-stn-action="secondary"
+                        class="stn-btn stn-btn-small"
+                        onClick={() => {
+                          settings().pauseExternalAvatar = false;
+                          policyTick.value++;
+                          saveSettings();
+                        }}
+                      >
+                        单独启用头像款式
+                      </button>
+                    </div>
+                  </Empty>
+                </Section>
+              ) : (
+                <BigAvatarStudioCard/>
+              )
+            ) : (
+              pauseThoughts.value ? (
+                <Section title="思维链样式">
+                  <Empty>
+                    <p>当前未启用「{LOOK_NAME}」，星港思维链美化已暂停并封存，完全跟随当前主题。原有设置已保留，切回内置美化自动恢复。</p>
+                    <div class="stn-empty-actions">
+                      <button
+                        type="button"
+                        data-stn-action="secondary"
+                        class="stn-btn stn-btn-small"
+                        onClick={() => {
+                          settings().pauseExternalThought = false;
+                          policyTick.value++;
+                          saveSettings();
+                        }}
+                      >
+                        单独启用思维链
+                      </button>
+                    </div>
+                  </Empty>
+                </Section>
+              ) : (
+                <ThoughtPicker/>
+              )
+            )}
           </>}
           {layoutTab === '正文阅读' && <Section title="正文排版与纯享阅读" actions={
             <button type="button" class="stn-btn stn-btn-small" onClick={openFloorCatalog}>
