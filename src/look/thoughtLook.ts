@@ -195,6 +195,7 @@ export function installThoughtLook(): void {
       watch.disconnect();
       nativeHeads.forEach((head) => head.remove());
       nativeHeads.clear();
+      chat.querySelectorAll('.mes_reasoning_header > .stn-thought-head').forEach((el) => el.remove());
       chat.querySelectorAll('[data-stm-fold]').forEach(el=>{el.removeAttribute('data-stm-fold');el.removeAttribute('data-busy')});
     }
   };

@@ -447,6 +447,7 @@ export function watchSurface(): void {
     const next = inlineSurfaceKey(root.style);
     if (next === colors) return;
     colors = next;
+    themeTick.value++;
     queueSurfaceRefresh();
   }).observe(root, { attributes: true, attributeFilter: ['style'] });
   solidSurface();
@@ -456,6 +457,7 @@ export function setLook(on: boolean): void {
   settings().look = on;
   saveSettings();
   applyLook();
+  themeTick.value++;
 }
 
 export function activePaletteKey(): string {

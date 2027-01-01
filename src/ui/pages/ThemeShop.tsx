@@ -1,5 +1,6 @@
 import {paperProfile, paperLayout} from '../../look/paperLayout';
-import {ActionFeedback} from '../common';
+import {ActionFeedback, CheckRow} from '../common';
+import { LOOK_NAME } from '../copy';
 import { currentMigration } from '../../look/paperUpgrade';
 import { useEffect,useState,useRef,useMemo } from 'preact/hooks';
 import { cachedShop,shopListings,testPapers,previewUrl,getShop,getPackage,type Listing,type Pack } from '../../look/themePackages';
@@ -12,7 +13,7 @@ import {shopSheetDiffers} from '../../look/shopLive';
 import {policyTick} from '../../look/storePolicy';
 import { confirmText,ctx,settings,saveSettings } from '../../st/st';
 import { installShopTheme } from '../../tools/shopInstall';
-import { currentStTheme,loadThemes,stThemes,activateShopTheme,lookShown,lookSuspended,lookOverride } from '../../look/look';
+import { currentStTheme,loadThemes,stThemes,activateShopTheme,lookId,lookOn,lookShown,lookSuspended,lookOverride,setLook,useBuiltInLook } from '../../look/look';
 import './themeShop.css';
 
 const mb=(v:number)=>(v/1e6).toFixed(2)+' MB';
@@ -179,6 +180,21 @@ export function ThemeShop(){
  }
  return <div class="stm-shop">
   <div class="stm-shop-row"><small>展开查看预览，确认后下载</small><button data-stn-intent="refresh" class="stn-btn" disabled={busy||checking} onClick={()=>void refresh(true)}>刷新目录</button></div>
+  {shellOn.value && !paperLayout.value && (
+   <section data-stn-frame="section" class="stm-flat-card">
+    <CheckRow
+     label={LOOK_NAME}
+     detail={lookOn.value
+      ? '关闭后保留三栏外壳，直接沿用酒馆当前主题或外部脚本美化并自动适配配色。'
+      : '已关闭内置美化，当前保留三栏外壳并自动适配外部主题配色。'}
+     checked={lookOn.value}
+     onChange={(on) => {
+      if (on) void useBuiltInLook(lookId.value);
+      else setLook(false);
+     }}
+    />
+   </section>
+  )}
   {notice&&<small role="status">{notice}</small>}
   {!open && (message ? <small role="status">{message}</small> :
     (busy || (checking && !items.length)) && <ActionFeedback tone="loading" text={busy?'正在处理…':'正在加载目录…'} />)}

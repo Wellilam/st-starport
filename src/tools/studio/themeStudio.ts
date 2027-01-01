@@ -106,7 +106,7 @@ import { pauseAvatars } from '../../look/storePolicy';
 function runtimeAvatar(){
   const cfg=avatarForTheme(normalizeBigAvatarConfig(studioBigAvatar.value), paperProfile.value.portrait);
   if (!shellActive.peek()) return {...DEFAULT_BIG_AVATAR, mode:'off' as const, showDate:false, alwaysSmall:false, autoFitExternal:false};
-  if (pauseAvatars.value) return {...cfg,mode:'off' as const,autoFitExternal:false,externalScale:100,focusY:50};
+  if (pauseAvatars.value) return {...cfg,mode:'off' as const,showDate:false,alwaysSmall:false,autoFitExternal:false,externalScale:100,focusY:50};
   return cfg.alwaysSmall || paperProfile.value.portrait ? {...cfg,autoFitExternal:false,externalScale:100} : cfg;
 }
 export const studioBigAvatar = signal<BigAvatarConfig>({ ...DEFAULT_BIG_AVATAR });
