@@ -7,6 +7,8 @@
  * 3. 解包时在剥离 `<context>` 前自动闭合未闭合的 `<thinking>/<think>/<thought>` 标签，彻底杜绝跨字段贪婪正则误删 JSON。
  */
 
+import { ChatRequestError } from './chatCompletionParams';
+
 export interface DirectorToolFieldSpec {
   /** 参数字段键名（仅字母、数字、下划线、连字符） */
   name: string;
@@ -763,17 +765,28 @@ export function isDirectorContextLimit(message: string): boolean {
 /**
  * 识别因上游网关/模型不兼容 `tools`、强制 `tool_choice`、`assistant` 预填或 `reasoning_content` 导致的请求报错，供导演调用层自动降级重试。
  */
-export function isToolTransportUpstreamErrorMessage(rawMessage: string, directorMaxTokens?: number): boolean {
-  if (directorMaxTokens && rejectedDirectorParameter(rawMessage)) return false;
-  if (isDirectorContextLimit(rawMessage)) return false;
-  const msg = String(rawMessage ?? '');
-  if (!msg) return false;
-  if (/api[\s_-]?key|unauthorized|authentication|insufficient|quota|余额|欠费|密钥无效|未授权|HTTP (?:401|402|403|429)\b/i.test(msg)) {
-    return false;
-  }
-  return /required tool call|tool_choice|tool_calls|tool call|tool use|function[_\s-]?call|tools?\b.*not support|unsupported.*tools?|thinking may not be enabled|reasoning_content|reasoning_effort|assistant message|prefill|思维链|思考模式|HTTP (?:400|422|500|502)\b|upstream_error/i.test(
-    msg,
-  );
+export function directorTransportRejection(msg: string, directorMaxTokens?: number): 'tool' | 'tail' | undefined {
+  if (!msg || isDirectorContextLimit(msg) || (directorMaxTokens && rejectedDirectorParameter(msg))) return;
+  if (/api[\s_-]?key|unauthori[sz]ed|authentication|\bforbidden\b|invalid[_ -]token|insufficient|quota|rate[_ -]limit|billing|余额|欠费|密钥无效|未授权|HTTP\s*(?:401|402|403|408|413|429)\b/i.test(msg)) return;
+  if (/content[_ -]?(?:filter|policy|moderation)|safety|blocked|cancell?ed|aborted|too long|token limit|context[_ -]length|max[_ -](?:completion[_ -])?tokens|内容(?:过滤|安全|审核)|取消|超长/i.test(msg)) return;
+
+  // 只认明确被拒的字段或协议约束。状态码、模型名或返回中提到了工具都不足以重发。
+  const field = new ChatRequestError(msg).rejectedField();
+  if (field === 'tools' || field === 'tool_choice' || field === 'tool_calls' || field === 'function_call') return 'tool';
+  if (field === 'reasoning_content' || field === 'prefill') return 'tail';
+  const text = msg.toLowerCase().replace(/["'\\]/g, '').replace(/[_-]/g, ' ');
+  if (/\b(?:did not return (?:a )?required tool call|tool choice forces tool use)\b/.test(text)) return 'tool';
+  if (/(?:unsupported|doesnt support|not support|不支持)\s*(?:the )?(?:tools\b|tool (?:choice|calls?|use|calling)\b|function call(?:ing)?\b|工具调用)/.test(text) ||
+      /\b(?:tools|tool choice|tool calls?|tool use|tool calling|function call(?:ing)?)\s+(?:(?:is|are) )?(?:not (?:supported|permitted|allowed)|unsupported|incompatible)\b/.test(text)) return 'tool';
+  if (/(?:missing|required|unsupported|doesnt support|not support|不支持)\s*(?:assistant )?(?:pre ?fill|reasoning content)/.test(text) ||
+      /(?:pre ?fill(?:ing)?|reasoning content|assistant (?:role|messages?)) (?:field )?(?:(?:is|are) )?(?:not (?:supported|allowed|permitted)|unsupported|missing|required|must be passed)/.test(text) ||
+      /(?:last|final) message (?:must|should) (?:be (?:a )?user|have (?:the )?role user|not be (?:an )?assistant)|must (?:end|finish) with (?:a )?user (?:turn|message)/.test(text)) return 'tail';
+}
+
+export function isToolTransportUpstreamErrorMessage(msg: string, directorMaxTokens?: number, active?: DirectorTransportConfig): boolean {
+  const reason = directorTransportRejection(msg, directorMaxTokens);
+  return reason === 'tool' ? !active || active.toolCall.enabled :
+    reason === 'tail' && (!active || active.tailMessages.enabled || active.toolCall.enabled && active.toolCall.contextMode === 'tool_desc');
 }
 
 export function buildDirectorTransportRequest(

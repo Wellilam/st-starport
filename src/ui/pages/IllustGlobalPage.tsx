@@ -405,7 +405,7 @@ export function IllustGlobalPage() {
   const [promptModTab, setPromptModTab] = useState<'naiSpec' | 'naiThinking' | 'jailbreak' | 'toolTransport'>('naiSpec');
   const dp = getDirectorPresets();
   const transport = getDirectorTransport();
-  const toolTransportActive = Boolean(transport.toolCall.enabled || transport.tailMessages.enabled);
+  const toolTransportActive = transport.toolCall.enabled;
   const directorModes = listDirectorModeOptions(dp);
   const directorThinkings = listDirectorThinkingOptions(dp);
   const activeDirectorOpt = directorModes.find((m) => m.id === dp.activeModeId) ?? directorModes[0];
@@ -3551,13 +3551,12 @@ export function IllustGlobalPage() {
                     updateDirectorTransport((prev) => ({
                       ...prev,
                       toolCall: { ...prev.toolCall, enabled: nextOn },
-                      tailMessages: { ...prev.tailMessages, enabled: nextOn },
                     }));
                     if (nextOn) setPromptModTab('toolTransport');
                   }}
-                  title="通过伪造函数调用 (ToolCall) + 末尾多角色预填 (Tail) 将分镜输出装进工具参数返回，绕过中转站正文 Content 审查"
+                  title="请求模型通过工具返回分镜。尾消息可单独设置。"
                 >
-                  <i class="fa-solid fa-wrench" /> ToolCall 破限
+                  <i class="fa-solid fa-wrench" /> ToolCall
                 </button>
                 {bbi.found && (
                   <button data-stn-intent="import"
@@ -3613,7 +3612,7 @@ export function IllustGlobalPage() {
                   </button>
                   <button type="button" role="tab" aria-label="ToolCall 破限" aria-selected={promptModTab === 'toolTransport'} class={promptModTab === 'toolTransport' ? 'active' : ''} onClick={() => setPromptModTab('toolTransport')}>
                     <span>ToolCall 破限</span>
-                    {toolTransportActive && <em class="stm-mode-dot" title="ToolCall / 末尾多角色破限已启用" />}
+                    {toolTransportActive && <em class="stm-mode-dot" title="ToolCall 已开启" />}
                   </button>
                 </div>
 
@@ -4018,7 +4017,7 @@ export function IllustGlobalPage() {
                               type="button"
                               class="stn-btn stn-btn-small stn-btn-quiet"
                               onClick={async () => {
-                                resetDirectorTransportToDefault(toolTransportActive);
+                                resetDirectorTransportToDefault(toolTransportActive || transport.tailMessages.enabled);
                                 if (!await saveTransportSettings()) return;
                                 toast('info', '已恢复为星港默认「重度强破档」');
                               }}

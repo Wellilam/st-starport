@@ -603,6 +603,27 @@ describe('charRoster — card-shared face-lock library, cover direct lock, on-de
     expect(resolveSceneCharacters({ cast: 'char', roster: [converted], charName: '艾琳' })).toHaveLength(1);
   });
 
+  it('honors explicit names and aliases without borrowing a bystander, but keeps pronoun fallback', () => {
+    const roster = [makeEntry('Cora', {aliases:['Cor'], fields:{sex:'1boy',hair:'orange hair'},refImage:'portrait'})];
+    const scene = {cast:'char' as const, charName:'Iris', roster, paragraphText:'她抬头。'};
+    expect(resolveSceneCharacters(scene)[0].entry.name).toBe('Cora');
+    expect(resolveSceneCharacters({...scene, presentCharacters:[{name:'Cor',dynamicTags:''}]})[0].entry.name).toBe('Cora');
+    expect(resolveSceneCharacters({cast:'user',userName:'Cora',roster,
+      presentCharacters:[{name:'玩家',dynamicTags:''}]})[0].entry.name).toBe('Cora');
+    const plan = {cast:scene.cast, anchorText:'Cora 离开之后',captionZh:'港口', sceneTags:'sea',
+      interactionTags:'', charDynamicTags:'smile', userDynamicTags:'',presentCharacters:[{name:'Iris',dynamicTags:'smile'}]};
+    expect(resolveSceneCharacters({...scene,...plan})).toEqual([]);
+    const out = validateAndAssemblePrompts({plan, roster, charName:'Cora', backend:'novelai',
+      charAnchor:{name:'Cora',subjectTag:'1girl',tags:'orange hair',updatedAt:'now'}});
+    expect(out.characterPrompts[0].prompt).toContain('smile');
+    expect(out.characterPrompts[0].prompt).not.toContain('orange hair');
+    expect(out.characterPrompts[0].prompt).not.toContain('1boy');
+    expect(out.refImages ?? []).toEqual([]);
+    const gpt = validateAndAssemblePrompts({plan, roster, charName:'Cora', backend:'openai',oaiModel:'gpt-image-1'});
+    expect(gpt.basePrompt).toContain('Iris');
+    expect(gpt.basePrompt).not.toContain('Cora');
+  });
+
   it('prevents gender flips, long-to-short hair drift, background NPC hijacking, and style preset source mixing (v2.9.3)', () => {
     // 1. 修复 "female"/"woman" 被误匹配到 "male"/"man" 导致女变男，以及“男，对女主偏执”被误判成女的问题
     expect(parseAppearanceExtractResponse('{"subjectTag":"female","tags":"long black hair","outfitTags":"white dress"}').subjectTag).toBe('1girl');

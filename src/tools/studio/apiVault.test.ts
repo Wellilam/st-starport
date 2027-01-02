@@ -620,6 +620,191 @@ describe('director preset tool transport boundaries', () => {
     for (const m of messages) expect(text.split(m.content)).toHaveLength(2);
   };
 
+  it('划线缺项、旧 ID、去重隐藏、未加载和已删除连接都不投给其他渠道', async () => {
+    const engine = await import('../illust/engine');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const host = dependency.context;
+    host.generateRaw = vi.fn();
+    host.chat = [{mes:'合成选文'}];
+    const chosen = engine.upsertDirectorChannel({ name:'选定', url:'https://chosen.invalid', model:'scene', key:'' });
+    const draft = { messageId:0, selectedText:'合成选文' };
+    expect(engine.resolveSubApiEndpoint('illust-custom')).toBeTruthy();
+    for (const selectionChannelId of ['illust-custom','vault:loading','vault:embed','acu:old']) {
+      engine.updateIllustConfig({selectionChannelId});
+      expect(engine.getIllustConfig().selectionChannelId).toBe(selectionChannelId);
+      await expect(engine.generateSelectionPlanDrafts(draft)).rejects.toThrow('重新选择连接');
+    }
+    engine.upsertDirectorChannel({name:'共享',url:current['api-url'],model:current.model,key:'',vaultRef:'vault:main'}, false);
+    expect(engine.resolveSubApiEndpoint('vault:main')).toBeTruthy();
+    expect(() => engine.selectionDirectorOptions('vault:main')).toThrow('重新选择连接');
+    engine.updateIllustConfig({selectionChannelId:chosen.id});
+    engine.deleteDirectorChannel(chosen.id);
+    await expect(engine.generateSelectionPlanDrafts({...draft, instruction:'改词', passages:[
+      {text:'一段'}, {text:'二段'},
+    ]})).rejects.toThrow('重新选择连接');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.generateRaw).not.toHaveBeenCalled();
+  }, 15000);
+
+  it('已选连接在兼容重试前失效时停止，不再发送选文', async () => {
+    const engine = await import('../illust/engine');
+    const chosen = engine.upsertDirectorChannel({ name:'选定', url:'https://chosen.invalid', model:'scene', key:'', stream:false });
+    engine.updateIllustConfig({directorTransport:transport});
+    dependency.context.getRequestHeaders = () => ({});
+    const fetch = vi.fn(async () => {
+      engine.deleteDirectorChannel(chosen.id);
+      return new Response('Unsupported tools', {status:400});
+    });
+    vi.stubGlobal('fetch', fetch);
+    await expect(engine.callDirectorModel('分镜', '选文', undefined, engine.selectionDirectorOptions(chosen.id)))
+      .rejects.toThrow('重新选择连接');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('代理准备回落直连时若连接凭据已换，不能带旧凭据再发选文', async () => {
+    const engine = await import('../illust/engine');
+    const chosen = engine.upsertDirectorChannel({ name:'选定', url:'https://chosen.invalid', model:'scene', key:'old', stream:false });
+    dependency.context.getRequestHeaders = () => ({});
+    const fetch = vi.fn(async () => {
+      engine.upsertDirectorChannel({...chosen, key:'changed'});
+      return new Response('missing', {status:404});
+    });
+    vi.stubGlobal('fetch', fetch);
+    await expect(engine.callDirectorModel('分镜', '选文', undefined, engine.selectionDirectorOptions(chosen.id)))
+      .rejects.toThrow('重新选择连接');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('错误中仅提到推理参数，不得触发兼容重发', async () => {
+    const { requestChatViaStProxy } = await import('./apiVault');
+    dependency.context.getRequestHeaders = () => ({});
+    const fetch = vi.fn(async () => new Response('invalid API key; request includes reasoning_effort', {status:400}));
+    vi.stubGlobal('fetch', fetch);
+    await expect(requestChatViaStProxy({messages,rawUrl:'https://side.invalid',apiKey:'',model:'scene',reasoningEffort:'high'}))
+      .rejects.toThrow('invalid API key');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('同一预览的渠道被改绑到另一地址时必须重选', async () => {
+    const engine = await import('../illust/engine');
+    const chosen = engine.upsertDirectorChannel({ name:'选定', url:'https://first.invalid', model:'scene', key:'' });
+    const selection = engine.selectionDirectorOptions(chosen.id);
+    engine.upsertDirectorChannel({...chosen, url:'https://other.invalid'});
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await expect(engine.callDirectorModel('分镜', '选文', undefined, selection)).rejects.toThrow('重新选择连接');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['st-main', 'auto-sub'])('主连接变化时停止长度与思考重试，新任务可以使用新连接 %s', async choice => {
+    const engine = await import('../illust/engine');
+    const host = dependency.context;
+    host.extensionSettings.connectionManager.profiles = [];
+    host.chatCompletionSettings.openai_model = 'gpt-4o';
+    const calls: number[] = [];
+    host.generateRaw = vi.fn(async ({ responseLength }) => {
+      calls.push(responseLength);
+      if (calls.length === 1) {
+        host.chatCompletionSettings.custom_url = 'https://other.invalid';
+        throw new Error('max_tokens out of range');
+      }
+      if (calls.length === 2) {
+        host.chatCompletionSettings.custom_model = 'changed';
+        return '<thinking>partial';
+      }
+      if (calls.length === 3) throw new Error('max_tokens out of range');
+      return 'finished';
+    });
+    const call = (options: ReturnType<typeof engine.selectionDirectorOptions>) =>
+      engine.callDirectorModel('分镜', '选文', undefined, {...options, requireCompletePlan:true});
+    await expect(call(engine.selectionDirectorOptions(choice))).rejects.toThrow('重新选择连接');
+    const second = engine.selectionDirectorOptions(choice);
+    await expect(call(second)).resolves.toContain('<thinking>');
+    await expect(call(second)).rejects.toThrow('重新选择连接');
+    await expect(call(engine.selectionDirectorOptions(choice))).resolves.toBe('finished');
+    expect(calls).toEqual([8192,8192,8192,4096]);
+  });
+
+  it.each([{tools:[{type:'function',function:{name:'custom'}}]}, {tool_choice:'required'}])(
+    '附加请求体明确覆盖工具协议时，不改写或原样重发 %j', async customBody => {
+      const engine = await import('../illust/engine');
+      const chosen = engine.upsertDirectorChannel({name:'选定',url:'https://side.invalid',model:'scene',key:'',
+        stream:false,customBody:JSON.stringify(customBody)});
+      engine.updateIllustConfig({directorTransport:transport});
+      dependency.context.getRequestHeaders = () => ({});
+      const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+        expect(JSON.parse(JSON.parse(String(init.body)).custom_include_body)).toMatchObject(customBody);
+        return new Response('Unsupported tools', {status:400});
+      });
+      vi.stubGlobal('fetch', fetch);
+      await expect(engine.callDirectorModel('分镜', '选文', undefined, engine.selectionDirectorOptions(chosen.id)))
+        .rejects.toThrow('Unsupported tools');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+  it.each(['json', 'stream', 'stream-json', 'text'])('仅解包真实工具参数后报告工具返回 %s', async mode => {
+    const { requestChatViaStProxy } = await import('./apiVault');
+    const onToolResult = vi.fn();
+    const message = mode === 'text' ? {content:'ordinary tool_calls'} :
+      {tool_calls:[{function:{arguments:JSON.stringify({data_json:'{"scenes":[]}'})}}]};
+    const body = JSON.stringify({choices:[{message}]});
+    dependency.context.getRequestHeaders = () => ({});
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(mode === 'stream' ? 'data: ' + body + '\n\n' : body)));
+    const result = await requestChatViaStProxy({messages, rawUrl:'https://side.invalid', model:'test', apiKey:'',
+      toolCallConfig:transport.toolCall, stream:mode.startsWith('stream'), onToolResult});
+    expect(result).toContain(mode === 'text' ? 'ordinary' : 'scenes');
+    expect(onToolResult).toHaveBeenCalledTimes(mode === 'text' ? 0 : 1);
+  });
+
+  it.each(['none', 'current-preset'] as const)('星撰共用传输不因普通 400 重发 %s', async presetMode => {
+    const { upsertDirectorChannel } = await import('../illust/engine');
+    const { dispatchWriterSubApiChat, updateXingZhuanPrefs, applyWriterTransportPreset } = await import('../xingzhuan/engine');
+    const channel = upsertDirectorChannel({name:'写卡',url:'https://side.invalid',key:'',model:'scene',stream:true});
+    updateXingZhuanPrefs({channelId:channel.id, presetMode});
+    applyWriterTransportPreset('heavy', true);
+    dependency.context.getRequestHeaders = () => ({});
+    const fetch = vi.fn(async () => new Response('upstream_error: unrecognized model', {status:400}));
+    vi.stubGlobal('fetch', fetch);
+    await expect(dispatchWriterSubApiChat(messages, new AbortController().signal)).rejects.toThrow('unrecognized model');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  it('副 API 只对明确工具错误降级，第二次遇到普通错误立即停下', async () => {
+    const engine = await import('../illust/engine');
+    const chosen = engine.upsertDirectorChannel({ name:'选定', url:'https://chosen.invalid', model:'scene', key:'', stream:false });
+    engine.updateIllustConfig({directorTransport:{...transport, toolCall:{...transport.toolCall, choiceMode:'required'}}});
+    dependency.context.getRequestHeaders = () => ({});
+    const choices: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      choices.push(JSON.parse(String(init.body)).tool_choice);
+      return new Response(choices.length === 1 ? 'Unsupported tools' : 'unrecognized model', {status:400});
+    }));
+    await expect(engine.callDirectorModel('分镜', '选文', undefined, engine.selectionDirectorOptions(chosen.id)))
+      .rejects.toThrow('unrecognized model');
+    expect(choices).toEqual(['required','auto']);
+    expect(engine.getDirectorTransport().toolCall.choiceMode).toBe('required');
+  });
+
+  it.each(['director','writer'])('流式已经输出过的请求不因后续错误重放 %s', async caller => {
+    const engine = await import('../illust/engine');
+    const chosen = engine.upsertDirectorChannel({ name:'选定', url:'https://chosen.invalid', model:'scene', key:'', stream:true });
+    engine.updateIllustConfig({directorTransport:transport});
+    dependency.context.getRequestHeaders = () => ({});
+    const fetch = vi.fn(async () => new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"error":{"message":"Unsupported tools"}}\n'));
+    vi.stubGlobal('fetch', fetch);
+    if (caller === 'director') {
+      await expect(engine.callDirectorModel('分镜', '选文', undefined, engine.selectionDirectorOptions(chosen.id)))
+        .rejects.toThrow('Unsupported tools');
+    } else {
+      const writer = await import('../xingzhuan/engine');
+      writer.updateXingZhuanPrefs({channelId:chosen.id, presetMode:'none'});
+      writer.applyWriterTransportPreset('heavy', true);
+      await expect(writer.dispatchWriterSubApiChat(messages, new AbortController().signal)).rejects.toThrow('Unsupported tools');
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+  }, 15000);
+
   it.each(['tool_desc', 'preset guide'])('keeps the whole task in generateRaw without tools (%s)', async mode => {
     const { requestChatViaStPreset } = await import('./apiVault');
     const host = dependency.context;

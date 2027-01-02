@@ -5,6 +5,7 @@ import {
   createDefaultDirectorTransport,
   createDirectorTransportPreset,
   detectDirectorTransportPresetTier,
+  directorTransportRejection,
   ensureAssistantReasoningContentForWire,
   extractDirectorJsonValue,
   generateRuntimeToolName,
@@ -316,6 +317,34 @@ describe('directorTransport (ToolCall & Tail Messages sandbox protocol)', () => 
     );
     expect(wiredMsgs[1].reasoning_content).toBe(' ');
   });
+});
+
+it.each([
+  'HTTP 400: unrecognized model', 'HTTP 422: invalid request', 'HTTP 500: upstream_error',
+  'HTTP 502: upstream unavailable', 'HTTP 503: tool call timed out', 'HTTP 400: invalid model id in assistant message',
+  'HTTP 400: reasoning_effort not supported', 'HTTP 422: invalid model for tool_choice',
+  'HTTP 401: unsupported tools', 'HTTP 403: tools not supported', 'HTTP 429: unsupported tools',
+  'insufficient quota: tools unsupported', 'context_length_exceeded: unsupported tools',
+  'HTTP 400: input too long for tool calls', 'HTTP 400: content_filter: unsupported tools',
+  'SAFETY: assistant prefill is not supported', 'cancelled: unsupported tools',
+])('不按工具协议错误重发 %s', message => {
+  expect(isToolTransportUpstreamErrorMessage(message)).toBe(false);
+});
+
+it('工具和尾消息只对各自明确拒绝的协议降级', () => {
+  const tail = createDirectorTransportPreset('heavy', true);
+  tail.toolCall.enabled = false;
+  for (const message of ['Unsupported tools', 'HTTP 422: This model does not support function calling',
+    'HTTP 400: {"error":{"param":"tool_choice","code":"unsupported_parameter"}}',
+    "HTTP 400: 'tools' are not supported", 'HTTP 500: upstream did not return required tool call']) {
+    expect(directorTransportRejection(message)).toBe('tool');
+    expect(isToolTransportUpstreamErrorMessage(message, undefined, tail)).toBe(false);
+  }
+  for (const message of ['assistant prefill is not supported', 'Missing reasoning_content field in the assistant message',
+    'last message must be a user message']) {
+    expect(directorTransportRejection(message)).toBe('tail');
+    expect(isToolTransportUpstreamErrorMessage(message, undefined, tail)).toBe(true);
+  }
 });
 
 it('导演错误只显示脱敏的短文本，保留诊断信息', () => {

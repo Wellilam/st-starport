@@ -118,8 +118,9 @@ function ensureHibernateCss(): void {
   }
   el.textContent = `
 #chat > .mes.stm-mes-hibernate:not(.last_mes):not(.selected):not(:focus-within):not(:has(.extraMesButtons.visible)) {
+  flex-shrink: 0;
   content-visibility: auto;
-  contain-intrinsic-size: auto var(--stm-floor-h, var(--stm-default-floor-h, 260px));
+  contain-intrinsic-height: auto var(--stm-floor-h, var(--stm-default-floor-h, 260px));
 }
 @keyframes stm-catalog-flash {
   0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--stnd-accent, #5b8def) 72%, transparent); }
@@ -207,17 +208,25 @@ function syncOffscreenHibernation(mesNodes: HTMLElement[]): void {
   const { hibernate, awake } = perfEngineOn.value && perfFloorWindowOn.value
     ? partitionChatFloors(mesNodes, 8, isMobileScreen() ? 9 : 12)
     : { hibernate: [], awake: mesNodes };
-  // Read the entire batch before changing any class or style. A write between
-  // offsetHeight reads can force one layout per floor when loading history.
-  const entering = hibernate.filter(m => !m.classList.contains(sleeping));
-  const heights = entering.map(m => m.offsetHeight);
+  // 批量读完再写。宿主已管理可见性的楼层不能把宿主占位当作实高。
+  const entering: [HTMLElement, number][] = [];
+  for (const m of hibernate) {
+    if (m.classList.contains(sleeping)) continue;
+    const style = getComputedStyle(m);
+    if (style.contentVisibility === 'auto' || style.contentVisibility === 'hidden') continue;
+    // 固有尺寸只替代内容盒。保留亚像素，避免数百层累计舍入误差。
+    const height = m.getBoundingClientRect().height;
+    if (!height) continue;
+    const content = height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+      - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
+    entering.push([m, Math.max(0, content)]);
+  }
   for (const m of awake) {
     if (m.classList.contains(sleeping)) releaseFloor(m);
   }
   if (!perfEngineOn.value) return;
-  for (const [i, m] of entering.entries()) {
-    const h = heights[i];
-    if (h >= 44) m.style.setProperty('--stm-floor-h', `${h}px`);
+  for (const [m, h] of entering) {
+    m.style.setProperty('--stm-floor-h', `${h}px`);
     m.classList.add(sleeping);
     for (const img of Array.from(m.querySelectorAll<HTMLImageElement>('img:not([decoding])'))) {
       asyncImages.add(img);

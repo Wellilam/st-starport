@@ -58,6 +58,7 @@ import {
   composeRosterStaticTags,
   composeRosterSubjectTag,
   detectCharacterFormMode,
+  extractBaiBaiRosterEntries,
   formatRosterForDirectorPrompt,
   mergeEffectiveRoster,
   normalizeCharacterFormMode,
@@ -596,7 +597,6 @@ export function normalizeImageCountRange(
 export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): IllustConfig {
   const merged = { ...defaultIllustConfig(), ...(raw ?? {}) };
   merged.directorSource = merged.directorSource === 'custom' ? 'custom' : 'st';
-  if (merged.selectionChannelId?.startsWith('acu:')) merged.selectionChannelId = 'auto-sub';
   delete (merged as IllustConfig & { directorDatabasePreset?: string }).directorDatabasePreset;
   const range = normalizeImageCountRange(merged.minImages, merged.maxImages);
   const numConc = Number(merged.concurrency);
@@ -1531,7 +1531,14 @@ export function validateAndAssemblePrompts(opts: {
   /** 番外纯动物变身等场景赋予出镜角色的默认形态（如 `'full_animal'`），即使副 API 漏标 form 也能自动剥离人类躯体词 */
   defaultActorForm?: CharacterFormMode;
 }): AssembledPrompt {
-  const { charAnchor, userAnchor, style, backend } = opts;
+  const { style, backend } = opts;
+  // 明确点名后，未匹配的演员不能再从单槽回退拿到当前卡或人设的外貌。
+  const named = (opts.plan.presentCharacters ?? []).map(pc => normalizeRosterKeyName(pc.name)).filter(Boolean);
+  const charAnchor = !named.length || named.includes(normalizeRosterKeyName(opts.charName || opts.charAnchor?.name || ''))
+    ? opts.charAnchor : null;
+  const userAnchor = !named.length || named.some(name =>
+    name === normalizeRosterKeyName(opts.userName || opts.userAnchor?.name || '') || ['user', '玩家', '你'].includes(name))
+    ? opts.userAnchor : null;
   const plan = sanitizeDirectorPlanForStoryContext(opts.plan, {
     storyText: opts.storyText,
     paragraphText: opts.paragraphText,
@@ -1729,8 +1736,9 @@ export function validateAndAssemblePrompts(opts: {
       ? matchedUserPc.dynamicTags
       : plan.userDynamicTags;
 
-  const rosterCharHit = charNorm ? effectiveRoster.find((e) => matchesEntryKey(e, charNorm)) : undefined;
-  const rosterUserHit = userNorm ? effectiveRoster.find((e) => matchesEntryKey(e, userNorm)) : undefined;
+  const actorRoster = named.length ? sceneChars.map(sc => sc.entry) : effectiveRoster;
+  const rosterCharHit = charNorm ? actorRoster.find((e) => matchesEntryKey(e, charNorm)) : undefined;
+  const rosterUserHit = userNorm ? actorRoster.find((e) => matchesEntryKey(e, userNorm)) : undefined;
   const explicitExtraHornRequest = Boolean(opts.allowFantasyHorns) || hasInnateHornedTrait(opts.extraPositiveTags ?? '');
   const storyHornCorpus = [
     opts.storyText,
@@ -4612,7 +4620,11 @@ export interface BaiBaiApiChannelOption {
   temperature?: number;
 }
 
+export type BaiBaiProvider = 'original' | 'fushu';
+
 export interface BaiBaiCharCandidate {
+  provider: BaiBaiProvider;
+  scope: 'global' | 'chat';
   name: string;
   subjectTag: '1girl' | '1boy' | '1other';
   tags: string;
@@ -4628,6 +4640,8 @@ export interface BaiBaiNaiEndpointOption {
 
 export interface BaiBaiMigrationBundle {
   found: boolean;
+  hasConfig: boolean;
+  globalRoster: BaiBaiRosterEntry[];
   stylePresets: StylePreset[];
   naiEndpoints: BaiBaiNaiEndpointOption[];
   plans: BaiBaiPlanOption[];
@@ -4673,44 +4687,55 @@ export function toBaiBaiVibeId(rawId: string): string {
   return clean.startsWith('bbv_') ? clean : `bbv_${clean}`;
 }
 
-export function parseBaiBaiCharEntries(rawList: unknown): BaiBaiCharCandidate[] {
-  const arr = Array.isArray(rawList)
-    ? rawList
-    : rawList && typeof rawList === 'object' && Array.isArray((rawList as Record<string, unknown>).entries)
-      ? ((rawList as Record<string, unknown>).entries as unknown[])
-      : [];
-  const out: BaiBaiCharCandidate[] = [];
-  for (const item of arr) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    const name = String(obj.name ?? '').trim();
-    if (!name) continue;
-    const fields = obj.fields && typeof obj.fields === 'object' ? (obj.fields as Record<string, unknown>) : null;
-    if (fields) {
-      const sexRaw = String(fields.sex ?? '').trim();
-      const subjectTag = normalizeSubjectTag(sexRaw || String(obj.raw ?? ''), '1girl');
-      const staticParts = ['fandom', 'hair', 'eyes', 'skin', 'body', 'extra']
-        .map((k) => String(fields[k] ?? '').trim())
-        .filter(Boolean);
-      const rawFallback = String(obj.raw ?? '').trim();
-      const tags = splitCleanTags(staticParts.length ? staticParts.join(', ') : rawFallback)
-        .filter((t) => !COUNT_CONFLICT_TAGS.has(t.toLowerCase()))
-        .join(', ');
-      const outfitTags = splitCleanTags(String(fields.outfit ?? '')).join(', ');
-      if (tags || outfitTags) out.push({ name, subjectTag, tags, outfitTags });
-      continue;
+export interface BaiBaiCharacterSource {
+  provider: BaiBaiProvider;
+  globalCharTags?: unknown;
+  chatCharTags?: unknown;
+  publicCharacters?: unknown;
+}
+
+type BaiBaiRosterEntry = RosterCharacterEntry & Pick<BaiBaiCharCandidate, 'provider' | 'scope'>;
+
+function baiBaiAppearance(entry: RosterCharacterEntry) {
+  const { name, fields } = entry;
+  const parts = [fields.fandom, fields.hair, fields.eyes, fields.skin, fields.body, fields.extra].filter(Boolean);
+  const tags = splitCleanTags(parts.join(', ') || entry.rawTags)
+    .filter(tag => !COUNT_CONFLICT_TAGS.has(tag.toLowerCase())).join(', ');
+  return { name, subjectTag: composeRosterSubjectTag(entry), tags, outfitTags: fields.outfit };
+}
+
+/** 旧版整串解析入口只提取外貌，不能凭一段裸标签推断提供方或允许写入的范围。 */
+export function parseBaiBaiCharEntries(rawList: unknown) {
+  return extractBaiBaiRosterEntries(rawList).map(baiBaiAppearance);
+}
+
+export function baiBaiCharCandidate(entry: BaiBaiRosterEntry): BaiBaiCharCandidate {
+  return { ...baiBaiAppearance(entry), provider: entry.provider, scope: entry.scope };
+}
+
+/** 每个提供方独立重放本档；同范围按传入顺序优先，绝不拼接两套库的分项。 */
+export function readBaiBaiRoster(sources: BaiBaiCharacterSource[], messages?: unknown[], targetFloor?: number) {
+  const chat = new Map<string, BaiBaiRosterEntry>();
+  const global = new Map<string, BaiBaiRosterEntry>();
+  for (const { provider, globalCharTags, chatCharTags, publicCharacters } of sources) {
+    const pub = Array.isArray(publicCharacters) ? publicCharacters : [];
+    const globals = [
+      ...extractBaiBaiRosterEntries(globalCharTags),
+      ...extractBaiBaiRosterEntries(pub.filter(row => row?.scope === 'global')),
+    ];
+    const locked = new Set<string>();
+    for (const entry of globals) {
+      const key = normalizeRosterKeyName(entry.name);
+      locked.add(key);
+      if (!global.has(key)) global.set(key, { ...entry, provider, scope: 'global' });
     }
-    // 兼容 STBaiBaiImage.getCharacters() 公开接口 { name, tag }
-    const pubTag = String(obj.tag ?? '').trim();
-    if (pubTag) {
-      const subjectTag = normalizeSubjectTag(pubTag, '1girl');
-      const tags = splitCleanTags(pubTag)
-        .filter((t) => !COUNT_CONFLICT_TAGS.has(t.toLowerCase()))
-        .join(', ');
-      if (tags) out.push({ name, subjectTag, tags, outfitTags: '' });
+    const deltaKey = provider === 'original' ? 'bbiCharChanges' : 'bbiFushuCharChanges';
+    for (const entry of extractBaiBaiRosterEntries(chatCharTags, messages, targetFloor, deltaKey, locked)) {
+      const key = normalizeRosterKeyName(entry.name);
+      if (!chat.has(key)) chat.set(key, { ...entry, provider, scope: 'chat' });
     }
   }
-  return out;
+  return { chat, global };
 }
 
 /**
@@ -4724,23 +4749,30 @@ export function extractBaiBaiMigrationData(input: {
   globalCharTags?: unknown;
   chatCharTags?: unknown;
   publicCharacters?: unknown;
+  characterSources?: BaiBaiCharacterSource[];
+  chatMessages?: unknown[];
 }): BaiBaiMigrationBundle {
+  const { chat, global } = readBaiBaiRoster(input.characterSources ?? [{ provider: 'original', ...input }], input.chatMessages);
+  const globalRoster = [...global.values()];
+  const charCandidates = [...new Map([...global, ...chat]).values()].map(baiBaiCharCandidate);
   const empty: BaiBaiMigrationBundle = {
-    found: false,
+    found: charCandidates.length > 0,
+    hasConfig: false,
+    globalRoster,
     stylePresets: [],
     naiEndpoints: [],
     plans: [],
     apiChannels: [],
     activePlanId: '',
     illustPatch: {},
-    charCandidates: [],
+    charCandidates,
     vibes: [],
     summary: {
       artistCount: 0,
       planCount: 0,
       endpointCount: 0,
       channelCount: 0,
-      charCount: 0,
+      charCount: charCandidates.length,
       vibeCount: 0,
       activeBackend: 'novelai',
       activePlanName: '',
@@ -5074,17 +5106,10 @@ export function extractBaiBaiMigrationData(input: {
     illustPatch.naiNormalizeVibeStrength = activePlan.normalizeRefStrength;
   }
 
-  // 7) 角色固定外貌库（全局 + 当前聊天 + 运行时公开接口，按名字去重且聊天局部优先）
-  const byName = new Map<string, BaiBaiCharCandidate>();
-  for (const src of [input.globalCharTags, input.publicCharacters, input.chatCharTags]) {
-    for (const c of parseBaiBaiCharEntries(src)) {
-      byName.set(c.name, c);
-    }
-  }
-  const charCandidates = [...byName.values()];
-
   return {
     found: true,
+    hasConfig: true,
+    globalRoster,
     stylePresets,
     naiEndpoints: endpoints,
     plans,
@@ -5254,11 +5279,20 @@ export function composeGptIllustrationPrompt(opts: {
     userName: opts.userName,
   });
 
+  const namedPeople = (plan.presentCharacters ?? []).filter(pc => pc.name.trim());
+  const userNorm = normalizeRosterKeyName(opts.userName || '');
+  const isPlayer = (pc: SceneCharacterAppearance) => {
+    const key = normalizeRosterKeyName(pc.name);
+    return key === userNorm || ['user', '玩家', '你'].includes(key);
+  };
+  const describeUnlocked = (pc: SceneCharacterAppearance) => {
+    const dyn = stripDanbooruMetaNoise(pc.dynamicTags || (isPlayer(pc) ? plan.userDynamicTags : plan.charDynamicTags));
+    return `- ${pc.name}${dyn ? ': ' + dyn : ''}.`;
+  };
   // 1. 置顶硬性五官锁脸表（放在 Scene 之前，让 GPT / image-2 先建立每个出镜人物的精确视觉形象，再去读剧情动作）
   if (plan.cast === 'scenery') {
     sections.push('Subject: Purely atmospheric environment scenery with no people in the frame.');
   } else if (sceneChars.length > 0) {
-    const userNorm = normalizeRosterKeyName(opts.userName || '');
     const hasUserInScene = Boolean(
       userNorm &&
         sceneChars.some(
@@ -5325,17 +5359,19 @@ export function composeGptIllustrationPrompt(opts: {
           : 'Current expression, pose & attire in this frame';
       return `- ${sc.entry.name}${aliasHint}${refBindingNote}: ${faceSpec}.${dynClean ? ` ${dynLabel}: ${dynClean}.` : ''}`;
     });
-    const userMentionedInPresent = Boolean(
-      (plan.presentCharacters ?? []).some((pc) => {
-        const k = normalizeRosterKeyName(pc.name);
-        return (userNorm && (k === userNorm || k.includes(userNorm))) || k === 'user' || k === '玩家' || k === '你';
-      }),
-    );
+    for (const pc of namedPeople) {
+      if (isPlayer(pc)) continue;
+      const key = normalizeRosterKeyName(pc.name);
+      if (!sceneChars.some(({entry}) => [entry.name, ...entry.aliases].some(name => normalizeRosterKeyName(name) === key))) {
+        lockLines.push(describeUnlocked(pc));
+      }
+    }
+    const userMentionedInPresent = namedPeople.some(isPlayer);
     const uDyn = stripDanbooruMetaNoise(plan.userDynamicTags);
     const shouldAppendUnlockedUser =
       !hasUserInScene &&
-      (plan.cast === 'user' ||
-        (plan.cast === 'both' && (sceneChars.length < 2 || Boolean(uDyn) || userMentionedInPresent)));
+      (namedPeople.length ? userMentionedInPresent :
+        plan.cast === 'user' || (plan.cast === 'both' && (sceneChars.length < 2 || Boolean(uDyn))));
 
     // 若为双人同框且玩家确实在场（如只锁了主角没锁 User，或 userDynamicTags / presentCharacters 点名了 User），在同一人物表中补入玩家性别与外貌动作；若已命中 2 位非玩家角色对峙且无 User 线索，则绝不误塞入玩家！
     if (shouldAppendUnlockedUser) {
@@ -5355,6 +5391,8 @@ export function composeGptIllustrationPrompt(opts: {
         ...lockLines,
       ].join('\n'),
     );
+  } else if (namedPeople.length) {
+    sections.push(namedPeople.map(describeUnlocked).join('\n'));
   } else {
     // 无任何已建档外貌时，仍保留当楼动态外貌动作描述
     const fallbackPeople: string[] = [];

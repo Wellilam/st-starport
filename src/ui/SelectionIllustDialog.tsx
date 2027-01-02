@@ -8,6 +8,7 @@ import { TextChannelPicker } from './pages/StudioConnections';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   extractStoryBodyForDirector,
+  directorFloorError,
   listDirectorModeOptions,
   MAX_MULTI_SELECTION_PASSAGES,
   syncPlanSlotsFromPresentCharacters,
@@ -19,6 +20,7 @@ import {
 } from '../core/illust';
 import { APP_NAME, ctx, settings, toast } from '../st/st';
 import { apiLiveTick } from '../tools/studio/apiVault';
+import { missingShared } from '../tools/studio/sharedApi';
 import { readRenderedFloorParagraphList } from '../tools/illust/domStory';
 import {
   activeUserInfo,
@@ -31,6 +33,8 @@ import {
   listSubApiChannelOptions,
   previewAssembledPromptForPlan,
   previewStyleFor,
+  selectionDirectorOptions,
+  type SelectionTransportStatus,
   updateIllustConfig,
 } from '../tools/illust/engine';
 import {
@@ -93,11 +97,13 @@ export function SelectionIllustDialog() {
   const [appliedNote, setAppliedNote] = useState('');
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const [transport, setTransport] = useState<SelectionTransportStatus>();
+  const channelRef = useRef<ReturnType<typeof selectionDirectorOptions>>();
   const abortRef = useRef<AbortController | null>(null);
 
   const channelOptions = st.open ? listSubApiChannelOptions() : [];
   const savedChannelId = cfg.selectionChannelId || 'auto-sub';
-  const activeChannelOpt = channelOptions.find((o) => o.id === savedChannelId) ?? channelOptions[0];
+  const activeChannelOpt = channelOptions.find((o) => o.id === savedChannelId);
   const rosterEntries = useMemo(
     () => (st.open ? getEffectiveChatRosterState({ targetFloor: st.mesId >= 0 ? st.mesId : undefined }).entries : []),
     [st.open, st.mesId, illustTick.value],
@@ -141,7 +147,6 @@ export function SelectionIllustDialog() {
     notes?: Record<string,string>;
     customInstruction?: string;
     keepExistingForRefine?: boolean;
-    overrideChannelId?: string;
     overrideModeId?: string;
   }): Promise<DirectorScenePlan[] | null> => {
     if (!st.open || st.mesId < 0) return null;
@@ -156,13 +161,18 @@ export function SelectionIllustDialog() {
       const note = (opts?.notes ?? shotNotes)[seg.id];
       return note ? '仅第 ' + (i+1) + ' 组的画面要求：' + note : '';
     })].filter(Boolean).join('\n');
-    const channelChoiceId = opts?.overrideChannelId ?? (activeChannelOpt?.id || 'auto-sub');
     const targetModeId = opts?.overrideModeId ?? selectedModeId;
     const primarySeg = activePassages[0];
 
     setLoading(true);
     setErrMsg('');
+    setTransport(undefined);
+    let awaitingReply = false;
     try {
+      if (!activeChannelOpt || (channelRef.current && channelRef.current.channelChoiceId !== savedChannelId)) {
+        throw new Error(missingShared);
+      }
+      channelRef.current ??= selectionDirectorOptions(savedChannelId);
       const plans = await generateSelectionPlanDrafts({
         messageId: st.mesId,
         selectedText: primarySeg?.text || st.selectedText,
@@ -171,7 +181,13 @@ export function SelectionIllustDialog() {
         count: targetCount,
         instruction: promptToUse || undefined,
         existingDrafts: opts?.keepExistingForRefine && drafts.length > 0 ? drafts : undefined,
-        channelChoiceId,
+        selection: channelRef.current,
+        channelChoiceId: savedChannelId,
+        onTransport: status => {
+          if (ac.signal.aborted) return;
+          awaitingReply = !status.response;
+          setTransport(status);
+        },
         directorModeId: targetModeId,
         signal: ac.signal,
       });
@@ -203,15 +219,22 @@ export function SelectionIllustDialog() {
       return syncedPlans;
     } catch (err) {
       if (ac.signal.aborted || (err as { name?: string })?.name === 'AbortError') return null;
-      setErrMsg((err as Error)?.message || String(err));
+      const message = (err as Error)?.message || String(err);
+      const http = message.match(/\bHTTP \d{3}\b/)?.[0];
+      setErrMsg(message.includes('请重新选择连接。') ? '拆词连接已变更或不可用，请重新选择连接。' : awaitingReply
+        ? `拆词请求失败${http ? '（' + http + '）' : ''}，请检查所选连接和模型。`
+        : directorFloorError(message));
       return null;
     } finally {
-      if (abortRef.current === ac) abortRef.current = null;
-      setLoading(false);
+      if (abortRef.current === ac) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    channelRef.current = undefined;
     if (!st.open) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -334,7 +357,7 @@ export function SelectionIllustDialog() {
   const handleConfirmGenerate = async () => {
     if (!drafts.length || loading) return;
     let sourcePlans = drafts;
-    // 若玩家在顶部「输入修改想法…」里填了新要求但忘了先点「副 API 改词」，直接点确认生图时自动先套用改词再出图，杜绝修改要求被静默丢弃！
+    // 有待应用的修改要求时先改词，否则复用已解析的分镜。
     const pendingInstruction = instruction.trim();
     if (pendingInstruction) {
       toast('info', '正在先按你输入的修改想法更新生图词，完成后立即提交生图…', APP_NAME, { timeOut: 2600 });
@@ -381,10 +404,13 @@ export function SelectionIllustDialog() {
     <div data-stn-part="tools" class="stm-sel-illust-toolbar" role="toolbar" aria-label="拆词渠道与张数设置">
       <div class="stm-subapi-bar">
         <span data-stn-part="badge" class={`stm-subapi-badge ${activeChannelOpt?.isSubApi ? 'is-sub' : 'is-main'}`}>
-          {activeChannelOpt?.isSubApi ? '副 API' : '主 API'}
+          {!activeChannelOpt ? '待重选' : activeChannelOpt.isSubApi ? '副 API' : '主 API'}
         </span>
-        <TextChannelPicker options={channelOptions} value={savedChannelId} disabled={loading} onPick={next=>updateIllustConfig({selectionChannelId:next})} />
-        {!activeChannelOpt?.isSubApi && (
+        <TextChannelPicker options={channelOptions} value={savedChannelId} disabled={loading} onPick={next => {
+          channelRef.current = undefined;
+          updateIllustConfig({ selectionChannelId: next });
+        }} />
+        {activeChannelOpt && !activeChannelOpt.isSubApi && (
           <button
             type="button"
             class="stm-subapi-cfg-btn"
@@ -609,7 +635,7 @@ export function SelectionIllustDialog() {
   const refinement = (<>
           <div data-stn-frame="card" class="stm-para-ai-box">
             <div class="stm-para-ai-head">
-              <span><i class="fa-solid fa-wand-magic-sparkles" /> 让副 API 调整镜头与画面词（不耗生图点数）</span>
+              <span><i class="fa-solid fa-wand-magic-sparkles" /> 用所选渠道调整镜头与画面词（不耗生图点数）</span>
               {!mobile && drafts.length > 0 && !loading && (
                 <button
                   type="button"
@@ -669,7 +695,7 @@ export function SelectionIllustDialog() {
                   onClick={() => { void runDraftGen({ keepExistingForRefine: drafts.length > 0 }); }}
                 >
                   <i class="fa-solid fa-wand-magic-sparkles" />
-                  <span>{drafts.length > 0 ? '副 API 改词' : '生成生图词'}</span>
+                  <span>{drafts.length > 0 ? '改词' : '生成生图词'}</span>
                 </button>
               )}
             </div>
@@ -681,11 +707,20 @@ export function SelectionIllustDialog() {
           </div>
   </>);
   const status = (<>
+          {transport && (
+            <small role="status" style={{ display: 'block', overflowWrap: 'anywhere', color: 'var(--t2)', fontSize: '12px', lineHeight: 1.6 }}>
+              本次拆词 · {transport.channel} · {transport.prefix ? '已加前置词' : '未加前置词'}
+              {transport.tail ? ' · 已加尾消息' : ' · 未加尾消息'}
+              {transport.tools ? ' · 已请求工具' : transport.fallback ? ' · 最终请求未带工具' : ' · 未请求工具'}
+              {transport.response && (transport.response === 'tool' ? ' · 工具返回' : ' · 普通正文')}
+              {transport.fallback && <span style={{ display: 'block' }}>{transport.fallback}</span>}
+            </small>
+          )}
           {loading && drafts.length === 0 && (
             <div class="stm-sel-illust-status">
               <i class="fa-solid fa-spinner fa-spin" />
               <span>
-                正在通过 <b>{activeChannelOpt?.shortLabel || '副 API'}</b>
+                正在
                 {isMultiSegments ? ` 单次调用拆解 ${segments.length} 段选区的生图 Tag…` : ' 拆解画面提示词…'}
               </span>
             </div>
@@ -1139,7 +1174,7 @@ export function SelectionIllustDialog() {
             {modeOptions.map(mode=><option key={mode.id} value={mode.id}>{mode.label}</option>)}
           </select>
         </label>
-        {instruction.trim() && <div class="sp-im-sub">已填修改要求，出图前会先通过副 API 改词。</div>}
+        {instruction.trim() && <div class="sp-im-sub">已填修改要求，出图前会先通过所选渠道改词。</div>}
         <details class="sp-im-extra">
           <summary>多段、渠道与分镜细调</summary>
           <div class="sp-im-selection-tools">

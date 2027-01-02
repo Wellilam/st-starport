@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.14.js",
-  "css": "dist/style-3.8.14.css",
+  "js": "dist/entry-3.8.15.js",
+  "css": "dist/style-3.8.15.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.14",
+  "version": "3.8.15",
   "auto_update": true,
   "homePage": "https://github.com/Wellilam/st-starport",
-  "stn_whats_new": "主题库与主题商店新增「内置适配美化」开关，修复第三方/脚本主题下暂停头像与思维链美化不生效并在暂停时封存设置，同时取消头像轮换上传 768px 压缩。"
+  "stn_whats_new": "修复划线生图误发到其他连接和工具调用失效的问题，防止柏宝绘角色外貌串档，减少翻看历史和删楼时的意外跳底。"
 }

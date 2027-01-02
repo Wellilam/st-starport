@@ -93,6 +93,7 @@ import {
   type DirectorTransportConfig,
   type DirectorTransportPresetTier,
 } from '../../core/directorTransport';
+import { ChatRequestError } from '../../core/chatCompletionParams';
 import { CHATU8_SETTINGS_KEY, extractChatu8MigrationData } from '../../core/vibe';
 import {
   adaptDirectorTransportForWriter,
@@ -1554,7 +1555,7 @@ export async function dispatchWriterSubApiChat(
         throw err;
       }
       const errMsg = (err as Error)?.message ?? String(err);
-      if (hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg)) {
+      if (hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg, undefined, transport)) {
         if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
           try {
             return await runPresetOnce({
@@ -1567,7 +1568,7 @@ export async function dispatchWriterSubApiChat(
               throw retryErr;
             }
             const retryMsg = (retryErr as Error)?.message ?? String(retryErr);
-            if (!isToolTransportUpstreamErrorMessage(retryMsg)) {
+            if (!isToolTransportUpstreamErrorMessage(retryMsg, undefined, transport)) {
               audit.fail(retryErr instanceof Error ? retryErr.name || 'Error' : 'UnknownError');
               throw retryErr;
             }
@@ -1634,7 +1635,8 @@ export async function dispatchWriterSubApiChat(
         preferStream &&
         !signal.aborted &&
         !isToolTransportUpstreamErrorMessage(msg) &&
-        /stream|sse|空|empty|400|422|502/i.test(msg)
+        (msg === '模型没有返回正文（流式）' || err instanceof ChatRequestError &&
+          /(?:unsupported|does not support)\s+(?:stream(?:ing)?|sse)\b|\b(?:stream(?:ing)?|sse)\s+(?:is )?(?:not supported|unsupported)|empty (?:stream|response)/i.test(msg))
       ) {
         const out = await invokeOnce(false);
         audit.complete(out.length);
@@ -1652,7 +1654,7 @@ export async function dispatchWriterSubApiChat(
       throw err;
     }
     const errMsg = (err as Error)?.message ?? String(err);
-    if (hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg)) {
+    if (hasActiveTransport && err instanceof ChatRequestError && isToolTransportUpstreamErrorMessage(errMsg, undefined, transport)) {
       if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
         try {
           return await runProxyWithTransport(
@@ -1668,7 +1670,7 @@ export async function dispatchWriterSubApiChat(
             throw retryErr;
           }
           const retryMsg = (retryErr as Error)?.message ?? String(retryErr);
-          if (!isToolTransportUpstreamErrorMessage(retryMsg)) {
+          if (!(retryErr instanceof ChatRequestError) || !isToolTransportUpstreamErrorMessage(retryMsg, undefined, transport)) {
             audit.fail(retryErr instanceof Error ? retryErr.name || 'Error' : 'UnknownError');
             throw retryErr;
           }

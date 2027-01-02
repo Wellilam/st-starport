@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { looksLikeServiceAccount, validateVertexAccount, vertexAccountKey } from './vertex';
 import { fetchDirectApi } from '../../core/tavernProxyAuth';
+import { ChatRequestError } from '../../core/chatCompletionParams';
 import { signal } from '@preact/signals';
 import { astraRelay, hasAstraRelay } from './astraRelay';
 import {
@@ -1825,7 +1826,10 @@ function extractToolCallsPayload(msg: Any, toolCallConfig?: DirectorToolCallConf
 }
 
 function checkChatFinish(data: Any, requireCompletePlan: boolean, limit?: number): void {
-  if (data?.error) throw new Error(typeof data.error === 'string' ? data.error : data.error.message || '接口返回错误');
+  if (data?.error) {
+    const error = data.error === true ? data : data.error;
+    throw new ChatRequestError(typeof error === 'string' ? error : JSON.stringify(error));
+  }
   const reason = data?.choices?.[0]?.finish_reason ?? data?.finish_reason ?? data?.candidates?.[0]?.finishReason;
   if (reason === 'content_filter' || reason === 'SAFETY') throw new Error('上游接口内容安全拦截 (' + reason + ')');
   if (requireCompletePlan && (reason === 'length' || reason === 'MAX_TOKENS')) {
@@ -1834,13 +1838,14 @@ function checkChatFinish(data: Any, requireCompletePlan: boolean, limit?: number
   }
 }
 
-function extractChatPayloadText(data: Any, toolCallConfig?: DirectorToolCallConfig, requireCompletePlan = false, limit?: number): string {
+function extractChatPayloadText(data: Any, toolCallConfig?: DirectorToolCallConfig, requireCompletePlan = false, limit?: number, onToolResult?: () => void): string {
   checkChatFinish(data, requireCompletePlan, limit);
   const unwrapped = !toolCallConfig ? rewriteToolCallJsonPayload(data) : null;
   const effective: Any = unwrapped ?? data;
   const choice = effective?.choices?.[0];
   const msg = choice?.message ?? choice?.delta ?? effective;
   const fromTool = extractToolCallsPayload(msg, toolCallConfig);
+  if (fromTool || unwrapped) onToolResult?.();
   const reasoning = textOfChoiceField(msg?.reasoning_content) || textOfChoiceField(msg?.reasoning) || textOfChoiceField(msg?.thinking);
   if (fromTool) {
     if (reasoning.trim() && !/<(?:think|thinking|thought|reasoning)\b/i.test(fromTool)) {
@@ -1870,12 +1875,12 @@ async function readChatSseResponse(
   toolCallConfig?: DirectorToolCallConfig,
   onStreamText?: (partialContent: string) => void,
   limit?: number,
+  onToolResult?: () => void,
 ): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) {
     const data: Any = await resp.json().catch(() => null);
-    if (data?.error) throw new Error(typeof data.error === 'string' ? data.error : data.error?.message || '流式请求返回错误');
-    return data ? extractChatPayloadText(data, toolCallConfig, requireCompletePlan, limit) : '';
+    return data ? extractChatPayloadText(data, toolCallConfig, requireCompletePlan, limit, onToolResult) : '';
   }
   const decoder = new TextDecoder();
   let buf = '';
@@ -1892,6 +1897,10 @@ async function readChatSseResponse(
     const payload = t.slice(5).trim();
     if (!payload || payload === '[DONE]') return;
     const json: Any = JSON.parse(payload);
+    if (json?.error && (contentOut || reasoningOut || toolArgsByIndex.size)) {
+      // A partially delivered stream must never be replayed as a tool retry.
+      throw new Error(json.error.message || String(json.error));
+    }
     checkChatFinish(json, requireCompletePlan, limit);
     const choice = json?.choices?.[0];
     const src = choice?.delta ?? choice?.message;
@@ -1944,7 +1953,7 @@ async function readChatSseResponse(
 
   // 兼容忽略 stream:true 直接返回整段 JSON 的反代端点
   if (!seenDataLine && rawAll.trim().startsWith('{')) {
-    return extractChatPayloadText(JSON.parse(rawAll), toolCallConfig, requireCompletePlan, limit);
+    return extractChatPayloadText(JSON.parse(rawAll), toolCallConfig, requireCompletePlan, limit, onToolResult);
   }
 
   if (toolArgsByIndex.size > 0) {
@@ -1953,6 +1962,7 @@ async function readChatSseResponse(
       .map((idx) => unpackDirectorToolCallArguments(toolArgsByIndex.get(idx) ?? '', toolCallConfig).trim())
       .filter(Boolean);
     if (unpackedParts.length > 0) {
+      onToolResult?.();
       const joined = unpackedParts.join('\n');
       if (reasoningOut.trim() && !/<(?:think|thinking|thought|reasoning)\b/i.test(joined)) {
         return `<thinking>\n${reasoningOut.trim()}\n</thinking>\n${joined}`;
@@ -2008,6 +2018,9 @@ export async function requestChatViaStProxy(opts: {
   onStreamText?: (partialContent: string) => void;
   /** 调用方统一管理重试上限时，参数降级也计入其额度。 */
   allowParamRetry?: boolean;
+  beforeSend?: (hasTools: boolean) => void;
+  /** 仅当本次正文确实从工具参数解包时通知，不传参数或正文。 */
+  onToolResult?: () => void;
   /** 星港内部请求审计，会记录阶段和 HTTP 状态，不记录请求/回复正文。 */
   auditSession?: RequestAuditSession;
 }): Promise<string> {
@@ -2043,19 +2056,20 @@ export async function requestChatViaStProxy(opts: {
   const c = ctx();
   const audit = opts.auditSession;
 
+  const wireTools = extraBody?.tools === undefined ? opts.tools : extraBody.tools;
+  const hasWireTools = Array.isArray(wireTools) && wireTools.length > 0;
   const handleHttpError = async (response: Response): Promise<string> => {
-    const detail = (await response.text()).slice(0, 180);
-    const message = 'HTTP ' + response.status + (detail ? '：' + detail : '');
+    const error = new ChatRequestError(await response.text(), response.status);
+    const message = error.message;
     if (opts.allowParamRetry !== false && !isDirectorContextLimit(message)) {
-      if (opts.directorMaxTokens) {
-        const retry = withoutRejectedEffort(opts, message);
-        if (retry) return requestChatViaStProxy({ ...retry, allowParamRetry: false });
-      } else if ((maxTokens > 4096 || effort) &&
-        /HTTP (?:400|422)\b[\s\S]*(?:max_tokens|max_completion_tokens|reasoning_effort|thinking|range|invalid_request|InvalidParameter)/i.test(message)) {
-        return requestChatViaStProxy({ ...opts, maxTokens: Math.min(maxTokens, 4096), reasoningEffort: '' });
+      const retry = error.rejectedField() === 'reasoning_effort' && withoutRejectedEffort(opts, message);
+      if (retry) return requestChatViaStProxy({ ...retry, allowParamRetry: false });
+      if (!opts.directorMaxTokens && maxTokens > 4096 && rejectedDirectorParameter(message) === 'length' &&
+          /out of range|too large|must be (?:less|between)|exceeds/i.test(message)) {
+        return requestChatViaStProxy({ ...opts, maxTokens: 4096, allowParamRetry: false });
       }
     }
-    throw new Error(message);
+    throw error;
   };
 
   if (typeof c?.getRequestHeaders === 'function') {
@@ -2103,6 +2117,8 @@ export async function requestChatViaStProxy(opts: {
         };
 
     const relay = !opts.nativePayload && hasAstraRelay('chat', opts.provider);
+    opts.signal?.throwIfAborted();
+    opts.beforeSend?.(hasWireTools);
     audit?.beginAttempt({ route: relay ? 'astra-relay' : 'st-proxy', model, stream: useStream });
     const resp = relay
       ? await astraRelay('chat', {
@@ -2120,7 +2136,7 @@ export async function requestChatViaStProxy(opts: {
       audit?.markResponse(resp.status);
       if (!resp.ok) return handleHttpError(resp);
       if (useStream) {
-        const streamed = await readChatSseResponse(resp, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText, requestLimit);
+        const streamed = await readChatSseResponse(resp, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText, requestLimit, opts.onToolResult);
         if (!streamed.trim()) throw new Error('模型没有返回正文（流式）');
         audit?.markParsed(streamed.length);
         return streamed;
@@ -2132,7 +2148,7 @@ export async function requestChatViaStProxy(opts: {
         audit?.markParsed(content.length);
         return content;
       }
-      const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan, requestLimit);
+      const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan, requestLimit, opts.onToolResult);
       if (!content) throw new Error('模型没有返回正文');
       audit?.markParsed(content.length);
       return content;
@@ -2148,6 +2164,8 @@ export async function requestChatViaStProxy(opts: {
   if (cleanKey && !('Authorization' in headers) && !('authorization' in headers)) {
     headers.Authorization = `Bearer ${cleanKey}`;
   }
+  opts.signal?.throwIfAborted();
+  opts.beforeSend?.(hasWireTools);
   audit?.beginAttempt({ route: 'browser-direct', model, stream: useStream });
   const res = await fetchDirectApi(endpoint, {
     method: 'POST',
@@ -2172,7 +2190,7 @@ export async function requestChatViaStProxy(opts: {
   audit?.markResponse(res.status);
   if (!res.ok) return handleHttpError(res);
   if (useStream) {
-    const streamed = await readChatSseResponse(res, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText, requestLimit);
+    const streamed = await readChatSseResponse(res, opts.requireCompletePlan, opts.toolCallConfig, opts.onStreamText, requestLimit, opts.onToolResult);
     if (!streamed.trim()) throw new Error('流式返回内容为空');
     audit?.markParsed(streamed.length);
     return streamed;
@@ -2184,7 +2202,7 @@ export async function requestChatViaStProxy(opts: {
     audit?.markParsed(content.length);
     return content;
   }
-  const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan, requestLimit);
+  const content = extractChatPayloadText(data, opts.toolCallConfig, opts.requireCompletePlan, requestLimit, opts.onToolResult);
   if (!content) throw new Error('返回内容为空');
   audit?.markParsed(content.length);
   return content;

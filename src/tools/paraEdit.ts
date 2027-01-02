@@ -23,7 +23,7 @@ import {
   type SelectionBoxRect,
 } from '../core/paraEdit';
 import { APP_NAME, chatBusy, ctx, peekSettings, saveSettings, settings, toast } from '../st/st';
-import { callDirectorModel, generateIllustrationForMessage, getIllustConfig, illustTick } from './illust/engine';
+import { callDirectorModel, generateIllustrationForMessage, getIllustConfig, illustTick, selectionDirectorOptions } from './illust/engine';
 import { speakSelectedPassage } from './tts/engine';
 import { addQuoteMarkFromChatFloor, openNotebook } from './notebook';
 
@@ -71,7 +71,7 @@ export function setParaEditTrigger(mode: ParaEditTrigger): void {
 
 export function getParaEditChannelId(): string {
   const id = settings().paraEditChannelId;
-  return id && !id.startsWith('acu:') ? id : 'auto-sub';
+  return id || 'auto-sub';
 }
 
 export function setParaEditChannelId(id: string): void {
@@ -437,8 +437,7 @@ export async function rewriteParagraphWithAI(opts: {
     instruction: opts.instruction,
   });
   const rawReply = await callDirectorModel(system, user, undefined, {
-    bypassPreset: true,
-    channelChoiceId: opts.channelChoiceId ?? getParaEditChannelId(),
+    ...selectionDirectorOptions(opts.channelChoiceId || getParaEditChannelId()),
     signal: opts.signal,
   });
   const cleaned = cleanRewrittenParagraph(rawReply);

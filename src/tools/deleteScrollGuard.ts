@@ -6,7 +6,7 @@ import { perfAllowed } from './perfMode';
  * - 双阶段兜底：
  *   1. DOM 同步移除 `.mes` 当帧即刻锁底（不等待 `patchChatMessages` 网络往返，消除肉眼闪回一楼）；
  *   2. `MESSAGE_DELETED` 落地后跨多动画帧与 `50~360ms` 稳定窗口持续护航，若 WebView 偷改 `scrollTop` 则瞬时拉回最新楼层；
- * - 玩家一旦主动手指触屏或滚轮滑动（`touchstart / pointerdown / wheel`），立即解除本轮锁定，绝不与手动翻阅抢控制权。
+ * - 玩家触屏、滚轮或键盘翻页后，两阶段都让位，保存完成也不再抢回底部。
  */
 import { computed, signal } from '@preact/signals';
 import { virtualChat } from './hostPerf';
@@ -41,6 +41,8 @@ let lastChatKey = '';
 let deleteIntentUntil = 0;
 let guardUntil = 0;
 let userInteracted = false;
+// 保存可能比稳定窗口慢。只有最新一次移除能续锁，取消后仍须认领迟到的通知。
+let completionKey: string | undefined;
 let stabilizationTimers: number[] = [];
 let rafIds: number[] = [];
 
@@ -56,6 +58,7 @@ function currentChatKey(): string {
 }
 
 export function clearStabilization(): void {
+  completionKey = undefined;
   for (const t of stabilizationTimers) window.clearTimeout(t);
   stabilizationTimers = [];
   for (const id of rafIds) {
@@ -86,7 +89,9 @@ function pinChatToLatestFloor(chatEl: HTMLElement, forceBottom = false): void {
   });
   if (!needSnap) return;
 
-  chatEl.scrollTop = computeBottomScrollTop(chatEl.scrollHeight, chatEl.clientHeight);
+  const bottom = computeBottomScrollTop(chatEl.scrollHeight, chatEl.clientHeight);
+  if (Math.abs(chatEl.scrollTop - bottom) <= 1) return;
+  chatEl.scrollTop = bottom;
 
   // 二次核对：若末尾楼层底部仍超出可视区下沿（如 iOS 键盘刚收起视口高度变化），补一次无动画对齐
   const chatRect = chatEl.getBoundingClientRect();
@@ -157,6 +162,8 @@ export function installDeleteScrollGuard(): void {
   const s = settings();
   lockLatestOnDeleteOn.value = s.lockLatestOnDelete !== false;
   lastChatKey = currentChatKey();
+  let observedLength = ctx().chat.length;
+  let pendingCompletions = 0;
   let replacement: { key: string; index: number; background: number } | undefined;
 
   // 1. 捕获删楼按钮与确认弹窗点击意图，并提前安全失焦待删楼层内的编辑框（防 iOS 卸载聚焦节点导致滚动归零）
@@ -191,6 +198,9 @@ export function installDeleteScrollGuard(): void {
     const nowKey = currentChatKey();
     const sameChat = Boolean(nowKey && nowKey === lastChatKey);
     lastChatKey = nowKey;
+    const length = ctx().chat.length;
+    const shortened = length < observedLength;
+    observedLength = length;
     if (!lockLatestOnDeleteOn.value) return;
 
     let removedMes = 0;
@@ -206,17 +216,22 @@ export function installDeleteScrollGuard(): void {
     if (removedMes === 0) return;
 
     const remainingMesCount = chat.querySelectorAll(':scope > .mes').length;
-    if (
-      isChatMesRemovalMutation({
-        enabled: lockLatestOnDeleteOn.value,
-        removedMesCount: removedMes,
-        addedMesCount: addedMes,
-        remainingMesCount,
-        sameChatIdentity: sameChat,
-        hasDeleteIntent: performance.now() <= deleteIntentUntil,
-      })
-    ) {
+    const manual = isChatMesRemovalMutation({
+      enabled: lockLatestOnDeleteOn.value,
+      removedMesCount: removedMes,
+      addedMesCount: addedMes,
+      remainingMesCount,
+      sameChatIdentity: sameChat,
+      hasDeleteIntent: performance.now() < deleteIntentUntil,
+    });
+    if (manual) {
+      deleteIntentUntil = 0;
       engageLatestFloorLock(chat);
+    }
+    // 命令删除只在正式事件锁底，但等待保存期间也要尊重手势。
+    if (manual || (sameChat && shortened && !addedMes)) {
+      pendingCompletions++;
+      completionKey = nowKey;
     }
   });
   guarding.subscribe(on => {
@@ -224,6 +239,7 @@ export function installDeleteScrollGuard(): void {
     clearStabilization();
     if (on && !virtualChat()) {
       lastChatKey = currentChatKey();
+      observedLength = ctx().chat.length;
       deletionObserver.observe(chat, { childList: true });
     } else deletionObserver.disconnect();
   });
@@ -259,6 +275,19 @@ export function installDeleteScrollGuard(): void {
   });
   if (et.MESSAGE_DELETED) {
     es?.on(et.MESSAGE_DELETED, (length: number, meta?: { deletedFromIndex?: number }) => {
+      // 同步通知可能先于 MutationObserver。新删楼不能消费旧聊天的待办通知。
+      const currentLength = ctx().chat.length;
+      const fresh = currentLength < observedLength;
+      observedLength = currentLength;
+      // 跨档保存可以乱序完成，两次事件甚至都只带当前档的长度。
+      // 不猜首个通知属于谁，待这一批全部完成才核验最新一轮是否仍可锁底。
+      if (pendingCompletions && !fresh) {
+        pendingCompletions--;
+        if (pendingCompletions) return;
+        const key = completionKey;
+        completionKey = undefined;
+        if (key !== currentChatKey()) return;
+      }
       const pending = replacement;
       resetReplacement();
       deleteIntentUntil = 0;
@@ -271,6 +300,7 @@ export function installDeleteScrollGuard(): void {
     es?.on(et.CHAT_CHANGED, () => {
       resetReplacement();
       lastChatKey = currentChatKey();
+      observedLength = ctx().chat.length;
       deleteIntentUntil = 0;
       clearStabilization();
     });
@@ -287,7 +317,7 @@ export function installDeleteScrollGuard(): void {
   );
 
   const cancelOnUserScroll = () => {
-    if (performance.now() <= guardUntil) {
+    if (completionKey !== undefined || performance.now() < guardUntil) {
       userInteracted = true;
       clearStabilization();
     }
@@ -296,4 +326,10 @@ export function installDeleteScrollGuard(): void {
   chat.addEventListener('touchmove', cancelOnUserScroll, { passive: true });
   chat.addEventListener('wheel', cancelOnUserScroll, { passive: true });
   chat.addEventListener('pointerdown', cancelOnUserScroll, { passive: true });
+  chat.addEventListener('keydown', e => {
+    if (!['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) return;
+    const target = e.target;
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
+    cancelOnUserScroll();
+  }, { capture: true });
 }

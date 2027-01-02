@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { jumpToChatFloor } from './perfEngine';
+import { jumpToChatFloor, setPerfFloorWindowEnabled } from './perfEngine';
 
 const { host, load } = vi.hoisted(() => ({
   host: { chatId: 'a', chat: [{}, {}, {}] },
   load: vi.fn(),
 }));
-vi.mock('../st/st', () => ({ ctx: () => host, stModule: load }));
+vi.mock('../st/st', () => ({ ctx: () => host, stModule: load, settings: () => ({}), saveSettings: vi.fn() }));
 
 const jump = vi.fn();
 const more = vi.fn();
@@ -97,6 +97,32 @@ it('普通翻页加载期间切换聊天也不滚动新楼层', async () => {
   more.mockImplementation(() => { host.chatId = 'b'; mounted = 0; });
   expect(await jumpToChatFloor(0)).toBe(false);
   expect(floor.scrollIntoView).not.toHaveBeenCalled();
+});
+
+it('仅为未托管的历史楼层批量测量内容盒，保留短楼和小数高度，末八楼常醒', () => {
+  const log: string[] = [];
+  const floors = Array.from({ length: 12 }, (_, i) => ({
+    getAttribute: () => String(i),
+    querySelectorAll: () => [],
+    classList: { contains: () => false, add: vi.fn() },
+    style: { setProperty: vi.fn(() => log.push('write')) },
+    getBoundingClientRect: () => { log.push('read'); return { height: i === 0 ? 131.5 : 24 }; },
+    contentVisibility: ['visible', 'auto', 'hidden', 'visible'][i],
+    paddingTop: '10px', paddingBottom: '6px', borderTopWidth: '1px', borderBottomWidth: '2px',
+  }));
+  vi.stubGlobal('window', { innerWidth: 1366 });
+  vi.stubGlobal('document', { getElementById: (id: string) => id === 'chat' ? { querySelectorAll: () => floors } : null });
+  vi.stubGlobal('getComputedStyle', (m: unknown) => m);
+  setPerfFloorWindowEnabled(true);
+  expect(log).toEqual([]); // 虚拟列表
+  vi.stubGlobal('__TAURITAVERN__', undefined);
+  setPerfFloorWindowEnabled(true);
+  expect(log).toEqual(['read', 'read', 'write', 'write']);
+  expect(floors[0].style.setProperty).toHaveBeenCalledWith('--stm-floor-h', '112.5px');
+  expect(floors[3].style.setProperty).toHaveBeenCalledWith('--stm-floor-h', '5px');
+  for (const [i, m] of floors.entries()) {
+    expect(m.classList.add.mock.calls).toEqual(i === 0 || i === 3 ? [['stm-mes-hibernate']] : []);
+  }
 });
 
 it.each(['普通酒馆', 'TT 无跳转接口', 'TT 非虚拟视图'])('%s 仍能展开历史并定位', async mode => {

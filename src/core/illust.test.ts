@@ -335,6 +335,8 @@ describe('BaiBai Image (柏宝绘) automatic migration & NAI v5 compatibility', 
     expect(bundle.charCandidates).toEqual([
       {
         name: '阿黛尔',
+        provider: 'original',
+        scope: 'global',
         subjectTag: '1girl',
         tags: 'short silver hair, blue eyes, pale skin, slender, hair ribbon',
         outfitTags: 'navy school uniform',

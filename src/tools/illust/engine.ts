@@ -99,7 +99,9 @@ import {
   directorModeLabel,
   extractAllEntriesFromZip,
   extractBaiBaiMigrationData,
-  parseBaiBaiCharEntries,
+  baiBaiCharCandidate,
+  readBaiBaiRoster,
+  type BaiBaiCharacterSource,
   type BaiBaiCharCandidate,
   extractGeneratedImageFromApiPayload,
   extractStoryBodyForDirector,
@@ -118,6 +120,7 @@ import {
   resolveNaiSampler,
   resolveSafeDirectorMaxTokens,
   isStoryChatMessage,
+  directorTransportRejection,
   isToolTransportUpstreamErrorMessage,
   directorFloorError,
   isValidDirectorModeId,
@@ -189,6 +192,7 @@ import {
   type StyleExportEntry,
   type UserAnchorSource,
 } from '../../core/illust';
+import { ChatRequestError } from '../../core/chatCompletionParams';
 import { cardFromPng } from '../../core/cardFile';
 import { notifyPrivateGeneratedImages } from '../../privateSlot';
 import {
@@ -196,7 +200,6 @@ import {
   buildRosterAutoExtractPrompt,
   buildRosterJsonExport,
   emptyRosterFields,
-  extractBaiBaiRosterEntries,
   extractChatu8RosterEntries,
   extractDirectorFloorSnapshots,
   findEntryByNameOrAlias,
@@ -231,6 +234,8 @@ import {
   type ApiVaultEntry,
   ensureApiVaultLoaded,
   fetchModelsFromEndpoint,
+  getLiveApiState,
+  isHttpApiUrl,
   requestChatViaStPreset,
   requestChatViaStProxy,
 } from '../studio/apiVault';
@@ -2433,18 +2438,27 @@ export function getEffectiveChatRosterState(opts?: { includeDisabled?: boolean; 
   const chatEntries = getChatRosterEntries();
   const cardEntries = getCardRosterEntries(cardKey);
   // 关闭「自动跟随柏宝绘」后，不再把柏宝绘记在本聊天里的角色混进角色库
-  const baibaiChatEntries = isBaiBaiAutoSyncOn()
-    ? extractBaiBaiRosterEntries(c.chatMetadata?.baibai_image_char_tags, c.chat, opts?.targetFloor)
-    : [];
-  const globalEntries = getGlobalRosterEntries();
+  const baibai = isBaiBaiAutoSyncOn()
+    ? readBaiBaiRoster(baiBaiCharacterSources('render'), c.chat, opts?.targetFloor)
+    : null;
+  const globalEntries: RosterCharacterEntry[] = [];
+  if (baibai) {
+    const s = settings();
+    // 主名易手后按当前提供方取值。只替代本版自动导入的副本，旧记录与手工编辑保持原样。
+    for (const entry of baibai.global.values()) {
+      const saved = s.charRoster[entry.id];
+      if (s.deleted?.charRoster?.[entry.id] || (saved && (saved.source !== 'baibai' || !('provider' in saved)))) continue;
+      globalEntries.push(entry);
+    }
+  }
   const charAnchor = getCharAnchor(char?.avatar);
   const userAnchor = lockPrefs.enableUserLock ? getActiveUserAnchorState(user.id, char?.avatar).anchor : null;
 
   const merged = mergeEffectiveRoster({
     chatEntries,
     cardEntries,
-    baibaiChatEntries,
-    globalEntries,
+    baibaiChatEntries: baibai ? [...baibai.chat.values()] : [],
+    globalEntries: [...globalEntries, ...getGlobalRosterEntries()],
     charAnchor,
     charName,
     userAnchor,
@@ -4120,6 +4134,44 @@ export function resolveSubApiEndpoint(choiceId?: string): ResolvedSubApiEndpoint
   return null;
 }
 
+/** 仅供内存比对，不能写进审计或界面。主聊天由宿主在每次调用时重新选路。 */
+function directorDestination(endpoint: ResolvedSubApiEndpoint | null): string {
+  if (endpoint) return JSON.stringify(['sub', endpoint.rawUrl, endpoint.model, endpoint.vaultEntry?.id,
+    endpoint.vaultEntry?.source, endpoint.vaultEntry?.secretId, endpoint.label]);
+  const c = ctx();
+  const live = getLiveApiState();
+  const settings = c.chatCompletionSettings;
+  const text = c.textCompletionSettings;
+  return JSON.stringify(['main', c.mainApi, c.extensionSettings?.connectionManager?.selectedProfile,
+    live.source, live.model, live.url, live.azureDeployment, live.vertexRegion, live.workersAccountId,
+    settings?.chat_completion_source, settings?.openai_model, settings?.custom_url, settings?.reverse_proxy,
+    text?.type, text?.server_urls?.[text.type]]);
+}
+
+/** 显式连接先核对可见性。自动模式等连接库加载后再择优，重发时不能重新择站。 */
+export function selectionDirectorOptions(channelChoiceId: string) {
+  const explicit = channelChoiceId !== 'auto-sub' && channelChoiceId !== 'st-main';
+  const owner = ctx().extensionSettings;
+  const selected = () => {
+    if (channelChoiceId === 'st-main') return null;
+    if (explicit && !listSubApiChannelOptions().some(o => o.id === channelChoiceId)) throw new Error(missingShared);
+    const endpoint = resolveSubApiEndpoint(channelChoiceId);
+    if (explicit && (!endpoint || !isHttpApiUrl(endpoint.rawUrl))) throw new Error(missingShared);
+    return endpoint;
+  };
+  let initial = channelChoiceId === 'auto-sub' ? undefined : directorDestination(selected());
+  const checkSelection = (target: ResolvedSubApiEndpoint | null) => {
+    const destination = directorDestination(target);
+    initial ??= destination;
+    const active = selected();
+    if (owner !== ctx().extensionSettings || destination !== initial || directorDestination(active) !== initial ||
+        (target && !target.vaultEntry && target.apiKey !== active?.apiKey)) {
+      throw new Error('拆词连接已变更，请重新选择连接。');
+    }
+  };
+  return { channelChoiceId, bypassPreset: true, checkSelection };
+}
+
 async function directorEndpoint(choice: string, allowSecretId = false, signal?: AbortSignal): Promise<ResolvedSubApiEndpoint | null> {
   if (choice === 'st-main') return null;
   await ensureApiVaultLoaded();
@@ -4136,6 +4188,15 @@ async function directorEndpoint(choice: string, allowSecretId = false, signal?: 
   return { ...endpoint, apiKey: resolved.apiKey, vaultEntry: resolved.entry };
 }
 
+export interface SelectionTransportStatus {
+  channel: string;
+  prefix: boolean;
+  tools: boolean;
+  tail: boolean;
+  response?: 'tool' | 'text';
+  fallback?: string;
+}
+
 async function callDirectorModelInternal(
   system: string,
   user: string,
@@ -4148,6 +4209,8 @@ async function callDirectorModelInternal(
     bypassPreset?: boolean;
     /** 显式指定渠道（如 'auto-sub' / 某条副 API 渠道 ID / 'vault:xxx' / 'st-main'）；未传时按星绘全局 directorSource 走 */
     channelChoiceId?: string;
+    checkSelection?: (target: ResolvedSubApiEndpoint | null) => void;
+    onTransport?: (status: Omit<SelectionTransportStatus, 'prefix'>) => void;
     /** 连通性快检等无需包裹 ToolCall 的场景置 true */
     disableToolTransport?: boolean;
     signal?: AbortSignal;
@@ -4239,7 +4302,7 @@ async function callDirectorModelInternal(
       }
       const errMsg = (err as Error)?.message || String(err);
       const hasActiveTransport = transport.toolCall.enabled || transport.tailMessages.enabled;
-      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg, directorMaxTokens)) {
+      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg, directorMaxTokens, transport)) {
         if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
           try {
             return await runPresetOnce({
@@ -4251,7 +4314,7 @@ async function callDirectorModelInternal(
               throw makeUserAbortError();
             }
             const retryMsg = (retryErr as Error)?.message || String(retryErr);
-            if (!isToolTransportUpstreamErrorMessage(retryMsg, directorMaxTokens)) throw retryErr;
+            if (!isToolTransportUpstreamErrorMessage(retryMsg, directorMaxTokens, transport)) throw retryErr;
           }
         }
         return await runPresetOnce(undefined);
@@ -4265,97 +4328,94 @@ async function callDirectorModelInternal(
     const customBody = parseCustomBodyInput(subEndpoint.customBody);
     const auth = await subApiAuth(subEndpoint, opts?.signal);
 
-    const runProxyOnce = async (activeTransport: DirectorTransportConfig, disableTools: boolean) => {
+    let activeTransport = transport;
+    let disableTools = !applyTransport;
+    let fallback = '';
+    for (;;) {
       const built = buildDirectorTransportRequest(msgList, activeTransport, {
         disableToolTransport: disableTools,
         mergeSystemUser: Boolean(subEndpoint.mergeSystemUser ?? activeTransport.mergeSystemUser),
         model: subEndpoint.model,
         reasoningEffort: subEndpoint.reasoningEffort,
       });
-      return requestChatViaStProxy({
-        requireCompletePlan: opts?.requireCompletePlan,
-        directorMaxTokens,
-        rawUrl: subEndpoint.rawUrl,
-        ...auth,
-        model: subEndpoint.model,
-        temperature: subEndpoint.temperature,
-        reasoningEffort: subEndpoint.reasoningEffort,
-        stream: subEndpoint.stream,
-        messages: built.messages,
-        ...(built.tools
-          ? {
-              tools: built.tools,
-              toolChoice: built.toolChoice,
-              toolCallConfig: built.toolCallConfig,
-            }
-          : {}),
-        ...(Object.keys(customHeaders).length > 0 ? { customHeaders } : {}),
-        ...(Object.keys(customBody).length > 0 ? { customBody } : {}),
-        auditSession: opts?.auditSession,
-        signal: opts?.signal,
+      const tail = !disableTools && (built.usedPresetGuide || built.toolCallConfig?.contextMode === 'tool_desc' ||
+        activeTransport.tailMessages.enabled && activeTransport.tailMessages.messages.length > 0);
+      let tools = false;
+      let toolResult = false;
+      if (built.toolChoice === 'auto' && activeTransport.toolCall.choiceMode !== 'auto' && !('tool_choice' in customBody)) {
+        fallback = '为兼容当前模型，已改为自动选择工具';
+      }
+      const report = (response?: 'tool' | 'text') => opts?.onTransport?.({
+        channel: '副 API · ' + directorFloorError(subEndpoint.label), tools, tail, response, fallback,
       });
-    };
-
-    try {
-      return await runProxyOnce(transport, !applyTransport);
-    } catch (err) {
-      if (opts?.signal?.aborted || (err as { name?: string })?.name === 'AbortError') {
-        throw makeUserAbortError();
-      }
-      const errMsg = (err as Error)?.message || String(err);
-      const hasActiveTransport = transport.toolCall.enabled || transport.tailMessages.enabled;
-      if (applyTransport && hasActiveTransport && isToolTransportUpstreamErrorMessage(errMsg, directorMaxTokens)) {
-        if (transport.toolCall.enabled && transport.toolCall.choiceMode !== 'auto') {
-          try {
-            return await runProxyOnce(
-              { ...transport, toolCall: { ...transport.toolCall, choiceMode: 'auto' } },
-              false,
-            );
-          } catch (retryErr) {
-            if (opts?.signal?.aborted || (retryErr as { name?: string })?.name === 'AbortError') {
-              throw makeUserAbortError();
-            }
-            const retryMsg = (retryErr as Error)?.message || String(retryErr);
-            if (!isToolTransportUpstreamErrorMessage(retryMsg, directorMaxTokens)) {
-              throw new Error(`副 API（${subEndpoint.label}）返回错误：${retryMsg}`);
-            }
-          }
+      try {
+        const result = await requestChatViaStProxy({
+          beforeSend: hasTools => {
+            opts?.checkSelection?.(subEndpoint);
+            tools = hasTools;
+            report();
+          },
+          onToolResult: () => { toolResult = true; },
+          requireCompletePlan: opts?.requireCompletePlan,
+          directorMaxTokens,
+          rawUrl: subEndpoint.rawUrl,
+          ...auth,
+          model: subEndpoint.model,
+          temperature: subEndpoint.temperature,
+          reasoningEffort: subEndpoint.reasoningEffort,
+          stream: subEndpoint.stream,
+          messages: built.messages,
+          tools: built.tools,
+          toolChoice: built.toolChoice,
+          toolCallConfig: built.toolCallConfig,
+          ...(Object.keys(customHeaders).length > 0 ? { customHeaders } : {}),
+          ...(Object.keys(customBody).length > 0 ? { customBody } : {}),
+          auditSession: opts?.auditSession,
+          signal: opts?.signal,
+        });
+        report(toolResult ? 'tool' : 'text');
+        return result;
+      } catch (err) {
+        if (opts?.signal?.aborted || (err as Error)?.name === 'AbortError') throw makeUserAbortError();
+        // 只重试上游明确拒绝的协议，已输出一部分的流、本地解析错误都不可重放。
+        const reason = !disableTools && err instanceof ChatRequestError &&
+          directorTransportRejection((err.status ? 'HTTP ' + err.status + ' ' : '') + err.detail, directorMaxTokens);
+        // 附加请求体会覆盖生成的字段。不要改写用户配置或原样重发同一协议。
+        const rejectedTools = reason === 'tool' && tools && built.tools && !('tools' in customBody || 'tool_choice' in customBody);
+        if (rejectedTools && built.toolChoice !== 'auto') {
+          activeTransport = { ...transport, toolCall: { ...transport.toolCall, choiceMode: 'auto' } };
+          fallback = '上游不支持强制工具调用，已降级为自动选择';
+        } else if (rejectedTools || (reason === 'tail' && tail)) {
+          disableTools = true;
+          fallback = reason === 'tool' ? '上游不支持工具请求，已降级为普通请求' : '上游不支持尾消息，已降级为普通请求';
+        } else {
+          const message = (err as Error)?.message || String(err);
+          throw new Error(`副 API（${subEndpoint.label}）返回错误：${message}`);
         }
-        try {
-          return await runProxyOnce(
-            {
-              ...transport,
-              toolCall: { ...transport.toolCall, enabled: false },
-              tailMessages: { ...transport.tailMessages, enabled: false },
-            },
-            true,
-          );
-        } catch (plainErr) {
-          if (opts?.signal?.aborted || (plainErr as { name?: string })?.name === 'AbortError') {
-            throw makeUserAbortError();
-          }
-          throw new Error(`副 API（${subEndpoint.label}）返回错误：${(plainErr as Error)?.message || String(plainErr)}`);
-        }
       }
-      throw new Error(`副 API（${subEndpoint.label}）返回错误：${errMsg}`);
     }
   }
 
   const c = ctx();
   const activeStModel = String(c?.chatCompletionSettings?.openai_model ?? '');
+  const checkMain = opts?.checkSelection ?? selectionDirectorOptions('st-main').checkSelection;
+  const mainStatus = { channel: '酒馆主 API', tools: false, tail: false };
   if (typeof c.generateRaw === 'function') {
     const activeStUrl = String(
       c?.chatCompletionSettings?.reverse_proxy || c?.chatCompletionSettings?.custom_url || '',
     );
     const safeLen = directorMaxTokens ?? resolveSafeDirectorMaxTokens({ model: activeStModel, rawUrl: activeStUrl });
-    const runRaw = (len: number) =>
-      (opts?.auditSession?.beginAttempt({ route: 'tavern-generate-raw', model: activeStModel, stream: false }),
-      raceWithAbort(
+    const runRaw = (len: number) => {
+      checkMain(null);
+      opts?.onTransport?.(mainStatus);
+      opts?.auditSession?.beginAttempt({ route: 'tavern-generate-raw', model: activeStModel, stream: false });
+      return raceWithAbort(
         messagesOverride && messagesOverride.length > 0
           ? c.generateRaw({ prompt: msgList, responseLength: len })
           : c.generateRaw({ systemPrompt: system, prompt: user, responseLength: len }),
         opts?.signal,
-      ));
+      );
+    };
     let out: unknown;
     try {
       out = await runRaw(safeLen);
@@ -4371,6 +4431,7 @@ async function callDirectorModelInternal(
       }
     }
     if (typeof out === 'string' && out.trim()) {
+      opts?.onTransport?.({ ...mainStatus, response: 'text' });
       opts?.auditSession?.markParsed(out.length);
       return out;
     }
@@ -4378,12 +4439,15 @@ async function callDirectorModelInternal(
   }
   if (opts?.isolateStory) throw new Error('当前渠道不支持脱离剧情的独立番外，请选择支持独立请求的导演 API。');
   if (typeof c.generateQuietPrompt === 'function') {
+    checkMain(null);
+    opts?.onTransport?.(mainStatus);
     opts?.auditSession?.beginAttempt({ route: 'tavern-generate-quiet', model: activeStModel, stream: false });
     const out = await raceWithAbort(
       c.generateQuietPrompt({ quietPrompt: `${system}\n\n${user}`, responseLength: directorMaxTokens }),
       opts?.signal,
     );
     if (typeof out === 'string' && out.trim()) {
+      opts?.onTransport?.({ ...mainStatus, response: 'text' });
       opts?.auditSession?.markParsed(out.length);
       return out;
     }
@@ -6436,6 +6500,9 @@ export async function generateSelectionPlanDrafts(opts: {
   existingDrafts?: DirectorScenePlan[];
   /** A redraw preview must not create persistent character records. */
   refineOnly?: boolean;
+  onTransport?: (status: SelectionTransportStatus) => void;
+  /** 一次预览内的改词、重试沿用打开或重选时确认的目的地。 */
+  selection?: ReturnType<typeof selectionDirectorOptions>;
   channelChoiceId?: string;
   directorModeId?: string;
   signal?: AbortSignal;
@@ -6463,6 +6530,11 @@ export async function generateSelectionPlanDrafts(opts: {
     ? multiPassages.length
     : Math.max(1, Math.min(4, Math.round(opts.count ?? 1)));
   const cfg = getIllustConfig();
+  const channel = {
+    ...(opts.selection ?? selectionDirectorOptions(opts.channelChoiceId || cfg.selectionChannelId || 'auto-sub')),
+    onTransport: (status: Omit<SelectionTransportStatus, 'prefix'>) =>
+      opts.onTransport?.({ ...status, prefix: cfg.enableJailbreak !== false }),
+  };
   const char = currentCharacter();
   const user = activeUserInfo();
   const charName = String(char?.name || message.name || '角色');
@@ -6529,14 +6601,10 @@ export async function generateSelectionPlanDrafts(opts: {
     });
 
   // 划线生词默认走独立副 API 且不误套酒馆大预设（省 Token、不占主聊天 API）
-  const effectiveChoice = opts.channelChoiceId !== undefined
-    ? (opts.channelChoiceId || 'auto-sub')
-    : (cfg.selectionChannelId || 'auto-sub');
   const firstPrompt = buildSelectionDirectorReq(cfg.enableNaiThinking !== false);
   let rawDirector = await callDirectorModel(firstPrompt.system, firstPrompt.user, firstPrompt.messages, {
     requireCompletePlan: true,
-    bypassPreset: true,
-    channelChoiceId: effectiveChoice,
+    ...channel,
     signal: opts.signal,
   });
 
@@ -6562,8 +6630,7 @@ export async function generateSelectionPlanDrafts(opts: {
       const noThinkPrompt = buildSelectionDirectorReq(false);
       rawDirector = await callDirectorModel(noThinkPrompt.system, noThinkPrompt.user, noThinkPrompt.messages, {
         requireCompletePlan: true,
-        bypassPreset: true,
-        channelChoiceId: effectiveChoice,
+        ...channel,
         signal: opts.signal,
       });
       parsedSelectionPlans = parseSelectionPlans(rawDirector);
@@ -6947,6 +7014,10 @@ async function generateIllustrationForMessageInternal(
     notifyIllustWrite(messageId);
   };
   try {
+    const selection = !isBonusDraw && !opts.overridePlan && !opts.overridePlans?.length &&
+      (opts.focusPassage || opts.focusPassages?.length)
+      ? selectionDirectorOptions(opts.channelChoiceId || cfg.selectionChannelId || 'auto-sub')
+      : undefined;
     // GPT 通道双保险：若角色库内某角色仅绑定了参考垫图（如只勾了「直接用角色卡封面锁脸」或只传了立绘没点 AI 识图），首次出图自动静默补齐一次五官文字锚点，兼顾真垫图与文字硬锁脸！
     if (!redraw && !opts.resumeDraft && cfg.backend === 'openai') {
       const refOnlyEntries = rosterState.entries.filter(
@@ -7171,11 +7242,9 @@ async function generateIllustrationForMessageInternal(
           requireCompletePlan: true,
           isolateStory: !useBonusStoryMood,
           signal,
-          ...(effectiveExplicitChannel !== undefined
+          ...(selection ?? (effectiveExplicitChannel !== undefined
             ? { channelChoiceId: effectiveExplicitChannel, bypassPreset: true }
-            : focusPassage || isMultiFocus
-              ? { channelChoiceId: cfg.selectionChannelId || 'auto-sub', bypassPreset: true }
-              : {}),
+            : {})),
         });
       };
 
@@ -8288,68 +8357,81 @@ export function activeBaiBaiImageExtId(): string | null {
   return null;
 }
 
-function syncBaiBaiAnchors(candidates: BaiBaiCharCandidate[], overwrite: boolean, localOnly = false): number {
-  if (!candidates.length) return 0;
+function syncBaiBaiAnchors(candidates: BaiBaiCharCandidate[]): number {
+  const globals = candidates.filter(c => c.scope === 'global' && (c.tags || c.outfitTags));
+  if (!globals.length) return 0;
   const c = ctx();
   const s = settings();
-  const active = currentCharacter();
-  const activeUser = currentPersona();
-  const local = new Set(localOnly ? [] : parseBaiBaiCharEntries(c.chatMetadata?.baibai_image_char_tags).map(v => v.name));
-  const globalNames = new Set(localOnly ? [] : parseBaiBaiCharEntries(c.extensionSettings?.baibai_image_char_global).map(v => v.name));
-  const byCard = new Map<string, string>();
-  const byUser = new Map<string, string>();
-  const remember = (map: Map<string, string>, name: string, id: string) => {
-    if (id && name) map.set(name, map.has(name) && map.get(name) !== id ? '' : id);
+  type Target = { store: 'charAppearances' | 'personaAppearances'; id: string };
+  const targets = new Map<string, Target | null>();
+  const remember = (name: string, target: Target) => {
+    const key = normalizeRosterKeyName(name);
+    if (key) targets.set(key, targets.has(key) || !target.id ? null : target);
   };
-  if (!localOnly && candidates.some(v => globalNames.has(v.name) && !local.has(v.name))) {
-    for (const ch of c.characters ?? []) remember(byCard, String(ch?.name ?? '').trim(), ch?.avatar);
-    for (const [id, name] of Object.entries(c.powerUserSettings?.personas ?? {})) remember(byUser, String(name).trim(), id);
+  for (const ch of c.characters ?? []) remember(ch?.name, { store: 'charAppearances', id: ch?.avatar });
+  for (const [id, name] of Object.entries(c.powerUserSettings?.personas ?? {})) {
+    remember(String(name), { store: 'personaAppearances', id });
   }
   let changed = 0;
-  for (const cand of candidates) {
-    // Chat tags and the live plugin API can contain secondary story characters.
-    // A display name from that scope must never address an unrelated card.
-    const scoped = localOnly || local.has(cand.name) || !globalNames.has(cand.name);
-    const card = scoped ? (String(active?.name ?? '').trim() === cand.name ? active?.avatar : '') : byCard.get(cand.name);
-    const user = scoped ? (!card && activeUser && personaName(activeUser).trim() === cand.name ? activeUser : '') : byUser.get(cand.name);
-    const anchor = () => ({ ...cand, updatedAt: new Date().toISOString() });
-    if (card && (overwrite || (!s.deleted?.charAppearances?.[card] && !s.charAppearances[card]))) {
-      s.charAppearances[card] = anchor();
-      if (s.deleted?.charAppearances) delete s.deleted.charAppearances[card];
-      changed++;
-    }
-    if (user && (overwrite || (!s.deleted?.personaAppearances?.[user] && !s.personaAppearances[user]))) {
-      s.personaAppearances[user] = anchor();
-      if (s.deleted?.personaAppearances) delete s.deleted.personaAppearances[user];
-      changed++;
-    }
+  for (const cand of globals) {
+    const target = targets.get(normalizeRosterKeyName(cand.name));
+    if (!target) continue;
+    const { store, id } = target;
+    if (s[store][id] || s.deleted?.[store]?.[id] || s.deleted?.charRoster?.[makeRosterEntryId(cand.name)]) continue;
+    s[store][id] = { ...cand, updatedAt: new Date().toISOString() };
+    changed++;
   }
   return changed;
 }
 
-function syncCurrentBaiBaiChat() {
+// 公开接口不带聊天 ID。按接口对象只记明确全局项，null 表示本轮故障已告警。
+const baiBaiPublicGlobals = new WeakMap<object, unknown[] | null>();
+
+function baiBaiCharacterSources(mode: 'render' | 'inspect' | 'sync'): BaiBaiCharacterSource[] {
   const c = ctx();
-  if (!c.extensionSettings?.baibai_image || !c.chatMetadata?.baibai_image_char_tags) return;
-  const byName = new Map(parseBaiBaiCharEntries(c.chatMetadata.baibai_image_char_tags).map(v => [v.name, v]));
-  if (syncBaiBaiAnchors([...byName.values()], false, true)) {
-    saveSettings();
-    illustTick.value++;
+  const es = c.extensionSettings;
+  const primary = (globalThis.window as Any)?.STBaiBaiImage;
+  const fushu = (globalThis.window as Any)?.STBaiBaiImageFushu;
+  // 特化先注册时兼占主名。按对象身份去重，两个提供方都在时原版同级优先。
+  const original = primary === fushu ? undefined : primary;
+  const sources: BaiBaiCharacterSource[] = [];
+  for (const [provider, key, api] of [
+    ['original', 'baibai_image', original],
+    ['fushu', 'baibai_image_fushu', fushu],
+  ] as const) {
+    // 已停用的插件仍可从本地迁移。另有活跃接口时不混入停用方的残留数据。
+    if ((original || fushu) && !api) continue;
+    let publicCharacters = baiBaiPublicGlobals.get(api);
+    if (api && (mode === 'sync' || (mode === 'inspect' && !publicCharacters))) {
+      try {
+        const rows = api.getCharacters?.()?.characters;
+        publicCharacters = Array.isArray(rows) ? rows.filter(row => row?.scope === 'global') : [];
+      } catch (error) {
+        if (publicCharacters !== null) {
+          console.warn(`[星绘] 柏宝绘${provider === 'original' ? '原版' : '福殊特化版'}角色接口读取失败，继续使用本地记录。`, error);
+        }
+        publicCharacters = null;
+      }
+      baiBaiPublicGlobals.set(api, publicCharacters);
+    }
+    sources.push({
+      provider,
+      globalCharTags: es?.[key + '_char_global'],
+      chatCharTags: c.chatMetadata?.[key + '_char_tags'],
+      publicCharacters,
+    });
   }
+  return sources;
 }
 
-export function inspectBaiBaiSnapshot(): BaiBaiMigrationBundle {
+export function inspectBaiBaiSnapshot(mode: 'inspect' | 'sync' = 'inspect'): BaiBaiMigrationBundle {
   const c = ctx();
   const es = c.extensionSettings ?? {};
-  let pubChars: unknown = undefined;
-  try {
-    pubChars = (window as Any).STBaiBaiImage?.getCharacters?.()?.characters;
-  } catch { /* ignore */ }
   return extractBaiBaiMigrationData({
     baibaiImage: es.baibai_image,
     sharedChannels: es.baibai_api_channels,
-    globalCharTags: es.baibai_image_char_global,
-    chatCharTags: c.chatMetadata?.baibai_image_char_tags,
-    publicCharacters: pubChars,
+    characterSources: baiBaiCharacterSources(mode),
+    chatMessages: c.chat,
   });
 }
 
@@ -8360,7 +8442,7 @@ export function inspectBaiBaiSnapshot(): BaiBaiMigrationBundle {
  * - 手动点「重新同步」时传 `overwriteConfig: true` 可强制按柏宝绘最新状态刷新。
  */
 export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: boolean } = {}): BaiBaiMigrationBundle {
-  const bundle = inspectBaiBaiSnapshot();
+  const bundle = inspectBaiBaiSnapshot('sync');
   if (!bundle.found) {
     if (!opts.silent) toast('info', '未在当前酒馆设置中检测到「柏宝绘」配置记录。');
     return bundle;
@@ -8369,7 +8451,7 @@ export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: 
   const s = settings();
   const deletedStyles = s.deleted?.stylePresets ?? {};
   const isFirstImport = !s.illust?.baibaiImportedAt;
-  const shouldApplyConfig = isFirstImport || Boolean(opts.overwriteConfig);
+  const shouldApplyConfig = bundle.hasConfig && (isFirstImport || Boolean(opts.overwriteConfig));
 
   let importedStyles = 0;
   for (const preset of bundle.stylePresets) {
@@ -8393,17 +8475,14 @@ export function syncFromBaiBaiImage(opts: { overwriteConfig?: boolean; silent?: 
     writeLocalIllustBackup(s.illust);
   }
 
-  // Full migration may match global entries only when their target is unambiguous.
-  let matchedChars = syncBaiBaiAnchors(bundle.charCandidates, Boolean(opts.overwriteConfig));
+  // 覆盖生图配置不等于重置用户的角色外貌或删除标记。
+  let matchedChars = syncBaiBaiAnchors(bundle.globalRoster.map(baiBaiCharCandidate));
 
   // 无损同步柏宝绘全局角色固定外貌库 (`baibai_image_char_global`) 到星港全局角色锁脸库
-  const bbiGlobalRoster = extractBaiBaiRosterEntries(ctx().extensionSettings?.baibai_image_char_global);
   const deletedRoster = s.deleted?.charRoster ?? {};
-  for (const item of bbiGlobalRoster) {
-    if (!opts.overwriteConfig && deletedRoster[item.id]) continue;
-    if (opts.overwriteConfig || !s.charRoster[item.id]) {
+  for (const item of bundle.globalRoster) {
+    if (!deletedRoster[item.id] && !s.charRoster[item.id]) {
       s.charRoster[item.id] = item;
-      delete deletedRoster[item.id];
       matchedChars++;
     }
   }
@@ -8711,14 +8790,14 @@ export function installBaiBaiAutoTakeover(): void {
   const bundle = isBaiBaiAutoSyncOn() ? syncFromBaiBaiImage({ silent: true }) : inspectBaiBaiSnapshot();
   const runningExtId = activeBaiBaiImageExtId();
 
-  if (bundle.found && runningExtId) {
+  if (bundle.hasConfig && runningExtId) {
     toast(
       'info',
       `已自动读取柏宝绘的 ${bundle.summary.artistCount} 条画师串与生图配置。检测到「柏宝绘」仍在同时开启，点此一键停用柏宝绘并由星港·星绘单独接管生图（原柏宝绘数据完整保留）。`,
       `${APP_NAME} · 点击接管柏宝绘生图`,
       { timeOut: 15000, extendedTimeOut: 8000, onclick: () => { void takeoverFromBaiBaiImage(); } },
     );
-  } else if (bundle.found && !wasImportedBefore && isBaiBaiAutoSyncOn()) {
+  } else if (bundle.hasConfig && !wasImportedBefore && isBaiBaiAutoSyncOn()) {
     toast(
       'success',
       `已自动导入柏宝绘的 ${bundle.summary.artistCount} 条画师串与生图接口配置，可直接出图！`,
@@ -8736,14 +8815,6 @@ export function installBaiBaiAutoTakeover(): void {
       `${APP_NAME} · 检测到智绘姬`,
       { timeOut: 12000, extendedTimeOut: 6000, onclick: () => { void takeoverFromChatu8(); } },
     );
-  }
-
-  // 切换聊天时顺手增量读取该聊天在柏宝绘里记录的局部角色外貌（不覆盖已有锚点）
-  const c = ctx();
-  if (c.eventTypes?.CHAT_CHANGED) {
-    c.eventSource?.on(c.eventTypes.CHAT_CHANGED, () => {
-      if (isBaiBaiAutoSyncOn()) syncCurrentBaiBaiChat();
-    });
   }
 }
 

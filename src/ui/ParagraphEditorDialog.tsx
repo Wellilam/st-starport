@@ -49,7 +49,7 @@ export function ParagraphEditorDialog() {
   const origSlice = st.located?.rawSlice ?? '';
   const draft = versions[verIdx] ?? origSlice;
   const channelOptions = st.open ? listSubApiChannelOptions() : [];
-  const activeChannelOpt = channelOptions.find((o) => o.id === channelId) ?? channelOptions[0];
+  const activeChannelOpt = channelOptions.find((o) => o.id === channelId);
 
   useEffect(() => {
     if (!st.open) {
@@ -145,7 +145,7 @@ export function ParagraphEditorDialog() {
         located: st.located,
         currentDraft: draft,
         instruction: promptToUse,
-        channelChoiceId: activeChannelOpt?.id || 'auto-sub',
+        channelChoiceId: channelId,
         signal: ac.signal,
       });
       setVersions((prev) => {
@@ -293,10 +293,10 @@ export function ParagraphEditorDialog() {
                   <span><i class="fa-solid fa-wand-magic-sparkles" /> AI 局部重写此段</span>
                   <div class="stm-subapi-bar">
                     <span data-stn-part="badge" class={`stm-subapi-badge ${activeChannelOpt?.isSubApi ? 'is-sub' : 'is-main'}`}>
-                      {activeChannelOpt?.isSubApi ? '副 API' : '主 API'}
+                      {!activeChannelOpt ? '待重选' : activeChannelOpt.isSubApi ? '副 API' : '主 API'}
                     </span>
                     <TextChannelPicker options={channelOptions} value={channelId} disabled={rewriting || saving} onPick={next=>{setChannelId(next);setParaEditChannelId(next);}} />
-                    {!activeChannelOpt?.isSubApi && (
+                    {activeChannelOpt && !activeChannelOpt.isSubApi && (
                       <button
                         type="button"
                         class="stm-subapi-cfg-btn"

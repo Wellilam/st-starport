@@ -816,6 +816,8 @@ export function extractBaiBaiRosterEntries(
   rawStore: unknown,
   chatMessages?: unknown[],
   maxMesId?: number,
+  deltaKey: 'bbiCharChanges' | 'bbiFushuCharChanges' = 'bbiCharChanges',
+  lockedGlobals?: Set<string>,
 ): RosterCharacterEntry[] {
   const byName = new Map<string, RosterCharacterEntry>();
   const arr = Array.isArray(rawStore)
@@ -824,19 +826,19 @@ export function extractBaiBaiRosterEntries(
       ? ((rawStore as Record<string, unknown>).entries as unknown[])
       : [];
 
+  const readEntry = (obj: Record<string, unknown>) => {
+    const fields = obj.fields as Record<string, unknown> | undefined;
+    // 公开接口的 tag 也可能是所有分项拼成的整串，不能把常服重复加进固定外貌。
+    const structured = CHAR_ROSTER_FIELDS.some(k => k !== 'sex' && cleanSingleLine(fields?.[k]));
+    const raw = cleanSingleLine(obj.raw) || (structured ? '' : cleanSingleLine(obj.tag));
+    return normalizeRosterEntry({
+      name: obj.name, fields, raw, nl: obj.nl,
+      subjectTag: normalizeSubjectSex(raw || obj.nl, '1girl'),
+    }, 'baibai');
+  };
   for (const item of arr) {
     if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    const normalized = normalizeRosterEntry(
-      {
-        name: obj.name,
-        fields: obj.fields,
-        raw: obj.raw ?? obj.tag,
-        nl: obj.nl,
-        source: 'baibai',
-      },
-      'baibai',
-    );
+    const normalized = readEntry(item as Record<string, unknown>);
     if (normalized && hasMeaningfulRosterVisuals(normalized)) {
       byName.set(normalizeRosterKeyName(normalized.name), normalized);
     }
@@ -852,7 +854,7 @@ export function extractBaiBaiRosterEntries(
       if (!m || typeof m !== 'object') continue;
       const msg = m as Record<string, unknown>;
       const swipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
-      const delta = (msg.extra as Record<string, unknown> | undefined)?.bbiCharChanges as Record<string, unknown> | undefined;
+      const delta = (msg.extra as Record<string, unknown> | undefined)?.[deltaKey] as Record<string, unknown> | undefined;
       if (!delta || (typeof delta.swipe === 'number' && delta.swipe !== swipeId) || !Array.isArray(delta.ops)) {
         continue;
       }
@@ -860,16 +862,9 @@ export function extractBaiBaiRosterEntries(
         if (!rawOp || typeof rawOp !== 'object') continue;
         const op = rawOp as Record<string, unknown>;
         if (op.kind === 'new') {
-          const created = normalizeRosterEntry(
-            {
-              name: op.name,
-              fields: op.fields,
-              raw: op.raw,
-              nl: op.nl,
-              source: 'baibai',
-            },
-            'baibai',
-          );
+          const name = normalizeRosterKeyName(String(op.name ?? ''));
+          if (lockedGlobals?.has(name) || byName.has(name)) continue;
+          const created = readEntry(op);
           if (created && hasMeaningfulRosterVisuals(created)) {
             byName.set(normalizeRosterKeyName(created.name), created);
           }
@@ -1305,15 +1300,13 @@ export function resolveSceneCharacters(opts: {
     return '';
   };
 
-  const explicitPresent = opts.presentCharacters ?? [];
-  const presentMentionsUser = explicitPresent.some((pc) => {
-    const k = normalizeRosterKeyName(pc.name);
-    return (userNorm && (k === userNorm || k.includes(userNorm))) || k === 'user' || k === '玩家' || k === '你';
-  });
+  const explicitPresent = (opts.presentCharacters ?? []).filter(pc => pc.name.trim());
 
   // 1) 导演显式指认的 `presentCharacters`
   for (const pc of explicitPresent) {
-    const hit = findEntryByNameOrAlias(activeRoster, pc.name);
+    const hit = findEntryByNameOrAlias(activeRoster, pc.name)
+      ?? (userNorm && ['user', '玩家', '你'].includes(normalizeRosterKeyName(pc.name))
+        ? findEntryByNameOrAlias(activeRoster, userNorm) : null);
     if (!hit) continue;
     if (picked.has(hit.id)) continue;
     const dyn = pc.dynamicTags?.trim() || fallbackDynamicFor(hit);
@@ -1330,21 +1323,16 @@ export function resolveSceneCharacters(opts: {
     });
   }
 
-  // 2) 原句与画面摘要文本中的角色名/别名确定性扫描：
-  //    注意：若导演已明确给出 `presentCharacters` 出镜名单，绝不再去整段 `paragraphText` 里乱抓仅在对话里被顺嘴提到的场外 NPC（防止 1男1女 对手戏把场外短发男配抓进来变成双男）！
-  const scanCorpus = (
-    explicitPresent.length > 0
-      ? [opts.anchorText, opts.captionZh]
-      : [opts.anchorText, opts.paragraphText, opts.captionZh, opts.nlSummary]
-  )
+  // 明确名单里的未建档人物只用当帧描述，不能拿场外人物或唯一配角替补。
+  if (explicitPresent.length) return [...picked.values()].slice(0, 4);
+
+  // 2) 没有点名时才扫描原句和画面摘要。
+  const scanCorpus = [opts.anchorText, opts.paragraphText, opts.captionZh, opts.nlSummary]
     .filter(Boolean)
     .join('\n')
     .toLowerCase();
 
-  // 若导演明确指认了 User 与某角色双人同框（如 presentCharacters=[男主, 女主User]），且男主已命中锁库而 User 未入库，不再扫描塞入无关场外第三人抢占 User 位置
-  const skipExtraNpcScan = explicitPresent.length >= 2 && presentMentionsUser && picked.size >= explicitPresent.length - 1;
-
-  if (scanCorpus && !skipExtraNpcScan) {
+  if (scanCorpus) {
     const candidates: Array<{ token: string; entry: RosterCharacterEntry }> = [];
     for (const e of activeRoster) {
       for (const tok of [e.name, ...e.aliases]) {
@@ -1363,7 +1351,7 @@ export function resolveSceneCharacters(opts: {
       // 若导演明确判定只画玩家 (`cast === 'user'`)，文本扫描不再强塞非玩家角色；同理 `cast === 'char'` 且未在 presentCharacters 点名玩家时不强塞玩家
       const isUserEntry = isUserEntryFn(entry);
       if (opts.cast === 'user' && !isUserEntry) continue;
-      if (opts.cast === 'char' && isUserEntry && !explicitPresent.length) continue;
+      if (opts.cast === 'char' && isUserEntry) continue;
 
       if (scanCorpus.includes(token)) {
         picked.set(entry.id, { entry, dynamicTags: fallbackDynamicFor(entry) });
@@ -1373,14 +1361,11 @@ export function resolveSceneCharacters(opts: {
 
   // 3) 代词楼层保底：若正文只写“他低头看过来”而没提名字，按 cast 绑定主角 / User（若已由名字匹配出 >=2 位在场角色，不再强行塞入未点名的 User，防止双男主对手戏误闯入 User）
   if ((opts.cast === 'char' && picked.size === 0) || (opts.cast === 'both' && picked.size < 2)) {
-    const hasNonUser = [...picked.values()].some(
-      (x) => !userNorm || normalizeRosterKeyName(x.entry.name) !== userNorm,
-    );
+    const hasNonUser = [...picked.values()].some(x => !isUserEntryFn(x.entry));
     if (!hasNonUser) {
+      const others = activeRoster.filter(e => !isUserEntryFn(e));
       const mainChar = (opts.charName ? findEntryByNameOrAlias(activeRoster, opts.charName) : null)
-        ?? (activeRoster.filter((e) => !userNorm || normalizeRosterKeyName(e.name) !== userNorm).length === 1
-          ? activeRoster.find((e) => !userNorm || normalizeRosterKeyName(e.name) !== userNorm) ?? null
-          : null);
+        ?? (others.length === 1 ? others[0] : null);
       if (mainChar && !picked.has(mainChar.id)) {
         picked.set(mainChar.id, { entry: mainChar, dynamicTags: String(opts.charDynamicTags ?? '').trim() });
       }
